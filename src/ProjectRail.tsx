@@ -432,7 +432,7 @@ export function ProjectRail({
         })}
       </nav>
 
-      {revealed && <SessionList {...sessionList} />}
+      <SessionList {...sessionList} revealed={revealed} />
       {revealed && (
         <button className="open-project-button" onClick={onOpenFolder} type="button">
           <Icon name="folderOpen" size={16} />
