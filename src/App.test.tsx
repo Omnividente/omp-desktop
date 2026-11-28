@@ -1939,6 +1939,54 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("clears both history filters from zero results and returns focus to search", async () => {
+    const alpha = { ...bootstrap.sessions[0], title: "History Alpha", model: "alpha/model" }
+    const bravo = {
+      ...alpha,
+      id: "session-2",
+      title: "History Bravo",
+      model: "bravo/model",
+      filePath: "C:/fixture/sessions/session-2.jsonl",
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      runtime: { ...bootstrap.runtime, language: "en" },
+      settings: {
+        ...bootstrap.settings,
+        language: "en",
+        railMode: "expanded",
+        lastWorkspace: alpha.cwd,
+      },
+      sessions: [alpha, bravo],
+    })
+    await act(async () => root.render(<App />))
+    const search = element<HTMLInputElement>('input[placeholder="Search sessions"]')
+    const model = element<HTMLSelectElement>(".session-model-filter select")
+    expect(container.querySelector(".reset-session-filters")).toBeNull()
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        search,
+        "Bravo",
+      )
+      search.dispatchEvent(new Event("input", { bubbles: true }))
+      model.value = JSON.stringify(alpha.model)
+      model.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(container.querySelectorAll(".session-select")).toHaveLength(0)
+    const clear = element(".reset-session-filters")
+    expect(clear.textContent).toBe("Clear filters")
+    await act(async () => {
+      clear.focus()
+      clear.click()
+    })
+    expect(model.value).toBe("all")
+    expect(search.value).toBe("")
+    expect(document.activeElement).toBe(search)
+    expect(container.querySelectorAll(".session-select")).toHaveLength(2)
+    expect(container.querySelector(".reset-session-filters")).toBeNull()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
   it.each(["expanded", "collapsed", "autoHide"] as const)(
     "skips to an empty workspace with a %s project rail",
     async (railMode) => {
