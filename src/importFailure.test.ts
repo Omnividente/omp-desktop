@@ -43,6 +43,20 @@ describe("import failure presentation", () => {
     )
   })
 
+  it.each([
+    ["en", "Wait for the source session to finish writing, then retry."],
+    ["ru", "дождитесь"],
+    ["zh", "重试"],
+  ] as const)("gives localized retry guidance for invalid Codex JSONL in %s", (language, retry) => {
+    const raw =
+      "[session_import_invalid_codex_json] Некорректная или незавершённая запись Codex JSONL в строке 4"
+    const result = importFailureMessage(item(raw), language)
+    expect(result.toLowerCase()).toContain(retry.toLowerCase())
+    expect(result).toContain("JSONL")
+    expect(result).not.toContain("[session_import_invalid_codex_json]")
+    expect(result).not.toContain("в строке 4")
+  })
+
   it("retains the source fallback for an absent diagnostic", () => {
     expect(importFailureMessage(item(null), "en")).toBe(item(null).sourcePath)
   })
