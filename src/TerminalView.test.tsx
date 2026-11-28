@@ -740,6 +740,54 @@ it.each(["linux", "windows"] as const)(
 )
 
 it.each(["linux", "windows"] as const)(
+  "does not take tab-search trigger focus when a delayed %s attachment finishes",
+  async (platform) => {
+    const baseline = await vi.mocked(attachTerminal).mock.results[0].value
+    let resolveAttachment!: (value: typeof baseline) => void
+    vi.mocked(attachTerminal).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveAttachment = resolve
+      }),
+    )
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      return frames.push(callback)
+    })
+    const trigger = document.createElement("button")
+    trigger.className = "terminal-tab-picker-trigger"
+    try {
+      await act(async () =>
+        root.render(
+          <TerminalView
+            tab={{ ...tab, id: `trigger-attach-${platform}` }}
+            active
+            focusRequestSequence={0}
+            language="en"
+            terminalFontFamily="monospace"
+            terminalFontSize={14}
+            platform={platform}
+            onExit={() => undefined}
+            onError={() => undefined}
+            onReady={() => undefined}
+          />,
+        ),
+      )
+      await act(async () => frames.splice(0).forEach((frame) => frame(0)))
+      expect(document.activeElement).toBe(container.querySelector(".mock-terminal-input"))
+      document.body.appendChild(trigger)
+      trigger.focus()
+      terminalState.focus.mockClear()
+      await act(async () => resolveAttachment(baseline))
+      await act(async () => frames.splice(0).forEach((frame) => frame(0)))
+      expect(terminalState.focus).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(trigger)
+    } finally {
+      trigger.remove()
+    }
+  },
+)
+
+it.each(["linux", "windows"] as const)(
   "consumes %s focus requests made in a modal and permits a later request",
   async (platform) => {
     const frames: FrameRequestCallback[] = []
