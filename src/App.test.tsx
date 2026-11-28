@@ -4856,6 +4856,55 @@ describe("App lifecycle serialization", () => {
       }
     },
   )
+  it.each(["queued", "sent", "ordinary"] as const)(
+    "explains an unsent reread after terminal exit only while it was queued (%s)",
+    async (lifecycle) => {
+      const session = bootstrap.sessions[0]
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "write_terminal") return Promise.resolve()
+        if (command === "read_session_transcript") {
+          return Promise.resolve({
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          })
+        }
+        throw new Error(`Unexpected reread fixture command: ${command}`)
+      })
+      await act(async () => root.render(<App />))
+      if (lifecycle === "ordinary") {
+        await act(async () => element(".recent-resume").click())
+      } else {
+        await act(async () => element(".session-transcript").click())
+        await act(async () => element(".transcript-reread-button").click())
+      }
+      const ready = () => terminalReady.get(started.terminalId)!(started.terminalId)
+      if (lifecycle === "sent") await act(async () => ready())
+
+      const exit = terminalExits.get(started.terminalId)!
+      const event: PtyExitEvent = {
+        terminalId: started.terminalId,
+        exitCode: 37,
+        success: false,
+        error: null,
+      }
+      await act(async () => exit(event))
+      await act(async () => exit(event))
+      await act(async () => ready())
+      const notices = [...container.querySelectorAll(".error-toast .toast-message")].filter(
+        (message) =>
+          message.textContent === t(bootstrap.settings.language, "transcriptRereadNotSent"),
+      )
+      expect(notices).toHaveLength(lifecycle === "queued" ? 1 : 0)
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "write_terminal"),
+      ).toHaveLength(lifecycle === "sent" ? 1 : 0)
+    },
+  )
+
   it("closes a transcript when external refresh removes its session", async () => {
     vi.mocked(api.bootstrap)
       .mockResolvedValueOnce(bootstrap)
