@@ -5005,6 +5005,10 @@ button:disabled {
   white-space: nowrap;
 }
 
+.settings-body .runtime-card > div > span {
+  color: var(--chrome-text-soft, #8e9891);
+}
+
 .settings-fields {
   margin-top: 24px;
 }
@@ -5158,7 +5162,7 @@ button:disabled {
   justify-content: space-between;
   margin-top: 0;
   padding: 13px 0;
-  color: var(--chrome-text-soft, #69726c);
+  color: var(--chrome-text-soft, #8e9891);
   border-top: 1px solid var(--chrome-border, #252b27);
   font-size: 0.5625rem;
 }
