@@ -119,7 +119,10 @@ export function SessionCopyModal({
   const [picking, setPicking] = useState(false)
   const [importing, setImporting] = useState(false)
   const [settled, setSettled] = useState(false)
-  const [feedback, setFeedback] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState<{
+    message: string
+    localLinksMayNotOpen: boolean
+  } | null>(null)
   const [refreshWarning, setRefreshWarning] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -193,13 +196,18 @@ export function SessionCopyModal({
         return
       }
       setSettled(true)
+      const confirmedFeedback = {
+        message: t(language, item.status === "skipped" ? "skipped" : "copied"),
+        localLinksMayNotOpen:
+          item.status !== "skipped" && item.message === "session_copy_local_links_may_not_open",
+      }
       if (
         result.bootstrap === null &&
         result.refreshError?.code === "session_import_refresh_failed" &&
         typeof result.refreshError.message === "string" &&
         (result.refreshError.details === null || typeof result.refreshError.details === "string")
       ) {
-        setFeedback(t(language, item.status === "skipped" ? "skipped" : "copied"))
+        setFeedback(confirmedFeedback)
         return
       }
       if (!usableCopyBootstrap(result.bootstrap)) {
@@ -207,7 +215,7 @@ export function SessionCopyModal({
         return
       }
       await onImported(result)
-      if (alive.current) setFeedback(t(language, item.status === "skipped" ? "skipped" : "copied"))
+      if (alive.current) setFeedback(confirmedFeedback)
     } catch (cause) {
       if (alive.current) {
         // An IPC rejection may have arrived after a write. Do not offer a blind resend.
@@ -299,7 +307,17 @@ export function SessionCopyModal({
             </select>
           </label>
           {sourceBusy && <p role="status">{t(language, "sessionCopyBusy")}</p>}
-          {feedback && <p role="status">{feedback}</p>}
+          {feedback && (
+            <p role="status">
+              {feedback.message}
+              {feedback.localLinksMayNotOpen && (
+                <>
+                  <br />
+                  {t(language, "sessionCopyLocalLinksMayNotOpen")}
+                </>
+              )}
+            </p>
+          )}
           {error && <p role="alert">{error}</p>}
           {refreshWarning && <p role="alert">{refreshWarning}</p>}
         </div>

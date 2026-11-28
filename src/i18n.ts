@@ -829,6 +829,8 @@ export const UI_TEXT = {
     sessionCopyConfirm: "Создать копию",
     sessionCopyUnknown:
       "Результат копирования не подтверждён. Проверьте историю проекта перед новой попыткой.",
+    sessionCopyLocalLinksMayNotOpen:
+      "Некоторые ссылки на локальные файлы могут не открыться в копии. Проверьте файлы в исходной сессии.",
     importSessionTitle: "Импорт сессии OMP",
     importProject: "Проект для импортированных сессий",
     importMode: "Если сессия уже импортирована",
@@ -1665,6 +1667,8 @@ export const UI_TEXT = {
     sessionCopyConfirm: "Create copy",
     sessionCopyUnknown:
       "Copy result was not confirmed. Check the project history before trying again.",
+    sessionCopyLocalLinksMayNotOpen:
+      "Some links to local files may not open in the copy. Check the files in the original session.",
     importSessionTitle: "Import OMP session",
     importProject: "Project for imported sessions",
     importMode: "If this session was already imported",
@@ -2458,6 +2462,8 @@ export const UI_TEXT = {
     sessionCopyChoose: "选择目标文件夹",
     sessionCopyConfirm: "创建副本",
     sessionCopyUnknown: "复制结果未确认。请先检查项目历史再重试。",
+    sessionCopyLocalLinksMayNotOpen:
+      "副本中的部分本地文件链接可能无法打开。请在原始会话中检查这些文件。",
     importSessionTitle: "导入 OMP 会话",
     importMode: "如果该会话已导入",
     importModeSkip: "跳过",
