@@ -71,10 +71,11 @@ function decodeBase64(data: string): Uint8Array {
 }
 
 function canFocusTerminal(explicitlyRequested = false): boolean {
-  // Delayed recovery/attachment must not send typing from a modal to the PTY.
+  // Do not let delayed recovery or attachment take focus from workspace controls.
   return (
     !document.querySelector('.terminal-tab-picker, [aria-modal="true"]') &&
-    (explicitlyRequested || !document.activeElement?.closest(".terminal-meta"))
+    (explicitlyRequested ||
+      !document.activeElement?.closest(".terminal-meta, .terminal-tab-picker-trigger"))
   )
 }
 
@@ -95,6 +96,7 @@ export function TerminalView({
   const [inputHelpOpen, setInputHelpOpen] = useState(false)
   const [scrolledUp, setScrolledUp] = useState(false)
   const inputHelpId = useId()
+  const focusEscapeHelpId = useId()
   const [selectionReply, setSelectionReply] = useState<SelectionReplyAction | null>(null)
   const [linkPreview, setLinkPreview] = useState<string | null>(null)
   const [linkMenu, setLinkMenu] = useState<{ uri: string; left: number; top: number } | null>(null)
@@ -243,6 +245,7 @@ export function TerminalView({
       terminal.options.smoothScrollDuration = duration
     })
     terminal.open(container)
+    terminal.textarea?.setAttribute("aria-describedby", focusEscapeHelpId)
     if (isLinuxRuntime) terminal.element?.setAttribute(WEBGL_SIMPLE_COLOR_ATTRIBUTE, "")
     const markDomFallback = () => {
       if (isLinuxRuntime) {
@@ -816,7 +819,7 @@ export function TerminalView({
       disposeMotion()
       terminal.dispose()
     }
-  }, [platform, tab.id, tab.kind, tab.preserveFocusOnAttach])
+  }, [focusEscapeHelpId, platform, tab.id, tab.kind, tab.preserveFocusOnAttach])
 
   useEffect(() => {
     const terminal = terminalRef.current
@@ -868,6 +871,9 @@ export function TerminalView({
       onMouseDown={() => terminalRef.current?.focus()}
     >
       <div className="terminal-host" ref={containerRef} />
+      <span className="sr-only" id={focusEscapeHelpId}>
+        {t(language, "terminalFocusEscapeHelp")}
+      </span>
       {scrolledUp && (
         <button
           aria-label={t(language, "terminalScrollToBottom")}

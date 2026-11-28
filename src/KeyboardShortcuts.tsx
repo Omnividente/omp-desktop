@@ -8,6 +8,11 @@ export function KeyboardShortcuts({ language, platform }: { language: Lang; plat
     ["Ctrl + B", t(language, "shortcutSidebar"), t(language, "shortcutDesktopScope")],
     ["Ctrl + N", t(language, "btnNewSession"), t(language, "shortcutDesktopScope")],
     ["Ctrl + W", t(language, "shortcutCloseTab"), t(language, "shortcutDesktopScope")],
+    [
+      "Ctrl + Shift + F6",
+      t(language, "terminalTabPickerTitle"),
+      t(language, "terminalFocusEscapeHelp"),
+    ],
     ["Alt + Shift + ← / →", t(language, "shortcutReorder"), t(language, "shortcutTabScope")],
     ["Ctrl + F", t(language, "transcriptSearch"), t(language, "shortcutHistoryScope")],
     ["↑ / ↓ / Home / End", t(language, "settingsCategories"), t(language, "shortcutCategoryScope")],
@@ -21,7 +26,7 @@ export function KeyboardShortcuts({ language, platform }: { language: Lang; plat
         {shortcuts.map(([keys, action, scope]) => (
           <div key={keys}>
             <dt>
-              <kbd>{formatShortcut(keys, platform)}</kbd>
+              <kbd>{keys === "Ctrl + Shift + F6" ? keys : formatShortcut(keys, platform)}</kbd>
             </dt>
             <dd>
               <strong>{action}</strong>

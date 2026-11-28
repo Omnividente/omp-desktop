@@ -305,6 +305,8 @@ export const UI_TEXT = {
     resourceWarningAction: "Сохраните работу и закройте ненужные процессы или освободите место.",
     resourceCriticalAction:
       "Сохраните работу сейчас. Освободите память или место на указанном диске перед продолжением.",
+    terminalFocusEscapeHelp:
+      "Ctrl+Shift+F6: перевести фокус из ввода терминала на кнопку «Найти открытую вкладку».",
     terminalInputHelp:
       "Ctrl+Z — отменить правку текущего ввода OMP. Без выделенного текста Ctrl+Backspace/Delete удаляет слово назад/вперёд; Shift+Enter — новая строка; Ctrl+Enter — сообщение в очередь. Ctrl+C копирует выделенный текст, без выделения прерывает работу. Ctrl+V вставляет из буфера через OMP (включая изображения), Ctrl+Shift+V — текст без сворачивания. Ctrl+A выбирает ввод для очистки Backspace/Delete. Ссылки открываются кликом; файлы показываются в файловом менеджере. Выделение вывода предназначено для копирования и кнопки «Ответить», а не для удаления текста ввода. Ctrl+Y — yank OMP, не redo.",
     terminalInputSelected: "Текущий ввод выбран; Backspace или Delete очистит его",
@@ -1146,6 +1148,7 @@ export const UI_TEXT = {
     resourceWarningAction: "Save your work and close unused processes or free disk space.",
     resourceCriticalAction:
       "Save your work now. Free memory or space on the listed disk before continuing.",
+    terminalFocusEscapeHelp: "Ctrl+Shift+F6 moves focus from terminal input to Find an open tab.",
     terminalInputHelp:
       "Ctrl+Z undoes an edit in the current OMP input. Without selected text, Ctrl+Backspace/Delete delete a word backward/forward; Shift+Enter adds a line; Ctrl+Enter queues a follow-up. Ctrl+C copies selected text, or interrupts when nothing is selected. Ctrl+V pastes through OMP (including images); Ctrl+Shift+V pastes uncollapsed text. Ctrl+A arms the input for clearing with Backspace/Delete. Click links to open them; files are revealed in the file manager. Output selection is for copying and Reply, not for deleting input text. Ctrl+Y is OMP yank, not redo.",
     terminalInputSelected: "Current input selected; Backspace or Delete will clear it",
@@ -2003,6 +2006,7 @@ export const UI_TEXT = {
       "进程内存为 Desktop 与 OMP 直接进程的 RSS。子级构建/浏览器进程不会被持续统计。",
     resourceWarningAction: "请保存工作，并关闭不需要的进程或释放磁盘空间。",
     resourceCriticalAction: "请立即保存工作。在继续之前释放内存或所列磁盘上的空间。",
+    terminalFocusEscapeHelp: "Ctrl+Shift+F6 将焦点从终端输入移到“查找打开的标签页”按钮。",
     terminalInputHelp:
       "Ctrl+Z 撤销当前 OMP 输入中的编辑。未选中文本时，Ctrl+Backspace/Delete 向后/向前删除一个词；Shift+Enter 换行；Ctrl+Enter 将消息加入队列。Ctrl+C 复制选中的文本，无选中时中断运行。Ctrl+V 通过 OMP 从剪贴板粘贴（包括图像），Ctrl+Shift+V 粘贴未折叠的文本。Ctrl+A 选中输入，以便用 Backspace/Delete 清空。点击链接即可打开；文件会在文件管理器中显示。选中输出用于复制和“回复”按钮，而不是删除输入文本。Ctrl+Y 是 OMP yank，不是 redo。",
     terminalInputSelected: "当前输入已选中；按 Backspace 或 Delete 可清空",
