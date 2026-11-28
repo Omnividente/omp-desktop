@@ -29,6 +29,8 @@ vi.mock("./api", async (importOriginal) => ({
 }))
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: confirmMock, open: openMock }))
+const openRuntimeHelpMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: openRuntimeHelpMock }))
 
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -432,6 +434,33 @@ describe("SettingsPanel Save state", () => {
     })
     return input
   }
+
+  it("offers missing-runtime recovery without opening or saving anything automatically", async () => {
+    openRuntimeHelpMock.mockClear()
+    await renderRuntime(failedRuntime, { ...settings, language: "en" })
+    const card = container.querySelector(".runtime-card")!
+    const action = (name: string) =>
+      [...card.querySelectorAll("button")].find((button) => button.textContent === name)!
+    const install = action("How to install OMP")
+    const choosePath = action("Set OMP executable path")
+    expect(install).toBeTruthy()
+    expect(choosePath).toBeTruthy()
+    expect(openRuntimeHelpMock).not.toHaveBeenCalled()
+
+    const executable = editExecutableDraft()
+    await act(async () => choosePath.click())
+    expect(document.activeElement).toBe(executable)
+    expect(executable.value).toBe("synthetic-unsubmitted-runtime.exe")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    expect(openRuntimeHelpMock).not.toHaveBeenCalled()
+
+    await act(async () => install.click())
+    expect(openRuntimeHelpMock).toHaveBeenCalledExactlyOnceWith(
+      "https://github.com/can1357/oh-my-pi#install",
+    )
+    await renderRuntime({ ...runtime, ompProbeFailures: failedRuntime.ompProbeFailures })
+    expect(container.querySelector(".runtime-setup-actions")).toBeNull()
+  })
 
   it("updates probe guidance with the settings language without losing the executable draft", async () => {
     await renderRuntime(failedRuntime)
