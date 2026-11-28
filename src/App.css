@@ -4955,6 +4955,13 @@ button:disabled {
   min-width: min(12rem, 100%);
 }
 
+.runtime-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .runtime-card > .button {
   margin-left: auto;
 }
