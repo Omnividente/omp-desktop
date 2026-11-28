@@ -2775,7 +2775,9 @@ function App() {
       }
       if (completionNotifiedRef.current.has(event.terminalId)) return
       completionNotifiedRef.current.add(event.terminalId)
-      pendingInitialInputRef.current.delete(event.terminalId)
+      if (pendingInitialInputRef.current.delete(event.terminalId)) {
+        showError(t(lang, "transcriptRereadNotSent"))
+      }
       readyTerminalIdsRef.current.delete(event.terminalId)
       const pendingUpdate =
         pendingUpdateRestartRef.current?.updateTerminalId === event.terminalId
@@ -2845,6 +2847,7 @@ function App() {
       lang,
       launchSession,
       refresh,
+      showError,
       showNotice,
       tabs,
     ],
