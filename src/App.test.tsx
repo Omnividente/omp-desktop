@@ -4778,6 +4778,85 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
+  it.each(["started", "active external lease"] as const)(
+    "resumes the same transcript only after an explicit model choice (%s)",
+    async (outcome) => {
+      const session = { ...bootstrap.sessions[0], model: "retired/old-model" }
+      const snapshot = config("new-model")
+      const [model] = snapshot.models
+      const unavailable = {
+        ...model,
+        id: "offline",
+        selector: "provider/offline",
+        available: false,
+      }
+      const ambiguous = { ...model, id: "duplicate", selector: "provider/duplicate" }
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [session] })
+      vi.mocked(api.loadOmpConfig).mockResolvedValue({
+        ...snapshot,
+        models: [
+          model,
+          unavailable,
+          ambiguous,
+          { ...ambiguous, provider: "Provider", selector: "Provider/duplicate" },
+        ],
+      })
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "read_session_transcript") {
+          return Promise.resolve({
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          })
+        }
+        throw new Error(`Unexpected explicit session resume command: ${command}`)
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".recent-read").click())
+      const panel = element<HTMLDetailsElement>(".transcript-resume-model")
+      panel.open = true
+      const select = element<HTMLSelectElement>(".transcript-resume-model select")
+      const confirm = element<HTMLButtonElement>(".transcript-resume-model button")
+      expect([...select.options].map((option) => option.value)).toEqual(["", model.selector])
+      expect(confirm.disabled).toBe(true)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      await act(async () => {
+        select.value = model.selector
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      if (outcome === "active external lease") {
+        vi.mocked(api.startTerminal).mockRejectedValueOnce(
+          "[session_lease_active] Synthetic active terminal",
+        )
+      }
+      await act(async () => confirm.click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        session.cwd,
+        session.filePath,
+        120,
+        36,
+        null,
+        false,
+        model.selector,
+      )
+      if (outcome === "started") {
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        await act(async () => terminalReady.get(started.terminalId)!(started.terminalId))
+      } else {
+        expect(container.querySelector(".transcript-panel")).not.toBeNull()
+        expect(select.value).toBe(model.selector)
+        expect(confirm.disabled).toBe(false)
+      }
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "write_terminal"),
+      ).toHaveLength(0)
+    },
+  )
+
   it.each([
     ["en", "new"],
     ["ru", "new"],

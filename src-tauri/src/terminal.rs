@@ -798,6 +798,8 @@ pub struct LaunchRequest {
     pub cwd: String,
     pub resume_path: Option<String>,
     #[serde(default)]
+    pub resume_model_selector: Option<String>,
+    #[serde(default)]
     pub args: Option<Vec<String>>,
     #[serde(default)]
     pub force_session_lease: bool,
@@ -1124,6 +1126,11 @@ fn start_terminal_blocking(
     }
 
     let restartable = request.args.as_ref().is_none_or(Vec::is_empty);
+    let resume_model_selector = validate_resume_model_override(
+        request.resume_model_selector.as_deref(),
+        resume_path.as_deref(),
+        restartable,
+    )?;
     let proxy_overlay = if restartable {
         ensure_proxy_provider_overlay(&app, &settings.proxy_providers)?
     } else {
@@ -1143,12 +1150,16 @@ fn start_terminal_blocking(
         .flatten()
         .collect::<Vec<_>>();
     let args = if restartable {
-        initial_terminal_args_with_config(
+        let mut args = initial_terminal_args_with_config(
             &cwd,
             resume_path.as_deref(),
             &config_paths,
             &session_root,
-        )?
+        )?;
+        if let Some(selector) = resume_model_selector {
+            args.extend(["--model".to_owned(), selector.to_owned()]);
+        }
+        args
     } else {
         request.args.unwrap_or_default()
     };
@@ -2230,6 +2241,35 @@ fn initial_agent_args_with_config(
         args.push(cli_path_arg(resume_path));
     }
     args
+}
+
+fn validate_resume_model_override<'a>(
+    selector: Option<&'a str>,
+    resume_path: Option<&str>,
+    restartable: bool,
+) -> Result<Option<&'a str>, String> {
+    let Some(selector) = selector else {
+        return Ok(None);
+    };
+    if !restartable || resume_path.is_none() {
+        return Err("Модель можно указать только при возобновлении сохранённой сессии".to_owned());
+    }
+    let Some((provider, model)) = selector.split_once('/') else {
+        return Err("Selector модели должен иметь формат provider/model".to_owned());
+    };
+    if !provider
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || model.is_empty()
+        || selector.len() > 512
+        || selector
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || ",*?[]".contains(c))
+    {
+        return Err("Некорректный selector модели для возобновления".to_owned());
+    }
+    Ok(Some(selector))
 }
 
 fn initial_terminal_args_with_config(
@@ -6985,6 +7025,36 @@ mod tests {
             1
         );
         fs::remove_dir_all(root).expect("session fixture should be removable");
+    }
+
+    #[test]
+    fn resume_model_override_is_exact_and_only_valid_for_saved_agent_sessions() {
+        let file = Some("/tmp/Проект A/old chat.jsonl");
+        let selector = "new-provider/family/model:high";
+        assert_eq!(
+            super::validate_resume_model_override(None, file, true),
+            Ok(None)
+        );
+        assert_eq!(
+            super::validate_resume_model_override(Some(selector), file, true),
+            Ok(Some(selector))
+        );
+        assert!(super::validate_resume_model_override(Some(selector), None, true).is_err());
+        assert!(super::validate_resume_model_override(Some(selector), file, false).is_err());
+        for invalid in [
+            "--model/option",
+            "provider/",
+            "bare-alias",
+            "provider/has space",
+            "provider/new,another/model",
+            "provider/*",
+            "provider/model
+",
+        ] {
+            assert!(super::validate_resume_model_override(Some(invalid), file, true).is_err());
+        }
+        let overlong = format!("provider/{}", "a".repeat(600));
+        assert!(super::validate_resume_model_override(Some(&overlong), file, true).is_err());
     }
 
     #[test]

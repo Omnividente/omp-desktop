@@ -338,6 +338,12 @@ export const UI_TEXT = {
     openTranscript: "Открыть транскрипт",
     transcriptTitle: "Транскрипт сессии",
     transcriptRefresh: "Перечитать файл",
+    transcriptResumeModel: "Продолжить с другой моделью",
+    transcriptResumeModelHelp:
+      "Откроется та же сессия. При следующем запросе история диалога может быть передана выбранному провайдеру.",
+    transcriptResumeModelConfirm: "Продолжить с выбранной моделью",
+    transcriptResumeModelAlreadyRunning:
+      "Эта сессия уже запущена. Перед повторным открытием завершите её.",
     transcriptOpenAndReread: "Открыть и перечитать",
     transcriptRereadPrompt:
       "Перед ответом полностью перечитай JSONL-историю этой сессии по пути «{path}». Учитывай весь транскрипт, включая ранние сообщения и результаты инструментов.",
@@ -1179,6 +1185,12 @@ export const UI_TEXT = {
     openTranscript: "Open transcript",
     transcriptTitle: "Session transcript",
     transcriptRefresh: "Reread file",
+    transcriptResumeModel: "Resume with a different model",
+    transcriptResumeModelHelp:
+      "This opens the same session. Future requests may send its conversation history to the selected provider.",
+    transcriptResumeModelConfirm: "Resume with selected model",
+    transcriptResumeModelAlreadyRunning:
+      "This session is already running. End it before resuming it here.",
     transcriptOpenAndReread: "Open and reread",
     transcriptRereadPrompt:
       "Before answering, fully reread this session's JSONL history at “{path}”. Account for the entire transcript, including early messages and tool results.",
@@ -2034,6 +2046,10 @@ export const UI_TEXT = {
     openTranscript: "打开会话记录",
     transcriptTitle: "会话记录",
     transcriptRefresh: "重新读取文件",
+    transcriptResumeModel: "使用其他模型继续",
+    transcriptResumeModelHelp: "将打开同一会话。后续请求可能会将对话历史发送给选定的提供商。",
+    transcriptResumeModelConfirm: "使用选定的模型继续",
+    transcriptResumeModelAlreadyRunning: "此会话已在运行。请先结束它，再重新打开。",
     transcriptOpenAndReread: "打开并重读",
     transcriptRereadPrompt:
       "回答前，请完整重读此会话在 “{path}” 的 JSONL 历史。请考虑整份会话记录，包括早期消息和工具结果。",

@@ -543,6 +543,7 @@ function App() {
     loadTranscript,
     loadTranscriptPath,
     closeTranscript,
+    prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
@@ -1845,7 +1846,12 @@ function App() {
   )
 
   const launchSession = useCallback(
-    async (session?: SessionLaunchTarget, initialInput?: string) => {
+    async (
+      session?: SessionLaunchTarget,
+      initialInput?: string,
+      resumeModelSelector?: string,
+      onStarted?: () => void,
+    ) => {
       if (
         !payload ||
         startupWorkspaceWarningRef.current ||
@@ -1863,12 +1869,32 @@ function App() {
         showError(t(lang, "requireOmp"))
         return
       }
+      if (resumeModelSelector !== undefined) {
+        const candidates = ompConfig?.models.filter(
+          (model) =>
+            (model.kind ?? "chat") === "chat" &&
+            model.selector.toLowerCase() === resumeModelSelector.toLowerCase(),
+        )
+        if (
+          !session ||
+          initialInput ||
+          !candidates ||
+          candidates.length !== 1 ||
+          candidates[0].selector !== resumeModelSelector ||
+          !candidates[0].available
+        )
+          return
+      }
       if (session) {
         const platform = payload.runtime.platform
-        const existing = tabs.find(
+        const existing = (resumeModelSelector === undefined ? tabs : tabsRef.current).find(
           (tab) => tab.status === "running" && tabMatchesSession(tab, session, platform),
         )
         if (existing) {
+          if (resumeModelSelector !== undefined) {
+            showNotice(t(lang, "transcriptResumeModelAlreadyRunning"))
+            return
+          }
           focusTab(existing.id)
           if (initialInput) await queueInitialInput(existing.id, initialInput)
           return
@@ -1890,9 +1916,20 @@ function App() {
           lang,
           "reclaimSessionLeaseConfirm",
           (forceSessionLease) =>
-            startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+            resumeModelSelector === undefined
+              ? startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease)
+              : startTerminal(
+                  cwd,
+                  session?.filePath ?? null,
+                  120,
+                  36,
+                  null,
+                  forceSessionLease,
+                  resumeModelSelector,
+                ),
         )
         if (!started) return
+        onStarted?.()
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
         const discoveredSession = discoveredSessionsRef.current.get(started.terminalId) ?? null
         const runtimeSession = session ?? discoveredSession
@@ -1900,7 +1937,7 @@ function App() {
           ompConfig?.roles.find((role) => role.role === "default")?.selector ?? ""
         const initialSelector = sessionModelSelection(
           ompConfig?.models.filter((model) => (model.kind ?? "chat") === "chat") ?? [],
-          runtimeSession?.model ?? defaultSelector,
+          resumeModelSelector ?? runtimeSession?.model ?? defaultSelector,
         )
         const initialConfiguredThinking =
           initialSelector.thinking ??
@@ -1979,6 +2016,7 @@ function App() {
       queueInitialInput,
       selectedWorkspace,
       showError,
+      showNotice,
       tabs,
     ],
   )
@@ -3266,6 +3304,34 @@ function App() {
       {transcriptSession && (
         <TranscriptModal
           initialPosition={transcriptInitialPosition}
+          resumeModels={
+            !ompConfigLoading &&
+            !ompConfigError &&
+            !tabs.some(
+              (tab) =>
+                tab.status === "running" &&
+                tabMatchesSession(tab, transcriptSession, payload.runtime.platform),
+            )
+              ? (ompConfig?.models ?? [])
+              : []
+          }
+          onResumeWithModel={(model) => {
+            if (
+              launchingRef.current ||
+              isInstallingClientUpdate() ||
+              startupWorkspaceWarningRef.current
+            )
+              return
+            if (
+              tabsRef.current.some(
+                (tab) =>
+                  tab.status === "running" &&
+                  tabMatchesSession(tab, transcriptSession, payload.runtime.platform),
+              )
+            )
+              return
+            void launchSession(transcriptSession, undefined, model, prepareCloseCurrentTranscript())
+          }}
           lang={lang}
           launching={launching}
           onClearSearch={() => setTranscriptSearch("")}
