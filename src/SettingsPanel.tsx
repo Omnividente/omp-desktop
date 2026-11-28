@@ -970,9 +970,13 @@ export function SettingsPanel({
     customProviderId.trim() !== "" &&
     customProviderUrl.trim() !== "" &&
     customProviderKey.trim() !== ""
+  const executableDraft = executable.trim() ? executable : null
+  const savedExecutable = settings.ompExecutable?.trim() ? settings.ompExecutable : null
+  const waitForExecutableSave =
+    !runtime.ompAvailable && !!onRecheckRuntime && executableDraft !== savedExecutable
   const { hasChanges, providerEnvChanged, ompConfigChanged } = useMemo(() => {
     const generalChanged =
-      (executable.trim() ? executable : null) !== settings.ompExecutable ||
+      executableDraft !== settings.ompExecutable ||
       (sessionRoot.trim() ? sessionRoot : null) !== settings.sessionRoot ||
       language !== settings.language ||
       desktopTheme !== (settings.desktopTheme ?? "dark") ||
@@ -1039,7 +1043,7 @@ export function SettingsPanel({
     appFontFamily,
     appFontSize,
     autoResume,
-    executable,
+    executableDraft,
     fallbackChains,
     language,
     modelFallbackEnabled,
@@ -1136,7 +1140,7 @@ export function SettingsPanel({
       submitted = true
       const result = await saveSettingsBundle({
         update: {
-          ompExecutable: executable.trim() ? executable : null,
+          ompExecutable: executableDraft,
           sessionRoot: sessionRoot.trim() ? sessionRoot : null,
           language,
           desktopTheme,
@@ -1511,7 +1515,11 @@ export function SettingsPanel({
                       ? t(language, "ompConnected")
                       : t(language, "ompUnavailable")}
                 </strong>
-                <span>{runtime.ompVersion ?? t(language, "ompPathHelp")}</span>
+                {waitForExecutableSave ? (
+                  <small>{t(language, "ompRecheckSavePathFirst")}</small>
+                ) : (
+                  <span>{runtime.ompVersion ?? t(language, "ompPathHelp")}</span>
+                )}
                 {!runtime.ompAvailable &&
                   Array.isArray(runtime.ompProbeFailures) &&
                   runtime.ompProbeFailures.length > 0 && (
@@ -1532,7 +1540,7 @@ export function SettingsPanel({
                     saving ||
                     (runtime.ompAvailable
                       ? loadingConfig || refreshCooldownSeconds > 0
-                      : recheckingRuntime || runtimeRefreshPending)
+                      : recheckingRuntime || runtimeRefreshPending || waitForExecutableSave)
                   }
                   type="button"
                 >

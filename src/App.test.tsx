@@ -3062,6 +3062,68 @@ describe("App lifecycle serialization", () => {
     expect(api.saveSettingsBundle).not.toHaveBeenCalled()
   })
 
+  it("does not recheck the saved OMP path while another executable path is unsaved", async () => {
+    const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+    const savedExecutable = "C:/fixture/missing-omp.exe"
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, ompExecutable: savedExecutable },
+      runtime: missing,
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    const retry = element(".runtime-card > button")
+    expect(retry.disabled).toBe(false)
+    const input = element<HTMLInputElement>("#omp-executable")
+    const setExecutable = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+
+    setExecutable("C:/fixture/installed/omp.exe")
+    expect(retry.disabled).toBe(true)
+    expect(element(".runtime-card").textContent).toContain(t("ru", "ompRecheckSavePathFirst"))
+    expect(element(".settings-actions .primary").disabled).toBe(false)
+    act(() => retry.click())
+    expect(invokeMock.mock.calls.some(([command]) => command === "recheck_omp_runtime")).toBe(false)
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+
+    setExecutable(savedExecutable)
+    expect(retry.disabled).toBe(false)
+    expect(element(".runtime-card").textContent).not.toContain(t("ru", "ompRecheckSavePathFirst"))
+  })
+
+  it.each([null, "", "   "])(
+    "allows rechecking an auto-detected OMP path with an unrelated draft (%j)",
+    async (ompExecutable) => {
+      const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: { ...bootstrap.settings, ompExecutable },
+        runtime: missing,
+      })
+      invokeMock.mockImplementation(async (command: string) =>
+        command === "recheck_omp_runtime" ? missing : undefined,
+      )
+      await act(async () => root.render(<App />))
+      await act(async () => element(".runtime-pill").click())
+      chooseLanguage("en")
+      const retry = element(".runtime-card > button")
+      expect(retry.disabled).toBe(false)
+      expect(element(".runtime-card").textContent).not.toContain(t("en", "ompRecheckSavePathFirst"))
+      await act(async () => retry.click())
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "recheck_omp_runtime"),
+      ).toHaveLength(1)
+      expect(element<HTMLSelectElement>("#language-select").value).toBe("en")
+      expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    },
+  )
+
   it("retains a newly rechecked runtime when an older session refresh completes", async () => {
     const runtimeResult = deferred<BootstrapPayload["runtime"]>()
     const discoverySnapshot = deferred<BootstrapPayload>()
