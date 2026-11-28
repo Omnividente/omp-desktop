@@ -290,12 +290,17 @@ function App() {
     new Map<string, Pick<TerminalTab, "currentModel" | "currentModelRole">>(),
   )
   const unpublishedTerminalIdsRef = useRef(new Set<string>())
+  const explicitResumeTerminalIdsRef = useRef(new Set<string>())
   useLayoutEffect(() => {
     const unpublished = unpublishedTerminalIdsRef.current
     // A command response may race tab closure; keep only owned live identities.
     for (const terminalId of runtimeModelsRef.current.keys()) {
       if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
         runtimeModelsRef.current.delete(terminalId)
+    }
+    for (const terminalId of explicitResumeTerminalIdsRef.current) {
+      if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
+        explicitResumeTerminalIdsRef.current.delete(terminalId)
     }
     if (unpublished.size === 0) return
     // A spawned process remains guarded until its tab reaches the committed tree.
@@ -1165,9 +1170,12 @@ function App() {
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
       const { session } = event
       discoveredSessionsRef.current.set(event.terminalId, session)
+      const published = tabsRef.current.find((tab) => tab.id === event.terminalId)
+      // A discovered session can still carry the historical model, not a startup acknowledgement.
       if (
         session.model &&
-        (tabsRef.current.some((tab) => tab.id === event.terminalId) ||
+        !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
+        (published ||
           unpublishedTerminalIdsRef.current.has(event.terminalId) ||
           runtimeModelsRef.current.has(event.terminalId))
       ) {
@@ -1216,7 +1224,10 @@ function App() {
                 pinnedTitle: session.pinnedTitle,
                 sessionId: session.id,
                 sessionPath: session.filePath,
-                currentModel: session.model ?? tab.currentModel,
+                currentModel:
+                  tab.resumeModelUnconfirmed === undefined
+                    ? (session.model ?? tab.currentModel)
+                    : tab.currentModel,
                 currentThinking: session.thinkingLevel ?? tab.currentThinking,
                 currentThinkingConfigured:
                   session.configuredThinkingLevel ??
@@ -1337,7 +1348,9 @@ function App() {
           pendingProxyErrorsRef.current,
           event,
           runtimeModelsRef.current.get(event.terminalId)?.currentModel ??
-            terminal?.currentModel ??
+            (explicitResumeTerminalIdsRef.current.has(event.terminalId)
+              ? undefined
+              : terminal?.currentModel) ??
             earlyRuntimeRef.current.get(event.terminalId)?.currentModel,
           proxyProvidersRef.current,
         )
@@ -1965,6 +1978,10 @@ function App() {
           switching: false,
           switchRecovery: null,
           currentModel: initialSelector.base || undefined,
+          resumeModelUnconfirmed:
+            resumeModelSelector === undefined
+              ? undefined
+              : !earlyRuntimeRef.current.get(started.terminalId)?.currentModel,
           currentModelRole: null,
           currentThinking: initialThinking,
           currentThinkingConfigured: initialConfiguredThinking,
@@ -1988,7 +2005,8 @@ function App() {
               ),
             }
           : tab
-        if (publishedTab.currentModel)
+        if (resumeModelSelector !== undefined) explicitResumeTerminalIdsRef.current.add(tab.id)
+        if (publishedTab.currentModel && !publishedTab.resumeModelUnconfirmed)
           runtimeModelsRef.current.set(tab.id, {
             currentModel: publishedTab.currentModel,
             currentModelRole: publishedTab.currentModelRole,
@@ -2306,7 +2324,7 @@ function App() {
           model,
           thinking,
           thinkingOptionsForModel(targetModel),
-          tab.currentModel ?? null,
+          tab.resumeModelUnconfirmed ? null : (tab.currentModel ?? null),
           tab.currentThinking ?? null,
           tab.currentThinkingConfigured ?? tab.currentThinking ?? null,
         )
@@ -2322,6 +2340,8 @@ function App() {
                   switching: false,
                   switchRecovery: null,
                   currentModel: runtime.model,
+                  resumeModelUnconfirmed:
+                    candidate.resumeModelUnconfirmed === undefined ? undefined : false,
                   currentModelRole: runtime.modelRole,
                   currentThinking: runtime.thinkingLevel,
                   currentThinkingConfigured: runtime.configuredThinkingLevel,
@@ -2470,6 +2490,7 @@ function App() {
         tab.activity === "thinking" ||
         tab.sessionPath === null ||
         tab.switching ||
+        tab.resumeModelUnconfirmed ||
         tab.switchRecovery ||
         tab.primaryProviderPinPending ||
         tab.primaryProviderPinned === pinned
@@ -2528,7 +2549,9 @@ function App() {
         setTabs((current) =>
           current.map((candidate) =>
             replaceTerminalAfterRestart(
-              candidate.id === terminalId ? { ...candidate, ...runtimeModel } : candidate,
+              candidate.id === terminalId
+                ? { ...candidate, ...runtimeModel, resumeModelUnconfirmed: undefined }
+                : candidate,
               terminalId,
               started,
               pinned,

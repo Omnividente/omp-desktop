@@ -574,6 +574,7 @@ export interface TerminalTab {
   switching: boolean
   switchRecovery: SwitchInputRecoveryMetadata | null
   currentModel?: string
+  resumeModelUnconfirmed?: boolean
   currentModelRole?: string | null
   currentThinking?: string | null
   currentThinkingConfigured?: string | null
