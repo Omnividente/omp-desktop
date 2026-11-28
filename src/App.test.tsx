@@ -3031,6 +3031,106 @@ describe("App lifecycle serialization", () => {
     })
   }
 
+  it("rechecks a missing OMP runtime without saving or resetting a settings draft", async () => {
+    const pending = deferred<BootstrapPayload["runtime"]>()
+    const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime: missing })
+    invokeMock.mockImplementation((command: string) =>
+      command === "recheck_omp_runtime" ? pending.promise : Promise.resolve(undefined),
+    )
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    chooseLanguage("en")
+    const retry = element(".runtime-card > button")
+    expect(retry.textContent).toBe(t("en", "ompRecheck"))
+    act(() => {
+      retry.click()
+      retry.click()
+    })
+    expect(retry.disabled).toBe(true)
+    expect(element(".runtime-card [role=status]").textContent).toBe(t("en", "ompRechecking"))
+    expect(invokeMock.mock.calls.filter(([command]) => command === "recheck_omp_runtime")).toEqual([
+      ["recheck_omp_runtime", undefined, undefined],
+    ])
+    await act(async () =>
+      pending.resolve({ ...bootstrap.runtime, ompAvailable: true, ompVersion: "98.7.6" }),
+    )
+    expect(element(".runtime-card [role=status]").textContent).toBe(t("en", "ompConnected"))
+    expect(element(".runtime-pill").textContent).toContain("98.7.6")
+    expect(element<HTMLSelectElement>("#language-select").value).toBe("en")
+    expect(api.bootstrap).toHaveBeenCalledTimes(1)
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+  })
+
+  it("retains a newly rechecked runtime when an older session refresh completes", async () => {
+    const runtimeResult = deferred<BootstrapPayload["runtime"]>()
+    const discoverySnapshot = deferred<BootstrapPayload>()
+    const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+    const initial = { ...bootstrap, runtime: missing }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    invokeMock.mockImplementation((command: string) =>
+      command === "recheck_omp_runtime" ? runtimeResult.promise : Promise.resolve(undefined),
+    )
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    const discovered = {
+      ...initial.sessions[0],
+      id: "new-discovered-session",
+      filePath: "C:/fixture/Project/newly-discovered.jsonl",
+      title: "New background discovery",
+    }
+    vi.mocked(api.bootstrap).mockReturnValueOnce(discoverySnapshot.promise)
+    const receive = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+    await act(async () =>
+      receive({
+        event: "pty-session",
+        id: 1,
+        payload: { terminalId: "background-terminal", session: discovered },
+      }),
+    )
+    expect(api.bootstrap).toHaveBeenCalledTimes(2)
+    await act(async () => element(".runtime-card > button").click())
+    await act(async () =>
+      runtimeResult.resolve({ ...bootstrap.runtime, ompAvailable: true, ompVersion: "98.7.6" }),
+    )
+    expect(element(".runtime-pill").textContent).toContain("98.7.6")
+    await act(async () => discoverySnapshot.resolve(initial))
+    expect(element(".runtime-pill").textContent).toContain("98.7.6")
+    await act(async () => element(".settings-actions .secondary").click())
+    expect(container.textContent).toContain("New background discovery")
+  })
+
+  it("ignores OMP recheck completion after a newer settings save begins", async () => {
+    const pending = deferred<BootstrapPayload["runtime"]>()
+    const save = deferred<SettingsSavePayload>()
+    const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+    const initial = { ...bootstrap, runtime: missing }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    vi.mocked(api.saveSettingsBundle).mockReturnValueOnce(save.promise)
+    invokeMock.mockImplementation((command: string) =>
+      command === "recheck_omp_runtime" ? pending.promise : Promise.resolve(undefined),
+    )
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    act(() => element(".runtime-card > button").click())
+    chooseLanguage("en")
+    act(() => element(".settings-actions .primary").click())
+    expect(api.saveSettingsBundle).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      pending.resolve({ ...bootstrap.runtime, ompAvailable: true, ompVersion: "98.7.6" }),
+    )
+    expect(element(".runtime-pill").textContent).not.toContain("98.7.6")
+    await act(async () =>
+      save.resolve({
+        bootstrap: { ...initial, settings: { ...initial.settings, language: "en" } },
+        ompConfig: null,
+      }),
+    )
+    expect(element(".runtime-pill").textContent).toContain(t("en", "ompUnavailable"))
+  })
+
   it("DOT012: Save → Cancel → reopen preserves a new draft while committed settings beat late Refresh", async () => {
     const oldRefresh = deferred<BootstrapPayload>()
     const save = deferred<SettingsSavePayload>()

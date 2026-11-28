@@ -151,6 +151,9 @@ interface SettingsPanelProps {
   runtime: RuntimeInfo
   initialOmpConfig: OmpConfigSnapshot | null
   onClose: () => void
+  onRecheckRuntime?: () => Promise<void>
+  recheckingRuntime?: boolean
+  runtimeRefreshPending?: boolean
   onSaveStarted?: () => number
   onSaved: (payload: SettingsSavePayload, generation?: number) => void
   onReconciled?: (payload: BootstrapPayload, generation?: number) => void
@@ -404,6 +407,9 @@ export function SettingsPanel({
   initialOmpConfig,
   onClose,
   onSaveStarted,
+  onRecheckRuntime,
+  recheckingRuntime = false,
+  runtimeRefreshPending = false,
   onReconciled,
   onSaved,
   onConfigLoaded,
@@ -1498,10 +1504,12 @@ export function SettingsPanel({
                 <Icon name={runtime.ompAvailable ? "check" : "alert"} />
               </span>
               <div>
-                <strong>
-                  {runtime.ompAvailable
-                    ? t(language, "ompConnected")
-                    : t(language, "ompUnavailable")}
+                <strong role="status">
+                  {recheckingRuntime
+                    ? t(language, "ompRechecking")
+                    : runtime.ompAvailable
+                      ? t(language, "ompConnected")
+                      : t(language, "ompUnavailable")}
                 </strong>
                 <span>{runtime.ompVersion ?? t(language, "ompPathHelp")}</span>
                 {!runtime.ompAvailable &&
@@ -1514,14 +1522,23 @@ export function SettingsPanel({
                     </ul>
                   )}
               </div>
-              {runtime.ompAvailable && (
+              {(runtime.ompAvailable || onRecheckRuntime) && (
                 <button
                   className="button secondary"
-                  onClick={() => void refreshConfig(true)}
-                  disabled={saving || loadingConfig || refreshCooldownSeconds > 0}
+                  onClick={() =>
+                    void (runtime.ompAvailable ? refreshConfig(true) : onRecheckRuntime?.())
+                  }
+                  disabled={
+                    saving ||
+                    (runtime.ompAvailable
+                      ? loadingConfig || refreshCooldownSeconds > 0
+                      : recheckingRuntime || runtimeRefreshPending)
+                  }
                   type="button"
                 >
-                  {loadingConfig ? (
+                  {!runtime.ompAvailable ? (
+                    t(language, "ompRecheck")
+                  ) : loadingConfig ? (
                     <>
                       <span aria-hidden="true" className="mini-loader" />
                       {t(language, "refreshingModels")}

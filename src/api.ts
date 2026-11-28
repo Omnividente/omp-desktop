@@ -70,6 +70,10 @@ export function bootstrap(): Promise<BootstrapPayload> {
   return invokeBootstrap("bootstrap")
 }
 
+export function recheckOmpRuntime(): Promise<RuntimeInfo> {
+  return invoke("recheck_omp_runtime")
+}
+
 export function resolveStartupWorkspace(
   requestedPath: string,
   action: "retry" | "continue",
