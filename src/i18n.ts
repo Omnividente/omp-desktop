@@ -122,6 +122,7 @@ export const UI_TEXT = {
     sessionModelFilterHelp:
       "По данным списка, не по всем моделям диалога. Связанные сессии могут отображаться для контекста.",
     tryAnotherModelFilter: "Выберите все модели или измените запрос",
+    clearSessionFilters: "Сбросить фильтры",
     sessionGroups: "Группы сессий",
     expandAllSessionGroups: "Раскрыть все",
     collapseAllSessionGroups: "Свернуть все",
@@ -963,6 +964,7 @@ export const UI_TEXT = {
     sessionModelFilterHelp:
       "Uses list metadata, not every model in the conversation. Related sessions may be shown for context.",
     tryAnotherModelFilter: "Select all models or change the search",
+    clearSessionFilters: "Clear filters",
     sessionGroups: "Session groups",
     expandAllSessionGroups: "Expand all",
     collapseAllSessionGroups: "Collapse all",
@@ -1837,6 +1839,7 @@ export const UI_TEXT = {
     sessionModelFilterHelp:
       "基于列表元数据，而非对话中的所有模型。相关会话可能会一并显示以提供上下文。",
     tryAnotherModelFilter: "选择所有模型或更改搜索条件",
+    clearSessionFilters: "清除筛选条件",
     sessionGroups: "会话组",
     expandAllSessionGroups: "全部展开",
     collapseAllSessionGroups: "全部折叠",
