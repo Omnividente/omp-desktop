@@ -268,6 +268,31 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it.each(["en", "ru"] as const)(
+  "describes the find field with the search scope only while the transcript is bounded (%s)",
+  async (lang) => {
+    vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, truncated: true })
+    await act(async () => root.render(<Harness lang={lang} />))
+    await flushFrames()
+    await click("Open transcript")
+    await searchFor("not-in-the-loaded-transcript")
+
+    const findField = () => container.querySelector<HTMLInputElement>("input[type=search]")!
+    expect(findField().getAttribute("aria-label")).toBe(t(lang, "transcriptSearch"))
+    const descriptionId = findField().getAttribute("aria-describedby")
+    expect(descriptionId).toBeTruthy()
+    expect(document.getElementById(descriptionId!)?.textContent).toBe(
+      t(lang, "transcriptTruncated"),
+    )
+    expect(container.textContent).toContain(t(lang, "transcriptNoMatches"))
+
+    vi.mocked(readSessionTranscript).mockResolvedValue(transcript)
+    await click("Open transcript")
+    expect(findField().getAttribute("aria-describedby")).toBeNull()
+    expect(document.getElementById(descriptionId!)).toBeNull()
+  },
+)
+
 it("offers match case for loaded transcript text and resets match navigation without rereading", async () => {
   transcript.entries[120] = { ...transcript.entries[120], text: "path PATH Path" }
   transcript.entries[170] = {

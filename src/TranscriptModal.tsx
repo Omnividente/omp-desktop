@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import type { SessionSummary, SessionTranscript } from "./types"
 import type { Lang } from "./i18n"
@@ -84,6 +84,7 @@ export function TranscriptModal({
   const scrollRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const boundedWarningId = useId()
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
   const [sourceMode, setSourceMode] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
@@ -563,7 +564,7 @@ export function TranscriptModal({
         {transcript?.truncated && (
           <div className="transcript-truncated" role="status">
             <Icon name="alert" size={14} />
-            <span>{t(lang, "transcriptTruncated")}</span>
+            <span id={boundedWarningId}>{t(lang, "transcriptTruncated")}</span>
           </div>
         )}
         {transcript && transcript.malformedRecords > 0 && (
@@ -590,6 +591,7 @@ export function TranscriptModal({
               <Icon name="search" size={14} />
               <input
                 aria-label={t(lang, "transcriptSearch")}
+                aria-describedby={transcript.truncated ? boundedWarningId : undefined}
                 ref={searchRef}
                 onKeyDown={(event) => {
                   if (event.keyCode === 229) return
