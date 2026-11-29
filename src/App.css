@@ -821,6 +821,26 @@ button:disabled {
   font-size: 0.625rem;
 }
 
+.project-disambiguation-title,
+.project-copy .project-disambiguation-path {
+  margin-inline-end: 18px;
+}
+
+.project-disambiguation-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.project-disambiguation-title small {
+  flex: none;
+}
+
+.project-copy .project-disambiguation-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .project-expand-marker {
   display: grid;
   width: 18px;
