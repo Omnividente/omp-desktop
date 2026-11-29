@@ -113,6 +113,10 @@ export function removeWorkspace(path: string): Promise<BootstrapPayload> {
   return invokeBootstrap("remove_workspace", { path })
 }
 
+export function setWorkspaceFavorite(path: string, favorite: boolean): Promise<BootstrapPayload> {
+  return invokeBootstrap("set_workspace_favorite", { path, favorite })
+}
+
 export function saveWorkspaceSelection(path: string | null): Promise<void> {
   return invoke("save_workspace_selection", { path })
 }

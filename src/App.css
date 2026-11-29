@@ -678,6 +678,8 @@ button:disabled {
 .project-item-row:hover .project-expand-marker,
 .project-item-row:focus-within .project-expand-marker,
 .project-item-row:hover .pin-dot,
+.project-rail:not(.is-compact) .project-item-row:hover .project-favorite-marker,
+.project-rail:not(.is-compact) .project-item-row:focus-within .project-favorite-marker,
 .project-item-row:focus-within .pin-dot {
   opacity: 0;
 }
@@ -701,6 +703,22 @@ button:disabled {
 
 .project-item.is-renaming {
   cursor: default;
+}
+
+.project-rail:not(.is-compact) .project-item-row:hover > button.project-item,
+.project-rail:not(.is-compact) .project-item-row:focus-within > button.project-item {
+  padding-inline-end: 76px;
+}
+
+.project-rail:not(.is-compact)
+  .project-item-row:hover
+  button.project-item
+  > :is(.project-expand-marker, .pin-dot, .project-favorite-marker),
+.project-rail:not(.is-compact)
+  .project-item-row:focus-within
+  button.project-item
+  > :is(.project-expand-marker, .pin-dot, .project-favorite-marker) {
+  display: none;
 }
 
 .project-actions {
@@ -741,6 +759,24 @@ button:disabled {
   color: var(--chrome-danger-text, #ff9b91);
 }
 
+.project-actions .project-favorite[aria-pressed="true"],
+.project-favorite-marker {
+  color: var(--accent);
+}
+
+.project-favorite-marker {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.project-rail.is-compact .project-favorite-marker {
+  position: absolute;
+  right: 2px;
+  top: 4px;
+}
+
+.project-actions .project-favorite[aria-disabled="true"],
 .project-actions button:disabled {
   opacity: 0.6;
 }
