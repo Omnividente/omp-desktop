@@ -19,6 +19,9 @@ interface TopbarProps {
   language: Lang
   refreshing: boolean
   runtime: RuntimeInfo
+  canSwitchProject: boolean
+  projectSwitcherOpen: boolean
+  onOpenProjectSwitcher: (trigger: HTMLButtonElement) => void
   selectedWorkspace: WorkspaceSummary | null
   updateInfo: OmpUpdateInfo | null
   onOpenIncidentCenter: () => void
@@ -43,6 +46,9 @@ export function Topbar({
   language,
   refreshing,
   runtime,
+  canSwitchProject,
+  projectSwitcherOpen,
+  onOpenProjectSwitcher,
   selectedWorkspace,
   updateInfo,
   onOpenIncidentCenter,
@@ -59,6 +65,15 @@ export function Topbar({
   const resourceLabel = resourceHealth
     ? `${resourceSeverityLabel(language, resourceHealth.severity)} · ${formatBytes(resourceHealth.memory.availableBytes)}`
     : t(language, "resourceDetails")
+
+  const projectName = selectedWorkspace?.name ?? t(language, "projectNotSelected")
+  const projectLabel = (
+    <>
+      <Icon name="folder" size={15} />
+      <span title={projectName}>{projectName}</span>
+      {selectedWorkspace && <small>{selectedWorkspace.path}</small>}
+    </>
+  )
 
   return (
     <header className="topbar">
@@ -84,13 +99,22 @@ export function Topbar({
           v{appVersion}
         </button>
       </div>
-      <div className="topbar-context">
-        <Icon name="folder" size={15} />
-        <span title={selectedWorkspace?.name}>
-          {selectedWorkspace?.name ?? t(language, "projectNotSelected")}
-        </span>
-        {selectedWorkspace && <small>{selectedWorkspace.path}</small>}
-      </div>
+      {canSwitchProject ? (
+        <button
+          aria-expanded={projectSwitcherOpen}
+          aria-haspopup="dialog"
+          aria-label={t(language, "projectSwitcherTrigger").replace("{project}", () => projectName)}
+          className="topbar-context project-switcher-trigger"
+          onClick={(event) => onOpenProjectSwitcher(event.currentTarget)}
+          title={t(language, "projectSwitcherTitle")}
+          type="button"
+        >
+          {projectLabel}
+          <Icon name="search" size={14} />
+        </button>
+      ) : (
+        <div className="topbar-context">{projectLabel}</div>
+      )}
       <div className="topbar-actions">
         <button
           className={`runtime-pill ${runtime.ompAvailable ? "is-ready" : "is-error"}`}
