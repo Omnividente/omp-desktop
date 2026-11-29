@@ -182,7 +182,8 @@ mod single_instance_tests {
     use super::{
         add_workspace_to_settings, normalize_workspace_name, remove_workspace_from_settings,
         rename_workspace_in_settings, resolve_launch_workspace,
-        select_startup_workspace_in_settings, startup_workspace, workspace_path_key, AppSettings,
+        select_startup_workspace_in_settings, set_workspace_favorite_in_settings,
+        startup_workspace, workspace_path_key, AppSettings, MAX_FAVORITE_WORKSPACES,
     };
     use crate::{sessions::path_key, startup_workspace::StartupWorkspaceIntent};
     use std::{
@@ -397,6 +398,60 @@ mod single_instance_tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn workspace_favorites_do_not_change_recency_and_remove_does_not_revive_them() {
+        let fixture = WorkspaceFixture::new();
+        let project = fixture.path("project");
+        fs::create_dir(&project).unwrap();
+        let alias = PathBuf::from(&project)
+            .join(".")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let mut settings = AppSettings {
+            last_workspace: Some("old-selection".to_owned()),
+            recent_workspaces: vec!["old-recent".to_owned()],
+            ..AppSettings::default()
+        };
+
+        set_workspace_favorite_in_settings(&mut settings, &project, true).unwrap();
+        set_workspace_favorite_in_settings(&mut settings, &alias, true).unwrap();
+        assert_eq!(
+            settings.favorite_workspaces.as_slice(),
+            std::slice::from_ref(&project)
+        );
+        assert_eq!(settings.recent_workspaces, ["old-recent"]);
+        assert_eq!(settings.last_workspace.as_deref(), Some("old-selection"));
+
+        let key = workspace_path_key(&project).unwrap();
+        remove_workspace_from_settings(&mut settings, key);
+        assert!(settings.favorite_workspaces.is_empty());
+        assert!(set_workspace_favorite_in_settings(&mut settings, &project, true).is_err());
+        add_workspace_to_settings(&mut settings, &project).unwrap();
+        assert!(settings.favorite_workspaces.is_empty());
+    }
+
+    #[test]
+    fn workspace_favorite_capacity_is_explicit_and_does_not_evict() {
+        let fixture = WorkspaceFixture::new();
+        let mut settings = AppSettings::default();
+        for i in 0..MAX_FAVORITE_WORKSPACES {
+            let path = fixture.path(&format!("favorite-{i}"));
+            fs::create_dir(&path).unwrap();
+            set_workspace_favorite_in_settings(&mut settings, &path, true).unwrap();
+        }
+        let first = settings.favorite_workspaces[0].clone();
+        let extra = fixture.path("extra");
+        fs::create_dir(&extra).unwrap();
+        assert!(set_workspace_favorite_in_settings(&mut settings, &extra, true).is_err());
+        set_workspace_favorite_in_settings(&mut settings, &first, true).unwrap();
+        assert_eq!(settings.favorite_workspaces[0], first);
+        fs::remove_dir(&first).unwrap();
+        set_workspace_favorite_in_settings(&mut settings, &first, false).unwrap();
+        set_workspace_favorite_in_settings(&mut settings, &extra, true).unwrap();
+        assert_eq!(settings.favorite_workspaces.last(), Some(&extra));
     }
 
     fn assert_whitespace_workspace_is_distinct(name: &str) {
@@ -851,6 +906,63 @@ async fn remove_workspace(path: String, app: AppHandle) -> Result<BootstrapPaylo
     .await
 }
 
+const MAX_FAVORITE_WORKSPACES: usize = 24;
+
+#[tauri::command]
+async fn set_workspace_favorite(
+    path: String,
+    favorite: bool,
+    app: AppHandle,
+) -> Result<BootstrapPayload, AppError> {
+    run_blocking(
+        "сохранения избранного проекта",
+        "workspace_favorite_failed",
+        "Не удалось изменить избранное",
+        move || {
+            let state = app.state::<SettingsState>();
+            with_settings_transaction(&app, &state, |transaction| {
+                set_workspace_favorite_in_settings(transaction.candidate_mut(), &path, favorite)?;
+                commit_workspace_settings(&app, transaction)
+            })
+        },
+    )
+    .await
+}
+
+fn set_workspace_favorite_in_settings(
+    snapshot: &mut AppSettings,
+    path: &str,
+    favorite: bool,
+) -> Result<(), String> {
+    let key = workspace_path_key(path)?;
+    if !favorite {
+        snapshot
+            .favorite_workspaces
+            .retain(|existing| path_key(existing) != key);
+        return Ok(());
+    }
+    if !Path::new(path).is_dir()
+        || snapshot
+            .hidden_workspaces
+            .iter()
+            .any(|existing| path_key(existing) == key)
+    {
+        return Err("Проект недоступен или удалён из списка".to_owned());
+    }
+    if snapshot
+        .favorite_workspaces
+        .iter()
+        .any(|existing| path_key(existing) == key)
+    {
+        return Ok(());
+    }
+    if snapshot.favorite_workspaces.len() >= MAX_FAVORITE_WORKSPACES {
+        return Err("В избранное можно добавить не больше 24 проектов".to_owned());
+    }
+    snapshot.favorite_workspaces.push(path.to_owned());
+    Ok(())
+}
+
 fn rename_workspace_in_settings(snapshot: &mut AppSettings, key: String, name: String) {
     snapshot.workspace_names.insert(key, name);
 }
@@ -860,6 +972,9 @@ fn remove_workspace_from_settings(snapshot: &mut AppSettings, key: String) {
         .recent_workspaces
         .retain(|existing| path_key(existing) != key);
     snapshot.workspace_names.remove(&key);
+    snapshot
+        .favorite_workspaces
+        .retain(|existing| path_key(existing) != key);
     if snapshot
         .last_workspace
         .as_ref()
@@ -1345,6 +1460,7 @@ pub fn run() {
             add_workspace,
             rename_workspace,
             remove_workspace,
+            set_workspace_favorite,
             save_workspace_selection,
             save_settings_bundle,
             set_session_title_pin,

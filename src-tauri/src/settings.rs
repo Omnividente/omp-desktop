@@ -657,6 +657,12 @@ fn recover_settings_fields(original: &[u8]) -> AppSettings {
         values.truncate(24);
         recovered.recent_workspaces = values;
     }
+    if let Some(mut values) =
+        recover_top_level_json_field::<Vec<String>>(&text, "favoriteWorkspaces")
+    {
+        values.truncate(crate::MAX_FAVORITE_WORKSPACES);
+        recovered.favorite_workspaces = values;
+    }
     if let Some(values) =
         recover_top_level_json_field::<BTreeMap<String, String>>(&text, "workspaceNames")
     {
@@ -2166,6 +2172,7 @@ mod tests {
           "ompExecutable": "omp-custom",
           "sessionRoot": "C:/private/sessions",
           "recentWorkspaces": ["C:/work/project"],
+          "favoriteWorkspaces": ["C:/work/favorite"],
           "workspaceNames": {"C:/work/project": "Project"},
           "hiddenWorkspaces": ["C:/work/hidden"],
           "sessionTitlePins": {"C:/private/sessions/a.jsonl": "Pinned"},
@@ -2192,6 +2199,7 @@ mod tests {
             Some("C:/private/sessions")
         );
         assert_eq!(recovered.recent_workspaces, ["C:/work/project"]);
+        assert_eq!(recovered.favorite_workspaces, ["C:/work/favorite"]);
         assert_eq!(
             recovered.workspace_names.get("C:/work/project"),
             Some(&"Project".to_owned())

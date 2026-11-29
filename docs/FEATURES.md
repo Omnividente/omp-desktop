@@ -9,7 +9,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Projects and session selection
 
-- Project sidebar with persisted recent workspaces.
+- Project sidebar with persisted recent workspaces. Use the star next to a project to keep it at the top, even after it leaves the recent list and if it has no session history. Up to 24 favorites are stored on this device. An unavailable folder listed only because it is a favorite stays visible so you can remove its star without opening it. Removing a project from the sidebar also clears its favorite. Toggling the star does not start OMP.
 
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
 
