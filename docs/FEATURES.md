@@ -118,6 +118,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Aa optionally makes transcript search case-sensitive; case-insensitive matching remains the default. Session details describe the loaded snapshot rather than live OMP. Jump to one of the first 100 loaded user messages, or copy the loaded dialogue as Markdown independently of search/display filters. Copy is bounded to 4 Mi UTF-16 code units, refuses overflow rather than silently truncating, and is not a complete session export; inspect private data before sharing.
 
+- **Save loaded dialogue (.md)** writes the same bounded Markdown excerpt to a new file in a folder you choose. It does not use the clipboard, reread history, or include tools or attachments. Search and display filters do not limit the excerpt. Existing files are not replaced: if `omp-dialogue.md` already exists, the app chooses the next available numbered name. Cancelling does not create a file. The excerpt can contain private data; it is not a backup.
+
 - Opening a transcript from the sidebar remembers the message and offset during the current Desktop run; sessions keep independent positions and nothing is written to JSONL. Rereading preserves the position, and switching source/formatted views keeps the current message. `Tab` focuses the transcript viewport for arrows, `PageUp` / `PageDown`, `Home`, and `End`.
 
 - Resizing the window preserves the visible message and its intra-message offset, clamping the offset if the message becomes shorter. Both explicit Clear search buttons return focus to the search field; latest-message navigation reaches the bottom even for an oversized message and does not steal focus.

@@ -4,7 +4,7 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readSessionTranscript, openContentLink } from "./api"
+import { readSessionTranscript, openContentLink, saveLoadedDialogue } from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -17,6 +17,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
   openContentLink: vi.fn().mockResolvedValue(undefined),
+  saveLoadedDialogue: vi.fn().mockResolvedValue(null),
   errorMessage: (error: unknown) => String(error),
 }))
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -1394,7 +1395,54 @@ it("copies the same loaded dialogue after search, display and service-filter cha
   expect(vi.mocked(writeText).mock.calls.at(-1)![0]).toBe(original)
 })
 
-it("does not offer a loaded-dialogue copy during refresh or after a failed read", async () => {
+it("saves the loaded Markdown to a file without copying, filtering, or reading again", async () => {
+  vi.mocked(saveLoadedDialogue).mockResolvedValueOnce("omp-dialogue-2.md")
+  await searchFor("nothing-matches-this")
+  expect(saveLoadedDialogue).not.toHaveBeenCalled()
+  await click("Save loaded dialogue (.md)…")
+  const saved = vi.mocked(saveLoadedDialogue).mock.calls.at(-1)![0]
+  expect(saved).toContain("Message 179")
+  expect(saved).toContain("This is not a complete session export.")
+  expect(saved).not.toContain("context")
+  expect(saved).not.toContain(session.filePath)
+  expect(writeText).not.toHaveBeenCalled()
+  expect(readSessionTranscript).toHaveBeenCalledTimes(1)
+  expect(container.textContent).toContain("Saved as omp-dialogue-2.md")
+})
+
+it("opens one dialogue export at a time and handles cancellation without success feedback", async () => {
+  let resolve!: (filename: string | null) => void
+  vi.mocked(saveLoadedDialogue).mockReturnValueOnce(new Promise((done) => (resolve = done)))
+  await click("Save loaded dialogue (.md)…")
+  await click("Save loaded dialogue (.md)…")
+  expect(saveLoadedDialogue).toHaveBeenCalledTimes(1)
+  await act(async () => resolve(null))
+  expect(container.textContent).not.toContain("Saved as")
+  vi.mocked(saveLoadedDialogue).mockRejectedValueOnce(new Error("test write failure"))
+  await click("Save loaded dialogue (.md)…")
+  expect(container.textContent).toContain("Could not save the dialogue")
+  await click("Save loaded dialogue (.md)…")
+  expect(saveLoadedDialogue).toHaveBeenCalledTimes(3)
+})
+
+it("does not apply a completed export to a different loaded dialogue", async () => {
+  let resolve!: (filename: string) => void
+  vi.mocked(saveLoadedDialogue).mockReturnValueOnce(new Promise((done) => (resolve = done)))
+  await click("Save loaded dialogue (.md)…")
+  const other = {
+    ...transcript,
+    session: { ...session, filePath: `${session.filePath}.other` },
+    entries: [{ ...transcript.entries[0], dialogueText: "Other session" }],
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(other)
+  await click("Open other transcript")
+  await act(async () => resolve("omp-dialogue.md"))
+  expect(container.textContent).not.toContain("Saved as")
+  await click("Save loaded dialogue (.md)…")
+  expect(vi.mocked(saveLoadedDialogue).mock.calls.at(-1)![0]).toContain("Other session")
+})
+
+it("does not offer loaded-dialogue copy or save during refresh or after a failed read", async () => {
   let rejectRead!: (reason: unknown) => void
   vi.mocked(readSessionTranscript).mockReturnValueOnce(
     new Promise((_, reject) => {
@@ -1403,18 +1451,21 @@ it("does not offer a loaded-dialogue copy during refresh or after a failed read"
   )
   await click("Reread file")
   expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Save loaded dialogue (.md)…"]')).toBeNull()
   await act(async () => rejectRead(new Error("synthetic read failure")))
   expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Save loaded dialogue (.md)…"]')).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
 })
 
-it("does not offer a copy for service-only transcripts", async () => {
+it("does not offer copy or save for service-only transcripts", async () => {
   vi.mocked(readSessionTranscript).mockResolvedValueOnce({
     ...transcript,
     entries: transcript.entries.map((entry) => ({ ...entry, dialogueText: null })),
   })
   await click("Reread file")
   expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Save loaded dialogue (.md)…"]')).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
 })
 
@@ -1471,17 +1522,24 @@ it("explains the clipboard and privacy scope before copying", () => {
   const hint = document.getElementById(button.getAttribute("aria-describedby")!)!
   expect(hint.textContent).toContain("system clipboard")
   expect(hint.textContent).toContain("private data")
-  expect(hint.textContent).toContain("Search and display filters do not limit the copy")
+  expect(hint.textContent).toContain("Search and display filters do not limit the contents")
+  expect(hint.textContent).toContain("new file in the selected folder")
+  expect(
+    container
+      .querySelector('[aria-label="Save loaded dialogue (.md)…"]')
+      ?.getAttribute("aria-describedby"),
+  ).toBe(hint.id)
   expect(writeText).not.toHaveBeenCalled()
 })
 
-it("refuses oversized dialogue without dispatching a clipboard request", async () => {
+it("refuses oversized dialogue without dispatching copy or save", async () => {
   vi.mocked(readSessionTranscript).mockResolvedValueOnce({
     ...transcript,
     entries: [{ ...transcript.entries[0], dialogueText: "x".repeat(4 * 1024 * 1024) }],
   })
   await click("Reread file")
   expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Save loaded dialogue (.md)…"]')).toBeNull()
   expect(container.querySelector(".transcript-copy-action [role=status]")?.textContent).toContain(
     "too large",
   )

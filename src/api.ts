@@ -243,6 +243,10 @@ export function readSessionAnswers(path: string): Promise<SessionTranscript> {
   return invoke("read_session_answers", { path })
 }
 
+export function saveLoadedDialogue(markdown: string, language: Lang): Promise<string | null> {
+  return invoke("save_loaded_dialogue", { markdown, language })
+}
+
 export function openContentLink(
   uri: string,
   sessionPath?: string | null,
