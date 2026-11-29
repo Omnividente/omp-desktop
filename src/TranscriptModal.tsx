@@ -25,6 +25,7 @@ interface TranscriptModalProps {
   transcriptError: string | null
   transcriptSearch: string
   transcriptMode: "dialogue" | "all"
+  initialSourceMode?: boolean
   initialPosition?: "start" | "end"
   launching: string | null
   runtimeAvailable: boolean
@@ -70,6 +71,7 @@ export function TranscriptModal({
   transcriptSearch,
   transcriptMode,
   initialPosition = "start",
+  initialSourceMode = false,
   launching,
   runtimeAvailable,
   visibleEntries,
@@ -85,7 +87,7 @@ export function TranscriptModal({
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
-  const [sourceMode, setSourceMode] = useState(false)
+  const [sourceMode, setSourceMode] = useState(initialSourceMode)
   const [matchCase, setMatchCase] = useState(false)
   const [latestRequest, setLatestRequest] = useState(0)
   // A small identity token invalidates pending jumps without retaining old content.

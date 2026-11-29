@@ -875,6 +875,30 @@ pub struct SessionTranscript {
     pub incomplete_last_record: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueCandidate {
+    pub path: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDialogueHit {
+    pub path: String,
+    pub role: String,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDialogueSearch {
+    pub hits: Vec<ProjectDialogueHit>,
+    pub scanned_sessions: usize,
+    pub partial_sessions: usize,
+    pub skipped_sessions: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
