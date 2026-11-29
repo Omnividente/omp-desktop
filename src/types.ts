@@ -159,6 +159,7 @@ export interface SessionSummary {
 
 export interface TranscriptEntry {
   id: string
+  bookmarkable?: boolean
   timestamp: string
   role: string
   text: string

@@ -854,6 +854,8 @@ pub enum TranscriptEntryCategory {
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
     pub id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bookmarkable: bool,
     pub timestamp: String,
     pub role: String,
     pub text: String,

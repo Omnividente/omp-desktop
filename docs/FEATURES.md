@@ -98,6 +98,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## History and completed answers
 
+- In a fully loaded history, bookmark one user or assistant message per session. **Go to bookmark** returns to it after restarting Desktop. Desktop keeps up to 128 recently set bookmarks on this device, without storing message text or changing the history file. Messages without a verifiable source ID cannot be bookmarked; Desktop refuses to jump from a partial snapshot or when the source session path, ID, creation time, or working folder no longer matches.
+
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 
 - Large transcripts use bounded reads: the UI shows the beginning and latest entries and explicitly marks the omitted middle. Malformed records in the read portion and an incomplete final line are reported separately; reading never changes the source file.

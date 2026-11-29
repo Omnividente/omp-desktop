@@ -3520,6 +3520,20 @@ button:disabled {
   color: var(--accent);
 }
 
+.transcript-bookmark-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--chrome-text-soft, #8e9891);
+  font-size: 0.7rem;
+}
+
+.transcript-bookmark-button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--chrome-hover-surface, #242925);
+}
+
 .transcript-entry-meta {
   display: flex;
   min-width: 0;
