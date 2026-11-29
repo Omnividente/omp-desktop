@@ -2888,7 +2888,7 @@ function App() {
       } else if (modifier && event.code === "KeyN") {
         event.preventDefault()
         void launchSession()
-      } else if (modifier && event.code === "KeyW" && activeTabId) {
+      } else if (modifier && !event.shiftKey && event.code === "KeyW" && activeTabId) {
         event.preventDefault()
         closeTab(activeTabId)
       }
