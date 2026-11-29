@@ -155,7 +155,7 @@ it("keeps new answers collapsed after batched thinking/idle without stealing foc
   expect(container.querySelector("h1")?.textContent).toBe("First answer")
 })
 
-it("fills the pane only when the expand-fill setting is enabled", async () => {
+it("fills the pane only for a fresh open action with expand-fill enabled", async () => {
   vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, "# Answer"))
   await render(tab, true, "en", false)
   await act(async () => button("Show answer").click())
@@ -164,6 +164,11 @@ it("fills the pane only when the expand-fill setting is enabled", async () => {
   )
 
   await render(tab, true, "en", true)
+  expect(container.querySelector(".completed-answers")?.classList.contains("is-expanded")).toBe(
+    false,
+  )
+  await act(async () => button("Collapse answer").click())
+  await act(async () => button("Show answer").click())
   expect(container.querySelector(".completed-answers")?.classList.contains("is-expanded")).toBe(
     true,
   )
@@ -650,7 +655,8 @@ it("keeps unrequested content deferred across read error retry and busy transiti
     expect(container.querySelector('[role="alert"]')).toBeNull()
     expect(lexer).not.toHaveBeenCalled()
     await render({ ...tab, activity: "thinking", completedResponseVersion: 1 })
-    expect(container.querySelector(".completed-answers")).toBeNull()
+    expect(button("Show answer").getAttribute("aria-expanded")).toBe("false")
+    expect(container.querySelector("h1")).toBeNull()
     vi.mocked(readSessionAnswers).mockResolvedValueOnce(
       transcript(tab.sessionPath!, "# After busy"),
     )
@@ -711,7 +717,7 @@ it("collapses an expanded answer on Escape and returns focus to the terminal", a
   expect(document.activeElement).toBe(terminalInput)
 })
 
-it("moves focus with expand-fill off", async () => {
+it("preserves focus and leaves Escape alone with expand-fill off", async () => {
   vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, "# Answer"))
   const pane = document.createElement("div")
   pane.className = "terminal-pane is-active"
@@ -725,12 +731,16 @@ it("moves focus with expand-fill off", async () => {
   show.focus()
   await act(async () => show.click())
   const body = container.querySelector<HTMLElement>(".completed-answer-body")!
-  expect(document.activeElement).toBe(body)
+  expect(document.activeElement).toBe(show)
+  await act(async () => {
+    show.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  })
+  expect(body.hidden).toBe(false)
   expect(container.querySelector(".completed-answers")?.classList.contains("is-expanded")).toBe(
     false,
   )
   await act(async () => button("Collapse answer").click())
-  expect(document.activeElement).toBe(terminalInput)
+  expect(document.activeElement).toBe(show)
 })
 
 it("returns focus to the toggle when no active terminal input exists", async () => {
@@ -748,4 +758,133 @@ it("returns focus to the toggle when no active terminal input exists", async () 
   const toggle = button("Show answer")
   expect(toggle.getAttribute("aria-expanded")).toBe("false")
   expect(document.activeElement).toBe(toggle)
+})
+
+it.each([
+  ["Previous answer", false, false, "First"],
+  ["Next answer", true, false, "Last"],
+  ["Latest loaded answer", true, false, "Last"],
+  ["Previous answer", false, true, "First"],
+] as const)(
+  "keeps Escape reachable after %s (oldest=%s, expanded=%s)",
+  async (name, oldest, expanded, label) => {
+    vi.mocked(readSessionAnswers).mockResolvedValue(
+      transcript(tab.sessionPath!, "# First", "# Last"),
+    )
+    const pane = document.createElement("div")
+    pane.className = "terminal-pane is-active"
+    const terminalInput = document.createElement("textarea")
+    terminalInput.className = "xterm-helper-textarea"
+    pane.appendChild(terminalInput)
+    document.body.appendChild(pane)
+    try {
+      await render(tab, true, "en", true)
+      if (oldest) {
+        await act(async () => button("Previous answer").click())
+        await act(async () => button("Collapse answer").click())
+      }
+      if (expanded) await act(async () => button("Show answer").click())
+
+      const navigation = button(name)
+      navigation.focus()
+      await act(async () => navigation.click())
+
+      expect(container.querySelector("h1")?.textContent).toBe(label)
+      const focused = expanded
+        ? button("Collapse answer")
+        : container.querySelector<HTMLElement>(".completed-answer-body")
+      expect(document.activeElement).toBe(focused)
+
+      await act(async () => {
+        focused?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+      })
+      expect(button("Show answer").getAttribute("aria-expanded")).toBe("false")
+      expect(document.activeElement).toBe(terminalInput)
+    } finally {
+      pane.remove()
+    }
+  },
+)
+
+it.each(["same", "delayed-new", "opened-busy"] as const)(
+  "keeps the terminal revealed after a busy answer transition (%s)",
+  async (scenario) => {
+    const original = transcript(tab.sessionPath!, "# Saved answer")
+    vi.mocked(readSessionAnswers).mockResolvedValue(original)
+    await render(tab, true, "en", true)
+    const fullPane = () =>
+      container.querySelector(".completed-answers")?.classList.contains("is-expanded")
+
+    if (scenario !== "opened-busy") {
+      await act(async () => button("Show answer").click())
+      expect(fullPane()).toBe(true)
+    }
+    await render({ ...tab, activity: "thinking" }, true, "en", true)
+    if (scenario === "opened-busy") await act(async () => button("Show answer").click())
+    expect(fullPane()).toBe(false)
+    expect(container.querySelector("h1")?.textContent).toBe("Saved answer")
+
+    let finish!: (value: SessionTranscript) => void
+    vi.mocked(readSessionAnswers).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    await render({ ...tab, completedResponseVersion: 1 }, true, "en", true)
+    expect(fullPane()).toBe(false)
+    expect(container.querySelector("h1")?.textContent).toBe("Saved answer")
+    const updated =
+      scenario === "delayed-new"
+        ? transcript(tab.sessionPath!, "# Saved answer", "# New answer")
+        : original
+    await act(async () => finish(updated))
+    expect(fullPane()).toBe(false)
+    if (scenario === "delayed-new") {
+      expect(button("Show answer").getAttribute("aria-expanded")).toBe("false")
+    } else {
+      expect(button("Collapse answer").getAttribute("aria-expanded")).toBe("true")
+      await act(async () => button("Collapse answer").click())
+    }
+    await act(async () => button("Show answer").click())
+    expect(fullPane()).toBe(true)
+  },
+)
+
+it("leaves the first run clear when the active panel has no saved answer", async () => {
+  vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!))
+  await render(tab, true, "en", true)
+  expect(container.querySelector(".completed-answers")).toBeNull()
+  await render({ ...tab, activity: "thinking" }, true, "en", true)
+  expect(container.querySelector(".completed-answers")).toBeNull()
+})
+
+it("keeps a real read error visible but does not offer an ineffective reread during thinking", async () => {
+  vi.mocked(readSessionAnswers).mockRejectedValueOnce(new Error("Synthetic read failure"))
+  await render(tab, true, "en", true)
+  expect(button("Reread file").disabled).toBe(false)
+  await render({ ...tab, activity: "thinking" }, true, "en", true)
+  expect(button("Reread file").disabled).toBe(true)
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Synthetic read failure")
+})
+
+it("keeps the same answer scroll container when leaving and returning to an idle tab", async () => {
+  vi.mocked(readSessionAnswers).mockResolvedValue(
+    transcript(tab.sessionPath!, "# Saved answer", "# Latest answer"),
+  )
+  await render(tab, true, "en", true)
+  await act(async () => button("Previous answer").click())
+  const body = container.querySelector<HTMLElement>(".completed-answer-body")!
+  body.scrollTop = 275
+  const reads = vi.mocked(readSessionAnswers).mock.calls.length
+
+  await render(tab, false, "en", true)
+  expect(container.querySelector(".completed-answer-body")).toBe(body)
+  expect(readSessionAnswers).toHaveBeenCalledTimes(reads)
+
+  await render(tab, true, "en", true)
+  expect(container.querySelector(".completed-answer-body")).toBe(body)
+  expect(body.hidden).toBe(false)
+  expect(body.closest(".completed-answers")?.classList.contains("is-expanded")).toBe(true)
+  expect(body.scrollTop).toBe(275)
+  expect(container.querySelector("h1")?.textContent).toBe("Saved answer")
 })

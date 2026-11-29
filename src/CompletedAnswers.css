@@ -60,7 +60,7 @@
 }
 
 .completed-answers-toolbar button:hover:not(:disabled),
-.completed-answer-warning button:hover {
+.completed-answer-warning button:hover:not(:disabled) {
   color: var(--text);
   border-color: var(--accent);
 }
