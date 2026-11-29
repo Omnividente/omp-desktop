@@ -1332,6 +1332,12 @@ fn read_session_transcript_with_filter(
     let session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
     let regions = read_transcript_regions(&path, prefix_limit, tail_limit)?;
+    // Only a complete snapshot can prove that a source ID is unique. Bind it
+    // to the header in the same bytes rather than the earlier summary alone.
+    let mut source_ids = (entry_filter == TranscriptEntryFilter::All
+        && !regions.truncated
+        && bookmark_header_matches(&regions.prefix, &session))
+    .then(HashMap::new);
     let mut entries = Vec::new();
     let mut line_index = 0_usize;
     let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
@@ -1340,6 +1346,7 @@ fn read_session_transcript_with_filter(
         &mut line_index,
         &mut entries,
         entry_filter,
+        source_ids.as_mut(),
     );
     let (tail_malformed, tail_incomplete) = parse_transcript_region(
         &regions.tail,
@@ -1347,7 +1354,23 @@ fn read_session_transcript_with_filter(
         &mut line_index,
         &mut entries,
         entry_filter,
+        None,
     );
+
+    if let Some(source_ids) = source_ids {
+        // A real ID can also collide with another row's generated display ID.
+        let mut display_ids = HashMap::new();
+        for entry in &entries {
+            *display_ids.entry(entry.id.clone()).or_insert(0_usize) += 1;
+        }
+        for entry in &mut entries {
+            entry.bookmarkable = entry.bookmarkable
+                && prefix_malformed == 0
+                && !prefix_incomplete
+                && source_ids.get(&entry.id) == Some(&1)
+                && display_ids.get(&entry.id) == Some(&1);
+        }
+    }
 
     Ok(SessionTranscript {
         session,
@@ -1356,6 +1379,35 @@ fn read_session_transcript_with_filter(
         truncated: regions.truncated,
         malformed_records: prefix_malformed + tail_malformed,
         incomplete_last_record: prefix_incomplete || tail_incomplete,
+    })
+}
+
+fn bookmark_header_matches(bytes: &[u8], session: &SessionSummary) -> bool {
+    let Some(row) = bytes
+        .split(|byte| *byte == b'\n')
+        .find(|row| !row.iter().all(u8::is_ascii_whitespace))
+        .filter(|row| row.len() <= 16 * 1024)
+    else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(row) else {
+        return false;
+    };
+    value.get("type").and_then(Value::as_str) == Some("session")
+        && bookmark_source_id(&value) == Some(session.id.as_str())
+        && value.get("cwd").and_then(Value::as_str) == Some(session.cwd.as_str())
+        && !session.created_at.is_empty()
+        && session.created_at.len() <= 128
+        && value.get("timestamp").and_then(Value::as_str) == Some(session.created_at.as_str())
+}
+
+fn bookmark_source_id(value: &Value) -> Option<&str> {
+    value.get("id").and_then(Value::as_str).filter(|id| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     })
 }
 
@@ -1469,6 +1521,7 @@ fn parse_transcript_region(
     line_index: &mut usize,
     entries: &mut Vec<TranscriptEntry>,
     entry_filter: TranscriptEntryFilter,
+    mut source_ids: Option<&mut HashMap<String, usize>>,
 ) -> (usize, bool) {
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
@@ -1500,8 +1553,15 @@ fn parse_transcript_region(
         }
         match serde_json::from_slice::<Value>(row) {
             Ok(value) => {
+                let bookmark_id = source_ids.as_mut().and_then(|ids| {
+                    let id = bookmark_source_id(&value)?;
+                    *ids.entry(id.to_owned()).or_default() += 1;
+                    Some(id)
+                });
                 if entry_filter.allows(&value) {
-                    if let Some(entry) = transcript_entry_from_value(&value, current_index) {
+                    if let Some(mut entry) = transcript_entry_from_value(&value, current_index) {
+                        entry.bookmarkable = bookmark_id.is_some()
+                            && entry.category == TranscriptEntryCategory::Dialogue;
                         entries.push(entry);
                     }
                 }
@@ -1637,6 +1697,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
             };
             Some(TranscriptEntry {
                 id,
+                bookmarkable: false,
                 timestamp,
                 role,
                 text,
@@ -1659,6 +1720,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
             let model = value.get("model").and_then(Value::as_str)?.to_owned();
             Some(TranscriptEntry {
                 id,
+                bookmarkable: false,
                 timestamp,
                 role: "system".to_owned(),
                 text: format!("Модель: {model}"),
@@ -1675,6 +1737,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 .or_else(|| value.get("configured").and_then(Value::as_str))?;
             Some(TranscriptEntry {
                 id,
+                bookmarkable: false,
                 timestamp,
                 role: "system".to_owned(),
                 text: format!("Уровень рассуждений: {level}"),
@@ -1715,6 +1778,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 .filter(|text| !text.trim().is_empty())?;
             Some(TranscriptEntry {
                 id,
+                bookmarkable: false,
                 timestamp,
                 role: "event".to_owned(),
                 text,
@@ -5172,6 +5236,56 @@ mod tests {
         assert!(read_session_transcript(external.to_string_lossy().as_ref(), &root).is_err());
         fs::remove_file(external).expect("external fixture should be removable");
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn transcript_bookmarks_only_offer_unique_source_ids_in_a_complete_verified_snapshot() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-transcript-bookmarks-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("fixture.jsonl");
+        let header = r#"{"type":"session","id":"bookmark-session","cwd":"/test/fixture","timestamp":"2026-11-29T00:00:00.000Z"}"#;
+        let rows = [
+            header,
+            r#"{"type":"message","message":{"role":"user","content":"legacy row"}}"#,
+            r#"{"type":"message","id":"transcript-1","message":{"role":"assistant","content":"display collision"}}"#,
+            r#"{"type":"message","id":"dupe","message":{"role":"user","content":"source collision"}}"#,
+            r#"{"type":"unknown-synthetic","id":"dupe"}"#,
+            r#"{"type":"message","id":"stable-n4","message":{"role":"assistant","content":"eligible"}}"#,
+            r#"{"type":"message","id":43,"message":{"role":"assistant","content":"not a source string"}}"#,
+            r#"{"type":"model_change","id":"service","model":"test/test"}"#,
+        ];
+        let read = || read_session_transcript(path.to_str().unwrap(), &root).unwrap();
+        fs::write(&path, rows.join("\n") + "\n").unwrap();
+        let snapshot = read();
+        let ids = snapshot
+            .entries
+            .iter()
+            .filter(|entry| entry.bookmarkable)
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["stable-n4"]);
+        let partial =
+            read_session_transcript_with_limits(path.to_str().unwrap(), &root, 256, 256).unwrap();
+        assert!(partial.truncated);
+        assert!(partial.entries.iter().all(|entry| !entry.bookmarkable));
+        // Reopening a complete file after append retains the source ID.
+        let mut append = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(append, "{{\"type\":\"unknown-synthetic\"}}").unwrap();
+        assert!(read()
+            .entries
+            .iter()
+            .any(|entry| entry.bookmarkable && entry.id == "stable-n4"));
+        writeln!(append, "unreadable-synthetic-row").unwrap();
+        assert!(read().entries.iter().all(|entry| !entry.bookmarkable));
+        drop(append);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

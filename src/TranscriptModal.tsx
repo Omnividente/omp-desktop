@@ -16,6 +16,11 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import {
+  bookmarkMatchesSession,
+  readTranscriptBookmarks,
+  writeTranscriptBookmark,
+} from "./transcriptBookmarks"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -87,6 +92,7 @@ export function TranscriptModal({
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
   const [sourceMode, setSourceMode] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
+  const [bookmarks, setBookmarks] = useState(() => readTranscriptBookmarks())
   const [latestRequest, setLatestRequest] = useState(0)
   // A small identity token invalidates pending jumps without retaining old content.
   const transcriptToken = useMemo(() => ({ path: transcript?.session.filePath }), [transcript])
@@ -97,6 +103,33 @@ export function TranscriptModal({
     token: object
   } | null>(null)
   const consumedMessageRequest = useRef<typeof messageRequest>(null)
+  const savedBookmark = transcript
+    ? bookmarks.find((bookmark) => bookmark.path === transcript.session.filePath)
+    : undefined
+  const bookmarkInSession = Boolean(
+    savedBookmark && transcript && bookmarkMatchesSession(savedBookmark, transcript.session),
+  )
+  const bookmarkEntry = useMemo(
+    () =>
+      bookmarkInSession
+        ? visibleEntries.find((entry) => entry.bookmarkable && entry.id === savedBookmark?.entryId)
+        : undefined,
+    [bookmarkInSession, savedBookmark, visibleEntries],
+  )
+  const bookmarkUnavailable = !bookmarkInSession
+    ? "transcriptBookmarkChanged"
+    : transcript?.truncated
+      ? "transcriptBookmarkPartial"
+      : "transcriptBookmarkUnavailable"
+
+  function changeBookmark(entryId: string | null) {
+    if (!transcript || transcriptLoading || transcriptError) return false
+    const next = writeTranscriptBookmark(transcript.session, entryId)
+    if (next) setBookmarks(next)
+    else onError(t(lang, "transcriptBookmarkSaveError"))
+    return next !== null
+  }
+
   const [menu, setMenu] = useState<{
     left: number
     top: number
@@ -584,6 +617,40 @@ export function TranscriptModal({
           </div>
         )}
 
+        {savedBookmark && (
+          <div className="transcript-bookmark-bar">
+            <button
+              className="button secondary"
+              disabled={!bookmarkEntry}
+              onClick={() => {
+                if (!bookmarkEntry) return
+                onClearSearch()
+                setMessageRequest({
+                  path: transcriptSession.filePath,
+                  entryId: bookmarkEntry.id,
+                  token: transcriptToken,
+                })
+              }}
+              type="button"
+            >
+              <Icon name="pin" size={14} />
+              {t(lang, "transcriptGoToBookmark")}
+            </button>
+            <button
+              className="icon-button compact"
+              aria-label={t(lang, "transcriptRemoveBookmark")}
+              title={t(lang, "transcriptRemoveBookmark")}
+              onClick={() => {
+                if (changeBookmark(null)) scrollRef.current?.focus({ preventScroll: true })
+              }}
+              type="button"
+            >
+              <Icon name="close" size={14} />
+            </button>
+            {!bookmarkEntry && <span role="status">{t(lang, bookmarkUnavailable)}</span>}
+          </div>
+        )}
+
         {transcript && transcript.entries.length > 0 && (
           <div className="transcript-toolbar">
             <div className="transcript-search-field" role="search">
@@ -885,6 +952,20 @@ export function TranscriptModal({
                         <time dateTime={entry.timestamp}>
                           {formatTimestampLocal(entry.timestamp, lang)}
                         </time>
+                        {entry.bookmarkable && (
+                          <button
+                            aria-label={t(lang, "transcriptBookmark")}
+                            aria-pressed={bookmarkEntry?.id === entry.id}
+                            className="icon-button compact transcript-bookmark-button"
+                            onClick={() =>
+                              changeBookmark(bookmarkEntry?.id === entry.id ? null : entry.id)
+                            }
+                            title={t(lang, "transcriptBookmark")}
+                            type="button"
+                          >
+                            <Icon name="pin" size={14} />
+                          </button>
+                        )}
                         {!sourceMode && (
                           <CopyButton
                             text={contents[vi.index].text}
