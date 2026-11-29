@@ -172,6 +172,20 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLaunchPreset {
+    pub name: String,
+    pub model: crate::terminal::StartupModelSelection,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLaunchPresetUpdate {
+    pub workspace_path: String,
+    pub preset: Option<WorkspaceLaunchPreset>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -185,6 +199,8 @@ pub struct AppSettings {
     pub last_workspace: Option<String>,
     #[serde(default)]
     pub workspace_names: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_launch_presets: BTreeMap<String, WorkspaceLaunchPreset>,
     #[serde(default)]
     pub hidden_workspaces: Vec<String>,
     #[serde(default)]
@@ -228,6 +244,7 @@ impl Default for AppSettings {
             recent_workspaces: Vec::new(),
             last_workspace: None,
             workspace_names: BTreeMap::new(),
+            workspace_launch_presets: BTreeMap::new(),
             hidden_workspaces: Vec::new(),
             session_title_pins: BTreeMap::new(),
             primary_provider_pins: BTreeSet::new(),
@@ -257,6 +274,10 @@ impl fmt::Debug for AppSettings {
             .field("recent_workspaces", &self.recent_workspaces)
             .field("last_workspace", &self.last_workspace)
             .field("workspace_name_count", &self.workspace_names.len())
+            .field(
+                "workspace_launch_preset_count",
+                &self.workspace_launch_presets.len(),
+            )
             .field("hidden_workspace_count", &self.hidden_workspaces.len())
             .field("session_title_pin_count", &self.session_title_pins.len())
             .field(
@@ -349,6 +370,8 @@ pub struct SettingsUpdate {
     pub terminal_font_size: SettingsPatch<u16>,
     #[serde(default)]
     pub rail_mode: SettingsPatch<RailMode>,
+    #[serde(default)]
+    pub workspace_launch_preset: SettingsPatch<WorkspaceLaunchPresetUpdate>,
     /// Missing and null leave the preference unchanged, like rail_mode.
     #[serde(default)]
     pub desktop_theme: SettingsPatch<DesktopTheme>,

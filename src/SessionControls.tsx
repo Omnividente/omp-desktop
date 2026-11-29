@@ -1,3 +1,4 @@
+import { projectPresetEvidence } from "./ProjectLaunchPresetDialog"
 import { type ChangeEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { Icon } from "./Icon"
 import { normalizeThinkingLevel, thinkingOptionsForModel } from "./ModelPicker"
@@ -81,13 +82,18 @@ export function SessionControls({
 
   const defaultSelector = ompConfig.roles.find((role) => role.role === "default")?.selector ?? ""
   const chatModels = ompConfig.models.filter((model) => (model.kind ?? "chat") === "chat")
-  const configured = sessionModelSelection(chatModels, tab.currentModel ?? defaultSelector)
+  const requested = tab.requestedStartupModel
+  const configured = sessionModelSelection(
+    chatModels,
+    tab.currentModel ?? requested?.selector ?? defaultSelector,
+  )
   const selectedModel = configured.model
   const baseModel = configured.base
   const thinkingOptions = thinkingOptionsForModel(selectedModel)
   const preferredThinking =
     tab.currentThinkingConfigured ??
     tab.currentThinking ??
+    (!tab.currentModel ? requested?.thinkingLevel : null) ??
     configured.thinking ??
     ompConfig.defaultThinkingLevel
   const currentThinking = normalizeThinkingLevel(
@@ -158,21 +164,46 @@ export function SessionControls({
     lang,
     tab.primaryProviderPinned ? "primaryProviderPinOn" : "primaryProviderPinOff",
   )
-  const providerPinTitle = tab.sessionPath
-    ? tab.activity === "thinking"
-      ? t(lang, "primaryProviderPinBusy")
-      : providerPinAction
-    : t(lang, "primaryProviderPinNotReady")
+  const startupEvidence = projectPresetEvidence(tab)
+  const providerPinTitle = startupEvidence.pending
+    ? t(lang, "projectLaunchPresetPinPending")
+    : tab.sessionPath
+      ? tab.activity === "thinking"
+        ? t(lang, "primaryProviderPinBusy")
+        : providerPinAction
+      : t(lang, "primaryProviderPinNotReady")
 
   const showFallback =
     runtimeStatus === "fallback" && !tab.switching && !tab.primaryProviderPinPending
+  let startupMessage = ""
+  if (requested) {
+    if (startupEvidence.differentModel && tab.currentModel) {
+      const actual = tab.currentModel
+      startupMessage = t(lang, "projectLaunchPresetDifferentModel").replace(
+        /\{(requested|actual)\}/g,
+        (_, tag) => (tag === "requested" ? requested.selector : actual),
+      )
+    } else if (startupEvidence.differentThinking && requested.thinkingLevel) {
+      const wanted = thinkingLevelLabel(lang, requested.thinkingLevel)
+      const actual = thinkingLevelLabel(lang, startupEvidence.differentThinking)
+      startupMessage = t(lang, "projectLaunchPresetDifferentThinking").replace(
+        /\{(requested|actual)\}/g,
+        (_, tag) => (tag === "requested" ? wanted : actual),
+      )
+    } else if (startupEvidence.pending) {
+      startupMessage = t(lang, "projectLaunchPresetRequested").replace(
+        "{model}",
+        () => requested.selector,
+      )
+    }
+  }
   const statusMessage = tab.primaryProviderPinPending
     ? t(lang, "restartingSession")
     : tab.switching
       ? t(lang, "switchingSession")
       : showFallback
         ? t(lang, "fallbackActive")
-        : ""
+        : startupMessage
 
   return (
     <>
@@ -301,6 +332,7 @@ export function SessionControls({
           className={`primary-provider-pin${tab.primaryProviderPinned ? " is-active" : ""}${tab.primaryProviderPinPending ? " is-pending" : ""}`}
           disabled={
             installingDesktopUpdate ||
+            startupEvidence.pending ||
             tab.sessionPath === null ||
             tab.activity === "thinking" ||
             tab.switching ||

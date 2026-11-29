@@ -59,6 +59,13 @@ import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectRail } from "./ProjectRail"
 import {
+  hasMatchingProjectPresetEvidence,
+  launchPresetIsAvailable,
+  projectPresetEvidence,
+  ProjectLaunchPresetDialog,
+  settleProjectPresetRequest,
+} from "./ProjectLaunchPresetDialog"
+import {
   applyRuntimeEventToTab,
   rememberPendingRuntimeTab,
   type PendingRuntimeTab,
@@ -115,6 +122,8 @@ import type {
   SingleInstanceEvent,
   TerminalTab,
   WorkspaceSummary,
+  StartupModelSelection,
+  WorkspaceLaunchPreset,
 } from "./types"
 import {
   isSuccessfulTerminalTab,
@@ -140,6 +149,7 @@ type PendingUpdateRestart = {
 }
 type PendingLaunchDiscovery = {
   freshSession: boolean
+  startupModel?: StartupModelSelection
   terminalId: string | null
   workspaceSelectionRequest: number
   superseded: boolean
@@ -313,7 +323,12 @@ function App() {
   const endedRuntimeTerminalIdsRef = useRef<string[]>([])
   const pendingProxyErrorsRef = useRef(new Set<string>())
   const discoveredSessionsRef = useRef(new Map<string, SessionSummary>())
-  const earlyRuntimeRef = useRef(new Map<string, PendingRuntimeTab>())
+  const earlyRuntimeRef = useRef(
+    new Map<
+      string,
+      PendingRuntimeTab & { startupPresetAttested?: boolean; startupPresetAutoSeen?: boolean }
+    >(),
+  )
   const completionNotifiedRef = useRef(new Set<string>())
   const settingsWarningShownRef = useRef<string | null>(null)
   const pendingInitialInputRef = useRef(new Map<string, string>())
@@ -459,6 +474,7 @@ function App() {
   const [railAutoOpen, setRailAutoOpen] = useState(false)
   const [railModeSaving, setRailModeSaving] = useState(false)
 
+  const [presetEditorWorkspace, setPresetEditorWorkspace] = useState<WorkspaceSummary | null>(null)
   const [ompConfig, setOmpConfig] = useState<OmpConfigSnapshot | null>(null)
   const [ompConfigError, setOmpConfigError] = useState<string | null>(null)
   const [ompConfigLoading, setOmpConfigLoading] = useState(false)
@@ -1135,7 +1151,10 @@ function App() {
       }
       setTabs((current) =>
         current.map((tab) =>
-          (eventsByTerminal.get(tab.id) ?? []).reduce(applyRuntimeEventToTab, tab),
+          (eventsByTerminal.get(tab.id) ?? []).reduce(
+            (current, event) => settleProjectPresetRequest(applyRuntimeEventToTab(current, event)),
+            tab,
+          ),
         ),
       )
     }
@@ -1159,11 +1178,56 @@ function App() {
       }
     }
 
+    const unpublishedPresetForEvent = (terminalId: string) =>
+      launchingRef.current && !tabsRef.current.some((tab) => tab.id === terminalId)
+        ? [...pendingLaunchDiscoveriesRef.current.values()].find(
+            (pending) => pending.terminalId === null,
+          )
+        : undefined
+
+    const rememberStartupAttestation = (
+      terminalId: string,
+      observation: Parameters<typeof hasMatchingProjectPresetEvidence>[0],
+    ) => {
+      const existing = earlyRuntimeRef.current.get(terminalId)
+      if (!existing && earlyRuntimeRef.current.size >= 64) {
+        earlyRuntimeRef.current.delete(earlyRuntimeRef.current.keys().next().value!)
+      }
+      const { requestedStartupModel, ...reported } = observation
+      const next: PendingRuntimeTab & {
+        startupPresetAttested?: boolean
+        startupPresetAutoSeen?: boolean
+      } = {
+        ...existing,
+        id: terminalId,
+        ...Object.fromEntries(
+          Object.entries(reported).filter(([, value]) => value !== undefined && value !== null),
+        ),
+        startupPresetAutoSeen:
+          existing?.startupPresetAutoSeen ||
+          (requestedStartupModel?.thinkingLevel === "auto" &&
+            reported.currentThinkingConfigured === "auto"),
+      }
+      next.startupPresetAttested =
+        existing?.startupPresetAttested ||
+        hasMatchingProjectPresetEvidence({ ...next, requestedStartupModel })
+      earlyRuntimeRef.current.set(terminalId, next)
+    }
+
     const unlistenSession = listen<PtySessionEvent>("pty-session", ({ payload: event }) => {
       if (disposed) return
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
       const { session } = event
       discoveredSessionsRef.current.set(event.terminalId, session)
+      const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
+      if (pendingLaunch?.startupModel) {
+        rememberStartupAttestation(event.terminalId, {
+          requestedStartupModel: pendingLaunch.startupModel,
+          currentModel: session.model ?? undefined,
+          currentThinking: session.thinkingLevel,
+          currentThinkingConfigured: session.configuredThinkingLevel,
+        })
+      }
       if (
         session.model &&
         (tabsRef.current.some((tab) => tab.id === event.terminalId) ||
@@ -1209,7 +1273,7 @@ function App() {
       setTabs((current) =>
         current.map((tab) =>
           tab.id === event.terminalId
-            ? {
+            ? settleProjectPresetRequest({
                 ...tab,
                 label: session.title,
                 pinnedTitle: session.pinnedTitle,
@@ -1223,7 +1287,7 @@ function App() {
                   tab.currentThinkingConfigured,
                 primaryProviderPinned: session.primaryProviderPinned,
                 primaryProviderPinPending: false,
-              }
+              })
             : tab,
         ),
       )
@@ -1345,14 +1409,17 @@ function App() {
       }
       // A watcher can report before the start IPC acknowledgement publishes its tab.
       // Retain state, not an unbounded event log; incidents still consume every event once.
-      const prepublication =
-        !terminal &&
-        launchingRef.current &&
-        [...pendingLaunchDiscoveriesRef.current.values()].some(
-          (pending) => pending.terminalId === null,
-        )
+      const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
+      const prepublication = pendingLaunch !== undefined
       if (prepublication) {
         rememberPendingRuntimeTab(earlyRuntimeRef.current, event)
+        const early = earlyRuntimeRef.current.get(event.terminalId)
+        if (early && pendingLaunch.startupModel) {
+          rememberStartupAttestation(event.terminalId, {
+            ...early,
+            requestedStartupModel: pendingLaunch.startupModel,
+          })
+        }
       }
       queueRuntimeEvent(event, terminal?.label ?? null, prepublication)
       const feedback = runtimeEventFeedback(event)
@@ -1845,7 +1912,11 @@ function App() {
   )
 
   const launchSession = useCallback(
-    async (session?: SessionLaunchTarget, initialInput?: string) => {
+    async (
+      session?: SessionLaunchTarget,
+      initialInput?: string,
+      startupModel?: StartupModelSelection,
+    ) => {
       if (
         !payload ||
         startupWorkspaceWarningRef.current ||
@@ -1861,6 +1932,13 @@ function App() {
       if (!payload.runtime.ompAvailable) {
         setSettingsOpenedAt(Date.now())
         showError(t(lang, "requireOmp"))
+        return
+      }
+      if (
+        startupModel &&
+        (session || !launchPresetIsAvailable(ompConfig?.models ?? [], startupModel))
+      ) {
+        showError(t(lang, "projectLaunchPresetUnavailable"))
         return
       }
       if (session) {
@@ -1881,6 +1959,7 @@ function App() {
       const pendingDiscovery = Symbol()
       pendingLaunchDiscoveriesRef.current.set(pendingDiscovery, {
         freshSession: !session,
+        startupModel,
         terminalId: null,
         workspaceSelectionRequest: workspaceSelectionRequestRef.current,
         superseded: false,
@@ -1890,7 +1969,9 @@ function App() {
           lang,
           "reclaimSessionLeaseConfirm",
           (forceSessionLease) =>
-            startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+            startupModel
+              ? startTerminal(cwd, null, 120, 36, null, forceSessionLease, startupModel)
+              : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
         )
         if (!started) return
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
@@ -1900,13 +1981,13 @@ function App() {
           ompConfig?.roles.find((role) => role.role === "default")?.selector ?? ""
         const initialSelector = sessionModelSelection(
           ompConfig?.models.filter((model) => (model.kind ?? "chat") === "chat") ?? [],
-          runtimeSession?.model ?? defaultSelector,
+          runtimeSession?.model ?? (startupModel ? "" : defaultSelector),
         )
         const initialConfiguredThinking =
           initialSelector.thinking ??
           runtimeSession?.configuredThinkingLevel ??
           runtimeSession?.thinkingLevel ??
-          ompConfig?.defaultThinkingLevel ??
+          (startupModel ? null : ompConfig?.defaultThinkingLevel) ??
           null
         const initialThinking = runtimeSession?.thinkingLevel ?? initialConfiguredThinking
         const tab: TerminalTab = {
@@ -1928,6 +2009,7 @@ function App() {
           switching: false,
           switchRecovery: null,
           currentModel: initialSelector.base || undefined,
+          requestedStartupModel: startupModel,
           currentModelRole: null,
           currentThinking: initialThinking,
           currentThinkingConfigured: initialConfiguredThinking,
@@ -1942,15 +2024,14 @@ function App() {
             ...discovery,
             terminalId: tab.id,
           })
-        const early = earlyRuntimeRef.current.get(tab.id)
-        const publishedTab: TerminalTab = early
-          ? {
-              ...tab,
-              ...Object.fromEntries(
-                Object.entries(early).filter(([, value]) => value !== undefined),
-              ),
-            }
-          : tab
+        const earlyState = earlyRuntimeRef.current.get(tab.id)
+        const { startupPresetAttested, startupPresetAutoSeen, ...early } = earlyState ?? {}
+        const publishedTab = settleProjectPresetRequest({
+          ...tab,
+          ...Object.fromEntries(Object.entries(early).filter(([, value]) => value !== undefined)),
+          requestedStartupModel: startupPresetAttested ? undefined : tab.requestedStartupModel,
+          startupPresetAutoSeen: startupPresetAttested ? undefined : startupPresetAutoSeen,
+        })
         if (publishedTab.currentModel)
           runtimeModelsRef.current.set(tab.id, {
             currentModel: publishedTab.currentModel,
@@ -1981,6 +2062,25 @@ function App() {
       showError,
       tabs,
     ],
+  )
+
+  const saveProjectPreset = useCallback(
+    async (workspace: WorkspaceSummary, preset: WorkspaceLaunchPreset | null) => {
+      const revision = ++payloadRevisionRef.current
+      try {
+        const result = await saveSettingsBundle({
+          update: { workspaceLaunchPreset: { workspacePath: workspace.path, preset } },
+          ompConfig: null,
+        })
+        if (revision === payloadRevisionRef.current) applyPayload(result.bootstrap)
+        else void refresh()
+        return true
+      } catch (error) {
+        showError(errorMessage(error, lang))
+        return false
+      }
+    },
+    [applyPayload, lang, refresh, showError],
   )
 
   const openAndRereadSession = useCallback(
@@ -2283,6 +2383,8 @@ function App() {
                   ...candidate,
                   switching: false,
                   switchRecovery: null,
+                  requestedStartupModel: undefined,
+                  startupPresetAutoSeen: undefined,
                   currentModel: runtime.model,
                   currentModelRole: runtime.modelRole,
                   currentThinking: runtime.thinkingLevel,
@@ -2433,6 +2535,7 @@ function App() {
         tab.sessionPath === null ||
         tab.switching ||
         tab.switchRecovery ||
+        projectPresetEvidence(tab).pending ||
         tab.primaryProviderPinPending ||
         tab.primaryProviderPinned === pinned
       ) {
@@ -2861,6 +2964,7 @@ function App() {
         return
       if (
         incidentCenterOpen ||
+        presetEditorWorkspace ||
         resourceHealthOpen ||
         settingsOpen ||
         codexOpen ||
@@ -2903,6 +3007,7 @@ function App() {
     codexOpen,
     focusPersistentRailControl,
     incidentCenterOpen,
+    presetEditorWorkspace,
     launchSession,
     openFolder,
     ompFilePickerOpen,
@@ -2954,6 +3059,13 @@ function App() {
       </main>
     )
   }
+
+  const savedProjectPreset = selectedWorkspace
+    ? payload.settings.workspaceLaunchPresets?.[selectedWorkspace.key]
+    : null
+  const canLaunchPreset = savedProjectPreset
+    ? launchPresetIsAvailable(ompConfig?.models ?? [], savedProjectPreset.model)
+    : false
 
   return (
     <div
@@ -3089,7 +3201,8 @@ function App() {
             ompFilePickerOpen ||
             copySession !== null ||
             pendingOmpImportPath !== null ||
-            transcriptSession !== null
+            transcriptSession !== null ||
+            presetEditorWorkspace !== null
           }
           autoOpen={railAutoOpen}
           dropActive={projectDropActive}
@@ -3142,6 +3255,47 @@ function App() {
             onLaunchSession: (session) => void launchSession(session),
             onLoadTranscript: (session) => void loadTranscript(session),
             onNewSession: () => void launchSession(),
+            projectPresetActions: selectedWorkspace && (
+              <div className="project-preset-actions">
+                {savedProjectPreset && (
+                  <button
+                    className="button secondary"
+                    disabled={
+                      !canLaunchPreset ||
+                      launching !== null ||
+                      !payload.runtime.ompAvailable ||
+                      installingClientUpdate
+                    }
+                    onClick={() =>
+                      void launchSession(undefined, undefined, savedProjectPreset.model)
+                    }
+                    title={
+                      canLaunchPreset
+                        ? savedProjectPreset.model.selector
+                        : t(lang, "projectLaunchPresetUnavailable")
+                    }
+                    type="button"
+                  >
+                    {t(lang, "projectLaunchPresetStart").replace(
+                      "{name}",
+                      () => savedProjectPreset.name,
+                    )}
+                  </button>
+                )}
+                <button
+                  className="button secondary"
+                  onClick={() => setPresetEditorWorkspace(selectedWorkspace)}
+                  type="button"
+                >
+                  {t(lang, "projectLaunchPreset")}
+                </button>
+                {savedProjectPreset && ompConfig && !canLaunchPreset && (
+                  <span className="field-help" role="status">
+                    {t(lang, "projectLaunchPresetUnavailable")}
+                  </span>
+                )}
+              </div>
+            ),
             onOpenCodex: () => void openCodexImport(),
             onRenameKeyDown: handleRenameKeyDown,
             onRenameValueChange: changeRenameValue,
@@ -3230,6 +3384,17 @@ function App() {
           onFocusTerminal={focusTerminal}
           returnFocusRef={incidentCenterTriggerRef}
           tabs={tabs}
+        />
+      )}
+
+      {presetEditorWorkspace && (
+        <ProjectLaunchPresetDialog
+          language={lang}
+          models={ompConfig?.models ?? []}
+          onClose={() => setPresetEditorWorkspace(null)}
+          onSave={(preset) => saveProjectPreset(presetEditorWorkspace, preset)}
+          saved={payload.settings.workspaceLaunchPresets?.[presetEditorWorkspace.key] ?? null}
+          workspaceName={presetEditorWorkspace.name}
         />
       )}
 

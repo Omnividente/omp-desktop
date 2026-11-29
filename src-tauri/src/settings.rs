@@ -665,6 +665,22 @@ fn recover_settings_fields(original: &[u8]) -> AppSettings {
             .take(MAX_RECOVERED_SETTINGS_ITEMS)
             .collect();
     }
+    if let Some(values) = recover_top_level_json_field::<
+        BTreeMap<String, crate::models::WorkspaceLaunchPreset>,
+    >(&text, "workspaceLaunchPresets")
+    {
+        recovered.workspace_launch_presets = values
+            .into_iter()
+            .filter(|(path, preset)| {
+                !path.trim().is_empty()
+                    && !preset.name.trim().is_empty()
+                    && preset.name.chars().count() <= 48
+                    && !preset.name.chars().any(char::is_control)
+                    && preset.model.validate().is_ok()
+            })
+            .take(MAX_RECOVERED_SETTINGS_ITEMS)
+            .collect();
+    }
     if let Some(mut values) = recover_top_level_json_field::<Vec<String>>(&text, "hiddenWorkspaces")
     {
         values.truncate(MAX_RECOVERED_SETTINGS_ITEMS);

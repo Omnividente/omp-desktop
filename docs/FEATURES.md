@@ -24,6 +24,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Project paths retain their exact spelling, including valid leading or trailing whitespace; display-name normalization does not change directory identity. Empty or whitespace-only paths are rejected.
 
 
+- A project can keep one named launch preset with an available chat model and optional reasoning setting. In the Sessions panel, choose **Launch preset** to add or change it, then use the named launch button. **New session** still uses normal OMP defaults; reopening history is unchanged. Launching a preset sends no message and does not edit global OMP configuration.
+
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.
