@@ -311,13 +311,48 @@ describe("open terminal tab search", () => {
     expect(effect).not.toHaveBeenCalled()
   })
 
-  it("traps focus after an empty filter and resets both controls only on reopening", () => {
+  it("clears an empty tab search without changing the active terminal or remounting panes", () => {
+    const tabs = [tab(0, "Alpha"), { ...tab(1, "Beta"), status: "exited" as const }]
+    act(() => root.render(<Harness tabs={tabs} />))
+    const mounts = mounted.mock.calls.length
+    const unmounts = unmounted.mock.calls.length
+    const reset = () =>
+      [...dialog()!.querySelectorAll("button")].find(
+        (button) => button.textContent === "Reset filters",
+      )
+    open()
+    expect(reset()).toBeUndefined()
+    const select = filterProcessState("exited")
+    search("Alpha")
+    expect(results()).toHaveLength(0)
+    const button = reset()
+    expect(button).toBeDefined()
+    button!.focus()
+    act(() => button!.click())
+    expect(input().value).toBe("")
+    expect(select.value).toBe("all")
+    expect(document.activeElement).toBe(input())
+    expect(results()).toHaveLength(2)
+    expect(results()[0].getAttribute("aria-current")).toBe("true")
+    expect(reset()).toBeUndefined()
+    expect(mounted).toHaveBeenCalledTimes(mounts)
+    expect(unmounted).toHaveBeenCalledTimes(unmounts)
+    expect(focus).not.toHaveBeenCalled()
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it("traps focus after an empty filter and starts unfiltered on reopening", () => {
     open()
     const select = filterProcessState("exited")
     search("missing")
     expect(results()).toHaveLength(0)
+    const reset = [...dialog()!.querySelectorAll("button")].find(
+      (button) => button.textContent === "Reset filters",
+    )!
     select.focus()
-    expect(key(select, "Tab").defaultPrevented).toBe(true)
+    expect(key(select, "Tab").defaultPrevented).toBe(false)
+    reset.focus()
+    expect(key(reset, "Tab").defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(dialog()?.querySelector("button"))
     input().focus()
     key(input(), "Escape")
