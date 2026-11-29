@@ -49,6 +49,7 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = "0.3"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+tempfile = "3.27.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
