@@ -4904,6 +4904,67 @@ button:disabled {
   animation: slide-in 180ms ease-out;
 }
 
+.project-preset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.project-preset-actions > button {
+  max-width: 100%;
+  height: auto;
+  min-height: 34px;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+}
+
+.settings-panel.project-preset-dialog {
+  width: min(30rem, 96vw);
+  height: auto;
+  max-height: 94vh;
+  align-self: center;
+  overflow: auto;
+}
+
+.project-preset-workspace {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-preset-form,
+.project-preset-form > label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.project-preset-form {
+  gap: 14px;
+}
+
+.project-preset-form > label > :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  padding: 7px;
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--panel);
+  font: inherit;
+}
+
+.project-preset-form > label > :is(input, select):focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.project-preset-form > footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 6px;
+}
+
 .settings-header,
 .runtime-card,
 .settings-meta,

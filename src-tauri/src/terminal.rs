@@ -796,6 +796,8 @@ fn try_lock_session_files(state: &TerminalState) -> Option<std::sync::MutexGuard
 #[serde(rename_all = "camelCase")]
 pub struct LaunchRequest {
     pub cwd: String,
+    #[serde(default)]
+    pub startup_model: Option<StartupModelSelection>,
     pub resume_path: Option<String>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
@@ -803,6 +805,69 @@ pub struct LaunchRequest {
     pub force_session_lease: bool,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartupModelSelection {
+    pub selector: String,
+    pub thinking_level: Option<String>,
+}
+
+impl StartupModelSelection {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let Some((provider, id)) = self.selector.split_once('/') else {
+            return Err("Модель для запуска должна иметь формат provider/model".to_owned());
+        };
+        if provider.is_empty()
+            || id.is_empty()
+            || self.selector.starts_with('-')
+            || self.selector.len() > 512
+            || self.selector.chars().any(|c| {
+                c.is_control()
+                    || c.is_whitespace()
+                    || matches!(c, '*' | '?' | '[' | ']' | '{' | '}')
+            })
+            || id.rsplit_once(':').is_some_and(|(_, suffix)| {
+                THINKING_LEVELS
+                    .iter()
+                    .any(|level| level.eq_ignore_ascii_case(suffix))
+            })
+        {
+            return Err("Некорректная модель для запуска".to_owned());
+        }
+        if self
+            .thinking_level
+            .as_deref()
+            .is_some_and(|level| !THINKING_LEVELS.contains(&level))
+        {
+            return Err("Некорректный режим рассуждения для запуска".to_owned());
+        }
+        Ok(())
+    }
+
+    fn append_args(&self, args: &mut Vec<String>) {
+        args.extend(["--model".to_owned(), self.selector.clone()]);
+        if let Some(level) = &self.thinking_level {
+            args.extend(["--thinking".to_owned(), level.clone()]);
+        }
+    }
+}
+
+impl LaunchRequest {
+    fn validated_startup_model(&self) -> Result<Option<&StartupModelSelection>, String> {
+        let Some(startup_model) = &self.startup_model else {
+            return Ok(None);
+        };
+        if self.resume_path.is_some()
+            || self.force_session_lease
+            || self.args.as_ref().is_some_and(|args| !args.is_empty())
+        {
+            return Err("Выбор модели при запуске доступен только для новой сессии".to_owned());
+        }
+        startup_model.validate()?;
+        Ok(Some(startup_model))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1102,6 +1167,7 @@ fn start_terminal_blocking(
     request: LaunchRequest,
     app: AppHandle,
 ) -> Result<TerminalStarted, String> {
+    let startup_model = request.validated_startup_model()?.cloned();
     let terminals = app.state::<TerminalState>();
     let settings_state = app.state::<SettingsState>();
     let settings = settings_snapshot(&app, &settings_state)?;
@@ -1142,7 +1208,7 @@ fn start_terminal_blocking(
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-    let args = if restartable {
+    let mut args = if restartable {
         initial_terminal_args_with_config(
             &cwd,
             resume_path.as_deref(),
@@ -1152,6 +1218,9 @@ fn start_terminal_blocking(
     } else {
         request.args.unwrap_or_default()
     };
+    if let Some(startup_model) = startup_model {
+        startup_model.append_args(&mut args);
+    }
     spawn_terminal_process(
         &app,
         &terminals,
@@ -7026,6 +7095,85 @@ mod tests {
             .any(|arg| arg == "--resume" || arg == "--session"));
 
         fs::remove_dir_all(&root).expect("session fixture should be removable");
+    }
+
+    #[test]
+    fn startup_selection_is_only_valid_on_the_managed_fresh_route() {
+        let mut request: super::LaunchRequest = serde_json::from_value(serde_json::json!({
+            "cwd": "/tmp/project", "cols": 120, "rows": 36,
+            "startupModel": {"selector": "fixture/bravo", "thinkingLevel": "auto"},
+        }))
+        .unwrap();
+        let selection = request.validated_startup_model().unwrap().unwrap();
+        let mut args = vec![
+            "--cwd".to_owned(),
+            "project".to_owned(),
+            "--config".to_owned(),
+            "proxy.yml".to_owned(),
+            "--session-dir".to_owned(),
+            "sessions".to_owned(),
+        ];
+        selection.append_args(&mut args);
+        assert_eq!(
+            args,
+            [
+                "--cwd",
+                "project",
+                "--config",
+                "proxy.yml",
+                "--session-dir",
+                "sessions",
+                "--model",
+                "fixture/bravo",
+                "--thinking",
+                "auto"
+            ],
+        );
+
+        request.resume_path = Some("existing.jsonl".to_owned());
+        assert!(request.validated_startup_model().is_err());
+        request.resume_path = None;
+        request.args = Some(vec!["update".to_owned()]);
+        assert!(request.validated_startup_model().is_err());
+        request.args = None;
+        request.force_session_lease = true;
+        assert!(request.validated_startup_model().is_err());
+        request.force_session_lease = false;
+        request.startup_model = None;
+        assert!(request.validated_startup_model().unwrap().is_none());
+    }
+
+    #[test]
+    fn startup_selection_rejects_patterns_ambiguous_efforts_and_invalid_values() {
+        for selector in [
+            "fixture/*",
+            "fixture/brav?",
+            "--set/x",
+            "fixture/x:high",
+            "fixture/x\n",
+            "fi xture/x",
+            "fixture/",
+        ] {
+            assert!(
+                super::StartupModelSelection {
+                    selector: selector.to_owned(),
+                    thinking_level: None,
+                }
+                .validate()
+                .is_err(),
+                "{selector:?}"
+            );
+        }
+        let mut selection = super::StartupModelSelection {
+            selector: "fixture/demo:free".to_owned(),
+            thinking_level: Some("next-level".to_owned()),
+        };
+        assert!(selection.validate().is_err());
+        selection.thinking_level = None;
+        assert!(selection.validate().is_ok());
+        let mut args = Vec::new();
+        selection.append_args(&mut args);
+        assert_eq!(args, ["--model", "fixture/demo:free"]);
     }
 
     #[test]

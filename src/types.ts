@@ -44,12 +44,23 @@ export interface DesktopUpdateStatus {
   installed: ClientUpdateInfo | null
 }
 
+export interface StartupModelSelection {
+  selector: string
+  thinkingLevel: string | null
+}
+
+export interface WorkspaceLaunchPreset {
+  name: string
+  model: StartupModelSelection
+}
+
 export interface AppSettings {
   ompExecutable: string | null
   sessionRoot: string | null
   recentWorkspaces: string[]
   lastWorkspace: string | null
   workspaceNames: Record<string, string>
+  workspaceLaunchPresets?: Record<string, WorkspaceLaunchPreset>
   hiddenWorkspaces: string[]
   sessionTitlePins: Record<string, string>
   primaryProviderPins: string[]
@@ -246,6 +257,7 @@ export interface SettingsUpdate {
   sessionRoot?: string | null
   language?: Lang | null
   railMode?: RailMode | null
+  workspaceLaunchPreset?: { workspacePath: string; preset: WorkspaceLaunchPreset | null }
   providerEnv?: Record<string, string> | null
 }
 
@@ -573,6 +585,8 @@ export interface TerminalTab {
   kind: "agent" | "utility"
   switching: boolean
   switchRecovery: SwitchInputRecoveryMetadata | null
+  requestedStartupModel?: StartupModelSelection
+  startupPresetAutoSeen?: boolean
   currentModel?: string
   currentModelRole?: string | null
   currentThinking?: string | null

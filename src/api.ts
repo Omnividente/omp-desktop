@@ -16,6 +16,7 @@ import type {
   TerminalAttachment,
   TerminalCapture,
   TerminalStarted,
+  StartupModelSelection,
   TerminalRuntime,
   SwitchInputRecoveryMetadata,
 } from "./types"
@@ -135,9 +136,18 @@ export function startTerminal(
   rows = 36,
   args: string[] | null = null,
   forceSessionLease = false,
+  startupModel: StartupModelSelection | null = null,
 ): Promise<TerminalStarted> {
   return invoke("start_terminal", {
-    request: { cwd, resumePath, cols, rows, args, forceSessionLease },
+    request: {
+      cwd,
+      resumePath,
+      cols,
+      rows,
+      args,
+      forceSessionLease,
+      ...(startupModel ? { startupModel } : {}),
+    },
   })
 }
 

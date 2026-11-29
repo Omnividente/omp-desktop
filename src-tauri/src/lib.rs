@@ -26,7 +26,7 @@ use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
     SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning,
+    StartupWorkspaceWarning, WorkspaceLaunchPresetUpdate,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -397,6 +397,51 @@ mod single_instance_tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn project_launch_preset_persists_without_overwriting_other_projects() {
+        let fixture = WorkspaceFixture::new();
+        let alpha = fixture.path("alpha");
+        let bravo = fixture.path("bravo");
+        fs::create_dir(&alpha).unwrap();
+        fs::create_dir(&bravo).unwrap();
+        let mut settings = AppSettings::default();
+        for (path, selector) in [(&alpha, "fixture/alpha"), (&bravo, "fixture/bravo")] {
+            let update = serde_json::from_value(serde_json::json!({
+                "workspacePath": path,
+                "preset": {"name": " Test ", "model": {"selector": selector, "thinkingLevel": "auto"}}
+            }))
+            .unwrap();
+            super::apply_workspace_launch_preset(&mut settings, update).unwrap();
+        }
+        let serialized = serde_json::to_vec(&settings).unwrap();
+        let mut restored: AppSettings = serde_json::from_slice(&serialized).unwrap();
+        let alpha_key = workspace_path_key(&alpha).unwrap();
+        let bravo_key = workspace_path_key(&bravo).unwrap();
+        assert_eq!(restored.workspace_launch_presets[&alpha_key].name, "Test");
+        assert_eq!(
+            restored.workspace_launch_presets[&bravo_key].model.selector,
+            "fixture/bravo"
+        );
+        let bad_update = serde_json::from_value(serde_json::json!({
+            "workspacePath": alpha,
+            "preset": {"name": "Bad", "model": {"selector": "fixture/*", "thinkingLevel": "high"}}
+        }))
+        .unwrap();
+        assert!(super::apply_workspace_launch_preset(&mut restored, bad_update).is_err());
+        assert_eq!(
+            restored.workspace_launch_presets[&alpha_key].model.selector,
+            "fixture/alpha"
+        );
+        let remove =
+            serde_json::from_value(serde_json::json!({"workspacePath": alpha, "preset": null}))
+                .unwrap();
+        super::apply_workspace_launch_preset(&mut restored, remove).unwrap();
+        assert!(!restored.workspace_launch_presets.contains_key(&alpha_key));
+        assert!(restored.workspace_launch_presets.contains_key(&bravo_key));
+        remove_workspace_from_settings(&mut restored, bravo_key);
+        assert!(restored.workspace_launch_presets.is_empty());
     }
 
     fn assert_whitespace_workspace_is_distinct(name: &str) {
@@ -860,6 +905,7 @@ fn remove_workspace_from_settings(snapshot: &mut AppSettings, key: String) {
         .recent_workspaces
         .retain(|existing| path_key(existing) != key);
     snapshot.workspace_names.remove(&key);
+    snapshot.workspace_launch_presets.remove(&key);
     if snapshot
         .last_workspace
         .as_ref()
@@ -871,6 +917,28 @@ fn remove_workspace_from_settings(snapshot: &mut AppSettings, key: String) {
         .hidden_workspaces
         .retain(|hidden| path_key(hidden) != key);
     snapshot.hidden_workspaces.push(key);
+}
+
+fn apply_workspace_launch_preset(
+    snapshot: &mut AppSettings,
+    update: WorkspaceLaunchPresetUpdate,
+) -> Result<(), String> {
+    let key = workspace_path_key(&update.workspace_path)?;
+    if let Some(mut preset) = update.preset {
+        sessions::canonical_project_path(&update.workspace_path)?;
+        preset.name = preset.name.trim().to_owned();
+        if preset.name.is_empty()
+            || preset.name.chars().count() > 48
+            || preset.name.chars().any(char::is_control)
+        {
+            return Err("Введите название пресета длиной от 1 до 48 символов".to_owned());
+        }
+        preset.model.validate()?;
+        snapshot.workspace_launch_presets.insert(key, preset);
+    } else {
+        snapshot.workspace_launch_presets.remove(&key);
+    }
+    Ok(())
 }
 
 fn apply_settings_update(snapshot: &mut AppSettings, update: &SettingsUpdate) {
@@ -922,6 +990,9 @@ async fn save_settings_bundle(
             with_settings_transaction(&app, &state, |transaction| {
                 let previous = transaction.previous().clone();
                 apply_settings_update(transaction.candidate_mut(), &request.update);
+                if let SettingsPatch::Set(Some(update)) = request.update.workspace_launch_preset {
+                    apply_workspace_launch_preset(transaction.candidate_mut(), update)?;
+                }
                 transaction.reserve_update_policy(&app)?;
                 let provider_env = match &request.update.provider_env {
                     SettingsPatch::Set(Some(values)) => Some(values.clone()),
