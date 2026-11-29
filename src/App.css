@@ -263,6 +263,26 @@ button:disabled {
   font-size: 0.75rem;
 }
 
+.project-switcher-trigger {
+  margin-left: 10px;
+  padding: 6px;
+  justify-self: start;
+  max-width: calc(100% - 10px);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.project-switcher-trigger:hover {
+  border-color: var(--line-strong);
+  background: var(--chrome-hover-surface);
+}
+
+.project-switcher-trigger > svg {
+  flex: none;
+}
+
 .topbar-context > span {
   flex: 0 1 auto;
   min-width: 0;
@@ -4095,7 +4115,7 @@ button:disabled {
   background: var(--chrome-hover-surface, #242925);
 }
 
-.settings-backdrop.terminal-tab-picker-backdrop {
+.settings-backdrop:is(.terminal-tab-picker-backdrop, .project-switcher-backdrop) {
   align-items: flex-start;
   justify-content: center;
   padding: 48px 12px 12px;
@@ -4103,7 +4123,7 @@ button:disabled {
   backdrop-filter: none;
 }
 
-.settings-panel.terminal-tab-picker {
+.settings-panel:is(.terminal-tab-picker, .project-switcher) {
   width: min(36rem, 100%);
   height: auto;
   max-height: 100%;
@@ -4114,7 +4134,8 @@ button:disabled {
 }
 
 .terminal-tab-picker input,
-.terminal-tab-picker select {
+.terminal-tab-picker select,
+.project-switcher input {
   width: 100%;
   flex-shrink: 0;
   padding: 10px;
@@ -4130,12 +4151,12 @@ button:disabled {
   flex-shrink: 0;
 }
 
-.terminal-tab-picker-results {
+:is(.terminal-tab-picker-results, .project-switcher-results) {
   min-height: 0;
   overflow-y: auto;
 }
 
-.terminal-tab-picker-result {
+:is(.terminal-tab-picker-result, .project-switcher-result) {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -4148,23 +4169,25 @@ button:disabled {
   cursor: pointer;
 }
 
-.terminal-tab-picker-result:hover,
-.terminal-tab-picker-result[aria-current="true"] {
+:is(.terminal-tab-picker-result, .project-switcher-result):is(:hover, [aria-current="true"]) {
   background: var(--chrome-hover-surface, #242925);
 }
 
-.terminal-tab-picker-result > span {
+:is(.terminal-tab-picker-result, .project-switcher-result) > span {
   display: grid;
   min-width: 0;
   gap: 4px;
   overflow-wrap: anywhere;
 }
 
-.terminal-tab-picker-result small {
+:is(.terminal-tab-picker-result, .project-switcher-result) small {
   color: var(--chrome-text-soft, #7c857f);
 }
 
 .terminal-tab-picker-trigger:focus-visible,
+.project-switcher-trigger:focus-visible,
+.project-switcher input:focus-visible,
+.project-switcher-result:focus-visible,
 .terminal-tab-picker input:focus-visible,
 .terminal-tab-picker select:focus-visible,
 .terminal-tab-picker-result:focus-visible {
