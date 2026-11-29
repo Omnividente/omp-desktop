@@ -418,7 +418,10 @@ mod single_instance_tests {
 
         set_workspace_favorite_in_settings(&mut settings, &project, true).unwrap();
         set_workspace_favorite_in_settings(&mut settings, &alias, true).unwrap();
-        assert_eq!(settings.favorite_workspaces, [project.clone()]);
+        assert_eq!(
+            settings.favorite_workspaces.as_slice(),
+            std::slice::from_ref(&project)
+        );
         assert_eq!(settings.recent_workspaces, ["old-recent"]);
         assert_eq!(settings.last_workspace.as_deref(), Some("old-selection"));
 
