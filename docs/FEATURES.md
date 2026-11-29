@@ -98,6 +98,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## History and completed answers
 
+- The search button in the project sessions header searches message text in up to 20 recent sessions of the selected project, only after explicit submission. It searches user and assistant dialogue; tool output and thinking are omitted. It reads small bounded windows at the start and end of long files and reports partial/skipped coverage. Open a match to filter its transcript by the same phrase without starting OMP.
+
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 
 - Large transcripts use bounded reads: the UI shows the beginning and latest entries and explicitly marks the omitted middle. Malformed records in the read portion and an incomplete final line are reported separately; reading never changes the source file.

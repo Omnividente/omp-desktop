@@ -2,7 +2,8 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
+        ImportMode, ImportSessionRequest, ProjectDialogueCandidate, ProjectDialogueHit,
+        ProjectDialogueSearch, SessionScanWarning, SessionSummary, SessionTranscript,
         TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
@@ -28,6 +29,10 @@ const CODEX_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
 const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;
 const TRANSCRIPT_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 const TRANSCRIPT_TAIL_BYTES: usize = 12 * 1024 * 1024;
+const PROJECT_DIALOGUE_MAX_SESSIONS: usize = 20;
+const PROJECT_DIALOGUE_PREFIX_BYTES: usize = 48 * 1024;
+const PROJECT_DIALOGUE_TAIL_BYTES: usize = 144 * 1024;
+const PROJECT_DIALOGUE_EXCERPT_CHARS: usize = 160;
 const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_ENTRIES: usize = 10_000;
@@ -1284,6 +1289,269 @@ impl<'de> serde::Deserialize<'de> for AnswerRecordHeader {
     }
 }
 
+pub(crate) fn search_project_dialogue(
+    workspace_path: &str,
+    candidates: &[ProjectDialogueCandidate],
+    query: &str,
+    session_root: &Path,
+) -> Result<ProjectDialogueSearch, String> {
+    let query = query.trim();
+    if !(2..=100).contains(&query.chars().count()) || query.chars().any(char::is_control) {
+        return Err("Для поиска нужен текст от 2 до 100 символов".to_owned());
+    }
+    if candidates.len() > PROJECT_DIALOGUE_MAX_SESSIONS
+        || workspace_path.len() > 16_384
+        || !Path::new(workspace_path).is_absolute()
+        || candidates.iter().any(|candidate| {
+            candidate.path.len() > 16_384
+                || !Path::new(&candidate.path).is_absolute()
+                || candidate.session_id.is_empty()
+                || candidate.session_id.len() > 1024
+        })
+    {
+        return Err("Некорректная область поиска по проекту".to_owned());
+    }
+    // No follow-up operation may queue multiple transcript scans at once.
+    static ACTIVE: Mutex<()> = Mutex::new(());
+    let _guard = ACTIVE
+        .try_lock()
+        .map_err(|_| "Поиск по истории уже выполняется".to_owned())?;
+    search_project_dialogue_in_files(workspace_path, candidates, query, session_root)
+}
+
+fn search_project_dialogue_in_files(
+    workspace_path: &str,
+    candidates: &[ProjectDialogueCandidate],
+    query: &str,
+    session_root: &Path,
+) -> Result<ProjectDialogueSearch, String> {
+    let expected_cwd = normalize_windows_verbatim_path(PathBuf::from(workspace_path));
+    let canonical_cwd = canonical_project_path(workspace_path).ok();
+    let canonical_root = session_root
+        .canonicalize()
+        .map(normalize_windows_verbatim_path)
+        .map_err(|_| "Папка сессий недоступна".to_owned())?;
+    let folded_query = fold_dialogue_query(query);
+    let mut result = ProjectDialogueSearch::default();
+    let mut seen = HashSet::new();
+    for candidate in candidates {
+        let requested_path = &candidate.path;
+        let Ok(path) = validated_session_file(requested_path, session_root) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Ok(mut file) = open_regular_session_snapshot(&path, &canonical_root) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        let matches = |bytes: &[u8]| {
+            project_dialogue_header(bytes).is_some_and(|(id, cwd)| {
+                id == candidate.session_id
+                    && (cwd == expected_cwd || canonical_cwd.as_ref() == Some(&cwd))
+            })
+        };
+        // Check the project and session on this descriptor before reading the tail.
+        // Never canonicalize a path that came from untrusted session content.
+        let read_header = |file: &mut fs::File| -> io::Result<Vec<u8>> {
+            file.seek(SeekFrom::Start(0))?;
+            let mut header = Vec::new();
+            Read::by_ref(file)
+                .take(PROJECT_DIALOGUE_PREFIX_BYTES as u64)
+                .read_to_end(&mut header)?;
+            file.seek(SeekFrom::Start(0))?;
+            Ok(header)
+        };
+        if !read_header(&mut file).is_ok_and(|header| matches(&header)) {
+            result.skipped_sessions += 1;
+            continue;
+        }
+        let Ok(regions) = read_transcript_regions_from_file(
+            &path,
+            &mut file,
+            PROJECT_DIALOGUE_PREFIX_BYTES,
+            PROJECT_DIALOGUE_TAIL_BYTES,
+        ) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        // A concurrent rewrite between reading the header and the retained
+        // regions must not move a result into a different project.
+        if !matches(&regions.prefix) || !read_header(&mut file).is_ok_and(|header| matches(&header))
+        {
+            result.skipped_sessions += 1;
+            continue;
+        }
+        result.scanned_sessions += 1;
+        if regions.truncated {
+            result.partial_sessions += 1;
+        }
+        if let Some((role, excerpt)) = recent_dialogue_match(&regions, &folded_query) {
+            result.hits.push(ProjectDialogueHit {
+                path: requested_path.clone(),
+                role,
+                excerpt,
+            });
+        }
+    }
+    Ok(result)
+}
+
+fn project_dialogue_header(prefix: &[u8]) -> Option<(String, PathBuf)> {
+    for row in prefix
+        .split(|byte| *byte == b'\n')
+        .filter(|row| !row.iter().all(u8::is_ascii_whitespace))
+        .take(12)
+    {
+        let Ok(value) = serde_json::from_slice::<Value>(row) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) == Some("session") {
+            let id = value.get("id")?.as_str()?.to_owned();
+            let cwd = PathBuf::from(value.get("cwd")?.as_str()?);
+            return cwd
+                .is_absolute()
+                .then(|| (id, normalize_windows_verbatim_path(cwd)));
+        }
+    }
+    None
+}
+
+fn fold_dialogue_query(query: &str) -> String {
+    query.chars().flat_map(char::to_lowercase).collect()
+}
+
+fn recent_dialogue_match(regions: &TranscriptRegions, query: &str) -> Option<(String, String)> {
+    for row in regions
+        .tail
+        .rsplit(|byte| *byte == b'\n')
+        .chain(regions.prefix.rsplit(|byte| *byte == b'\n'))
+    {
+        let Ok(value) = serde_json::from_slice::<Value>(row) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let message = value.get("message").unwrap_or(&value);
+        let Some(role) = message
+            .get("role")
+            .and_then(Value::as_str)
+            .map(|role| role.trim().to_ascii_lowercase())
+            .filter(|role| matches!(role.as_str(), "user" | "assistant"))
+        else {
+            continue;
+        };
+        let (_, dialogue) = transcript_content_texts(message.get("content"));
+        if let Some(excerpt) = project_dialogue_excerpt(&dialogue, query) {
+            return Some((role, excerpt));
+        }
+    }
+    None
+}
+
+fn project_dialogue_excerpt(dialogue: &str, query: &str) -> Option<String> {
+    let folded = fold_dialogue_query(dialogue);
+    let byte_offset = folded.find(query)?;
+    let focus = folded[..byte_offset].chars().count();
+    let origin = dialogue
+        .chars()
+        .scan(0, |offset, ch| {
+            *offset += ch.to_lowercase().count();
+            Some(*offset)
+        })
+        .position(|end| focus < end)?;
+    let left = origin.saturating_sub(36);
+    let mut chars = dialogue.chars().skip(left);
+    let text: String = chars
+        .by_ref()
+        .take(PROJECT_DIALOGUE_EXCERPT_CHARS)
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(format!(
+        "{}{}{}",
+        if left != 0 { "…" } else { "" },
+        text,
+        if chars.next().is_some() { "…" } else { "" },
+    ))
+}
+
+fn open_regular_session_snapshot(path: &Path, canonical_root: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular session file",
+        ));
+    }
+    let final_path = opened_session_snapshot_path(&file)?;
+    if final_path != path || !final_path.starts_with(canonical_root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "session file identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn opened_session_snapshot_path(file: &fs::File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(windows)]
+fn opened_session_snapshot_path(file: &fs::File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut units = vec![0_u16; 32_768];
+    // Both the open handle and writable UTF-16 buffer outlive this call.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            units.as_mut_ptr(),
+            units.len() as u32,
+            0,
+        )
+    } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= units.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session path is too long",
+        ));
+    }
+    Ok(normalize_windows_verbatim_path(PathBuf::from(
+        std::ffi::OsString::from_wide(&units[..len]),
+    )))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn opened_session_snapshot_path(_file: &fs::File) -> io::Result<PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "session snapshot platform",
+    ))
+}
+
 pub fn read_session_transcript(
     path: &str,
     session_root: &Path,
@@ -1364,14 +1632,23 @@ fn read_transcript_regions(
     prefix_limit: usize,
     tail_limit: usize,
 ) -> Result<TranscriptRegions, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
+    read_transcript_regions_from_file(path, &mut file, prefix_limit, tail_limit)
+}
+
+fn read_transcript_regions_from_file(
+    path: &Path,
+    file: &mut fs::File,
+    prefix_limit: usize,
+    tail_limit: usize,
+) -> Result<TranscriptRegions, String> {
     if prefix_limit == 0 || tail_limit == 0 {
         return Err("Лимиты чтения транскрипта должны быть больше нуля".to_owned());
     }
     let total_limit = prefix_limit
         .checked_add(tail_limit)
         .ok_or_else(|| "Лимит чтения транскрипта слишком велик".to_owned())?;
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
     let declared_size = file
         .metadata()
         .map_err(|error| {
@@ -1384,7 +1661,7 @@ fn read_transcript_regions(
 
     if declared_size <= total_limit as u64 {
         let mut full = Vec::new();
-        Read::by_ref(&mut file)
+        Read::by_ref(file)
             .take(total_limit as u64 + 1)
             .read_to_end(&mut full)
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
@@ -1401,7 +1678,7 @@ fn read_transcript_regions(
     file.seek(SeekFrom::Start(0))
         .map_err(|error| format!("Не удалось перейти к началу {}: {error}", path.display()))?;
     let mut prefix = Vec::with_capacity(prefix_limit);
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(prefix_limit as u64)
         .read_to_end(&mut prefix)
         .map_err(|error| format!("Не удалось прочитать начало {}: {error}", path.display()))?;
@@ -1427,7 +1704,7 @@ fn read_transcript_regions(
     let mut tail = Vec::with_capacity(tail_limit + 1);
     // Probe one byte beyond the budget: concurrent append can turn the old EOF into
     // an artificial boundary. Never report the clipped record as file corruption.
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(tail_limit as u64 + 1)
         .read_to_end(&mut tail)
         .map_err(|error| format!("Не удалось прочитать конец {}: {error}", path.display()))?;
@@ -4095,6 +4372,245 @@ mod tests {
                 names.replace(self.0.take());
             });
         }
+    }
+
+    struct ProjectDialogueFixture(std::path::PathBuf);
+
+    impl ProjectDialogueFixture {
+        fn new() -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "omp-project-dialogue-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir_all(path.join("sessions")).unwrap();
+            fs::create_dir_all(path.join("project")).unwrap();
+            Self(path)
+        }
+
+        fn write_session(&self, name: &str, cwd: &Path, records: &[serde_json::Value]) -> String {
+            let path = self.0.join(name);
+            let mut file = fs::File::create(&path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type": "session", "id": "fixture", "cwd": cwd})
+            )
+            .unwrap();
+            for record in records {
+                writeln!(file, "{record}").unwrap();
+            }
+            path.to_string_lossy().into_owned()
+        }
+
+        fn workspace(&self) -> String {
+            self.0.join("project").to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for ProjectDialogueFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project_dialogue_candidate(path: String) -> super::ProjectDialogueCandidate {
+        super::ProjectDialogueCandidate {
+            path,
+            session_id: "fixture".to_owned(),
+        }
+    }
+
+    #[test]
+    fn project_dialogue_prefers_latest_dialogue_ignoring_tools_and_other_projects() {
+        let fixture = ProjectDialogueFixture::new();
+        let project = fixture.0.join("project");
+        let visible = fixture.write_session("sessions/visible.jsonl", &project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"старый протокол"}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":[
+                {"type":"text","text":"Новый ПРОТОКОЛ"},
+                {"type":"thinking","thinking":"fixture-shadow-diagnostic"}
+            ]}}),
+            serde_json::json!({"type":"message","message":{"role":"toolResult","content":"протокол скрытого инструмента"}}),
+        ]);
+        let other = fixture.write_session("sessions/other.jsonl", &fixture.0.join("other"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"протокол другого проекта"}}),
+        ]);
+        let outside = fixture.write_session("outside.jsonl", &project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"протокол внешней сессии"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[other, visible.clone(), visible.clone(), outside].map(project_dialogue_candidate),
+            "Протокол",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                result.scanned_sessions,
+                result.partial_sessions,
+                result.skipped_sessions
+            ),
+            (1, 0, 2)
+        );
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].path, visible);
+        assert_eq!(result.hits[0].role, "assistant");
+        assert_eq!(result.hits[0].excerpt, "Новый ПРОТОКОЛ");
+    }
+
+    #[test]
+    fn project_dialogue_skips_replaced_session_at_same_path_and_workspace() {
+        let fixture = ProjectDialogueFixture::new();
+        let path = fixture.write_session("sessions/replaced.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"phrase from new history"}}),
+        ]);
+        let candidate = super::ProjectDialogueCandidate {
+            path,
+            session_id: "old-id".to_owned(),
+        };
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[candidate],
+            "phrase",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.skipped_sessions, 1);
+    }
+
+    #[test]
+    fn project_dialogue_reports_long_sessions_as_partial_and_does_not_read_the_middle() {
+        let fixture = ProjectDialogueFixture::new();
+        let cwd = fixture.0.join("project");
+        let large =
+            "x".repeat(super::PROJECT_DIALOGUE_PREFIX_BYTES + super::PROJECT_DIALOGUE_TAIL_BYTES);
+        let message = |text: &str| serde_json::json!({"type":"message","message":{"role":"assistant","content":text}});
+        let path = fixture.write_session(
+            "sessions/large.jsonl",
+            &cwd,
+            &[
+                message("visible at start"),
+                message(&large),
+                message("hidden in middle"),
+                message(&large),
+                message("visible at end"),
+            ],
+        );
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "visible",
+            &root,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                result.scanned_sessions,
+                result.partial_sessions,
+                result.skipped_sessions
+            ),
+            (1, 1, 0)
+        );
+        assert_eq!(result.hits[0].excerpt, "visible at end");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path)],
+            "hidden in middle",
+            &root,
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.partial_sessions, 1);
+    }
+
+    #[test]
+    fn project_dialogue_validates_query_and_request_budget_before_reading() {
+        let p = std::env::temp_dir();
+        let cwd = p.to_string_lossy();
+        assert!(super::search_project_dialogue(&cwd, &[], "x", &p).is_err());
+        assert!(super::search_project_dialogue(&cwd, &[], "line\nbreak", &p).is_err());
+        assert!(super::search_project_dialogue(&cwd, &[], &"x".repeat(101), &p).is_err());
+        assert!(super::search_project_dialogue(
+            &cwd,
+            &[project_dialogue_candidate("relative.jsonl".to_owned())],
+            "query",
+            &p
+        )
+        .is_err());
+        assert!(super::search_project_dialogue(
+            &cwd,
+            &(0..21)
+                .map(|_| project_dialogue_candidate(cwd.to_string()))
+                .collect::<Vec<_>>(),
+            "query",
+            &p
+        )
+        .is_err());
+        let result = super::search_project_dialogue(&cwd, &[], "query", &p).unwrap();
+        assert_eq!(result.scanned_sessions, 0);
+    }
+
+    #[test]
+    fn project_dialogue_excerpt_maps_unicode_lowercase_back_to_original_character() {
+        let dialogue = format!(
+            "{}{} \n  ПрОвЕрКа {}",
+            "α".repeat(70),
+            "İ".repeat(70),
+            "文".repeat(170)
+        );
+        let excerpt = super::project_dialogue_excerpt(&dialogue, "проверка").unwrap();
+        assert!(excerpt.contains("ПрОвЕрКа"));
+        assert!(excerpt.starts_with('…') && excerpt.ends_with('…'));
+        assert!(excerpt.chars().count() <= super::PROJECT_DIALOGUE_EXCERPT_CHARS + 2);
+        assert!(!excerpt.contains('\n'));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn project_dialogue_accepts_a_known_project_alias_with_its_canonical_session_path() {
+        let fixture = ProjectDialogueFixture::new();
+        let actual = fixture.0.join("project");
+        let alias = fixture.0.join("project-alias");
+        std::os::unix::fs::symlink(&actual, &alias).unwrap();
+        let path = fixture.write_session("sessions/alias.jsonl", &actual, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"synthetic alias marker"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &alias.to_string_lossy(),
+            &[project_dialogue_candidate(path)],
+            "alias",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert_eq!(result.scanned_sessions, 1);
+        assert_eq!(result.hits[0].excerpt, "synthetic alias marker");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_dialogue_does_not_coalesce_literal_backslashes_with_directories() {
+        let fixture = ProjectDialogueFixture::new();
+        let wrong_project = fixture.0.join(r"parent\child");
+        let chosen = fixture.0.join("parent").join("child");
+        let path = fixture.write_session("sessions/backslash.jsonl", &wrong_project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"synthetic secret marker"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &chosen.to_string_lossy(),
+            &[project_dialogue_candidate(path)],
+            "marker",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.skipped_sessions, 1);
     }
 
     #[test]

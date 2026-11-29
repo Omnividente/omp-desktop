@@ -64,6 +64,7 @@ vi.mock("./api", async (importOriginal) => ({
   removeWorkspace: vi.fn(),
   deleteSession: vi.fn(),
   readSessionAnswers: vi.fn(),
+  searchProjectDialogue: vi.fn(),
   saveWorkspaceSelection: vi.fn(),
   loadOmpConfig: vi.fn(),
   saveSettingsBundle: vi.fn(),
@@ -1331,6 +1332,106 @@ describe("App lifecycle serialization", () => {
       expect(label).toBe(language === "en" ? "Resume selected" : "Продолжить выбранную")
     },
   )
+
+  it("searches message content in the selected project and opens the matching transcript without a terminal", async () => {
+    const session = bootstrap.sessions[0]
+    const fixture = workspacePayload("Fixture", "Other")
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: [bootstrap.workspaces[0], fixture.workspaces[1]],
+      sessions: [session, fixture.sessions[1]],
+      settings: { ...fixture.settings, language: "en" },
+    })
+    vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
+      hits: [
+        { path: session.filePath, role: "assistant", excerpt: "Fixed checksum after restart" },
+      ],
+      scannedSessions: 1,
+      partialSessions: 1,
+      skippedSessions: 0,
+    })
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "read_session_transcript")
+        return {
+          session,
+          entries: [
+            {
+              id: "fixture-entry",
+              timestamp: "",
+              role: "assistant",
+              text: "Fixed checksum after restart",
+              dialogueText: "Fixed checksum after restart",
+              category: "dialogue",
+            },
+          ],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+        } as SessionTranscript
+      return undefined
+    })
+    await act(async () => root.render(<App />))
+    const trigger = element(".project-dialogue-trigger")
+    await act(async () => trigger.click())
+    const input = element<HTMLInputElement>(".project-dialogue input")
+    expect(document.activeElement).toBe(input)
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "checksum",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => element(".project-dialogue button[type=submit]").click())
+    expect(api.searchProjectDialogue).toHaveBeenCalledExactlyOnceWith(
+      session.cwd,
+      [{ path: session.filePath, sessionId: session.id }],
+      "checksum",
+    )
+    expect(element(".project-dialogue-results").textContent).toContain("Partial: 1")
+    await act(async () => element(".project-dialogue-hit").click())
+    expect(container.querySelector(".project-dialogue")).toBeNull()
+    expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("checksum")
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("discards a project search result received after the dialog has closed", async () => {
+    const pending = deferred<Awaited<ReturnType<typeof api.searchProjectDialogue>>>()
+    vi.mocked(api.searchProjectDialogue).mockReturnValueOnce(pending.promise)
+    await act(async () => root.render(<App />))
+    const trigger = element(".project-dialogue-trigger")
+    await act(async () => trigger.click())
+    const input = element<HTMLInputElement>(".project-dialogue input")
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "fixture",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => element(".project-dialogue button[type=submit]").click())
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(document.activeElement).toBe(trigger)
+    await act(async () =>
+      pending.resolve({
+        hits: [
+          { path: bootstrap.sessions[0].filePath, role: "user", excerpt: "fixture stale words" },
+        ],
+        scannedSessions: 1,
+        partialSessions: 0,
+        skippedSessions: 0,
+      }),
+    )
+    await act(async () => trigger.click())
+    expect(element<HTMLInputElement>(".project-dialogue input").value).toBe("")
+    expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+  })
 
   it("opens the selected project overview without closing its running terminal", async () => {
     await mountAndResume()

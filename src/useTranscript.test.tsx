@@ -139,3 +139,28 @@ it("honors a sidebar open of the same path rather than the preceding pending dir
   expect(container.querySelector("h1")?.textContent).toBe("/a.jsonl")
   expect(container.textContent).toContain("Service output")
 })
+
+it("opens scoped hits in raw dialogue mode and suppresses a replaced session, including on refresh", async () => {
+  const expected = transcript("/a.jsonl")
+  const replaced = {
+    ...expected,
+    session: { ...expected.session, id: "different-id", cwd: "/other", projectKey: "other" },
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replaced)
+  await act(async () => state.loadDialogueMatch(expected.session, "literal phrase"))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptSession?.id).toBe(expected.session.id)
+  expect(state.transcriptError).toContain("The session changed")
+  expect(state.transcriptMode).toBe("dialogue")
+  expect(state.transcriptSearch).toBe("literal phrase")
+  expect(state.transcriptInitialSourceMode).toBe(true)
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replaced)
+  await act(async () => state.loadTranscript(expected.session))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("The session changed")
+  act(() => state.closeTranscript())
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(expected)
+  await act(async () => state.loadTranscript(expected.session))
+  expect(state.transcript).toEqual(expected)
+  expect(state.transcriptInitialSourceMode).toBe(false)
+})

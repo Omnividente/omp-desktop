@@ -57,6 +57,7 @@ import { thinkingOptionsForModel } from "./ModelPicker"
 import { catalogModelForSelector } from "./modelPassportMetadata"
 import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
+import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectRail } from "./ProjectRail"
 import {
   applyRuntimeEventToTab,
@@ -258,6 +259,7 @@ function App() {
   const proxyProvidersRef = useRef<readonly string[]>([])
   proxyProvidersRef.current = payload?.settings.proxyProviders ?? []
   const [appVersion, setAppVersion] = useState(packageMetadata.version)
+  const [dialogueSearchWorkspaceKey, setDialogueSearchWorkspaceKey] = useState<string | null>(null)
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string | null>(null)
   const selectedWorkspace = useMemo(() => {
     if (!payload || !selectedWorkspaceKey) return null
@@ -539,13 +541,21 @@ function App() {
     transcriptSearch,
     transcriptMode,
     transcriptInitialPosition,
+    transcriptInitialSourceMode,
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
+    loadDialogueMatch,
     loadTranscriptPath,
     closeTranscript,
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
+  const dialogueSearchOpen = dialogueSearchWorkspaceKey === selectedWorkspace?.key
+  useLayoutEffect(() => {
+    if (dialogueSearchWorkspaceKey !== null && !dialogueSearchOpen) {
+      setDialogueSearchWorkspaceKey(null)
+    }
+  }, [dialogueSearchWorkspaceKey, dialogueSearchOpen])
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!payload) return
@@ -2861,6 +2871,7 @@ function App() {
         return
       if (
         incidentCenterOpen ||
+        dialogueSearchOpen ||
         resourceHealthOpen ||
         settingsOpen ||
         codexOpen ||
@@ -2903,6 +2914,7 @@ function App() {
     codexOpen,
     focusPersistentRailControl,
     incidentCenterOpen,
+    dialogueSearchOpen,
     launchSession,
     openFolder,
     ompFilePickerOpen,
@@ -3085,6 +3097,7 @@ function App() {
       <div className={`workbench rail-${railMode === "autoHide" ? "auto-hide" : railMode}`}>
         <ProjectRail
           autoHidePaused={
+            dialogueSearchOpen ||
             codexOpen ||
             ompFilePickerOpen ||
             copySession !== null ||
@@ -3147,6 +3160,13 @@ function App() {
             onRenameValueChange: changeRenameValue,
             onRevealWorkspace: reveal,
             onSearchChange: setSearch,
+            onSearchDialogue: selectedWorkspace
+              ? () => {
+                  if (!document.querySelector('[aria-modal="true"]')) {
+                    setDialogueSearchWorkspaceKey(selectedWorkspace.key)
+                  }
+                }
+              : undefined,
             onSelectSession: selectSession,
             onStartRename: startRenameSession,
             onSubmitRename: submitRenameSession,
@@ -3263,9 +3283,33 @@ function App() {
         />
       )}
 
+      {dialogueSearchOpen && selectedWorkspace && (
+        <ProjectDialogueSearchDialog
+          key={selectedWorkspace.key}
+          language={lang}
+          workspace={selectedWorkspace}
+          sessions={workspaceSessions}
+          onClose={() => setDialogueSearchWorkspaceKey(null)}
+          onRead={(session, query) => {
+            if (
+              !workspaceSessions.some(
+                (item) =>
+                  item.filePath === session.filePath &&
+                  item.id === session.id &&
+                  item.cwd === session.cwd,
+              )
+            )
+              return
+            setDialogueSearchWorkspaceKey(null)
+            void loadDialogueMatch(session, query)
+          }}
+        />
+      )}
+
       {transcriptSession && (
         <TranscriptModal
           initialPosition={transcriptInitialPosition}
+          initialSourceMode={transcriptInitialSourceMode}
           lang={lang}
           launching={launching}
           onClearSearch={() => setTranscriptSearch("")}
@@ -3275,7 +3319,11 @@ function App() {
           onRefresh={() => void loadTranscript(transcriptSession)}
           onReread={() => void openAndRereadSession(transcriptSession)}
           onSearchChange={setTranscriptSearch}
-          runtimeAvailable={payload.runtime.ompAvailable && !installingClientUpdate}
+          runtimeAvailable={
+            payload.runtime.ompAvailable &&
+            !installingClientUpdate &&
+            (!transcriptInitialSourceMode || transcript !== null)
+          }
           transcript={transcript}
           transcriptError={transcriptError}
           transcriptLoading={transcriptLoading}

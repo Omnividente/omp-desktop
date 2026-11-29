@@ -24,9 +24,9 @@ mod updater_e2e;
 pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
-    ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
-    SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning,
+    ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ProjectDialogueCandidate,
+    ProjectDialogueSearch, ResourceHealthSnapshot, SessionTranscript, SettingsPatch,
+    SettingsSavePayload, SettingsSaveRequest, SettingsUpdate, StartupWorkspaceWarning,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -1200,6 +1200,27 @@ async fn read_session_transcript(
 }
 
 #[tauri::command]
+async fn search_project_dialogue(
+    workspace_path: String,
+    candidates: Vec<ProjectDialogueCandidate>,
+    query: String,
+    app: AppHandle,
+) -> Result<ProjectDialogueSearch, AppError> {
+    run_blocking(
+        "поиска по истории проекта",
+        "project_dialogue_search_failed",
+        "Не удалось выполнить поиск по истории проекта",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            let root = settings::session_root(&app, &snapshot)?;
+            sessions::search_project_dialogue(&workspace_path, &candidates, &query, &root)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTranscript, AppError> {
     run_blocking(
         "чтения завершённых ответов",
@@ -1353,6 +1374,7 @@ pub fn run() {
             list_codex_sessions,
             read_session_transcript,
             read_session_answers,
+            search_project_dialogue,
             content_links::open_content_link,
             load_omp_config,
             refresh_omp_config,

@@ -7,6 +7,7 @@ import type {
   ImportSessionRequest,
   OmpConfigSnapshot,
   OmpUpdateInfo,
+  ProjectDialogueSearch,
   SessionTranscript,
   ResourceHealthSnapshot,
   RuntimeInfo,
@@ -237,6 +238,14 @@ export function deleteSession(path: string, forceSessionLease = false): Promise<
 
 export function readSessionTranscript(path: string): Promise<SessionTranscript> {
   return invoke("read_session_transcript", { path })
+}
+
+export function searchProjectDialogue(
+  workspacePath: string,
+  candidates: { path: string; sessionId: string }[],
+  query: string,
+): Promise<ProjectDialogueSearch> {
+  return invoke("search_project_dialogue", { workspacePath, candidates, query })
 }
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {

@@ -177,6 +177,13 @@ export interface SessionTranscript {
   incompleteLastRecord: boolean
 }
 
+export interface ProjectDialogueSearch {
+  hits: { path: string; role: "user" | "assistant"; excerpt: string }[]
+  scannedSessions: number
+  partialSessions: number
+  skippedSessions: number
+}
+
 export interface WorkspaceSummary {
   key: string
   path: string
