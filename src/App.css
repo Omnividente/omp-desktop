@@ -4950,6 +4950,12 @@ button:disabled {
   margin-bottom: 14px;
 }
 
+.settings-model-refresh-feedback:not(:empty) {
+  margin: 0 0 14px;
+  color: var(--chrome-text, #eef2ef);
+  font-size: 0.75rem;
+}
+
 .settings-body .runtime-card > div {
   flex: 1;
   min-width: min(12rem, 100%);

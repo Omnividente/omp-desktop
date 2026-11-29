@@ -706,6 +706,7 @@ export const UI_TEXT = {
       "Selector есть в роли, но модели нет в текущем каталоге OMP. Обновите каталог или выберите другую модель.",
     statusHelpUnset: "Для этой роли пока не выбрана модель.",
     refreshModels: "Обновить модели и статус",
+    modelsRefreshConfirmed: "Список моделей обновлён",
     connectedAccounts: "Аккаунты и лимиты",
     connectedAccountsHelp:
       "Desktop показывает отчёты omp usage по аккаунтам: лимиты и оценку доступности маршрутов. Токены и ключи во frontend не передаются.",
@@ -1543,6 +1544,7 @@ export const UI_TEXT = {
       "The role has a selector, but the model is absent from the current OMP catalog. Refresh or choose another model.",
     statusHelpUnset: "No model is assigned to this role yet.",
     refreshModels: "Refresh models and status",
+    modelsRefreshConfirmed: "Model list refreshed",
     connectedAccounts: "Accounts and limits",
     connectedAccountsHelp:
       "Desktop shows per-account omp usage reports: limits and estimated route availability. Tokens and key values are never sent to the frontend.",
@@ -2351,6 +2353,7 @@ export const UI_TEXT = {
       "该角色已设置选择器，但当前 OMP 目录中没有此模型。请刷新目录或选择其他模型。",
     statusHelpUnset: "此角色尚未分配模型。",
     refreshModels: "刷新模型与状态",
+    modelsRefreshConfirmed: "模型列表已刷新",
     connectedAccounts: "账号与上限",
     connectedAccountsHelp:
       "Desktop 显示按账号汇总的 omp usage 报告：上限与路由可用性估算。token 与密钥值不会传给前端。",

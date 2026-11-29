@@ -442,6 +442,7 @@ export function SettingsPanel({
   const [configError, setConfigError] = useState<string | null>(null)
   const [clockNow, setClockNow] = useState(() => Date.now())
   const [refreshCooldownUntil, setRefreshCooldownUntil] = useState(0)
+  const [catalogConfirmedGeneration, setCatalogConfirmedGeneration] = useState<number | null>(null)
   const [openRole, setOpenRole] = useState<string | null>(null)
   const [roleDrafts, setRoleDrafts] = useState<Record<string, string>>(() =>
     Object.fromEntries(initialOmpConfig?.roles.map((role) => [role.role, role.selector]) ?? []),
@@ -625,6 +626,9 @@ export function SettingsPanel({
       if (isCurrent()) {
         if (ompConfig && !resetDrafts) acceptCatalog(snapshot)
         else acceptConfig(snapshot)
+        if (forceCatalog && snapshot.modelCatalogRefreshed === true) {
+          setCatalogConfirmedGeneration(generation)
+        }
         onConfigLoaded?.(snapshot)
       }
     } catch (error) {
@@ -1533,6 +1537,14 @@ export function SettingsPanel({
                   )}
                 </button>
               )}
+            </div>
+
+            <div className="settings-model-refresh-feedback" role="status">
+              {runtime.ompAvailable &&
+              !loadingConfig &&
+              catalogConfirmedGeneration === configGenerationRef.current
+                ? t(language, "modelsRefreshConfirmed")
+                : ""}
             </div>
 
             {configError && ompConfig && !loadingConfig && (
