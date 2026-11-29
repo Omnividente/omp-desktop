@@ -2483,6 +2483,58 @@ describe("SettingsPanel configuration generations", () => {
     },
   )
 
+  it.each([
+    "clean",
+    "usage-warning",
+    "cached",
+    "cooldown",
+    "diagnostics",
+    "model-failure",
+    "error",
+  ] as const)(
+    "reports a clean manual models refresh only when the catalog result is fresh: %s",
+    async (result) => {
+      const pending = deferred<OmpConfigSnapshot>()
+      refreshOmpConfigMock.mockReturnValueOnce(pending.promise)
+      await renderPanel()
+      const feedback = () =>
+        container.querySelector(".settings-model-refresh-feedback")?.textContent ?? ""
+      expect(feedback()).toBe("")
+      const button = container.querySelector<HTMLButtonElement>(".runtime-card button")!
+      await act(async () => button.click())
+      expect(feedback()).toBe("")
+      const code = {
+        clean: null,
+        "usage-warning": "omp_usage_failed",
+        cached: "omp_models_refresh_failed",
+        cooldown: null,
+        diagnostics: "omp_models_diagnostics",
+        "model-failure": "omp_models_failed",
+        error: null,
+      }[result]
+      await act(async () => {
+        if (result === "error") pending.reject(new Error("Synthetic refresh failure"))
+        else
+          pending.resolve({
+            ...ompConfig,
+            modelCatalogRefreshed: result === "clean" || result === "usage-warning",
+            warnings: code
+              ? [
+                  {
+                    source: result === "usage-warning" ? "usage" : "models",
+                    code,
+                    message: "Synthetic warning",
+                  },
+                ]
+              : [],
+          })
+      })
+      const successful = result === "clean" || result === "usage-warning"
+      expect(feedback()).toBe(successful ? "Список моделей обновлён" : "")
+      expect(button.disabled).toBe(true)
+    },
+  )
+
   it("reloads an initial config cancelled by a failed save without losing the Desktop draft", async () => {
     const initial = deferred<OmpConfigSnapshot>()
     const replacement = deferred<OmpConfigSnapshot>()

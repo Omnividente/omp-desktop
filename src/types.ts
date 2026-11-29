@@ -388,6 +388,7 @@ export interface OmpConfigSnapshot {
   agents: OmpAgentInfo[]
   agentSettingsSupported: boolean
   models: OmpModelInfo[]
+  modelCatalogRefreshed?: boolean
   accounts: OmpAccountUsageInfo[]
   advisorEnabled: boolean
   autoResume: boolean
