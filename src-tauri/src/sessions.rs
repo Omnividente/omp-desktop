@@ -2,8 +2,9 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SavedAnswerPreview, SessionScanWarning, SessionSummary,
-        SessionTranscript, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        ImportMode, ImportSessionRequest, SavedAnswerModel, SavedAnswerPreview, SessionScanWarning,
+        SessionSummary, SessionTranscript, TranscriptEntry, TranscriptEntryCategory,
+        WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -1399,28 +1400,34 @@ fn verify_saved_answer_header(
 }
 
 fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerPreview {
-    let mut entries = Vec::new();
+    let mut newest = None;
+    let mut remember_answer = |entry: TranscriptEntry, record: &Value| {
+        newest = Some((entry, saved_answer_model(record)));
+    };
     let mut index = 0;
     let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
         &regions.prefix,
         !regions.truncated,
         &mut index,
-        &mut entries,
+        &mut remember_answer,
         TranscriptEntryFilter::CompletedAnswers,
     );
     let (tail_malformed, tail_incomplete) = parse_transcript_region(
         &regions.tail,
         regions.tail_reaches_end,
         &mut index,
-        &mut entries,
+        &mut remember_answer,
         TranscriptEntryFilter::CompletedAnswers,
     );
-    let entry = entries.pop();
-    let (mut body, timestamp) = entry
-        .map(|item| {
+    let (mut body, timestamp, author_model) = newest
+        .map(|(item, author_model)| {
             let timestamp = (!item.timestamp.is_empty() && item.timestamp.len() <= 64)
                 .then_some(item.timestamp);
-            (item.dialogue_text.unwrap_or_default(), timestamp)
+            (
+                item.dialogue_text.unwrap_or_default(),
+                timestamp,
+                author_model,
+            )
         })
         .unwrap_or_default();
     let cropped = body.len() > SAVED_ANSWER_PREVIEW_BYTES;
@@ -1434,6 +1441,7 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
     SavedAnswerPreview {
         body,
         timestamp,
+        author_model,
         partial: regions.truncated
             || prefix_malformed > 0
             || tail_malformed > 0
@@ -1441,6 +1449,30 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
             || tail_incomplete,
         cropped,
     }
+}
+
+// Use only attribution on the same message as the returned dialogue.
+fn saved_answer_model(record: &Value) -> Option<SavedAnswerModel> {
+    fn identifier(value: Option<&Value>, max_bytes: usize) -> Option<String> {
+        let text = value?.as_str()?;
+        (!text.is_empty()
+            && text.len() <= max_bytes
+            && text.trim() == text
+            && !text.chars().any(|ch| {
+                ch.is_control()
+                    || matches!(
+                        ch,
+                        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                    )
+            }))
+        .then(|| text.to_owned())
+    }
+
+    let message = record.get("message").unwrap_or(record);
+    Some(SavedAnswerModel {
+        id: identifier(message.get("model"), 256)?,
+        provider: identifier(message.get("provider"), 128),
+    })
 }
 
 fn read_session_transcript_with_limits(
@@ -1470,19 +1502,20 @@ fn read_session_transcript_with_filter(
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
     let regions = read_transcript_regions(&path, prefix_limit, tail_limit)?;
     let mut entries = Vec::new();
+    let mut collect_entry = |entry, _: &Value| entries.push(entry);
     let mut line_index = 0_usize;
     let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
         &regions.prefix,
         !regions.truncated,
         &mut line_index,
-        &mut entries,
+        &mut collect_entry,
         entry_filter,
     );
     let (tail_malformed, tail_incomplete) = parse_transcript_region(
         &regions.tail,
         regions.tail_reaches_end,
         &mut line_index,
-        &mut entries,
+        &mut collect_entry,
         entry_filter,
     );
 
@@ -1613,7 +1646,7 @@ fn parse_transcript_region(
     region: &[u8],
     reaches_end: bool,
     line_index: &mut usize,
-    entries: &mut Vec<TranscriptEntry>,
+    mut accept_entry: impl FnMut(TranscriptEntry, &Value),
     entry_filter: TranscriptEntryFilter,
 ) -> (usize, bool) {
     let mut malformed_records = 0;
@@ -1648,7 +1681,7 @@ fn parse_transcript_region(
             Ok(value) => {
                 if entry_filter.allows(&value) {
                     if let Some(entry) = transcript_entry_from_value(&value, current_index) {
-                        entries.push(entry);
+                        accept_entry(entry, &value);
                     }
                 }
             }
@@ -4300,6 +4333,71 @@ mod tests {
         comparison_fixture(&path, &project, "changed-id", "different session");
         assert!(super::read_saved_answer_preview(&path_text, &root, "same", &key).is_err());
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn compared_answer_attribution_is_from_exact_saved_dialogue_not_later_records() {
+        use serde_json::json;
+
+        let record = |provider: &str, model: &str, reason: &str, text: &str| {
+            json!({"type": "message", "message": {
+                "role": "assistant", "provider": provider, "model": model,
+                "stopReason": reason, "content": [{"type": "text", "text": text}]
+            }})
+        };
+        let preview = |records: &[serde_json::Value]| {
+            super::saved_answer_preview_from_regions(super::TranscriptRegions {
+                prefix: records
+                    .iter()
+                    .map(|value| format!("{value}\n"))
+                    .collect::<String>()
+                    .into_bytes(),
+                tail: Vec::new(),
+                truncated: false,
+                tail_reaches_end: true,
+            })
+        };
+        let changed = json!({"type": "model_change", "model": "later-provider/new-model"});
+        let interrupted = record("later-provider", "new-model", "aborted", "interrupted");
+        for provider in ["first-provider", "second-provider"] {
+            let reply = record(provider, "shared-model", "stop", "stored answer");
+            let result = preview(&[reply, changed.clone(), interrupted.clone()]);
+            let actual = result.author_model.unwrap();
+            assert_eq!(result.body, "stored answer");
+            assert_eq!(actual.id, "shared-model");
+            assert_eq!(actual.provider.as_deref(), Some(provider));
+        }
+
+        let old = json!({"type": "message", "model": "outer-model", "provider": "outer-provider",
+            "message": {"role": "assistant", "content": "old reply"}});
+        let no_model = preview(&[
+            record("first-provider", "shared-model", "stop", "earlier reply"),
+            old,
+            changed.clone(),
+        ]);
+        assert_eq!(no_model.body, "old reply");
+        assert!(no_model.author_model.is_none());
+
+        let bare = preview(&[record("", "recorded-model", "stop", "bare"), changed]);
+        let actual = bare.author_model.unwrap();
+        assert_eq!(actual.id, "recorded-model");
+        assert!(actual.provider.is_none());
+
+        let invalid = preview(&[record(
+            "first-provider",
+            &"x".repeat(257),
+            "stop",
+            "visible",
+        )]);
+        assert_eq!(invalid.body, "visible");
+        assert!(invalid.author_model.is_none());
+        let blocked = preview(&[record(
+            "bad\u{202e}provider",
+            "normal-model",
+            "stop",
+            "visible",
+        )]);
+        assert!(blocked.author_model.unwrap().provider.is_none());
     }
 
     #[cfg(unix)]

@@ -43,7 +43,8 @@
   margin: 0;
 }
 
-.answer-comparison-path {
+.answer-comparison-path,
+.answer-comparison-model {
   color: var(--text-soft);
   overflow-wrap: anywhere;
 }

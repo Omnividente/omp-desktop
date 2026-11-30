@@ -102,9 +102,27 @@ function AnswerSide({
           {result.partial && <p role="status">{t(lang, "answerComparePartial")}</p>}
           {result.cropped && <p role="status">{t(lang, "answerCompareCropped")}</p>}
           {result.body ? (
-            <pre aria-label={label} className="answer-comparison-text" tabIndex={0}>
-              {result.body}
-            </pre>
+            <>
+              <p className="answer-comparison-model">
+                {t(lang, "answerCompareAuthorModel")}{" "}
+                {result.authorModel ? (
+                  <>
+                    <bdi>
+                      {result.authorModel.provider ? `${result.authorModel.provider} / ` : ""}
+                      {result.authorModel.id}
+                    </bdi>
+                    {!result.authorModel.provider && (
+                      <> ({t(lang, "answerCompareProviderNotRecorded")})</>
+                    )}
+                  </>
+                ) : (
+                  t(lang, "answerCompareModelNotRecorded")
+                )}
+              </p>
+              <pre aria-label={label} className="answer-comparison-text" tabIndex={0}>
+                {result.body}
+              </pre>
+            </>
           ) : (
             <p role="status">{t(lang, "answerCompareEmpty")}</p>
           )}
