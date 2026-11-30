@@ -3,6 +3,7 @@ use crate::sessions::normalize_windows_verbatim_path;
 use crate::{
     diagnostics,
     omp_command::GITHUB_AUTH_ENV_KEYS,
+    runtime_approval::RuntimeApprovals,
     session_lease::{SessionLease, SessionLeasePurpose},
     sessions::{
         apply_handoff_title_pins, apply_session_primary_provider_pin, apply_session_title_pin,
@@ -61,6 +62,7 @@ const PTY_INPUT_QUEUE_CAPACITY: usize = 64;
 const PTY_INPUT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 static NEXT_TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_OUTPUT_GENERATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_TOOL_APPROVAL_SCOPE: AtomicU64 = AtomicU64::new(1);
 // Deliberate 4 Hz polling: watchers exist only while the PTY is alive, and polling avoids
 // platform-specific rename/replacement gaps for OMP's append-only runtime files.
 const SESSION_DISCOVERY_INTERVAL: Duration = Duration::from_millis(250);
@@ -487,6 +489,8 @@ struct TerminalProcess {
     writer: Option<Arc<TerminalWriter>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     process_id: Option<u32>,
+    launched_at: OffsetDateTime,
+    tool_approval_scope: u64,
     cwd: String,
     resume_path: Option<String>,
     pending_resume_path: Option<String>,
@@ -928,6 +932,7 @@ pub struct SwitchInputRecoveryRequest {
 #[serde(rename_all = "camelCase")]
 pub struct TerminalStarted {
     pub terminal_id: String,
+    pub tool_approval_scope: u64,
     pub process_id: Option<u32>,
     pub cwd: String,
 }
@@ -1030,6 +1035,7 @@ struct PtyExitSignal {
 #[serde(rename_all = "camelCase")]
 struct PtySessionEvent {
     terminal_id: String,
+    tool_approval_scope: u64,
     session: crate::models::SessionSummary,
 }
 
@@ -1044,6 +1050,8 @@ struct PtySessionTitleEvent {
 #[serde(rename_all = "camelCase")]
 enum PtyRuntimeEventKind {
     Activity,
+    ToolApprovalPending,
+    ToolApprovalCleared,
     RuntimeError,
     ModelChange,
     RetryFallbackApplied,
@@ -1066,6 +1074,8 @@ struct PtyRuntimeEvent {
     fallback_to: Option<String>,
     fallback_role: Option<String>,
     resolved_model_is_fallback: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_approval_scope: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2344,6 +2354,7 @@ fn spawn_terminal_process(
             ));
         }
     };
+    let launched_at = OffsetDateTime::now_utc();
     let mut child = pair
         .slave
         .spawn_command(command)
@@ -2446,6 +2457,7 @@ fn spawn_terminal_process(
         ));
     }
     let runtime_session_path = resume_path.clone();
+    let tool_approval_scope = NEXT_TOOL_APPROVAL_SCOPE.fetch_add(1, Ordering::Relaxed);
     let (exit_sender, exit_receiver) = mpsc::sync_channel(1);
     let output = Arc::new(Mutex::new(TerminalOutputState::new(
         NEXT_OUTPUT_GENERATION.fetch_add(1, Ordering::Relaxed),
@@ -2456,6 +2468,8 @@ fn spawn_terminal_process(
         writer: Some(writer),
         killer: Some(killer),
         process_id,
+        launched_at,
+        tool_approval_scope,
         cwd: cwd.clone(),
         resume_path,
         pending_resume_path: None,
@@ -2503,13 +2517,20 @@ fn spawn_terminal_process(
     }
     if restartable {
         if let Some(session_path) = runtime_session_path {
-            spawn_runtime_watcher(app.clone(), terminal_id.clone(), session_path, output);
+            spawn_runtime_watcher(
+                app.clone(),
+                terminal_id.clone(),
+                session_path,
+                output,
+                tool_approval_scope,
+            );
         }
         spawn_session_watcher(app.clone(), terminal_id.clone());
     }
 
     Ok(TerminalStarted {
         terminal_id,
+        tool_approval_scope,
         process_id,
         cwd,
     })
@@ -2833,15 +2854,13 @@ fn publish_discovered_session<F>(
     output: &SharedTerminalOutput,
     session_lease: SessionLease,
     publish: F,
-) -> bool
+) -> Option<u64>
 where
-    F: FnOnce(),
+    F: FnOnce(u64),
 {
-    let previous_lease = {
+    let (previous_lease, scope) = {
         let mut processes = lock_processes(state);
-        let Some(process) = processes.get_mut(terminal_id) else {
-            return false;
-        };
+        let process = processes.get_mut(terminal_id)?;
         if !process.restartable
             || process.exited
             || process.exit_pending
@@ -2849,19 +2868,21 @@ where
             || !process.discovery_pending
             || process.resume_path.as_deref() != previous_path
         {
-            return false;
+            return None;
         }
         process.pending_resume_path = None;
         process.discovery_pending = false;
         process.resume_path = Some(resume_path.to_owned());
+        let scope = NEXT_TOOL_APPROVAL_SCOPE.fetch_add(1, Ordering::Relaxed);
+        process.tool_approval_scope = scope;
         let previous_lease = process.session_lease.replace(session_lease);
         // Event publication is serialized with close/exit and the path+lease transition.
         // The callback must not reacquire processes/session_files/settings.
-        publish();
-        previous_lease
+        publish(scope);
+        (previous_lease, scope)
     };
     drop(previous_lease);
-    true
+    Some(scope)
 }
 
 fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathPoll) -> bool {
@@ -2912,24 +2933,31 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
     } else {
         apply_known_session_title_pin(app, &mut session);
     }
-    if publish_discovered_session(
+    if let Some(scope) = publish_discovered_session(
         &state,
         terminal_id,
         &resume_path,
         previous_path.as_deref(),
         &output,
         session_lease,
-        || {
+        |scope| {
             let _ = app.emit(
                 "pty-session",
                 PtySessionEvent {
                     terminal_id: terminal_id.to_owned(),
                     session,
+                    tool_approval_scope: scope,
                 },
             );
         },
     ) {
-        spawn_runtime_watcher(app.clone(), terminal_id.to_owned(), resume_path, output);
+        spawn_runtime_watcher(
+            app.clone(),
+            terminal_id.to_owned(),
+            resume_path,
+            output,
+            scope,
+        );
     }
     false
 }
@@ -3152,6 +3180,7 @@ struct RuntimeWatchCursor {
     watermark: RuntimeEventWatermark,
     baseline_snapshot: Option<RuntimeBaselineSnapshot>,
     initial_history_complete: bool,
+    approval_replayed_through: u64,
     checkpoint_from_tail: bool,
     baseline_session_title: Option<String>,
     baseline_fallback_title: Option<String>,
@@ -3189,14 +3218,15 @@ struct RuntimeRecovery {
     length: u64,
     cursor: RuntimeWatchCursor,
     filter: Option<RuntimeRecoveryFilter>,
+    scanned_length: u64,
 }
 
 impl RuntimeWatchCursor {
-    fn at_end(path: &Path) -> Self {
+    fn at_end(path: &Path, approvals: Option<&mut RuntimeApprovals>) -> Self {
         let Ok(file) = fs::File::open(path) else {
             return Self::default();
         };
-        Self::baseline(file).unwrap_or_default()
+        Self::baseline(file, approvals).unwrap_or_default()
     }
 
     fn take_baseline_session_title(&mut self) -> (Option<String>, bool) {
@@ -3206,7 +3236,7 @@ impl RuntimeWatchCursor {
         (generated.or(fallback), generated_seen)
     }
 
-    fn baseline(mut file: fs::File) -> Option<Self> {
+    fn baseline(mut file: fs::File, mut approvals: Option<&mut RuntimeApprovals>) -> Option<Self> {
         let metadata = file.metadata().ok()?;
         let identity = RuntimeFileIdentity::from_file(&file, &metadata);
         let length = metadata.len();
@@ -3246,26 +3276,36 @@ impl RuntimeWatchCursor {
                 // A dense prefix must not consume the tail's title lookup budget. A current
                 // title slot in the prefix remains authoritative over legacy tail records.
                 baseline_lines_remaining = RUNTIME_TITLE_BASELINE_LINES;
+                if let Some(approvals) = approvals.as_deref_mut() {
+                    approvals.invalidate();
+                }
             }
             let mut observe = |bytes: &[u8]| {
-                let valid = observe_runtime_line(checkpoint, watermark, bytes);
-                if valid && separated_tail {
+                let read_title = baseline_lines_remaining > 0;
+                baseline_lines_remaining = baseline_lines_remaining.saturating_sub(1);
+                let Some(value) = serde_json::from_slice::<Value>(bytes).ok() else {
+                    return false;
+                };
+                let next = runtime_checkpoint_from_value(&value, bytes);
+                watermark.observe(&next);
+                *checkpoint = Some(next);
+                if let Some(approvals) = approvals.as_deref_mut() {
+                    approvals.observe(&value);
+                }
+                if separated_tail {
                     checkpoint_from_tail = true;
                 }
-                if baseline_lines_remaining > 0 {
-                    baseline_lines_remaining -= 1;
-                    if valid {
-                        if accept_generated_title {
-                            if let Some(title) = session_title_from_line(bytes) {
-                                baseline_session_title = Some(title);
-                            }
-                        }
-                        if baseline_fallback_title.is_none() {
-                            baseline_fallback_title = session_title_fallback_from_line(bytes);
+                if read_title {
+                    if accept_generated_title {
+                        if let Some(title) = session_title_from_line(bytes) {
+                            baseline_session_title = Some(title);
                         }
                     }
+                    if baseline_fallback_title.is_none() {
+                        baseline_fallback_title = session_title_fallback_from_line(bytes);
+                    }
                 }
-                valid
+                true
             };
             file.seek(SeekFrom::Start(start)).ok()?;
             let mut remaining = end - start;
@@ -3357,6 +3397,7 @@ impl RuntimeWatchCursor {
             watermark: RuntimeEventWatermark::default(),
             baseline_snapshot: None,
             initial_history_complete: true,
+            approval_replayed_through: 0,
             checkpoint_from_tail: true,
             baseline_session_title: None,
             baseline_fallback_title: None,
@@ -3415,29 +3456,20 @@ fn record_runtime_anchor(anchor: &mut Vec<u8>, data: &[u8]) {
 
 fn runtime_line_checkpoint(line: &[u8]) -> Option<RuntimeLineCheckpoint> {
     let value = serde_json::from_slice::<Value>(line).ok()?;
+    Some(runtime_checkpoint_from_value(&value, line))
+}
+
+fn runtime_checkpoint_from_value(value: &Value, line: &[u8]) -> RuntimeLineCheckpoint {
     let timestamp_nanos = value
         .get("timestamp")
         .and_then(Value::as_str)
         .or_else(|| value.pointer("/message/timestamp").and_then(Value::as_str))
         .and_then(|timestamp| OffsetDateTime::parse(timestamp, &Rfc3339).ok())
         .map(OffsetDateTime::unix_timestamp_nanos);
-    Some(RuntimeLineCheckpoint {
-        key: RuntimeLineKey::from_value_and_line(&value, line),
+    RuntimeLineCheckpoint {
+        key: RuntimeLineKey::from_value_and_line(value, line),
         timestamp_nanos,
-    })
-}
-
-fn observe_runtime_line(
-    checkpoint: &mut Option<RuntimeLineCheckpoint>,
-    watermark: &mut RuntimeEventWatermark,
-    line: &[u8],
-) -> bool {
-    let Some(next) = runtime_line_checkpoint(line) else {
-        return false;
-    };
-    watermark.observe(&next);
-    *checkpoint = Some(next);
-    true
+    }
 }
 
 fn scan_runtime_file<F>(mut file: fs::File, on_line: F) -> Option<RuntimeFileScan>
@@ -3516,6 +3548,7 @@ where
 fn recover_runtime_cursor(
     file: fs::File,
     cursor: &mut RuntimeWatchCursor,
+    mut approvals: Option<&mut RuntimeApprovals>,
 ) -> Option<RuntimeRecovery> {
     let metadata = file.metadata().ok()?;
     let history_complete =
@@ -3532,9 +3565,13 @@ fn recover_runtime_cursor(
     let mut baseline_watermark = RuntimeEventWatermark::default();
     let mut checkpoint_watermark = RuntimeEventWatermark::default();
     let mut scanned = scan_runtime_file(file, |start, end, line| {
-        let Some(candidate) = runtime_line_checkpoint(line) else {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
             return;
         };
+        if let Some(approvals) = approvals.as_deref_mut() {
+            approvals.observe(&value);
+        }
+        let candidate = runtime_checkpoint_from_value(&value, line);
         baseline_watermark.observe(&candidate);
         if previous_checkpoint
             .as_ref()
@@ -3607,6 +3644,7 @@ fn recover_runtime_cursor(
         length,
         cursor: next,
         filter,
+        scanned_length: scanned.scanned_length,
     })
 }
 
@@ -3615,12 +3653,18 @@ fn process_runtime_line<F>(
     watermark: &mut RuntimeEventWatermark,
     recovery_filter: Option<&RuntimeRecoveryFilter>,
     line: &[u8],
+    approvals: Option<&mut RuntimeApprovals>,
     on_line: &mut F,
 ) -> bool
 where
     F: FnMut(&[u8]),
 {
-    let candidate = runtime_line_checkpoint(line);
+    let candidate = serde_json::from_slice::<Value>(line).ok().map(|value| {
+        if let Some(approvals) = approvals {
+            approvals.observe(&value);
+        }
+        runtime_checkpoint_from_value(&value, line)
+    });
     let should_emit = recovery_filter
         .map(|filter| filter.should_emit(candidate.as_ref()))
         .unwrap_or(true);
@@ -3640,22 +3684,38 @@ fn read_runtime_tail<F>(
     length: u64,
     cursor: &mut RuntimeWatchCursor,
     recovery_filter: Option<&RuntimeRecoveryFilter>,
+    mut approvals: Option<&mut RuntimeApprovals>,
     on_line: &mut F,
-) where
+) -> bool
+where
     F: FnMut(&[u8]),
 {
-    if length <= cursor.offset || file.seek(SeekFrom::Start(cursor.offset)).is_err() {
-        return;
+    if length <= cursor.offset {
+        return true;
+    }
+    if file.seek(SeekFrom::Start(cursor.offset)).is_err() {
+        return false;
     }
     let mut remaining = length - cursor.offset;
     let mut buffer = [0_u8; 8192];
     while remaining > 0 {
-        let chunk = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
+        let mut bytes = remaining.min(buffer.len() as u64);
+        let mut live_approvals = None;
+        if let Some(tracker) = approvals.as_deref_mut() {
+            if cursor.offset < cursor.approval_replayed_through {
+                // Recovery already reconstructed the approval state up to its
+                // captured EOF. Do not feed replayed lines back into that state.
+                bytes = bytes.min(cursor.approval_replayed_through - cursor.offset);
+            } else {
+                live_approvals = Some(tracker);
+            }
+        }
+        let chunk = usize::try_from(bytes).unwrap_or(buffer.len());
         let Ok(read) = file.read(&mut buffer[..chunk]) else {
-            return;
+            return false;
         };
         if read == 0 {
-            return;
+            return false;
         }
         let data = &buffer[..read];
         cursor.offset = cursor.offset.saturating_add(read as u64);
@@ -3675,6 +3735,7 @@ fn read_runtime_tail<F>(
                 watermark,
                 recovery_filter,
                 runtime_line,
+                live_approvals.as_deref_mut(),
                 on_line,
             ) {
                 *checkpoint_from_tail = true;
@@ -3688,11 +3749,13 @@ fn read_runtime_tail<F>(
     {
         let mut completed = Vec::with_capacity(cursor.line.capacity());
         std::mem::swap(&mut completed, &mut cursor.line);
+        let live_approvals = approvals.filter(|_| cursor.offset > cursor.approval_replayed_through);
         if process_runtime_line(
             &mut cursor.checkpoint,
             &mut cursor.watermark,
             recovery_filter,
             &completed,
+            live_approvals,
             on_line,
         ) {
             cursor.checkpoint_from_tail = true;
@@ -3700,29 +3763,46 @@ fn read_runtime_tail<F>(
         completed.clear();
         cursor.line = completed;
     }
+    true
 }
 
-fn poll_runtime_file<F, R>(
+#[cfg(test)]
+fn poll_runtime_file<F, R>(path: &Path, cursor: &mut RuntimeWatchCursor, on_reset: R, on_line: F)
+where
+    F: FnMut(&[u8]),
+    R: FnMut(),
+{
+    poll_runtime_file_with_approvals(path, cursor, None, on_reset, on_line);
+}
+
+fn poll_runtime_file_with_approvals<F, R>(
     path: &Path,
     cursor: &mut RuntimeWatchCursor,
+    approvals: Option<&mut RuntimeApprovals>,
     mut on_reset: R,
     mut on_line: F,
-) where
+) -> bool
+where
     F: FnMut(&[u8]),
     R: FnMut(),
 {
     let Ok(mut file) = fs::File::open(path) else {
-        return;
+        return false;
     };
     if !cursor.initialized {
-        if let Some(next) = RuntimeWatchCursor::baseline(file) {
-            *cursor = next;
+        let mut rebuilt = approvals.as_deref().map(RuntimeApprovals::fresh);
+        let Some(next) = RuntimeWatchCursor::baseline(file, rebuilt.as_mut()) else {
+            return false;
+        };
+        if let Some((tracking, snapshot)) = approvals.zip(rebuilt) {
+            *tracking = snapshot;
         }
-        return;
+        *cursor = next;
+        return true;
     }
 
     let Ok(metadata) = file.metadata() else {
-        return;
+        return false;
     };
     let identity = RuntimeFileIdentity::from_file(&file, &metadata);
     let length = metadata.len();
@@ -3731,20 +3811,33 @@ fn poll_runtime_file<F, R>(
         || !cursor.anchor_matches(&mut file);
     if reset {
         on_reset();
-        let Some(recovery) = recover_runtime_cursor(file, cursor) else {
-            return;
+        let mut rebuilt = approvals.as_deref().map(RuntimeApprovals::fresh);
+        let Some(recovery) = recover_runtime_cursor(file, cursor, rebuilt.as_mut()) else {
+            return false;
         };
         let RuntimeRecovery {
             mut file,
             length,
             cursor: next,
             filter,
+            scanned_length,
         } = recovery;
         *cursor = next;
-        read_runtime_tail(&mut file, length, cursor, filter.as_ref(), &mut on_line);
-        return;
+        let approvals = approvals.zip(rebuilt).map(|(tracking, snapshot)| {
+            *tracking = snapshot;
+            cursor.approval_replayed_through = scanned_length;
+            tracking
+        });
+        return read_runtime_tail(
+            &mut file,
+            length,
+            cursor,
+            filter.as_ref(),
+            approvals,
+            &mut on_line,
+        );
     }
-    read_runtime_tail(&mut file, length, cursor, None, &mut on_line);
+    read_runtime_tail(&mut file, length, cursor, None, approvals, &mut on_line)
 }
 
 fn runtime_event_for_emit(thinking: &mut bool, event: PtyRuntimeEvent) -> Option<PtyRuntimeEvent> {
@@ -3791,6 +3884,52 @@ fn emit_runtime_error(app: &AppHandle, terminal_id: &str, message: String) {
             fallback_to: None,
             fallback_role: None,
             resolved_model_is_fallback: None,
+            tool_approval_scope: None,
+        },
+    );
+}
+
+fn emit_tool_approval_status(
+    app: &AppHandle,
+    terminal_id: &str,
+    session_path: &str,
+    output: &SharedTerminalOutput,
+    scope: u64,
+    pending: bool,
+) {
+    let state = app.state::<TerminalState>();
+    let processes = lock_processes(&state);
+    if !processes.get(terminal_id).is_some_and(|process| {
+        !process.exited
+            && !process.exit_pending
+            && Arc::ptr_eq(&process.output, output)
+            && process.resume_path.as_deref() == Some(session_path)
+            && process.tool_approval_scope == scope
+    }) {
+        return;
+    }
+    // Serialized with session handoff and exit so the retired watcher can never
+    // put the old cue back on the terminal after a new path has been published.
+    let _ = app.emit(
+        "pty-runtime",
+        PtyRuntimeEvent {
+            terminal_id: terminal_id.to_owned(),
+            kind: if pending {
+                PtyRuntimeEventKind::ToolApprovalPending
+            } else {
+                PtyRuntimeEventKind::ToolApprovalCleared
+            },
+            model: None,
+            model_role: None,
+            thinking_level: None,
+            configured_thinking_level: None,
+            activity: None,
+            error_message: None,
+            fallback_from: None,
+            fallback_to: None,
+            fallback_role: None,
+            resolved_model_is_fallback: None,
+            tool_approval_scope: Some(scope),
         },
     );
 }
@@ -3800,27 +3939,43 @@ fn spawn_runtime_watcher(
     terminal_id: String,
     session_path: String,
     output: SharedTerminalOutput,
+    scope: u64,
 ) {
     let error_app = app.clone();
     let error_terminal_id = terminal_id.clone();
     if let Err(error) = thread::Builder::new()
         .name(format!("runtime-watcher-{terminal_id}"))
         .spawn(move || {
-            // Close/exit/handoff may have occurred between publication and thread startup.
-            {
+            // Close, exit or handoff can win before this watcher starts.
+            let launched_at = {
                 let state = app.state::<TerminalState>();
                 let processes = lock_processes(&state);
-                if !processes.get(&terminal_id).is_some_and(|process| {
+                let Some(process) = processes.get(&terminal_id).filter(|process| {
                     !process.exited
                         && !process.exit_pending
                         && Arc::ptr_eq(&process.output, &output)
                         && process.resume_path.as_deref() == Some(session_path.as_str())
-                }) {
+                        && process.tool_approval_scope == scope
+                }) else {
                     return;
-                }
-            }
+                };
+                process.launched_at
+            };
             let path = PathBuf::from(&session_path);
-            let mut cursor = RuntimeWatchCursor::at_end(&path);
+            let mut approvals = RuntimeApprovals::new(launched_at);
+            let mut cursor = RuntimeWatchCursor::at_end(&path, Some(&mut approvals));
+            if !cursor.initialized {
+                approvals.invalidate();
+            }
+            let mut reported_wait = approvals.waiting();
+            emit_tool_approval_status(
+                &app,
+                &terminal_id,
+                &session_path,
+                &output,
+                scope,
+                reported_wait,
+            );
             let (initial_title, mut generated_title_seen) = cursor.take_baseline_session_title();
             let mut fallback_title_seen = initial_title.is_some() && !generated_title_seen;
             let mut emitted_title = initial_title;
@@ -3843,6 +3998,7 @@ fn spawn_runtime_watcher(
                     };
                     if !Arc::ptr_eq(&process.output, &output)
                         || process.resume_path.as_deref() != Some(session_path.as_str())
+                        || process.tool_approval_scope != scope
                     {
                         return;
                     }
@@ -3852,9 +4008,10 @@ fn spawn_runtime_watcher(
                     return;
                 }
 
-                poll_runtime_file(
+                let healthy = poll_runtime_file_with_approvals(
                     &path,
                     &mut cursor,
+                    Some(&mut approvals),
                     || {},
                     |runtime_line| {
                         if let Some(title) = session_title_for_emit(
@@ -3878,6 +4035,20 @@ fn spawn_runtime_watcher(
                         }
                     },
                 );
+                // Hide an uncertain cue but keep the exact append cursor and
+                // state to resume correctly if the same file can be read again.
+                let waiting = healthy && approvals.waiting();
+                if waiting != reported_wait {
+                    emit_tool_approval_status(
+                        &app,
+                        &terminal_id,
+                        &session_path,
+                        &output,
+                        scope,
+                        waiting,
+                    );
+                    reported_wait = waiting;
+                }
                 thread::sleep(SESSION_DISCOVERY_INTERVAL);
             }
         })
@@ -4037,7 +4208,11 @@ fn session_title_for_emit(
 
 fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeEvent> {
     let value = serde_json::from_slice::<Value>(line).ok()?;
-    let activity = activity_from_value(&value).map(str::to_owned);
+    runtime_event_from_value(terminal_id, &value)
+}
+
+fn runtime_event_from_value(terminal_id: &str, value: &Value) -> Option<PtyRuntimeEvent> {
+    let activity = activity_from_value(value).map(str::to_owned);
     match value.get("type").and_then(Value::as_str)? {
         "retry_fallback_applied" => {
             let fallback_to = value.get("to").and_then(Value::as_str).map(str::to_owned);
@@ -4054,6 +4229,7 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
                 fallback_to,
                 fallback_role: value.get("role").and_then(Value::as_str).map(str::to_owned),
                 resolved_model_is_fallback: None,
+                tool_approval_scope: None,
             })
         }
         "model_change" => Some(PtyRuntimeEvent {
@@ -4074,6 +4250,7 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
             resolved_model_is_fallback: value
                 .get("resolvedModelIsFallback")
                 .and_then(Value::as_bool),
+            tool_approval_scope: None,
         }),
         "thinking_level_change" => {
             let thinking_level = value
@@ -4098,10 +4275,11 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
                 fallback_to: None,
                 fallback_role: None,
                 resolved_model_is_fallback: None,
+                tool_approval_scope: None,
             })
         }
         "message" | "custom" => {
-            let error_message = runtime_error_message(&value);
+            let error_message = runtime_error_message(value);
             activity.map(|activity| PtyRuntimeEvent {
                 terminal_id: terminal_id.to_owned(),
                 kind: if error_message.is_some() {
@@ -4119,6 +4297,7 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
                 fallback_to: None,
                 fallback_role: None,
                 resolved_model_is_fallback: None,
+                tool_approval_scope: None,
             })
         }
         _ => None,
@@ -5453,13 +5632,15 @@ mod tests {
             previous_path.as_deref(),
             &output,
             session_lease,
-            || {
+            |scope| {
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
+                    tool_approval_scope: scope,
                     session: *session,
                 });
             }
-        ));
+        )
+        .is_some());
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].terminal_id, "terminal-1");
         assert_eq!(events[0].session.id, "fresh-id");
@@ -5548,15 +5729,16 @@ mod tests {
                 }
             }
             let mut publications = 0;
-            assert!(!publish_discovered_session(
+            assert!(publish_discovered_session(
                 &state,
                 "terminal-1",
                 &resume_path,
                 previous_path.as_deref(),
                 &output,
                 session_lease,
-                || publications += 1
-            ));
+                |_| publications += 1
+            )
+            .is_none());
             assert_eq!(publications, 0);
             let owner = SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).unwrap();
             drop(owner);
@@ -5617,7 +5799,7 @@ mod tests {
             previous_path.as_deref(),
             &output,
             session_lease,
-            || {
+            |scope| {
                 for path in [&previous, &next] {
                     let error = SessionLease::acquire(path, SessionLeasePurpose::Resume, false)
                         .err()
@@ -5626,11 +5808,14 @@ mod tests {
                 }
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
+                    tool_approval_scope: scope,
                     session: *session,
                 });
             }
-        ));
+        )
+        .is_some());
         assert_eq!(events.len(), 1);
+        assert_ne!(events[0].tool_approval_scope, 0);
         assert_eq!(events[0].session.id, "next-id");
         let owner = SessionLease::acquire(&previous, SessionLeasePurpose::Resume, false).unwrap();
         drop(owner);
@@ -5814,6 +5999,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn watcher_baseline_distinguishes_new_activation_from_an_old_unresolved_approval() {
+        let nonce = super::OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let path =
+            std::env::temp_dir().join(format!("omp-approval-{}-{nonce}.jsonl", std::process::id()));
+        let launch =
+            super::OffsetDateTime::parse("2026-11-30T16:06:42.200Z", &super::Rfc3339).unwrap();
+        let old = r#"{"type":"custom","customType":"session_activation","timestamp":"2026-11-29T16:06:42.335Z"}
+{"type":"custom","customType":"tool_approval_requested","data":{"toolCallId":"old","requestedAt":"2026-11-29T16:06:42.437Z"}}
+"#;
+        let new = r#"{"type":"custom","customType":"session_activation","timestamp":"2026-11-30T16:06:42.335Z"}
+{"type":"custom","customType":"tool_approval_requested","data":{"toolCallId":"fresh","requestedAt":"2026-11-30T16:06:42.437Z"}}
+"#;
+        let mut approvals = super::RuntimeApprovals::new(launch);
+        fs::write(&path, old).unwrap();
+        let cursor = RuntimeWatchCursor::at_end(&path, Some(&mut approvals));
+        assert!(cursor.initialized);
+        assert!(!approvals.waiting());
+        fs::write(&path, format!("{old}{new}")).unwrap();
+        let cursor = RuntimeWatchCursor::at_end(&path, Some(&mut approvals));
+        assert!(cursor.initialized);
+        assert!(approvals.waiting());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn approval_poll_recovers_first_attach_transient_loss_and_replacement() {
+        let nonce = super::OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("omp-approval-poll-{}-{nonce}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("active.jsonl");
+        let held = directory.join("held.jsonl");
+        let launch =
+            super::OffsetDateTime::parse("2026-11-30T16:06:42.200Z", &super::Rfc3339).unwrap();
+        let mut tracker = super::RuntimeApprovals::new(launch);
+        let mut cursor = RuntimeWatchCursor::default();
+        let poll = |cursor: &mut RuntimeWatchCursor, tracker: &mut super::RuntimeApprovals| {
+            super::poll_runtime_file_with_approvals(&path, cursor, Some(tracker), || {}, |_| {})
+        };
+        assert!(!poll(&mut cursor, &mut tracker));
+        let activation = r#"{"type":"custom","customType":"session_activation","timestamp":"2026-11-30T16:06:42.335Z"}
+"#;
+        let request = r#"{"type":"custom","customType":"tool_approval_requested","timestamp":"2026-11-30T16:06:42.437Z","data":{"toolCallId":"first","requestedAt":"2026-11-30T16:06:42.437Z"}}
+"#;
+        let resolved = r#"{"type":"custom","customType":"tool_approval_resolved","timestamp":"2026-11-30T16:07:00.000Z","data":{"toolCallId":"first","approved":false}}
+"#;
+        fs::write(&path, format!("{activation}{request}")).unwrap();
+        assert!(poll(&mut cursor, &mut tracker) && tracker.waiting());
+        fs::rename(&path, &held).unwrap();
+        assert!(!poll(&mut cursor, &mut tracker));
+        {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().append(true).open(&held).unwrap();
+            file.write_all(resolved.as_bytes()).unwrap();
+        }
+        fs::rename(&held, &path).unwrap();
+        assert!(poll(&mut cursor, &mut tracker) && !tracker.waiting());
+        fs::rename(&path, &held).unwrap();
+        let next = request
+            .replace("first", "second")
+            .replace("16:06:42.437Z", "16:07:01.100Z");
+        fs::write(&path, format!("{activation}{request}{resolved}{next}")).unwrap();
+        assert!(poll(&mut cursor, &mut tracker) && tracker.waiting());
+        {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(resolved.replace("first", "second").as_bytes())
+                .unwrap();
+        }
+        assert!(poll(&mut cursor, &mut tracker) && !tracker.waiting());
+        drop(cursor);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     fn terminal_process(
         resume_path: Option<String>,
         writer: Option<Box<dyn Write + Send>>,
@@ -5832,6 +6092,8 @@ mod tests {
             }),
             killer: None,
             process_id: Some(7),
+            launched_at: super::OffsetDateTime::UNIX_EPOCH,
+            tool_approval_scope: 0,
             cwd: "/tmp/project".to_owned(),
             resume_path,
             pending_resume_path: None,
@@ -7512,7 +7774,7 @@ mod tests {
         )
         .expect("runtime title fixture should be writable");
 
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let (initial_title, mut generated_title_seen) = cursor.take_baseline_session_title();
         let mut fallback_title_seen = initial_title.is_some() && !generated_title_seen;
         assert_eq!(
@@ -7731,7 +7993,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"error-1\",\"timestamp\":\"2026-08-09T10:00:00Z\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"old failure\"}}\n",
         )
         .expect("historical error fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut events = Vec::new();
         poll_runtime_file(&path, &mut cursor, || {}, |line| events.push(line.to_vec()));
 
@@ -7762,7 +8024,7 @@ mod tests {
             "omp-desktop-runtime-absent-{}-{nonce}.jsonl",
             std::process::id()
         ));
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut events = Vec::new();
 
         fs::write(
@@ -7807,7 +8069,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"user-1\",\"timestamp\":\"2026-08-09T10:00:01Z\",\"message\":{\"role\":\"user\"}}\n"
         );
         fs::write(&path, baseline).expect("baseline fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::write(
             &path,
             format!(
@@ -7850,7 +8112,7 @@ mod tests {
         let path = directory.join("session.jsonl");
         let checkpoint = "{\"type\":\"message\",\"id\":\"checkpoint\",\"timestamp\":\"2026-08-09T10:00:03Z\",\"message\":{\"role\":\"user\"}}\n";
         fs::write(&path, checkpoint).expect("exact filter baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::write(
             &path,
             format!(
@@ -7895,7 +8157,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"old-1\",\"timestamp\":\"2026-08-09T10:00:00Z\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("old segment should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("session.old.jsonl"))
             .expect("old segment should be rotatable");
         fs::write(
@@ -7938,7 +8200,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"old-user\",\"timestamp\":\"2026-08-09T10:00:03Z\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("watermark baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("session.old.jsonl"))
             .expect("watermark baseline should be rotatable");
         fs::write(
@@ -7986,7 +8248,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"shared\",\"timestamp\":\"2026-08-09T10:00:03Z\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("reused id baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("baseline.jsonl"))
             .expect("reused id baseline should be rotatable");
         fs::write(
@@ -8035,7 +8297,7 @@ mod tests {
             ),
         )
         .expect("ambiguous checkpoint baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("baseline.jsonl"))
             .expect("ambiguous checkpoint baseline should be rotatable");
         fs::write(
@@ -8083,7 +8345,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"old-user\",\"timestamp\":\"2026-08-09T10:00:00Z\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("double rotation baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("baseline.jsonl"))
             .expect("double rotation baseline should be rotatable");
         fs::write(
@@ -8106,7 +8368,8 @@ mod tests {
             length,
             cursor: next,
             filter,
-        } = recover_runtime_cursor(held_file, &mut cursor)
+            ..
+        } = recover_runtime_cursor(held_file, &mut cursor, None)
             .expect("held replacement should recover as one snapshot");
         cursor = next;
         let mut ids = Vec::new();
@@ -8115,6 +8378,7 @@ mod tests {
             length,
             &mut cursor,
             filter.as_ref(),
+            None,
             &mut |line| {
                 let value = serde_json::from_slice::<serde_json::Value>(line)
                     .expect("recovered line should stay valid JSON");
@@ -8197,7 +8461,7 @@ mod tests {
             b"{\"type\":\"message\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("initial runtime fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut resets = 0;
         let mut activities = Vec::new();
 
@@ -8522,7 +8786,7 @@ mod tests {
             file.write_all(b"\n{\"type\":\"title_change\",\"title\":\"Tail title\"}\n")
                 .expect("tail title should be writable");
             drop(file);
-            let mut cursor = RuntimeWatchCursor::at_end(&path);
+            let mut cursor = RuntimeWatchCursor::at_end(&path, None);
             assert_eq!(
                 cursor.take_baseline_session_title(),
                 (Some(title_slot.unwrap_or("Tail title").to_owned()), true)
@@ -8591,7 +8855,7 @@ mod tests {
                     .expect("final historical record should be writable");
             }
             drop(file);
-            let mut cursor = RuntimeWatchCursor::at_end(&path);
+            let mut cursor = RuntimeWatchCursor::at_end(&path, None);
             assert_eq!(
                 cursor.take_baseline_session_title(),
                 (Some("Large session".to_owned()), true)
@@ -8678,7 +8942,7 @@ mod tests {
             ),
         )
         .expect("pending event fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut file = fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -8734,7 +8998,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"idle-1\",\"timestamp\":\"2026-08-09T10:00:00Z\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\"}}",
         );
         fs::write(&path, contents).expect("activity fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut activities = Vec::new();
         poll_runtime_file(
             &path,

@@ -4232,6 +4232,7 @@ button:disabled {
   font-weight: 650;
 }
 
+.terminal-tab-approval,
 .terminal-tab-fallback {
   flex: none;
   color: var(--warning);
@@ -4273,6 +4274,7 @@ button:disabled {
   box-shadow: 0 0 0 3px rgba(239, 112, 112, 0.1);
 }
 
+.status-dot.is-approval,
 .status-dot.is-fallback {
   background: var(--warning);
   box-shadow: 0 0 0 3px rgba(231, 189, 114, 0.1);

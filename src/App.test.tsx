@@ -5345,6 +5345,54 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("preserves a cue from the new native terminal while provider-pin restart awaits its response", async () => {
+    const restart = deferred<TerminalStarted>()
+    vi.mocked(api.setTerminalPrimaryProviderPin).mockReturnValue(restart.promise)
+    await mountAndResume()
+    act(() => element(".primary-provider-pin").click())
+    const receive = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-runtime")![1] as EventCallback<PtyRuntimeEvent>
+    const send = (
+      kind: PtyRuntimeEvent["kind"],
+      toolApprovalScope: number,
+      terminalId = "approval-after-restart",
+    ) =>
+      receive({
+        event: "pty-runtime",
+        id: 1,
+        payload: {
+          terminalId,
+          kind,
+          toolApprovalScope,
+          activity: null,
+          model: null,
+          modelRole: null,
+          thinkingLevel: null,
+          configuredThinkingLevel: null,
+          errorMessage: null,
+          fallbackFrom: null,
+          fallbackTo: null,
+          fallbackRole: null,
+          resolvedModelIsFallback: null,
+        },
+      })
+    await act(async () => send("toolApprovalPending", 42))
+    expect(container.querySelector(".terminal-tab-approval")).toBeNull()
+    await act(async () =>
+      restart.resolve({
+        ...started,
+        terminalId: "approval-after-restart",
+        toolApprovalScope: 42,
+      }),
+    )
+    expect(container.querySelector(".terminal-tab-approval")).not.toBeNull()
+    await act(async () => send("toolApprovalCleared", 41))
+    expect(container.querySelector(".terminal-tab-approval")).not.toBeNull()
+    await act(async () => send("toolApprovalCleared", 42))
+    expect(container.querySelector(".terminal-tab-approval")).toBeNull()
+  })
+
   it("does not start a Desktop installer while provider-pin restart is pending, even before a render", async () => {
     const restart = deferred<TerminalStarted>()
     vi.mocked(api.setTerminalPrimaryProviderPin).mockReturnValue(restart.promise)

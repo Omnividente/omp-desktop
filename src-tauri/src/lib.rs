@@ -10,6 +10,7 @@ mod omp_command;
 mod operational_config;
 mod provider_config;
 mod resource_health;
+mod runtime_approval;
 mod secrets;
 mod session_deletion;
 mod session_lease;
