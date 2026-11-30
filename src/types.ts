@@ -457,6 +457,7 @@ export interface CodexSessionSummary {
 
 export interface TerminalStarted {
   terminalId: string
+  toolApprovalScope?: number
   processId: number | null
   cwd: string
 }
@@ -506,6 +507,7 @@ export interface TerminalCapture {
 
 export interface PtySessionEvent {
   terminalId: string
+  toolApprovalScope?: number
   session: SessionSummary
 }
 
@@ -516,6 +518,8 @@ export interface PtySessionTitleEvent {
 
 export type PtyRuntimeEventKind =
   | "activity"
+  | "toolApprovalPending"
+  | "toolApprovalCleared"
   | "runtimeError"
   | "modelChange"
   | "retryFallbackApplied"
@@ -535,6 +539,7 @@ export interface PtyRuntimeEvent {
   fallbackTo: string | null
   fallbackRole: string | null
   resolvedModelIsFallback: boolean | null
+  toolApprovalScope?: number
 }
 
 export interface PtyUpdateEvent {
@@ -578,6 +583,8 @@ export interface TerminalTab {
   currentThinking?: string | null
   currentThinkingConfigured?: string | null
   completedResponseVersion?: number
+  toolApprovalScope?: number
+  toolApprovalPendingScope?: number | null
   primaryProviderPinned: boolean
   primaryProviderPinPending: boolean
   preserveFocusOnAttach?: boolean

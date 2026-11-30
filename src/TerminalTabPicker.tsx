@@ -1,3 +1,4 @@
+import { isWaitingForToolApproval } from "./runtimeEvents"
 import { useId, useLayoutEffect, useRef, useState } from "react"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -120,13 +121,15 @@ export function TerminalTabPicker({
             const sessionStatus =
               tab.status !== "running"
                 ? null
-                : runtimeStatus === "error"
-                  ? t(language, "sessionErrorTitle")
-                  : runtimeStatus === "fallback"
-                    ? t(language, "sessionFallbackTitle")
-                    : tab.activity === "thinking"
-                      ? t(language, "sessionThinkingTitle")
-                      : null
+                : isWaitingForToolApproval(tab)
+                  ? t(language, "sessionApprovalPending")
+                  : runtimeStatus === "error"
+                    ? t(language, "sessionErrorTitle")
+                    : runtimeStatus === "fallback"
+                      ? t(language, "sessionFallbackTitle")
+                      : tab.activity === "thinking"
+                        ? t(language, "sessionThinkingTitle")
+                        : null
             return (
               <button
                 aria-current={tab.id === activeTabId ? "true" : undefined}

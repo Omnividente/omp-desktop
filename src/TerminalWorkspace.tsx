@@ -1,3 +1,4 @@
+import { isWaitingForToolApproval } from "./runtimeEvents"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { CompletedAnswers } from "./CompletedAnswers"
 import { Icon } from "./Icon"
@@ -437,14 +438,17 @@ export function TerminalWorkspace({
             >
               {tabs.map((tab, index) => {
                 const runtimeStatus = runtimeStatusByTerminal[tab.id] ?? "normal"
-                const visualStatus =
-                  runtimeStatus !== "normal"
+                const awaitingApproval = isWaitingForToolApproval(tab)
+                const visualStatus = awaitingApproval
+                  ? "approval"
+                  : runtimeStatus !== "normal"
                     ? runtimeStatus
                     : tab.activity === "thinking"
                       ? "thinking"
                       : "normal"
-                const accessibleStatus =
-                  runtimeStatus === "error"
+                const accessibleStatus = awaitingApproval
+                  ? t(language, "sessionApprovalPending")
+                  : runtimeStatus === "error"
                     ? t(language, "sessionErrorTitle")
                     : runtimeStatus === "fallback"
                       ? t(language, "sessionFallbackTitle")
@@ -515,18 +519,25 @@ export function TerminalWorkspace({
                       <span className={`status-dot is-${tab.status} is-${visualStatus}`} />
                       <Icon name="terminal" size={14} />
                       <span className="terminal-tab-label">{tab.label}</span>
-                      {runtimeStatus === "normal" && tab.activity === "thinking" && (
-                        <span aria-live="polite" className="terminal-tab-thinking">
-                          <span className="thinking-pulse" />
-                          {t(language, "thinkingShort")}
+                      {awaitingApproval && (
+                        <span aria-live="polite" className="terminal-tab-approval">
+                          {t(language, "sessionApprovalShort")}
                         </span>
                       )}
-                      {runtimeStatus === "error" && (
+                      {!awaitingApproval &&
+                        runtimeStatus === "normal" &&
+                        tab.activity === "thinking" && (
+                          <span aria-live="polite" className="terminal-tab-thinking">
+                            <span className="thinking-pulse" />
+                            {t(language, "thinkingShort")}
+                          </span>
+                        )}
+                      {!awaitingApproval && runtimeStatus === "error" && (
                         <span aria-live="assertive" className="terminal-tab-error">
                           {t(language, "sessionErrorShort")}
                         </span>
                       )}
-                      {runtimeStatus === "fallback" && (
+                      {!awaitingApproval && runtimeStatus === "fallback" && (
                         <span aria-live="polite" className="terminal-tab-fallback">
                           {t(language, "fallbackActive")}
                         </span>
