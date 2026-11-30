@@ -2,6 +2,8 @@ export type Lang = "ru" | "en" | "zh"
 
 export const UI_TEXT = {
   ru: {
+    projectDialogueMatchMissing:
+      "Найденное сообщение больше не доступно в загруженной истории. Закройте окно и повторите поиск.",
     modelPassportInputRate: "Входной токен",
     modelPassportOutputRate: "Выходной токен",
     modelPassportCacheReadRate: "Чтение кэша",
@@ -856,6 +858,8 @@ export const UI_TEXT = {
     failed: "Ошибок",
   },
   en: {
+    projectDialogueMatchMissing:
+      "The matched message is no longer in the loaded history. Close this window and search again.",
     modelPassportInputRate: "Input",
     modelPassportOutputRate: "Output",
     modelPassportCacheReadRate: "Cache read",
@@ -1706,6 +1710,7 @@ export const UI_TEXT = {
     failed: "Failed",
   },
   zh: {
+    projectDialogueMatchMissing: "已匹配的消息不在当前加载的历史记录中。请关闭此窗口并重新搜索。",
     modelComparisonTitle: "比较元数据",
     modelComparisonSelected: "已选择",
     modelComparisonCandidate: "预览",

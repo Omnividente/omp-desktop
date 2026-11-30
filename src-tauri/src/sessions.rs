@@ -2,14 +2,15 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, ProjectDialogueCandidate, ProjectDialogueHit,
-        ProjectDialogueSearch, SessionScanWarning, SessionSummary, SessionTranscript,
-        TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        ImportMode, ImportSessionRequest, ProjectDialogueAnchor, ProjectDialogueCandidate,
+        ProjectDialogueHit, ProjectDialogueSearch, SessionScanWarning, SessionSummary,
+        SessionTranscript, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -1119,6 +1120,7 @@ fn validated_external_import_source(path: &str) -> Result<PathBuf, String> {
 struct TranscriptRegions {
     prefix: Vec<u8>,
     tail: Vec<u8>,
+    tail_record_start: u64,
     truncated: bool,
     tail_reaches_end: bool,
 }
@@ -1388,12 +1390,8 @@ fn search_project_dialogue_in_files(
         if regions.truncated {
             result.partial_sessions += 1;
         }
-        if let Some((role, excerpt)) = recent_dialogue_match(&regions, &folded_query) {
-            result.hits.push(ProjectDialogueHit {
-                path: requested_path.clone(),
-                role,
-                excerpt,
-            });
+        if let Some(hit) = recent_dialogue_match(&regions, &folded_query, requested_path) {
+            result.hits.push(hit);
         }
     }
     Ok(result)
@@ -1423,11 +1421,32 @@ fn fold_dialogue_query(query: &str) -> String {
     query.chars().flat_map(char::to_lowercase).collect()
 }
 
-fn recent_dialogue_match(regions: &TranscriptRegions, query: &str) -> Option<(String, String)> {
-    for row in regions
-        .tail
-        .rsplit(|byte| *byte == b'\n')
-        .chain(regions.prefix.rsplit(|byte| *byte == b'\n'))
+fn record_fingerprint(row: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(64);
+    for byte in Sha256::digest(row.strip_suffix(b"\n").unwrap_or(row)) {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn reverse_records(region: &[u8], start: u64) -> impl Iterator<Item = (u64, &[u8])> {
+    let mut remaining = region.len();
+    region.rsplit(|byte| *byte == b'\n').map(move |row| {
+        remaining = remaining.saturating_sub(row.len());
+        let offset = start + remaining as u64;
+        remaining = remaining.saturating_sub(1);
+        (offset, row)
+    })
+}
+
+fn recent_dialogue_match(
+    regions: &TranscriptRegions,
+    query: &str,
+    path: &str,
+) -> Option<ProjectDialogueHit> {
+    for (offset, row) in reverse_records(&regions.tail, regions.tail_record_start)
+        .chain(reverse_records(&regions.prefix, 0))
     {
         let Ok(value) = serde_json::from_slice::<Value>(row) else {
             continue;
@@ -1446,7 +1465,15 @@ fn recent_dialogue_match(regions: &TranscriptRegions, query: &str) -> Option<(St
         };
         let (_, dialogue) = transcript_content_texts(message.get("content"));
         if let Some(excerpt) = project_dialogue_excerpt(&dialogue, query) {
-            return Some((role, excerpt));
+            return Some(ProjectDialogueHit {
+                path: path.to_owned(),
+                role,
+                excerpt,
+                anchor: ProjectDialogueAnchor {
+                    byte_offset: offset.to_string(),
+                    row_sha256: record_fingerprint(row),
+                },
+            });
         }
     }
     None
@@ -1564,6 +1591,21 @@ pub fn read_session_transcript(
     )
 }
 
+pub(crate) fn read_session_transcript_at_match(
+    path: &str,
+    session_root: &Path,
+    anchor: &ProjectDialogueAnchor,
+) -> Result<SessionTranscript, String> {
+    read_session_transcript_with_filter(
+        path,
+        session_root,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        TranscriptEntryFilter::All,
+        Some(anchor),
+    )
+}
+
 pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTranscript, String> {
     read_session_transcript_with_filter(
         path,
@@ -1571,6 +1613,7 @@ pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTr
         TRANSCRIPT_PREFIX_BYTES,
         TRANSCRIPT_TAIL_BYTES,
         TranscriptEntryFilter::CompletedAnswers,
+        None,
     )
 }
 
@@ -1586,6 +1629,7 @@ fn read_session_transcript_with_limits(
         prefix_limit,
         tail_limit,
         TranscriptEntryFilter::All,
+        None,
     )
 }
 
@@ -1595,26 +1639,44 @@ fn read_session_transcript_with_filter(
     prefix_limit: usize,
     tail_limit: usize,
     entry_filter: TranscriptEntryFilter,
+    anchor: Option<&ProjectDialogueAnchor>,
 ) -> Result<SessionTranscript, String> {
     let path = validated_session_file(path, session_root)?;
     let session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
     let regions = read_transcript_regions(&path, prefix_limit, tail_limit)?;
+    let anchor = anchor.and_then(|anchor| {
+        let offset = anchor.byte_offset.parse::<u64>().ok()?;
+        if anchor.byte_offset.len() > 20
+            || anchor.row_sha256.len() != 64
+            || !anchor.row_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        // Verify against the header in the same retained bytes as the match.
+        let (id, cwd) = project_dialogue_header(&regions.prefix)?;
+        (id == session.id && cwd == normalize_windows_verbatim_path(PathBuf::from(&session.cwd)))
+            .then_some((offset, anchor.row_sha256.as_str()))
+    });
     let mut entries = Vec::new();
     let mut line_index = 0_usize;
-    let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
+    let (prefix_malformed, prefix_incomplete, prefix_match) = parse_transcript_region(
         &regions.prefix,
+        0,
         !regions.truncated,
         &mut line_index,
         &mut entries,
         entry_filter,
+        anchor,
     );
-    let (tail_malformed, tail_incomplete) = parse_transcript_region(
+    let (tail_malformed, tail_incomplete, tail_match) = parse_transcript_region(
         &regions.tail,
+        regions.tail_record_start,
         regions.tail_reaches_end,
         &mut line_index,
         &mut entries,
         entry_filter,
+        anchor,
     );
 
     Ok(SessionTranscript {
@@ -1624,6 +1686,7 @@ fn read_session_transcript_with_filter(
         truncated: regions.truncated,
         malformed_records: prefix_malformed + tail_malformed,
         incomplete_last_record: prefix_incomplete || tail_incomplete,
+        matched_entry_index: prefix_match.or(tail_match),
     })
 }
 
@@ -1669,6 +1732,7 @@ fn read_transcript_regions_from_file(
             return Ok(TranscriptRegions {
                 prefix: full,
                 tail: Vec::new(),
+                tail_record_start: 0,
                 truncated: false,
                 tail_reaches_end: false,
             });
@@ -1713,8 +1777,10 @@ fn read_transcript_regions_from_file(
         tail.truncate(tail_limit);
         trim_trailing_partial_line(&mut tail);
     }
+    let mut tail_record_start = tail_start;
     if !starts_at_record {
         if let Some(first_newline) = tail.iter().position(|byte| *byte == b'\n') {
+            tail_record_start += first_newline as u64 + 1;
             tail.drain(..=first_newline);
         } else {
             tail.clear();
@@ -1724,6 +1790,7 @@ fn read_transcript_regions_from_file(
     Ok(TranscriptRegions {
         prefix,
         tail,
+        tail_record_start,
         truncated: true,
         tail_reaches_end,
     })
@@ -1742,14 +1809,20 @@ fn trim_trailing_partial_line(bytes: &mut Vec<u8>) {
 
 fn parse_transcript_region(
     region: &[u8],
+    start: u64,
     reaches_end: bool,
     line_index: &mut usize,
     entries: &mut Vec<TranscriptEntry>,
     entry_filter: TranscriptEntryFilter,
-) -> (usize, bool) {
+    anchor: Option<(u64, &str)>,
+) -> (usize, bool, Option<usize>) {
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
+    let mut matched_entry = None;
+    let mut offset = start;
     for row in region.split_inclusive(|byte| *byte == b'\n') {
+        let row_offset = offset;
+        offset = offset.saturating_add(row.len() as u64);
         let current_index = *line_index;
         *line_index = line_index.saturating_add(1);
         let terminated = row.last() == Some(&b'\n');
@@ -1779,6 +1852,13 @@ fn parse_transcript_region(
             Ok(value) => {
                 if entry_filter.allows(&value) {
                     if let Some(entry) = transcript_entry_from_value(&value, current_index) {
+                        if entry.dialogue_text.is_some()
+                            && anchor.is_some_and(|(offset, fingerprint)| {
+                                row_offset == offset && record_fingerprint(row) == fingerprint
+                            })
+                        {
+                            matched_entry = Some(entries.len());
+                        }
                         entries.push(entry);
                     }
                 }
@@ -1787,7 +1867,7 @@ fn parse_transcript_region(
             Err(_) => malformed_records += 1,
         }
     }
-    (malformed_records, incomplete_last_record)
+    (malformed_records, incomplete_last_record, matched_entry)
 }
 
 impl TranscriptEntryFilter {
@@ -4461,6 +4541,102 @@ mod tests {
         assert_eq!(result.hits[0].path, visible);
         assert_eq!(result.hits[0].role, "assistant");
         assert_eq!(result.hits[0].excerpt, "Новый ПРОТОКОЛ");
+    }
+
+    #[test]
+    fn project_dialogue_reopens_the_reported_record_not_the_earlier_repeat() {
+        let fixture = ProjectDialogueFixture::new();
+        let path = fixture.write_session("sessions/repeat.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","id":"repeat","message":{"role":"user","content":"needle early"}}),
+            serde_json::json!({"type":"message","id":"repeat","message":{"role":"assistant","content":"needle later"}}),
+        ]);
+        // A valid final JSON record without LF, following CRLF records.
+        let bytes = fs::read_to_string(&path).unwrap();
+        fs::write(&path, bytes.trim_end_matches('\n').replace('\n', "\r\n")).unwrap();
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "needle",
+            &root,
+        )
+        .unwrap();
+        let hit = &result.hits[0];
+        assert_eq!(hit.excerpt, "needle later");
+        let hit_transcript =
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor).unwrap();
+        assert_eq!(hit_transcript.matched_entry_index, Some(1));
+        assert_eq!(
+            hit_transcript.entries[1].dialogue_text.as_deref(),
+            Some("needle later")
+        );
+        assert!(read_session_transcript(&path, &root)
+            .unwrap()
+            .matched_entry_index
+            .is_none());
+        // Keep the session header, row ID and byte length unchanged. A row
+        // digest mismatch must never fall back to the other matching message.
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, original.replace("needle later", "needle newer")).unwrap();
+        assert_eq!(
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor)
+                .unwrap()
+                .matched_entry_index,
+            None,
+        );
+    }
+
+    #[test]
+    fn project_dialogue_anchor_survives_a_different_retained_window_and_append() {
+        let fixture = ProjectDialogueFixture::new();
+        let wide =
+            "x".repeat(super::PROJECT_DIALOGUE_PREFIX_BYTES + super::PROJECT_DIALOGUE_TAIL_BYTES);
+        let path = fixture.write_session("sessions/window.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"needle early"}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":wide}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":"needle retained row"}}),
+        ]);
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "needle",
+            &root,
+        )
+        .unwrap();
+        assert_eq!(result.partial_sessions, 1);
+        let hit = &result.hits[0];
+        assert_eq!(hit.excerpt, "needle retained row");
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", serde_json::json!({"type":"message","message":{"role":"user","content":"needle after search"}})).unwrap();
+        let transcript =
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor).unwrap();
+        assert!(!transcript.truncated);
+        let selected = transcript.matched_entry_index.unwrap();
+        assert_eq!(selected, 2);
+        assert_eq!(
+            transcript.entries[selected].dialogue_text.as_deref(),
+            Some("needle retained row")
+        );
+        // Change the transcript budget so the record now falls in the omitted gap.
+        let before = fs::read(&path).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", serde_json::json!({"type":"message","message":{"role":"user","content":"z".repeat(1024)}})).unwrap();
+        let truncated = super::read_session_transcript_with_filter(
+            &path,
+            &root,
+            512,
+            300,
+            super::TranscriptEntryFilter::All,
+            Some(&hit.anchor),
+        )
+        .unwrap();
+        assert!(truncated.truncated && truncated.matched_entry_index.is_none());
+        assert_eq!(
+            truncated.entries[0].dialogue_text.as_deref(),
+            Some("needle early")
+        );
+        assert!(fs::read(&path).unwrap().starts_with(&before));
     }
 
     #[test]

@@ -62,6 +62,16 @@ function Harness({
   return (
     <>
       <button onClick={() => void state.loadTranscript(session)}>Open transcript</button>
+      <button
+        onClick={() =>
+          void state.loadDialogueMatch(session, "needle", {
+            byteOffset: "42",
+            rowSha256: "a".repeat(64),
+          })
+        }
+      >
+        Open matched dialogue
+      </button>
       <button onClick={() => void state.loadTranscriptPath(session.filePath)}>
         Read current transcript
       </button>
@@ -77,6 +87,8 @@ function Harness({
           lang={lang}
           {...state}
           initialPosition={state.transcriptInitialPosition}
+          initialSourceMode={state.transcriptInitialSourceMode}
+          dialogueTarget={state.transcriptDialogueTarget}
           transcriptSession={state.transcriptSession}
           launching={null}
           runtimeAvailable
@@ -569,6 +581,53 @@ it("finds offscreen occurrences, scrolls inside one tall message and wraps in bo
   )
   await flushFrames()
   expect(currentOccurrence()?.dataset.matchIndex).toBe("2")
+})
+
+it("opens the exact selected offscreen project message instead of the earlier repeat", async () => {
+  const entries = transcript.entries.map((entry, index) => {
+    const text =
+      index === 1
+        ? "needle early fixture"
+        : index === 130
+          ? "needle selected fixture"
+          : `filler ${index}`
+    return { ...entry, category: "dialogue" as const, role: "assistant", text, dialogueText: text }
+  })
+  expect(entries.length).toBeGreaterThan(130)
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries,
+    matchedEntryIndex: 130,
+  })
+  await click("Close")
+  await click("Open matched dialogue")
+  expect(container.querySelector('[aria-label="Matches"]')?.textContent).toBe("2 / 2")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle selected fixture")
+  await click("Previous match")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle early fixture")
+})
+
+it("keeps the verified project row when local Unicode search produces no highlight there", async () => {
+  const entries = transcript.entries.map((entry, index) => {
+    const text =
+      index === 1
+        ? "needle early fixture"
+        : index === 130
+          ? "loaded exact fixture"
+          : `filler ${index}`
+    return { ...entry, category: "dialogue" as const, text, dialogueText: text }
+  })
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries,
+    matchedEntryIndex: 130,
+  })
+  await click("Close")
+  await click("Open matched dialogue")
+  expect(currentOccurrence()).toBeNull()
+  expect(readingRow().textContent).toContain("loaded exact fixture")
+  await click("Next match")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle early fixture")
 })
 
 it("reindexes rendered and source text without shifting Unicode highlights or selection", async () => {
