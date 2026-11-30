@@ -6,7 +6,7 @@ use crate::{
         OmpAgentInfo, OmpConfigSaveRequest, OmpConfigSnapshot, OmpConfigWarning, OmpCredentialInfo,
         OmpModelInfo, OmpOperationalChange, OmpRoleInfo, OmpUpdateInfo, SettingsPatch,
     },
-    omp_command::{run_omp_command, OmpOperation},
+    omp_command::{resolve_omp_agent_directory, run_omp_command, OmpOperation},
     operational_config::{self, OperationalTransaction},
     provider_config,
     settings::{resolve_omp, SettingsTransaction},
@@ -303,8 +303,30 @@ fn load_config_snapshot_with_refresh(
             ),
         });
     }
+    let agent_directory =
+        match resolve_omp_agent_directory(&omp.executable, &app_settings.provider_env) {
+            Ok(path) => Some(path),
+            Err(message) => {
+                warnings.push(OmpConfigWarning {
+                    source: "config".to_owned(),
+                    code: "omp_agent_directory_failed".to_owned(),
+                    message,
+                });
+                None
+            }
+        };
+    if agent_directory
+        .as_deref()
+        .is_some_and(|directory| custom_provider_write_scope(app, app_settings, directory).is_err())
+    {
+        warnings.push(OmpConfigWarning {
+            source: "providers".to_owned(),
+            code: "omp_custom_provider_profile_read_only".to_owned(),
+            message: CUSTOM_PROVIDER_READ_ONLY.to_owned(),
+        });
+    }
     let credentials = build_credentials(
-        app,
+        agent_directory.as_deref(),
         app_settings,
         &models,
         &usage.providers,
@@ -328,6 +350,7 @@ fn load_config_snapshot_with_refresh(
         app_settings,
         &raw,
         &mut warnings,
+        agent_directory.as_deref(),
     );
 
     Ok(OmpConfigSnapshot {
@@ -428,8 +451,52 @@ struct ModelsYamlProvider {
     api: Option<String>,
 }
 
-fn load_models_yaml(app: &AppHandle) -> BTreeMap<String, ModelsYamlProvider> {
-    let Ok(path) = provider_config::models_path(app) else {
+const CUSTOM_PROVIDER_READ_ONLY: &str = "В активном профиле OMP можно просматривать пользовательских провайдеров, но добавление и удаление из Desktop недоступно: ключи Desktop пока общие для профилей.";
+
+fn custom_provider_write_scope(
+    app: &AppHandle,
+    settings: &AppSettings,
+    reported: &Path,
+) -> Result<(), String> {
+    // Preserve the previous default/single-agent-dir editor scope. Reading a
+    // runtime-selected profile does not make Desktop's provider keys profile-aware.
+    let default = app
+        .path()
+        .home_dir()
+        .map_err(|_| CUSTOM_PROVIDER_READ_ONLY.to_owned())?
+        .join(".omp")
+        .join("agent");
+    let inherited = std::env::var_os("PI_CODING_AGENT_DIR");
+    let has_named_profile = ["OMP_PROFILE", "PI_PROFILE"].iter().any(|key| {
+        std::env::var_os(key).is_some_and(|value| !value.is_empty() && value != "default")
+            || settings.provider_env.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case(key) && !value.is_empty() && value != "default"
+            })
+    });
+    let legacy = inherited.as_ref().map(Path::new).unwrap_or(&default);
+    if can_write_custom_provider(legacy, reported, has_named_profile) {
+        Ok(())
+    } else {
+        Err(CUSTOM_PROVIDER_READ_ONLY.to_owned())
+    }
+}
+
+fn can_write_custom_provider(predicted: &Path, reported: &Path, named_profile: bool) -> bool {
+    !named_profile && same_omp_directory(predicted, reported)
+}
+
+fn same_omp_directory(left: &Path, right: &Path) -> bool {
+    left.is_absolute()
+        && right.is_absolute()
+        && (left == right
+            || matches!(
+                (fs::canonicalize(left), fs::canonicalize(right)),
+                (Ok(left), Ok(right)) if left == right
+            ))
+}
+
+fn load_models_yaml(agent_directory: &Path) -> BTreeMap<String, ModelsYamlProvider> {
+    let Ok(path) = provider_config::models_path(agent_directory, false) else {
         return BTreeMap::new();
     };
     let Ok(contents) = std::fs::read_to_string(path) else {
@@ -442,14 +509,14 @@ fn load_models_yaml(app: &AppHandle) -> BTreeMap<String, ModelsYamlProvider> {
 }
 
 fn build_credentials(
-    app: &AppHandle,
+    agent_directory: Option<&Path>,
     app_settings: &AppSettings,
     models: &[OmpModelInfo],
     usage: &UsageMap,
     disabled_providers: &BTreeSet<String>,
 ) -> Vec<OmpCredentialInfo> {
     build_credentials_from_sources(
-        load_models_yaml(app),
+        agent_directory.map(load_models_yaml).unwrap_or_default(),
         &app_settings.provider_env,
         models,
         usage,
@@ -750,8 +817,9 @@ pub fn save_config(
     let custom_changes_requested =
         !request.custom_provider_upserts.is_empty() || !request.removed_custom_providers.is_empty();
     let mut provider_file_mutation = if custom_changes_requested {
+        custom_provider_write_scope(app, &app_settings, config_transaction.agent_directory())?;
         provider_config::prepare_provider_file_mutation(
-            provider_config::models_path(app)?,
+            provider_config::models_path(config_transaction.agent_directory(), true)?,
             request.custom_provider_upserts,
             request.removed_custom_providers,
         )?
@@ -832,6 +900,17 @@ pub fn save_config(
     let mut settings_save_attempted = false;
     let mut models_file_applied = false;
     let transaction_result = (|| {
+        if credentials_changed {
+            // Desktop forwards the entire env map to OMP, not just API keys.
+            // A redirected profile invalidates the prepared write and rollback.
+            let current = resolve_omp_agent_directory(&omp.executable, &app_settings.provider_env)?;
+            if !same_omp_directory(config_transaction.agent_directory(), &current) {
+                return Err("Активный профиль OMP изменился при сохранении. Изменения в конфигурацию не записаны.".to_owned());
+            }
+            if custom_changes_requested {
+                custom_provider_write_scope(app, &app_settings, &current)?;
+            }
+        }
         if !role_changes.is_empty() {
             expected_roles = config_transaction.apply_roles(
                 &omp.executable,
@@ -2549,6 +2628,7 @@ fn load_agents(
     settings: &AppSettings,
     raw: &Value,
     warnings: &mut Vec<OmpConfigWarning>,
+    agent_directory: Option<&Path>,
 ) -> Vec<OmpAgentInfo> {
     // The public CLI exports bundled definitions but does not expose the session's
     // capability-aware discovery. Do not reproduce extension/marketplace precedence.
@@ -2562,18 +2642,8 @@ fn load_agents(
             directories.push((directory, "project"));
         }
     }
-    match run_omp_text(
-        executable,
-        &["config", "path"],
-        &settings.provider_env,
-        OmpOperation::Config,
-    ) {
-        Ok(path) => directories.push((PathBuf::from(path.trim()).join("agents"), "user")),
-        Err(error) => warnings.push(OmpConfigWarning {
-            source: "agents".to_owned(),
-            code: "agents_user_failed".to_owned(),
-            message: error,
-        }),
+    if let Some(directory) = agent_directory {
+        directories.push((directory.join("agents"), "user"));
     }
     let extensions_disabled = config_value(raw, "disabledProviders")
         .and_then(Value::as_array)
@@ -3210,6 +3280,19 @@ fn interpret_omp_output(
 }
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn existing_custom_provider_scope_never_grants_a_named_or_redirected_write() {
+        let root = std::env::temp_dir();
+        let legacy = root.join("original-agent");
+        let named = root.join("named-agent");
+        assert!(can_write_custom_provider(&legacy, &legacy, false));
+        assert!(!can_write_custom_provider(&legacy, &named, false));
+        assert!(!can_write_custom_provider(&legacy, &legacy, true));
+        assert!(!can_write_custom_provider(&named, &named, true));
+        assert!(!same_omp_directory(Path::new("agent"), Path::new("agent")));
+    }
+
     use super::*;
 
     #[test]

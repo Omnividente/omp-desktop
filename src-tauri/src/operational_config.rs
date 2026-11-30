@@ -1,7 +1,7 @@
 use crate::{
     models::{OmpAgentChange, OmpOperationalChange, OmpOperationalSetting, SettingsPatch},
     omp_bridge::{model_patterns, run_omp_json, run_omp_text},
-    omp_command::{run_omp_command, OmpOperation},
+    omp_command::{resolve_omp_agent_directory, run_omp_command, OmpOperation},
     sessions::atomic_write_private_file,
 };
 use serde_json::Value;
@@ -227,6 +227,7 @@ struct ConfigWrite {
 // comments), but only when no unrelated or subsequent writer would be overwritten.
 // Successful writes always use the runtime's public CLI, locking and merge rules.
 pub(crate) struct OperationalTransaction {
+    agent_directory: PathBuf,
     path: PathBuf,
     writes: Vec<ConfigWrite>,
     expected: BTreeMap<String, Value>,
@@ -234,11 +235,7 @@ pub(crate) struct OperationalTransaction {
 
 impl OperationalTransaction {
     pub(crate) fn prepare(executable: &str, env: &HashMap<String, String>) -> Result<Self, String> {
-        let directory = run_omp_text(executable, &["config", "path"], env, OmpOperation::Config)?;
-        let directory = PathBuf::from(directory.trim());
-        if !directory.is_absolute() {
-            return Err("OMP вернул некорректный путь конфигурации".to_owned());
-        }
+        let directory = resolve_omp_agent_directory(executable, env)?;
         let mut path = directory.join("config.yml");
         if !path
             .try_exists()
@@ -258,10 +255,15 @@ impl OperationalTransaction {
                 fs::canonicalize(path).map_err(|_| "Не удалось разрешить путь конфигурации OMP")?;
         }
         Ok(Self {
+            agent_directory: directory,
             path,
             writes: Vec::new(),
             expected: BTreeMap::new(),
         })
+    }
+
+    pub(crate) fn agent_directory(&self) -> &Path {
+        &self.agent_directory
     }
 
     pub(crate) fn apply(

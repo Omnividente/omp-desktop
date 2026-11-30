@@ -770,6 +770,10 @@ export function SettingsPanel({
       },
     }))
   const credentials = useMemo(() => ompConfig?.credentials ?? [], [ompConfig?.credentials])
+  const providerFileReadOnly = ompConfig?.warnings.some(
+    ({ code }) =>
+      code === "omp_custom_provider_profile_read_only" || code === "omp_agent_directory_failed",
+  )
   const visibleCredentials = useMemo(
     () => credentials.filter((credential) => !removedCustomProviders.includes(credential.provider)),
     [credentials, removedCustomProviders],
@@ -2710,6 +2714,7 @@ export function SettingsPanel({
                                 {credential.custom && (
                                   <button
                                     className="button danger provider-remove-button"
+                                    disabled={providerFileReadOnly}
                                     onClick={() => void removeCustomProvider(credential.provider)}
                                     type="button"
                                   >
@@ -2753,6 +2758,7 @@ export function SettingsPanel({
                           <input
                             aria-describedby="custom-provider-id-help"
                             autoComplete="off"
+                            disabled={providerFileReadOnly}
                             onChange={(event) => setCustomProviderId(event.target.value)}
                             placeholder="my-gateway"
                             spellCheck={false}
@@ -2768,6 +2774,7 @@ export function SettingsPanel({
                         <div className="path-field">
                           <input
                             autoComplete="off"
+                            disabled={providerFileReadOnly}
                             onChange={(event) => setCustomProviderUrl(event.target.value)}
                             placeholder="https://gateway.example.com/v1"
                             spellCheck={false}
@@ -2779,6 +2786,7 @@ export function SettingsPanel({
                         <span>{t(language, "customProviderApi")}</span>
                         <div className="path-field select-field">
                           <select
+                            disabled={providerFileReadOnly}
                             aria-describedby="custom-provider-api-help"
                             onChange={(event) =>
                               setCustomProviderApi(
@@ -2810,6 +2818,7 @@ export function SettingsPanel({
                         <div className="path-field">
                           <input
                             autoComplete="new-password"
+                            disabled={providerFileReadOnly}
                             onChange={(event) => setCustomProviderKey(event.target.value)}
                             placeholder={t(language, "keyValue")}
                             spellCheck={false}
