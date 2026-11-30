@@ -880,8 +880,16 @@ pub struct SessionTranscript {
 pub struct SavedAnswerPreview {
     pub body: String,
     pub timestamp: Option<String>,
+    pub author_model: Option<SavedAnswerModel>,
     pub partial: bool,
     pub cropped: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnswerModel {
+    pub id: String,
+    pub provider: Option<String>,
 }
 
 #[cfg(test)]

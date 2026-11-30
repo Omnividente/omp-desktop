@@ -180,6 +180,7 @@ export interface SessionTranscript {
 export interface SavedAnswerPreview {
   body: string
   timestamp: string | null
+  authorModel: { id: string; provider: string | null } | null
   partial: boolean
   cropped: boolean
 }

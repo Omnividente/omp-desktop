@@ -39,7 +39,14 @@ function session(file: string, values: Partial<SessionSummary> = {}): SessionSum
   }
 }
 function preview(body: string, flags: Partial<SavedAnswerPreview> = {}): SavedAnswerPreview {
-  return { body, timestamp: "2026-11-30T12:00:00Z", partial: false, cropped: false, ...flags }
+  return {
+    body,
+    timestamp: "2026-11-30T12:00:00Z",
+    authorModel: null,
+    partial: false,
+    cropped: false,
+    ...flags,
+  }
 }
 
 let container: HTMLDivElement
@@ -123,6 +130,37 @@ describe("Compare saved answers", () => {
     await choose(0, "")
     expect(bodies()).toEqual([])
     expect(compare().disabled).toBe(true)
+  })
+
+  it("labels each saved reply with its own model, not the session model", async () => {
+    read
+      .mockResolvedValueOnce(
+        preview("A", { authorModel: { id: "shared", provider: "provider-a" } }),
+      )
+      .mockResolvedValueOnce(
+        preview("B", { authorModel: { id: "shared", provider: "provider-b" } }),
+      )
+      .mockResolvedValueOnce(preview("Old A"))
+      .mockResolvedValueOnce(preview("Old B", { authorModel: { id: "stored-id", provider: null } }))
+    await show([
+      { ...first, model: "current/session-model-a" },
+      { ...second, model: "current/session-model-b" },
+    ])
+    await choose(0, first.filePath)
+    await choose(1, second.filePath)
+    await act(async () => compare().click())
+    const labels = () =>
+      [...container.querySelectorAll(".answer-comparison-model")].map((node) => node.textContent)
+    expect(labels()).toEqual([
+      "Model for this answer: provider-a / shared",
+      "Model for this answer: provider-b / shared",
+    ])
+    await act(async () => compare().click())
+    expect(labels()).toEqual([
+      "Model for this answer: not recorded",
+      "Model for this answer: stored-id (provider not recorded)",
+    ])
+    expect(container.textContent).not.toContain("current/session-model")
   })
 
   it("refuses stale identity, keeps an independently readable answer, and labels partial history and crop", async () => {
