@@ -4047,6 +4047,26 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("guards app shortcuts and restores the file-reference trigger even when the click did not focus it", async () => {
+    await act(async () => root.render(<App />))
+    const opener = element<HTMLButtonElement>('[aria-label="Ссылки на файлы для OMP"]')
+    const other = element<HTMLButtonElement>(".runtime-pill")
+    other.focus()
+    await act(async () => opener.click())
+    const panel = element<HTMLElement>('[aria-labelledby="file-reference-title"]')
+    expect(document.activeElement).toBe(panel)
+    await act(async () => {
+      panel.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyN", ctrlKey: true, bubbles: true }),
+      )
+      panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    })
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    expect(panel.isConnected).toBe(false)
+    expect(document.activeElement).toBe(opener)
+  })
+
   it("copy recovery restores destination focus after its original opener disappears", async () => {
     await workspaceBackend(workspacePayload("A", "B"))
     vi.mocked(open).mockResolvedValue("C:/fixture/B")
