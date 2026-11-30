@@ -7,6 +7,7 @@ import { useModalFocus } from "./useModalFocus"
 
 interface TerminalTabPickerProps {
   tabs: TerminalTab[]
+  tabsWithNewAnswers?: ReadonlySet<string>
   activeTabId: string | null
   language: Lang
   runtimeStatusByTerminal: Record<string, RuntimeHealthStatus>
@@ -16,6 +17,7 @@ interface TerminalTabPickerProps {
 
 export function TerminalTabPicker({
   tabs,
+  tabsWithNewAnswers,
   activeTabId,
   language,
   runtimeStatusByTerminal,
@@ -27,6 +29,7 @@ export function TerminalTabPicker({
   const panelRef = useRef<HTMLElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState("")
+  const [onlyNewAnswers, setOnlyNewAnswers] = useState(false)
   const [processState, setProcessState] = useState<"all" | TerminalTab["status"]>("all")
   const onKeyDown = useModalFocus(panelRef, onClose)
   useLayoutEffect(() => inputRef.current?.focus({ preventScroll: true }), [])
@@ -35,6 +38,7 @@ export function TerminalTabPicker({
   const results = tabs.filter(
     (tab) =>
       (processState === "all" || tab.status === processState) &&
+      (!onlyNewAnswers || tabsWithNewAnswers?.has(tab.id)) &&
       [tab.label, tab.cwd].some((value) =>
         value.normalize("NFC").toLocaleLowerCase(language).includes(normalizedQuery),
       ),
@@ -108,6 +112,16 @@ export function TerminalTabPicker({
             <option value="exited">{t(language, "terminalTabPickerStateExited")}</option>
           </select>
         </label>
+        {tabsWithNewAnswers && (
+          <label className="terminal-tab-picker-new-answers">
+            <input
+              type="checkbox"
+              checked={onlyNewAnswers}
+              onChange={(event) => setOnlyNewAnswers(event.target.checked)}
+            />
+            {t(language, "terminalNewAnswersOnly")}
+          </label>
+        )}
         <p aria-live="polite" className="field-help">
           {t(language, "terminalTabPickerCount")
             .replace("{count}", String(results.length))
@@ -138,6 +152,9 @@ export function TerminalTabPicker({
                 <Icon name={tab.id === activeTabId ? "check" : "terminal"} size={16} />
                 <span>
                   <strong>{tab.label}</strong>
+                  {tabsWithNewAnswers?.has(tab.id) && (
+                    <small>{t(language, "terminalNewAnswer")}</small>
+                  )}
                   <small>{tab.cwd}</small>
                   <small>
                     {t(

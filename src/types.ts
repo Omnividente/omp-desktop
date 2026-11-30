@@ -535,6 +535,7 @@ export interface PtyRuntimeEvent {
   fallbackTo: string | null
   fallbackRole: string | null
   resolvedModelIsFallback: boolean | null
+  savedAnswerPath?: string
 }
 
 export interface PtyUpdateEvent {

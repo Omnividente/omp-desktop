@@ -131,6 +131,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Open-tab search can also filter observed process state: all, running or exited. The filter intersects title/path search without stopping, restarting or automatically selecting terminals.
 
+- An open background tab is marked when Desktop observes new saved answer text. The tab picker can show only those tabs. Selecting a marked tab clears its marker; old history, tool steps and errors alone do not count. Markers do not persist after restart.
+
 - Closing the final terminal tab restores lost focus to Home's New session action, to Open folder when no workspace is selected, or to another enabled Home action when launching is unavailable. Restoration requires focus to have belonged to the removed interface; canceled closes and a newer focus choice outside it are respected. An initially empty workspace is not autofocused.
 
 - The Selected project overview button to the left of the terminal tabs opens Home without closing terminals. Selecting a tab or resuming a session returns to the terminal; overview navigation is disabled during launch and Desktop update installation.

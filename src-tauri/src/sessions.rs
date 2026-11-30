@@ -1522,7 +1522,7 @@ impl TranscriptEntryFilter {
     }
 }
 
-fn is_completed_assistant_answer(value: &Value) -> bool {
+pub(crate) fn is_completed_assistant_answer(value: &Value) -> bool {
     if value.get("type").and_then(Value::as_str) != Some("message") {
         return false;
     }

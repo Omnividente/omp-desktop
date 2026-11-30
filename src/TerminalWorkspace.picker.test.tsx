@@ -53,10 +53,12 @@ const initialTabs = Array.from({ length: 30 }, (_, index) => tab(index))
 
 function Harness({
   tabs = initialTabs,
+  tabsWithNewAnswers,
   language = "en",
   runtimeStatusByTerminal = {},
 }: {
   tabs?: TerminalTab[]
+  tabsWithNewAnswers?: ReadonlySet<string>
   language?: Lang
   runtimeStatusByTerminal?: Record<string, RuntimeHealthStatus>
 }) {
@@ -84,6 +86,7 @@ function Harness({
       selectedSession={null}
       selectedWorkspace={null}
       tabs={tabs}
+      tabsWithNewAnswers={tabsWithNewAnswers}
       workspaceSessions={[]}
       onCloseTab={effect}
       onDiscardSwitchRecovery={effect}
@@ -174,6 +177,27 @@ describe("open terminal tab search", () => {
     act(() => root.unmount())
     container.remove()
     outside.remove()
+  })
+
+  it("shows only marked results when filtering saved background answers", () => {
+    act(() => root.render(<Harness tabsWithNewAnswers={new Set(["terminal-29"])} />))
+    expect(trigger().getAttribute("aria-label")).toContain("Tabs with new answers: 1")
+    expect(container.querySelectorAll(".terminal-tab-new-answer")).toHaveLength(1)
+    expect(focus).not.toHaveBeenCalled()
+    open()
+    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(checkbox.parentElement?.textContent).toContain("Only tabs with new answers")
+    act(() => checkbox.click())
+    expect(results()).toHaveLength(1)
+    expect(results()[0].textContent).toContain("Task 29")
+    expect(results()[0].textContent).toContain("New answer")
+    search("project-0")
+    expect(results()).toHaveLength(0)
+    search("project-29")
+    act(() => results()[0].click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+    expect(mounted).toHaveBeenCalledTimes(30)
+    expect(unmounted).not.toHaveBeenCalled()
   })
 
   it("finds and activates an off-strip tab without filtering or remounting terminals", () => {
@@ -311,13 +335,17 @@ describe("open terminal tab search", () => {
     expect(effect).not.toHaveBeenCalled()
   })
 
-  it("traps focus after an empty filter and resets both controls only on reopening", () => {
+  it("traps focus after an empty result and resets the filters on reopening", () => {
     open()
-    const select = filterProcessState("exited")
+    filterProcessState("exited")
     search("missing")
     expect(results()).toHaveLength(0)
-    select.focus()
-    expect(key(select, "Tab").defaultPrevented).toBe(true)
+    const onlyNew = container.querySelector<HTMLInputElement>(
+      '.terminal-tab-picker input[type="checkbox"]',
+    )!
+    act(() => onlyNew.click())
+    onlyNew.focus()
+    expect(key(onlyNew, "Tab").defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(dialog()?.querySelector("button"))
     input().focus()
     key(input(), "Escape")
