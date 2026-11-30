@@ -832,6 +832,9 @@ export const UI_TEXT = {
     sessionCopySelectKnown: "Выбрать известный проект",
     sessionCopyChoose: "Выбрать папку назначения",
     sessionCopyConfirm: "Создать копию",
+    sessionCopyOpen: "Открыть новую копию",
+    sessionCopyOpenUnavailable:
+      "Копия сохранена, но открыть её из этого окна не удалось. Обновите список сессий.",
     sessionCopyUnknown:
       "Результат копирования не подтверждён. Проверьте историю проекта перед новой попыткой.",
     importSessionTitle: "Импорт сессии OMP",
@@ -1673,6 +1676,9 @@ export const UI_TEXT = {
     sessionCopySelectKnown: "Choose a known project",
     sessionCopyChoose: "Choose destination folder",
     sessionCopyConfirm: "Create copy",
+    sessionCopyOpen: "Open new copy",
+    sessionCopyOpenUnavailable:
+      "The copy was saved but could not be opened from this dialog. Refresh the session list.",
     sessionCopyUnknown:
       "Copy result was not confirmed. Check the project history before trying again.",
     importSessionTitle: "Import OMP session",
@@ -2470,6 +2476,8 @@ export const UI_TEXT = {
     sessionCopySelectKnown: "选择已知项目",
     sessionCopyChoose: "选择目标文件夹",
     sessionCopyConfirm: "创建副本",
+    sessionCopyOpen: "打开新副本",
+    sessionCopyOpenUnavailable: "副本已保存，但无法从此窗口打开。请刷新会话列表。",
     sessionCopyUnknown: "复制结果未确认。请先检查项目历史再重试。",
     importSessionTitle: "导入 OMP 会话",
     importMode: "如果该会话已导入",

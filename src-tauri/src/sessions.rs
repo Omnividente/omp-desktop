@@ -1,9 +1,9 @@
 use crate::{
     diagnostics,
     models::{
-        AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
-        TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        AppSettings, BootstrapPayload, CodexSessionSummary, CommittedSessionCopy, ImportItemResult,
+        ImportItemStatus, ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary,
+        SessionTranscript, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -944,6 +944,7 @@ pub fn import_sessions(
                     destination_path: None,
                     status: ImportItemStatus::Failed,
                     message: Some(message),
+                    committed_copy: None,
                 },
             },
         )
@@ -1009,6 +1010,7 @@ fn import_session_inactive(
         destination_path: Some(imported.path.to_string_lossy().into_owned()),
         status: imported.status,
         message: None,
+        committed_copy: imported.committed_copy,
     })
 }
 
@@ -1832,6 +1834,7 @@ fn deduplicate_codex_sessions(mut sessions: Vec<CodexSessionSummary>) -> Vec<Cod
 struct ImportedSession {
     path: PathBuf,
     status: ImportItemStatus,
+    committed_copy: Option<CommittedSessionCopy>,
 }
 
 struct ImportDestination {
@@ -2777,6 +2780,7 @@ fn import_omp_session(
         return Ok(ImportedSession {
             path: destination.path,
             status: destination.status,
+            committed_copy: None,
         });
     }
 
@@ -2787,6 +2791,7 @@ fn import_omp_session(
         .map(str::to_owned)
         .or(title_slot)
         .unwrap_or_else(|| "Imported session".to_owned());
+    let source_cwd = header.get("cwd").and_then(Value::as_str).map(str::to_owned);
     header["id"] = Value::String(destination.session_id.clone());
     header["cwd"] = Value::String(target_cwd.to_owned());
     header["importSource"] = serde_json::json!({
@@ -2795,6 +2800,15 @@ fn import_omp_session(
         "fingerprint": format!("{:016x}", stable_import_hash(bytes)),
         "path": source.to_string_lossy(),
     });
+
+    let copy_write_nonce = matches!(
+        destination.status,
+        ImportItemStatus::Imported | ImportItemStatus::Copied
+    )
+    .then(|| format!("{:032x}", rand::random::<u128>()));
+    if let Some(nonce) = &copy_write_nonce {
+        header["importSource"]["copyWriteNonce"] = Value::String(nonce.clone());
+    }
 
     let mut body = serialize_title_slot(&title, Some("user"), &now)?;
     body.push_str(&serde_json::to_string(&header).unwrap_or_default());
@@ -2831,9 +2845,30 @@ fn import_omp_session(
 
     let staged_artifacts = stage_import_artifacts(source, &destination.path)?;
     commit_import(&destination.path, body.as_bytes(), staged_artifacts)?;
+    // Bind the result to the header this writer just committed, not to whatever
+    // an independent catalog refresh may later find at the destination.
+    let committed_copy = source_cwd
+        .zip(copy_write_nonce)
+        .zip(
+            header
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty()),
+        )
+        .map(
+            |((source_cwd, write_nonce), created_at)| CommittedSessionCopy {
+                id: destination.session_id,
+                cwd: target_cwd.to_owned(),
+                created_at: created_at.to_owned(),
+                source_id,
+                source_cwd,
+                write_nonce,
+            },
+        );
     Ok(ImportedSession {
         path: destination.path,
         status: destination.status,
+        committed_copy,
     })
 }
 
@@ -2861,6 +2896,7 @@ fn import_codex_session(
         return Ok(ImportedSession {
             path: destination.path,
             status: destination.status,
+            committed_copy: None,
         });
     }
     let now = now_iso();
@@ -3019,6 +3055,7 @@ fn import_codex_session(
     Ok(ImportedSession {
         path: destination.path,
         status: destination.status,
+        committed_copy: None,
     })
 }
 
@@ -6491,9 +6528,29 @@ mod tests {
             mode: ImportMode::Skip,
         };
 
+        let check_copy = |result: &crate::models::ImportItemResult| {
+            let path = result.destination_path.as_deref().unwrap();
+            let committed = result.committed_copy.as_ref().unwrap();
+            let raw = fs::read_to_string(path).unwrap();
+            let header: serde_json::Value =
+                serde_json::from_str(raw.lines().nth(1).unwrap()).unwrap();
+            assert_eq!(header["id"], committed.id);
+            assert_eq!(header["cwd"], committed.cwd);
+            assert_eq!(header["timestamp"], committed.created_at);
+            assert_eq!(committed.created_at, "2026-07-20T11:10:00Z");
+            assert_ne!(committed.id, "source-one");
+            assert_eq!(committed.source_id, "source-one");
+            assert_eq!(committed.source_cwd, "/tmp/source");
+            assert_eq!(
+                header["importSource"]["copyWriteNonce"],
+                committed.write_nonce
+            );
+            assert_eq!(committed.write_nonce.len(), 32);
+        };
         let first =
             import_session(&request, &session_root).expect("one-line session should import");
         assert_eq!(first.status, ImportItemStatus::Imported);
+        check_copy(&first);
         let first_path = first
             .destination_path
             .as_deref()
@@ -6509,6 +6566,7 @@ mod tests {
 
         let repeated = import_session(&request, &session_root).expect("repeat should be handled");
         assert_eq!(repeated.status, ImportItemStatus::Skipped);
+        assert!(repeated.committed_copy.is_none());
         assert_eq!(repeated.destination_path.as_deref(), Some(first_path));
 
         let moved_source = root.join("moved-source.jsonl");
@@ -6545,6 +6603,7 @@ mod tests {
         )
         .expect("update mode should replace the import");
         assert_eq!(updated.status, ImportItemStatus::Updated);
+        assert!(updated.committed_copy.is_none());
         let updated_path = updated
             .destination_path
             .as_deref()
@@ -6561,13 +6620,31 @@ mod tests {
         let copied = import_session(
             &ImportSessionRequest {
                 mode: ImportMode::Copy,
-                ..request
+                ..request.clone()
             },
             &session_root,
         )
         .expect("copy mode should create another import");
         assert_eq!(copied.status, ImportItemStatus::Copied);
+        check_copy(&copied);
         assert_ne!(copied.destination_path.as_deref(), Some(updated_path));
+
+        fs::remove_file(copied.destination_path.as_deref().unwrap()).unwrap();
+        let reimport = import_session(
+            &ImportSessionRequest {
+                mode: ImportMode::Copy,
+                ..request
+            },
+            &session_root,
+        )
+        .unwrap();
+        check_copy(&reimport);
+        assert_eq!(reimport.destination_path, copied.destination_path);
+        let before = copied.committed_copy.unwrap();
+        let after = reimport.committed_copy.unwrap();
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.created_at, after.created_at);
+        assert_ne!(before.write_nonce, after.write_nonce);
 
         fs::remove_dir_all(root).expect("fixture should be removable");
     }

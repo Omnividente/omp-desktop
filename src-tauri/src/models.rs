@@ -551,11 +551,24 @@ pub enum ImportItemStatus {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CommittedSessionCopy {
+    pub id: String,
+    pub cwd: String,
+    pub created_at: String,
+    pub source_id: String,
+    pub source_cwd: String,
+    pub write_nonce: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportItemResult {
     pub source_path: String,
     pub destination_path: Option<String>,
     pub status: ImportItemStatus,
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed_copy: Option<CommittedSessionCopy>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1260,12 +1273,14 @@ mod import_batch_tests {
                 destination_path: Some("synthetic-destination".into()),
                 status: ImportItemStatus::Imported,
                 message: None,
+                committed_copy: None,
             },
             ImportItemResult {
                 source_path: "synthetic-failure".into(),
                 destination_path: None,
                 status: ImportItemStatus::Failed,
                 message: Some("synthetic per-file reason".into()),
+                committed_copy: None,
             },
         ]
     }
