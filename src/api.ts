@@ -10,6 +10,7 @@ import type {
   SessionTranscript,
   ResourceHealthSnapshot,
   RuntimeInfo,
+  WorkTabStampRequest,
   SettingsSavePayload,
   SettingsSaveRequest,
   SettingsUnavailableDetails,
@@ -135,7 +136,7 @@ export function startTerminal(
   rows = 36,
   args: string[] | null = null,
   forceSessionLease = false,
-  resumeIdentity?: { id: string; cwd: string; createdAt: string },
+  resumeIdentity?: { id: string; cwd: string; createdAt: string; fileStamp?: string },
 ): Promise<TerminalStarted> {
   return invoke("start_terminal", {
     request: {
@@ -148,6 +149,10 @@ export function startTerminal(
       ...(resumeIdentity && { resumeIdentity }),
     },
   })
+}
+
+export function captureSavedWorkTabStamps(requests: WorkTabStampRequest[]): Promise<unknown> {
+  return invoke("capture_saved_work_tab_stamps", { requests })
 }
 
 export function switchTerminal(

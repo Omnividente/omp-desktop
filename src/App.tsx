@@ -48,6 +48,7 @@ import {
   switchInputRecoveryDetails,
   writeTerminal,
 } from "./api"
+import { SavedWorkTabsPanel } from "./SavedWorkTabsPanel"
 import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
@@ -112,6 +113,7 @@ import type {
   PtyUpdateEvent,
   OmpConfigSnapshot,
   SavedSessionIdentity,
+  SavedWorkTab,
   SessionSummary,
   SettingsUnavailableDetails,
   SettingsSavePayload,
@@ -1862,7 +1864,7 @@ function App() {
     async (
       session?: SessionLaunchTarget,
       initialInput?: string,
-      resumeIdentity?: SavedSessionIdentity,
+      resumeIdentity?: SavedSessionIdentity & { fileStamp?: string },
     ) => {
       if (
         !payload ||
@@ -1881,7 +1883,7 @@ function App() {
         showError(t(lang, "requireOmp"))
         return
       }
-      if (session) {
+      if (session && !resumeIdentity?.fileStamp) {
         const platform = payload.runtime.platform
         const existing = tabs.find(
           (tab) =>
@@ -1922,6 +1924,7 @@ function App() {
                   id: resumeIdentity.id,
                   cwd: resumeIdentity.cwd,
                   createdAt: resumeIdentity.createdAt,
+                  ...(resumeIdentity.fileStamp && { fileStamp: resumeIdentity.fileStamp }),
                 })
               : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
         )
@@ -2056,6 +2059,31 @@ function App() {
       reopeningClosedTabRef.current = false
     }
   }, [isInstallingClientUpdate, lang, lastClosedSavedTab, launchSession, payload, showError])
+
+  const savedWorkSessions = useMemo(() => {
+    if (!payload) return []
+    const visibleProjects = new Set(payload.workspaces.map((workspace) => workspace.key))
+    return payload.sessions.filter((session) => visibleProjects.has(session.projectKey))
+  }, [payload])
+
+  const openSavedWorkSession = useCallback(
+    (target: SavedWorkTab) => {
+      if (
+        closingSavedTerminalIds.current.size > 0 ||
+        tabsRef.current.some(
+          (tab) => tab.status === "running" && tab.sessionPath === target.filePath,
+        )
+      )
+        return
+      const session = resolveClosedSavedTab(target, savedWorkSessions)
+      if (!session) {
+        showError(t(lang, "savedWorkTabsMissing"))
+        return
+      }
+      void launchSession(session, undefined, target)
+    },
+    [lang, launchSession, savedWorkSessions, showError],
+  )
 
   const openAndRereadSession = useCallback(
     async (session: SessionSummary) => {
@@ -3324,6 +3352,20 @@ function App() {
           selectedSession={selectedSession}
           selectedWorkspace={selectedWorkspace}
           tabs={tabs}
+          savedWorkTabs={
+            <SavedWorkTabsPanel
+              lang={lang}
+              tabs={tabs}
+              sessions={savedWorkSessions}
+              launchDisabled={
+                launching !== null ||
+                !payload.runtime.ompAvailable ||
+                installingClientUpdate ||
+                savedCloseCount > 0
+              }
+              onResume={openSavedWorkSession}
+            />
+          }
           workspaceSessions={workspaceSessions}
         />
       </div>

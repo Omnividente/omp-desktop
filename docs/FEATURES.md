@@ -126,6 +126,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 ## Terminals and rendering
 
 - The top bar can reopen the last individually closed, known saved OMP session during the current Desktop run. Reopen starts a normal new terminal for the same saved history; earlier terminal output and unsent input are not restored. An unavailable or changed history is not replaced with another session.
+- From the project overview, save one list of up to 16 running session tabs with discovered history across projects. After restarting Desktop, open any still-available history individually. Nothing starts automatically. The list is local to the Desktop profile; it stores only history identities, not input or terminal contents. Removing the list does not delete session files. Saving requires file identity support from the local filesystem; histories replaced since opening or saving are not silently reused.
 
 - Multiple concurrent terminal tabs.
 
