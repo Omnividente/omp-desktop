@@ -78,7 +78,14 @@ it("does not display a hit under a session that replaced the submitted identity"
     act(() => root.render(view({ ...session, id: "replacement", title: "New title" })))
     await act(async () =>
       resolve({
-        hits: [{ path: session.filePath, role: "user", excerpt: "fixture old text" }],
+        hits: [
+          {
+            path: session.filePath,
+            role: "user",
+            excerpt: "fixture old text",
+            anchor: { byteOffset: "42", rowSha256: "a".repeat(64) },
+          },
+        ],
         scannedSessions: 1,
         partialSessions: 0,
         skippedSessions: 0,

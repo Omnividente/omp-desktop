@@ -1335,6 +1335,7 @@ describe("App lifecycle serialization", () => {
 
   it("searches message content in the selected project and opens the matching transcript without a terminal", async () => {
     const session = bootstrap.sessions[0]
+    const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
     const fixture = workspacePayload("Fixture", "Other")
     vi.mocked(api.bootstrap).mockResolvedValue({
       ...fixture,
@@ -1344,14 +1345,20 @@ describe("App lifecycle serialization", () => {
     })
     vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
       hits: [
-        { path: session.filePath, role: "assistant", excerpt: "Fixed checksum after restart" },
+        {
+          path: session.filePath,
+          role: "assistant",
+          excerpt: "Fixed checksum after restart",
+          anchor,
+        },
       ],
       scannedSessions: 1,
       partialSessions: 1,
       skippedSessions: 0,
     })
-    invokeMock.mockImplementation(async (command: string) => {
-      if (command === "read_session_transcript")
+    invokeMock.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "read_session_transcript") {
+        expect(args).toEqual({ path: session.filePath, dialogueAnchor: anchor })
         return {
           session,
           entries: [
@@ -1368,7 +1375,9 @@ describe("App lifecycle serialization", () => {
           truncated: false,
           malformedRecords: 0,
           incompleteLastRecord: false,
+          matchedEntryIndex: 0,
         } as SessionTranscript
+      }
       return undefined
     })
     await act(async () => root.render(<App />))
@@ -1421,7 +1430,12 @@ describe("App lifecycle serialization", () => {
     await act(async () =>
       pending.resolve({
         hits: [
-          { path: bootstrap.sessions[0].filePath, role: "user", excerpt: "fixture stale words" },
+          {
+            path: bootstrap.sessions[0].filePath,
+            role: "user",
+            excerpt: "fixture stale words",
+            anchor: { byteOffset: "42", rowSha256: "a".repeat(64) },
+          },
         ],
         scannedSessions: 1,
         partialSessions: 0,

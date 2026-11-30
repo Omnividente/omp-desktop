@@ -1174,6 +1174,7 @@ async fn list_codex_sessions() -> Result<Vec<CodexSessionSummary>, AppError> {
 #[tauri::command]
 async fn read_session_transcript(
     path: String,
+    dialogue_anchor: Option<models::ProjectDialogueAnchor>,
     app: AppHandle,
 ) -> Result<SessionTranscript, AppError> {
     run_blocking(
@@ -1184,7 +1185,11 @@ async fn read_session_transcript(
             let settings = app.state::<SettingsState>();
             let snapshot = settings_snapshot(&app, &settings)?;
             let root = settings::session_root(&app, &snapshot)?;
-            let mut transcript = sessions::read_session_transcript(&path, &root)?;
+            let mut transcript = if let Some(anchor) = dialogue_anchor.as_ref() {
+                sessions::read_session_transcript_at_match(&path, &root, anchor)?
+            } else {
+                sessions::read_session_transcript(&path, &root)?
+            };
             sessions::apply_session_title_pin(
                 &mut transcript.session,
                 &snapshot.session_title_pins,

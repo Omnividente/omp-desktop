@@ -2,7 +2,12 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { errorMessage, searchProjectDialogue } from "./api"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
-import type { ProjectDialogueSearch, SessionSummary, WorkspaceSummary } from "./types"
+import type {
+  ProjectDialogueAnchor,
+  ProjectDialogueSearch,
+  SessionSummary,
+  WorkspaceSummary,
+} from "./types"
 import { useModalFocus } from "./useModalFocus"
 
 const SESSION_LIMIT = 20
@@ -12,7 +17,7 @@ interface Props {
   workspace: WorkspaceSummary
   sessions: SessionSummary[]
   onClose: () => void
-  onRead: (session: SessionSummary, query: string) => void
+  onRead: (session: SessionSummary, query: string, anchor: ProjectDialogueAnchor) => void
 }
 
 export function ProjectDialogueSearchDialog({
@@ -182,11 +187,11 @@ export function ProjectDialogueSearchDialog({
               {hits.length < result.hits.length && (
                 <p role="status">{t(language, "projectDialogueChanged")}</p>
               )}
-              {hits.map(({ path, role, excerpt, session }) => (
+              {hits.map(({ path, role, excerpt, session, anchor }) => (
                 <button
                   className="project-dialogue-hit"
                   key={path}
-                  onClick={() => onRead(session, normalized)}
+                  onClick={() => onRead(session, normalized, anchor)}
                   type="button"
                 >
                   <Icon name="history" size={16} />

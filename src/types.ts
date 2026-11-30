@@ -175,10 +175,21 @@ export interface SessionTranscript {
   truncated: boolean
   malformedRecords: number
   incompleteLastRecord: boolean
+  matchedEntryIndex?: number
+}
+
+export interface ProjectDialogueAnchor {
+  byteOffset: string
+  rowSha256: string
 }
 
 export interface ProjectDialogueSearch {
-  hits: { path: string; role: "user" | "assistant"; excerpt: string }[]
+  hits: {
+    path: string
+    role: "user" | "assistant"
+    excerpt: string
+    anchor: ProjectDialogueAnchor
+  }[]
   scannedSessions: number
   partialSessions: number
   skippedSessions: number

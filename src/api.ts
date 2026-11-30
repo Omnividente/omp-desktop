@@ -7,6 +7,7 @@ import type {
   ImportSessionRequest,
   OmpConfigSnapshot,
   OmpUpdateInfo,
+  ProjectDialogueAnchor,
   ProjectDialogueSearch,
   SessionTranscript,
   ResourceHealthSnapshot,
@@ -236,8 +237,11 @@ export function deleteSession(path: string, forceSessionLease = false): Promise<
   return invokeBootstrap("delete_session", { path, forceSessionLease })
 }
 
-export function readSessionTranscript(path: string): Promise<SessionTranscript> {
-  return invoke("read_session_transcript", { path })
+export function readSessionTranscript(
+  path: string,
+  dialogueAnchor?: ProjectDialogueAnchor,
+): Promise<SessionTranscript> {
+  return invoke("read_session_transcript", dialogueAnchor ? { path, dialogueAnchor } : { path })
 }
 
 export function searchProjectDialogue(

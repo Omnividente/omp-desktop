@@ -542,6 +542,7 @@ function App() {
     transcriptMode,
     transcriptInitialPosition,
     transcriptInitialSourceMode,
+    transcriptDialogueTarget,
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
     loadDialogueMatch,
@@ -3290,7 +3291,7 @@ function App() {
           workspace={selectedWorkspace}
           sessions={workspaceSessions}
           onClose={() => setDialogueSearchWorkspaceKey(null)}
-          onRead={(session, query) => {
+          onRead={(session, query, anchor) => {
             if (
               !workspaceSessions.some(
                 (item) =>
@@ -3301,7 +3302,7 @@ function App() {
             )
               return
             setDialogueSearchWorkspaceKey(null)
-            void loadDialogueMatch(session, query)
+            void loadDialogueMatch(session, query, anchor)
           }}
         />
       )}
@@ -3310,6 +3311,7 @@ function App() {
         <TranscriptModal
           initialPosition={transcriptInitialPosition}
           initialSourceMode={transcriptInitialSourceMode}
+          dialogueTarget={transcriptDialogueTarget}
           lang={lang}
           launching={launching}
           onClearSearch={() => setTranscriptSearch("")}

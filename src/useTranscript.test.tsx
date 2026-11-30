@@ -147,7 +147,12 @@ it("opens scoped hits in raw dialogue mode and suppresses a replaced session, in
     session: { ...expected.session, id: "different-id", cwd: "/other", projectKey: "other" },
   }
   vi.mocked(readSessionTranscript).mockResolvedValueOnce(replaced)
-  await act(async () => state.loadDialogueMatch(expected.session, "literal phrase"))
+  await act(async () =>
+    state.loadDialogueMatch(expected.session, "literal phrase", {
+      byteOffset: "42",
+      rowSha256: "a".repeat(64),
+    }),
+  )
   expect(state.transcript).toBeNull()
   expect(state.transcriptSession?.id).toBe(expected.session.id)
   expect(state.transcriptError).toContain("The session changed")
@@ -163,4 +168,37 @@ it("opens scoped hits in raw dialogue mode and suppresses a replaced session, in
   await act(async () => state.loadTranscript(expected.session))
   expect(state.transcript).toEqual(expected)
   expect(state.transcriptInitialSourceMode).toBe(false)
+})
+
+it("does not reopen or refresh a project hit at a different occurrence when its record changed", async () => {
+  const snapshot = transcript("/one.jsonl")
+  snapshot.entries = [
+    {
+      id: "repeat",
+      timestamp: "",
+      role: "user",
+      category: "dialogue",
+      text: "needle early",
+      dialogueText: "needle early",
+    },
+    {
+      id: "repeat",
+      timestamp: "",
+      role: "assistant",
+      category: "dialogue",
+      text: "needle latest",
+      dialogueText: "needle latest",
+    },
+  ]
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({ ...snapshot, matchedEntryIndex: 1 })
+  await act(async () => state.loadDialogueMatch(snapshot.session, "needle", anchor))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor)
+  expect(state.transcriptDialogueTarget).toEqual({ index: 1, query: "needle" })
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(snapshot)
+  await act(async () => state.loadTranscript(snapshot.session))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor)
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("matched message is no longer")
+  expect(state.transcriptDialogueTarget).toBeNull()
 })

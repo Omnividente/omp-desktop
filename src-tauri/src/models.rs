@@ -873,6 +873,8 @@ pub struct SessionTranscript {
     pub truncated: bool,
     pub malformed_records: usize,
     pub incomplete_last_record: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_entry_index: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -882,12 +884,22 @@ pub struct ProjectDialogueCandidate {
     pub session_id: String,
 }
 
+// Relative to the file, not the bounded read window. String avoids JSON's
+// numeric precision loss on large byte offsets. Never interpreted as a path.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueAnchor {
+    pub byte_offset: String,
+    pub row_sha256: String,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDialogueHit {
     pub path: String,
     pub role: String,
     pub excerpt: String,
+    pub anchor: ProjectDialogueAnchor,
 }
 
 #[derive(Debug, Default, Serialize)]
