@@ -3,7 +3,8 @@ use crate::{
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
         ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
-        TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        TranscriptEntry, TranscriptEntryCategory, TranscriptOmpLabel, TranscriptOmpLabels,
+        WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -1334,10 +1335,10 @@ fn read_session_transcript_with_filter(
     let regions = read_transcript_regions(&path, prefix_limit, tail_limit)?;
     // Only a complete snapshot can prove that a source ID is unique. Bind it
     // to the header in the same bytes rather than the earlier summary alone.
-    let mut source_ids = (entry_filter == TranscriptEntryFilter::All
+    let mut bookmark_reader = (entry_filter == TranscriptEntryFilter::All
         && !regions.truncated
         && bookmark_header_matches(&regions.prefix, &session))
-    .then(HashMap::new);
+    .then(TranscriptBookmarkReader::default);
     let mut entries = Vec::new();
     let mut line_index = 0_usize;
     let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
@@ -1346,7 +1347,7 @@ fn read_session_transcript_with_filter(
         &mut line_index,
         &mut entries,
         entry_filter,
-        source_ids.as_mut(),
+        bookmark_reader.as_mut(),
     );
     let (tail_malformed, tail_incomplete) = parse_transcript_region(
         &regions.tail,
@@ -1357,7 +1358,7 @@ fn read_session_transcript_with_filter(
         None,
     );
 
-    if let Some(source_ids) = source_ids {
+    if let Some(reader) = &bookmark_reader {
         // A real ID can also collide with another row's generated display ID.
         let mut display_ids = HashMap::new();
         for entry in &entries {
@@ -1367,14 +1368,20 @@ fn read_session_transcript_with_filter(
             entry.bookmarkable = entry.bookmarkable
                 && prefix_malformed == 0
                 && !prefix_incomplete
-                && source_ids.get(&entry.id) == Some(&1)
+                && reader.source_ids.get(&entry.id) == Some(&1)
                 && display_ids.get(&entry.id) == Some(&1);
         }
     }
 
+    let omp_labels = bookmark_reader
+        .filter(|_| {
+            prefix_malformed + tail_malformed == 0 && !prefix_incomplete && !tail_incomplete
+        })
+        .and_then(|reader| reader.finish(&entries));
     Ok(SessionTranscript {
         session,
         entries,
+        omp_labels,
         updated_at: modified_millis(&path),
         truncated: regions.truncated,
         malformed_records: prefix_malformed + tail_malformed,
@@ -1383,15 +1390,25 @@ fn read_session_transcript_with_filter(
 }
 
 fn bookmark_header_matches(bytes: &[u8], session: &SessionSummary) -> bool {
-    let Some(row) = bytes
-        .split(|byte| *byte == b'\n')
-        .find(|row| !row.iter().all(u8::is_ascii_whitespace))
-        .filter(|row| row.len() <= 16 * 1024)
-    else {
+    let parse_header = |row: &[u8]| {
+        (row.len() <= 16 * 1024)
+            .then(|| serde_json::from_slice::<Value>(row).ok())
+            .flatten()
+    };
+    let mut rows = bytes.split_inclusive(|byte| *byte == b'\n').enumerate();
+    let Some((index, row)) = rows.find(|(_, row)| !row.iter().all(u8::is_ascii_whitespace)) else {
         return false;
     };
-    let Ok(value) = serde_json::from_slice::<Value>(row) else {
+    let Some(first) = parse_header(row) else {
         return false;
+    };
+    let value = if index == 0 && is_bookmark_title_slot(row, &first) {
+        let Some(header) = rows.next().and_then(|(_, row)| parse_header(row)) else {
+            return false;
+        };
+        header
+    } else {
+        first
     };
     value.get("type").and_then(Value::as_str) == Some("session")
         && bookmark_source_id(&value) == Some(session.id.as_str())
@@ -1401,8 +1418,27 @@ fn bookmark_header_matches(bytes: &[u8], session: &SessionSummary) -> bool {
         && value.get("timestamp").and_then(Value::as_str) == Some(session.created_at.as_str())
 }
 
+fn is_bookmark_title_slot(row: &[u8], value: &Value) -> bool {
+    // Official OMP places a physical 256-byte slot before the header, even
+    // when the title is empty. Do not skip other preambles or a second slot.
+    row.len() == TITLE_SLOT_BYTES
+        && row.last() == Some(&b'\n')
+        && value.get("type").and_then(Value::as_str) == Some("title")
+        && value.get("v").and_then(Value::as_u64) == Some(1)
+        && ["title", "updatedAt", "pad"]
+            .iter()
+            .all(|key| value.get(key).is_some_and(Value::is_string))
+        && value
+            .get("source")
+            .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+}
+
 fn bookmark_source_id(value: &Value) -> Option<&str> {
-    value.get("id").and_then(Value::as_str).filter(|id| {
+    bookmark_id(value.get("id"))
+}
+
+fn bookmark_id(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str).filter(|id| {
         !id.is_empty()
             && id.len() <= 128
             && id
@@ -1515,13 +1551,74 @@ fn trim_trailing_partial_line(bytes: &mut Vec<u8>) {
     }
 }
 
+const MAX_TRANSCRIPT_OMP_LABELS: usize = 100;
+const MAX_OMP_LABEL_PREVIEW_CHARS: usize = 120;
+
+#[derive(Default)]
+struct TranscriptBookmarkReader {
+    source_ids: HashMap<String, usize>,
+    labels: HashMap<String, String>,
+}
+
+impl TranscriptBookmarkReader {
+    fn observe_label(&mut self, value: &Value) {
+        if value.get("type").and_then(Value::as_str) != Some("label") {
+            return;
+        }
+        let Some(target) = bookmark_id(value.get("targetId")) else {
+            return;
+        };
+        match value.get("label").and_then(Value::as_str) {
+            Some(label) if !label.is_empty() => {
+                let mut chars = label.chars();
+                let mut preview: String =
+                    chars.by_ref().take(MAX_OMP_LABEL_PREVIEW_CHARS).collect();
+                if chars.next().is_some() {
+                    preview.push('…');
+                }
+                self.labels.insert(target.to_owned(), preview);
+            }
+            // OMP clears with an empty label or an omitted field. Do not retain
+            // an older label after an unrecognizable value for the same target.
+            _ => {
+                self.labels.remove(target);
+            }
+        }
+    }
+
+    fn finish(mut self, entries: &[TranscriptEntry]) -> Option<TranscriptOmpLabels> {
+        if self.labels.is_empty() {
+            return None;
+        }
+        let mut items = Vec::new();
+        for entry in entries.iter().filter(|entry| entry.bookmarkable) {
+            if let Some(label) = self.labels.remove(&entry.id) {
+                if items.len() == MAX_TRANSCRIPT_OMP_LABELS {
+                    return Some(TranscriptOmpLabels {
+                        items,
+                        limited: true,
+                    });
+                }
+                items.push(TranscriptOmpLabel {
+                    entry_id: entry.id.clone(),
+                    label,
+                });
+            }
+        }
+        (!items.is_empty()).then_some(TranscriptOmpLabels {
+            items,
+            limited: false,
+        })
+    }
+}
+
 fn parse_transcript_region(
     region: &[u8],
     reaches_end: bool,
     line_index: &mut usize,
     entries: &mut Vec<TranscriptEntry>,
     entry_filter: TranscriptEntryFilter,
-    mut source_ids: Option<&mut HashMap<String, usize>>,
+    mut bookmark_reader: Option<&mut TranscriptBookmarkReader>,
 ) -> (usize, bool) {
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
@@ -1553,9 +1650,10 @@ fn parse_transcript_region(
         }
         match serde_json::from_slice::<Value>(row) {
             Ok(value) => {
-                let bookmark_id = source_ids.as_mut().and_then(|ids| {
+                let bookmark_id = bookmark_reader.as_mut().and_then(|reader| {
+                    reader.observe_label(&value);
                     let id = bookmark_source_id(&value)?;
-                    *ids.entry(id.to_owned()).or_default() += 1;
+                    *reader.source_ids.entry(id.to_owned()).or_default() += 1;
                     Some(id)
                 });
                 if entry_filter.allows(&value) {
@@ -5095,6 +5193,111 @@ mod tests {
         assert!(!transcript.truncated);
 
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn transcript_omp_labels_resolve_renames_and_clears_only_for_unambiguous_dialogue() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-transcript-bookmarks-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("fixture directory should be writable");
+        let path = root.join("session.jsonl");
+        let contents = [
+            r#"{"type":"session","id":"transcript-1","cwd":"/synthetic/project","timestamp":"2026-11-30T00:00:00.000Z"}"#,
+            r#"{"type":"message","message":{"role":"user","content":"legacy"}}"#,
+            r#"{"type":"message","id":"request","message":{"role":"user","content":"Request"}}"#,
+            r#"{"type":"message","id":"answer","message":{"role":"assistant","content":"Answer"}}"#,
+            r#"{"type":"message","id":"cleared","message":{"role":"assistant","content":"Cleared"}}"#,
+            r#"{"type":"message","id":"empty","message":{"role":"assistant","content":"Empty"}}"#,
+            r#"{"type":"message","id":"ambiguous","message":{"role":"assistant","content":"Ambiguous"}}"#,
+            r#"{"type":"hidden","id":"ambiguous"}"#,
+            r#"{"type":"model_change","id":"service","model":"test/model"}"#,
+            r#"{"type":"label","id":"label-1","targetId":"answer","label":"Original"}"#,
+            r#"{"type":"label","id":"label-2","targetId":"request","label":"Plan"}"#,
+            r#"{"type":"label","id":"label-3","targetId":"answer","label":"Review result"}"#,
+            r#"{"type":"label","id":"label-4","targetId":"cleared","label":"Old"}"#,
+            r#"{"type":"label","id":"label-5","targetId":"cleared"}"#,
+            r#"{"type":"label","id":"label-6","targetId":"empty","label":"Old"}"#,
+            r#"{"type":"label","id":"label-7","targetId":"empty","label":""}"#,
+            r#"{"type":"label","id":"label-8","targetId":"ambiguous","label":"Wrong"}"#,
+            r#"{"type":"label","id":"label-9","targetId":"service","label":"Not dialogue"}"#,
+            r#"{"type":"label","id":"label-10","targetId":"missing","label":"Not available"}"#,
+            r#"{"type":"label","id":"label-11","targetId":"transcript-1","label":"Not the legacy message"}"#,
+        ]
+        .join("
+");
+        fs::write(&path, &contents).expect("fixture should be writable");
+        let path_arg = path.to_string_lossy();
+
+        let transcript = read_session_transcript(&path_arg, &root).expect("full read");
+        let bookmarks = transcript.omp_labels.expect("complete bookmark snapshot");
+        assert!(!bookmarks.limited);
+        assert_eq!(
+            bookmarks
+                .items
+                .iter()
+                .map(|item| (item.entry_id.as_str(), item.label.as_str()))
+                .collect::<Vec<_>>(),
+            [("request", "Plan"), ("answer", "Review result")]
+        );
+        assert!(transcript
+            .entries
+            .iter()
+            .all(|entry| entry.kind.as_deref() != Some("label")));
+        let slot_json = r#"{"type":"title","v":1,"title":"","updatedAt":"","pad":""}"#;
+        let slot = serialize_title_slot("", None, "").expect("make physical title slot");
+        let physical_contents = format!("{slot}{contents}");
+        fs::write(&path, &physical_contents).expect("write official title slot");
+        let titled = read_session_transcript(&path_arg, &root).expect("title-slot file readable");
+        let titled_labels = titled
+            .omp_labels
+            .expect("labels after the physical title slot");
+        assert_eq!(titled_labels.items.len(), 2);
+        assert!(titled
+            .entries
+            .iter()
+            .any(|entry| entry.bookmarkable && entry.id == "answer"));
+
+        for preamble in [
+            format!("{slot_json}\n"),
+            format!("{slot}\n"),
+            format!("{slot}{slot}"),
+            slot.replace(r#""v":1"#, r#""v":2"#),
+        ] {
+            fs::write(&path, format!("{preamble}{contents}")).expect("write rejected preamble");
+            let unbound =
+                read_session_transcript(&path_arg, &root).expect("history still readable");
+            assert!(unbound.omp_labels.is_none());
+            assert!(unbound.entries.iter().all(|entry| !entry.bookmarkable));
+        }
+        fs::write(&path, &contents).expect("restore original fixture");
+        assert!(read_session_answers(&path_arg, &root)
+            .expect("answers read")
+            .omp_labels
+            .is_none());
+        let truncated =
+            read_session_transcript_with_limits(&path_arg, &root, 400, 400).expect("partial read");
+        assert!(truncated.truncated);
+        assert!(truncated.omp_labels.is_none());
+
+        for suffix in [
+            "
+{bad record}
+",
+            "
+{incomplete",
+        ] {
+            fs::write(&path, format!("{contents}{suffix}")).expect("rewrite fixture");
+            let incomplete = read_session_transcript(&path_arg, &root).expect("readable history");
+            assert!(incomplete.malformed_records > 0 || incomplete.incomplete_last_record);
+            assert!(incomplete.omp_labels.is_none());
+        }
+        fs::remove_dir_all(root).expect("fixture should be removable");
     }
 
     #[test]

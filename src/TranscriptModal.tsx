@@ -102,6 +102,10 @@ export function TranscriptModal({
     entryId: string
     token: object
   } | null>(null)
+  const [ompLabelSelection, setOmpLabelSelection] = useState<{
+    token: object
+    entryId: string
+  } | null>(null)
   const consumedMessageRequest = useRef<typeof messageRequest>(null)
   const savedBookmark = transcript
     ? bookmarks.find((bookmark) => bookmark.path === transcript.session.filePath)
@@ -295,11 +299,22 @@ export function TranscriptModal({
     userMessages.some((message) => message.id === messageSelection.entryId)
       ? messageSelection.entryId
       : ""
-  const outlineUnavailable =
-    !userMessages.length ||
-    transcriptLoading ||
-    Boolean(transcriptError) ||
-    transcript?.session.filePath !== transcriptSession.filePath
+  const boundHistory =
+    !transcriptLoading &&
+    !transcriptError &&
+    transcript?.session.filePath === transcriptSession.filePath
+  const outlineUnavailable = !userMessages.length || !boundHistory
+  const ompLabels = boundHistory ? transcript?.ompLabels : undefined
+  const selectedOmpLabel =
+    ompLabelSelection?.token === transcriptToken &&
+    ompLabels?.items.some((item) => item.entryId === ompLabelSelection.entryId)
+      ? ompLabelSelection.entryId
+      : ""
+  const requestMessageJump = (entryId: string) => {
+    if (!boundHistory || !entryId) return
+    onClearSearch()
+    setMessageRequest({ path: transcriptSession.filePath, entryId, token: transcriptToken })
+  }
   // Changing an idle search option must not move the reader's current position.
   const searchMatchCase = Boolean(transcriptSearch) && matchCase
   const search = useMemo(
@@ -801,19 +816,42 @@ export function TranscriptModal({
               className="button secondary"
               type="button"
               disabled={outlineUnavailable || !selectedMessage}
-              onClick={() => {
-                if (outlineUnavailable || !selectedMessage || !transcript) return
-                onClearSearch()
-                setMessageRequest({
-                  path: transcriptSession.filePath,
-                  entryId: selectedMessage,
-                  token: transcriptToken,
-                })
-              }}
+              onClick={() => requestMessageJump(selectedMessage)}
             >
               {t(lang, "transcriptJumpToUserMessage")}
             </button>
             {userOutline.limited && <span>{t(lang, "transcriptUserOutlineLimited")}</span>}
+            {ompLabels && ompLabels.items.length > 0 && (
+              <>
+                <select
+                  aria-label={t(lang, "transcriptSelectOmpLabel")}
+                  title={t(lang, "transcriptSelectOmpLabel")}
+                  style={{ maxWidth: "min(100%, 18rem)" }}
+                  value={selectedOmpLabel}
+                  onChange={(event) =>
+                    setOmpLabelSelection({ token: transcriptToken, entryId: event.target.value })
+                  }
+                >
+                  <option value="" disabled>
+                    {t(lang, "transcriptSelectOmpLabel")}
+                  </option>
+                  {ompLabels.items.map((item, index) => (
+                    <option key={item.entryId} value={item.entryId}>
+                      {index + 1}. {item.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={!selectedOmpLabel}
+                  onClick={() => requestMessageJump(selectedOmpLabel)}
+                >
+                  {t(lang, "transcriptJumpToOmpLabel")}
+                </button>
+                {ompLabels.limited && <span>{t(lang, "transcriptOmpLabelsLimited")}</span>}
+              </>
+            )}
             {(dialogueCopyText || dialogueCopyText === null) && (
               <div className="transcript-copy-action">
                 {dialogueCopyText === null ? (
