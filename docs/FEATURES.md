@@ -9,7 +9,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Projects and session selection
 
-- In saved history, **Dialogue + service** marks compactions found in the loaded portion. Use **Go to last compaction** to jump to the last such record in file order. Positive before/after values are shown as recorded by OMP, not as a measurement of the next request. The marker does not expose the summary or show which boundary the current model replays. **Dialogue only**, search and message copying do not include it.
+- In saved history, **Dialogue + service** marks compactions found in the loaded portion. Use **Go to last compaction** to jump to the last such record in file order. The method is shown only when OMP records a recognized value, not inferred from warnings or settings. The after value is an estimate, not the size of the next request. The marker does not expose the summary or show which boundary the current model replays. **Dialogue only**, search and message copying do not include it.
 - Project sidebar with persisted recent workspaces.
 
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.

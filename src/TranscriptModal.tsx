@@ -40,6 +40,14 @@ interface TranscriptModalProps {
 
 const transcriptEntryKey = (entry: SessionTranscript["entries"][number]): string => entry.id
 
+const recordedCompactionMethods = {
+  remote: "transcriptCompactionRemote",
+  snapcompact: "transcriptCompactionSnapcompact",
+  handoff: "transcriptCompactionHandoff",
+  shake: "transcriptCompactionShake",
+  soft: "transcriptCompactionSoft",
+} as const
+
 interface ReadingPosition {
   entryId: string
   index: number
@@ -938,6 +946,15 @@ export function TranscriptModal({
                     {entry.category === "compaction" ? (
                       <p className="transcript-compaction-details">
                         {t(lang, "transcriptCompactionNote")}
+                        <span>
+                          {t(lang, "transcriptCompactionMethod")}{" "}
+                          {t(
+                            lang,
+                            (entry.compactionMethod &&
+                              recordedCompactionMethods[entry.compactionMethod]) ||
+                              "transcriptCompactionUnknown",
+                          )}
+                        </span>
                         {entry.contextTokensBefore !== undefined && (
                           <span>
                             {t(lang, "transcriptCompactionBefore")}{" "}

@@ -289,6 +289,7 @@ it("jumps to the last loaded compaction without searching or copying its metadat
       dialogueText: null,
       contextTokensBefore: 510123,
       contextTokensAfter: 11000,
+      compactionMethod: "soft",
     },
     ...transcript.entries.slice(145),
   ]
@@ -299,15 +300,39 @@ it("jumps to the last loaded compaction without searching or copying its metadat
   await click("Go to last compaction")
   expect(readingRow().textContent).toContain("Context compacted")
   expect(readingRow().textContent).toContain("510,123")
-  expect(readingRow().textContent).toContain("11,000")
+  expect(readingRow().textContent).toContain("Method: Text summary (soft)")
+  expect(readingRow().textContent).toContain("Estimated tokens after: 11,000")
   expect(readingRow().querySelector("button")).toBeNull()
-  await searchFor("510,123")
-  expect(currentOccurrence()).toBeNull()
+  for (const metadata of ["510,123", "Text summary"]) {
+    await searchFor(metadata)
+    expect(currentOccurrence()).toBeNull()
+  }
   await click("Dialogue only")
   expect(container.textContent).not.toContain("Go to last compaction")
   expect(container.querySelector('[data-category="compaction"]')).toBeNull()
   expect(vi.mocked(readSessionTranscript).mock.calls.length).toBe(reads)
   expect(writeText).not.toHaveBeenCalled()
+})
+
+it("does not infer a method for an older saved compaction", async () => {
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [
+      {
+        id: "legacy-compaction",
+        role: "system",
+        timestamp: "2026-01-01T00:00:00Z",
+        text: "",
+        category: "compaction",
+        dialogueText: null,
+      },
+      ...transcript.entries.slice(0, 3),
+    ],
+  })
+  await click("Reread file")
+  const record = container.querySelector('[data-category="compaction"]')
+  expect(record?.textContent).toContain("Method: Unknown")
+  expect(record?.textContent).not.toContain("Estimated tokens after")
 })
 
 it("offers match case for loaded transcript text and resets match navigation without rereading", async () => {

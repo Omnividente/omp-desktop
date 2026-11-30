@@ -851,6 +851,16 @@ pub enum TranscriptEntryCategory {
     Compaction,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptCompactionMethod {
+    Remote,
+    Snapcompact,
+    Handoff,
+    Shake,
+    Soft,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
@@ -865,6 +875,8 @@ pub struct TranscriptEntry {
     pub context_tokens_before: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_tokens_after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction_method: Option<TranscriptCompactionMethod>,
     pub model: Option<String>,
 }
 
