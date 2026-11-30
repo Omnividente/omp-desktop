@@ -166,6 +166,7 @@ export interface TranscriptEntry {
   category: "dialogue" | "service" | "compaction"
   contextTokensBefore?: number
   contextTokensAfter?: number
+  compactionMethod?: "remote" | "snapcompact" | "handoff" | "shake" | "soft"
   kind?: string
   model?: string
 }
