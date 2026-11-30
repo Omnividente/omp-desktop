@@ -2896,6 +2896,7 @@ pub fn run() {
             desktop_updater::desktop_update_install,
             desktop_updater::desktop_update_reconcile_settings,
             terminal::start_terminal,
+            terminal::capture_saved_work_tab_stamps,
             terminal::switch_terminal,
             terminal::send_switch_input_recovery,
             terminal::discard_switch_input_recovery,

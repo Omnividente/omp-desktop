@@ -345,3 +345,28 @@
   flex: none;
   margin-left: auto;
 }
+
+.saved-work-tabs > p {
+  color: var(--text-soft);
+  font-size: 0.875rem;
+}
+
+.saved-work-tabs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 8px;
+}
+
+.saved-work-tabs-list .recent-session {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.saved-work-tabs-resume {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  justify-content: start;
+  text-align: start;
+}

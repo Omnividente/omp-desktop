@@ -172,6 +172,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - The terminal toolbar can set a different text size in each open tab (8–32 px). The Default option follows Settings; a tab override is not saved and does not change other tabs or restart Oh My Pi.
 - The top bar can reopen the last individually closed, known saved OMP session during the current Desktop run. Reopen starts a normal new terminal for the same saved history; earlier terminal output and unsent input are not restored. An unavailable or changed history is not replaced with another session.
 - The pencil button gives the active terminal a temporary working name, even before a session is saved. The name is searchable alongside the automatic title, and Reset restores the automatic name. This changes neither the saved session title nor the running process; closing the tab discards its working name.
+- From the project overview, save one list of up to 16 running session tabs with discovered history across projects. After restarting Desktop, open any still-available history individually. Nothing starts automatically. The list is local to the Desktop profile; it stores only history identities, not input or terminal contents. Removing the list does not delete session files. Saving requires file identity support from the local filesystem; histories replaced since opening or saving are not silently reused.
 
 - Multiple concurrent terminal tabs.
 

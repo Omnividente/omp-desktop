@@ -11,6 +11,7 @@ import { confirm, open } from "@tauri-apps/plugin-dialog"
 import { listen, type EventCallback } from "@tauri-apps/api/event"
 import { installClientUpdate } from "./clientUpdater"
 import { t } from "./i18n"
+import { clearSavedWorkTabs, readSavedWorkTabs, saveWorkTabs } from "./savedWorkTabs"
 import type { useProjectFolderDrop } from "./useProjectFolderDrop"
 import type {
   BootstrapPayload,
@@ -71,6 +72,7 @@ vi.mock("./api", async (importOriginal) => ({
   loadOmpConfig: vi.fn(),
   saveSettingsBundle: vi.fn(),
   startTerminal: vi.fn(),
+  captureSavedWorkTabStamps: vi.fn(),
   desktopUpdateStatus: vi.fn(),
   desktopUpdateCheck: vi.fn(),
   desktopUpdateReconcileSettings: vi.fn(),
@@ -1482,6 +1484,150 @@ describe("App lifecycle serialization", () => {
       expect(label).toBe(language === "en" ? "Resume selected" : "Продолжить выбранную")
     },
   )
+
+  describe("saved work tabs across restart", () => {
+    const panel = ".saved-work-tabs"
+    const overview = `button[aria-label="${t("ru", "workspaceOverview")}"]`
+    const actions = `${panel} .saved-work-tabs-actions button`
+    const rows = () => [...container.querySelectorAll<HTMLButtonElement>(`${panel} li button`)]
+
+    const alphaStamp = "windows:1:2:3"
+    const betaStamp = "windows:1:5:6"
+
+    beforeEach(() => {
+      clearSavedWorkTabs()
+      vi.mocked(api.captureSavedWorkTabStamps).mockResolvedValue([alphaStamp, betaStamp])
+    })
+    afterEach(() => clearSavedWorkTabs())
+
+    it("saves exact history links across projects and opens only the row picked after remount", async () => {
+      const projects = workspacePayload("Alpha", "Beta")
+      for (const session of projects.sessions) session.id = "shared-id"
+      vi.mocked(api.bootstrap).mockResolvedValue(projects)
+      const [alpha, beta] = projects.sessions
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: alpha.cwd })
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({
+        ...started,
+        terminalId: "second",
+        cwd: beta.cwd,
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
+      await act(async () => element(".hero-actions .secondary").click())
+      await act(async () => element('.project-item[aria-label^="Beta,"]').click())
+      await act(async () => element(`button[title="${t("ru", "resumeSession")}"]`).click())
+      await act(async () => element(overview).click())
+      expect(element(actions).textContent).toContain("(2)")
+      await act(async () => element(actions).click())
+      expect(rows().map((row) => row.getAttribute("aria-label"))).toEqual([
+        `${t("ru", "savedWorkTabsOpen")}: Alpha session · ${alpha.cwd}`,
+        `${t("ru", "savedWorkTabsOpen")}: Beta session · ${beta.cwd}`,
+      ])
+      expect(rows().every((row) => row.disabled)).toBe(true)
+      expect(api.captureSavedWorkTabStamps).toHaveBeenCalledExactlyOnceWith([
+        {
+          id: alpha.id,
+          cwd: alpha.cwd,
+          filePath: alpha.filePath,
+          createdAt: alpha.createdAt,
+          terminalId: started.terminalId,
+        },
+        {
+          id: beta.id,
+          cwd: beta.cwd,
+          filePath: beta.filePath,
+          createdAt: beta.createdAt,
+          terminalId: "second",
+        },
+      ])
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+
+      await act(async () => root.unmount())
+      root = createRoot(container)
+      vi.mocked(api.startTerminal).mockClear()
+      await act(async () => root.render(<App />))
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(rows()).toHaveLength(2)
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({
+        ...started,
+        terminalId: "returned-beta",
+        cwd: beta.cwd,
+      })
+      await act(async () => rows()[1].click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        beta.cwd,
+        beta.filePath,
+        120,
+        36,
+        null,
+        false,
+        { id: beta.id, cwd: beta.cwd, createdAt: beta.createdAt, fileStamp: betaStamp },
+      )
+      expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+    })
+
+    it("preserves the previous complete list when native verification fails", async () => {
+      const previous = { ...bootstrap.sessions[0], fileStamp: alphaStamp }
+      expect(saveWorkTabs([previous])).toBe("saved")
+      await mountAndResume()
+      await act(async () => element(overview).click())
+      vi.mocked(api.captureSavedWorkTabStamps).mockRejectedValueOnce(new Error("No file identity"))
+      await act(async () => element(actions).click())
+      expect(element(`${panel} [role="alert"]`).textContent).toBe(
+        t("ru", "savedWorkTabsVerificationFailed"),
+      )
+      const { id, filePath, cwd, createdAt, fileStamp } = previous
+      expect(readSavedWorkTabs()).toEqual({
+        status: "ready",
+        tabs: [{ id, filePath, cwd, createdAt, fileStamp }],
+      })
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    })
+
+    it("shows no project name or launch when discovery no longer confirms the saved identity", async () => {
+      const projects = workspacePayload("Alpha", "Beta")
+      const [alpha, beta] = projects.sessions
+      const alias = {
+        ...alpha,
+        cwd: "C:/fixture/Alpha-alias",
+        id: "aliased",
+        filePath: "C:/fixture/sessions/aliased.jsonl",
+        title: "Visible through alias",
+      }
+      const hidden = {
+        ...beta,
+        cwd: alpha.cwd,
+      }
+      expect(
+        saveWorkTabs([
+          { ...alias, fileStamp: "windows:1:7:8" },
+          { ...alpha, fileStamp: alphaStamp },
+          { ...hidden, fileStamp: betaStamp },
+        ]),
+      ).toBe("saved")
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...projects,
+        workspaces: [projects.workspaces[0]],
+        sessions: [alias, { ...alpha, createdAt: "2026-11-30T05:00:00Z" }, hidden],
+      })
+      await act(async () => root.render(<App />))
+      expect(rows().map((row) => row.textContent)).toEqual([
+        `${alias.title}${alias.cwd}`,
+        t("ru", "savedWorkTabsMissing"),
+        t("ru", "savedWorkTabsMissing"),
+      ])
+      expect(rows().map((row) => row.disabled)).toEqual([false, true, true])
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      await act(async () => {
+        element(actions).focus()
+        element(actions).click()
+      })
+      expect(rows()).toHaveLength(0)
+      expect(document.activeElement).toBe(element(`${panel} h2`))
+      expect(element(`${panel} [role="status"]`).textContent).toBe(t("ru", "savedWorkTabsCleared"))
+      expect(api.deleteSession).not.toHaveBeenCalled()
+    })
+  })
 
   describe("reopen last closed saved session", () => {
     const control = `button[aria-label="${t("ru", "reopenClosedSession")}"]`
