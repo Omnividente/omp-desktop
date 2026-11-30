@@ -1120,15 +1120,32 @@ fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Res
         if !file_type.is_file() || file_type.is_symlink() {
             return None;
         }
-        let mut first = Vec::new();
-        BufReader::new(file)
-            .take((MAX_REOPEN_HEADER_BYTES + 1) as u64)
-            .read_until(b'\n', &mut first)
-            .ok()?;
-        if first.len() > MAX_REOPEN_HEADER_BYTES {
+        let mut reader = BufReader::new(file).take((MAX_REOPEN_HEADER_BYTES + 1) as u64);
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).ok()?;
+        // Current Oh My Pi and Desktop imports reserve one fixed-width title
+        // record before the session header; legacy journals start with the header.
+        // Do not search arbitrary subsequent records for a matching identity.
+        if line.len() == crate::sessions::TITLE_SLOT_BYTES
+            && line.ends_with(b"\n")
+            && serde_json::from_slice::<Value>(&line).is_ok_and(|slot| {
+                slot.get("type").and_then(Value::as_str) == Some("title")
+                    && slot.get("v").and_then(Value::as_u64) == Some(1)
+                    && ["title", "updatedAt", "pad"]
+                        .iter()
+                        .all(|key| slot.get(key).and_then(Value::as_str).is_some())
+                    && slot
+                        .get("source")
+                        .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+            })
+        {
+            line.clear();
+            reader.read_until(b'\n', &mut line).ok()?;
+        }
+        if reader.limit() == 0 {
             return None;
         }
-        serde_json::from_slice(&first).ok()
+        serde_json::from_slice(&line).ok()
     };
 
     if !identity.id.is_empty()
@@ -9366,6 +9383,80 @@ mod tests {
 
         fs::remove_dir_all(root).expect("fixture should be removable");
     }
+    #[test]
+    fn exact_resume_accepts_the_fixed_title_slot_but_not_other_preludes() {
+        let root = std::env::temp_dir().join(format!(
+            "omp-reopen-title-slot-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("saved.jsonl");
+        let cwd = root.to_str().unwrap();
+        let created_at = "2026-11-29T15:00:00.000Z";
+        let identity = super::ResumeIdentity {
+            id: "slot-id".to_owned(),
+            cwd: cwd.to_owned(),
+            created_at: created_at.to_owned(),
+        };
+        let header = |id: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "type": "session",
+                    "id": id,
+                    "cwd": cwd,
+                    "timestamp": created_at,
+                })
+            )
+        };
+        let slot = |kind: &str| {
+            let mut value = serde_json::json!({
+                "type": kind,
+                "v": 1,
+                "title": "Имя",
+                "updatedAt": created_at,
+                "source": "user",
+                "pad": "",
+            });
+            let bytes = crate::sessions::TITLE_SLOT_BYTES - value.to_string().len() - 1;
+            value["pad"] = serde_json::Value::String(" ".repeat(bytes));
+            format!("{value}\n")
+        };
+        let valid_slot = slot("title");
+        let correct_header = header("slot-id");
+        fs::write(&path, format!("{valid_slot}{correct_header}")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_ok());
+
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, format!("{valid_slot}{}", header("fake-id"))).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().len() as usize,
+            valid_slot.len() + correct_header.len()
+        );
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+
+        for preceding in [
+            slot("custom"),
+            format!("{valid_slot}{valid_slot}"),
+            "{\"type\":\"title\"}\n".to_owned(),
+        ] {
+            fs::write(&path, format!("{preceding}{correct_header}")).unwrap();
+            assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        }
+
+        let excessive = " ".repeat(super::MAX_REOPEN_HEADER_BYTES - valid_slot.len());
+        fs::write(&path, format!("{valid_slot}{excessive}{correct_header}")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn update_notice_detection_handles_ansi_and_split_chunks() {
         use super::detect_update_notice;
