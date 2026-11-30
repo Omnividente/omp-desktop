@@ -23,6 +23,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Project paths retain their exact spelling, including valid leading or trailing whitespace; display-name normalization does not change directory identity. Empty or whitespace-only paths are rejected.
 
+- In a selected project, the `@` button opens a file picker and previews quoted Oh My Pi file references. Copy them explicitly, then paste after a space or on a new line in an OMP prompt. Desktop does not read the file contents, save the selection, or write to the terminal. Submitting the prompt can send file contents to the model. Select files again after moving or renaming them. The preview rejects names it cannot represent faithfully and currently accepts Linux absolute paths and Windows drive paths, not UNC paths.
+
 
 ## Discovery and metadata
 

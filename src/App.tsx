@@ -51,6 +51,7 @@ import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
 import { SessionCopyModal } from "./SessionCopyModal"
+import { FileReferenceDialog } from "./FileReferenceDialog"
 import { ImportSessionModal } from "./ImportSessionModal"
 import { Icon } from "./Icon"
 import { thinkingOptionsForModel } from "./ModelPicker"
@@ -452,6 +453,7 @@ function App() {
   const [resourceHealth, setResourceHealth] = useState<ResourceHealthSnapshot | null>(null)
   const [resourceHealthError, setResourceHealthError] = useState<string | null>(null)
   const [resourceHealthOpen, setResourceHealthOpen] = useState(false)
+  const [fileReferencesPath, setFileReferencesPath] = useState<string | null>(null)
   const [resourceHealthRefresh, setResourceHealthRefresh] = useState(0)
   const resourceHealthTriggerRef = useRef<HTMLButtonElement>(null)
   const resourceHealthSamplingRef = useRef(false)
@@ -2861,6 +2863,7 @@ function App() {
         return
       if (
         incidentCenterOpen ||
+        fileReferencesPath !== null ||
         resourceHealthOpen ||
         settingsOpen ||
         codexOpen ||
@@ -2902,6 +2905,7 @@ function App() {
     closeTranscript,
     codexOpen,
     focusPersistentRailControl,
+    fileReferencesPath,
     incidentCenterOpen,
     launchSession,
     openFolder,
@@ -2987,6 +2991,11 @@ function App() {
         resourceHealthOpen={resourceHealthOpen}
         resourceTriggerRef={resourceHealthTriggerRef}
         onOpenIncidentCenter={openIncidentCenter}
+        onOpenFileReferences={
+          selectedWorkspace && ["linux", "windows"].includes(payload.runtime.platform)
+            ? () => setFileReferencesPath(selectedWorkspace.path)
+            : undefined
+        }
         onOpenResourceHealth={openResourceHealth}
         onOpenSettings={() => {
           closeTranscript()
@@ -3086,6 +3095,7 @@ function App() {
         <ProjectRail
           autoHidePaused={
             codexOpen ||
+            fileReferencesPath !== null ||
             ompFilePickerOpen ||
             copySession !== null ||
             pendingOmpImportPath !== null ||
@@ -3208,6 +3218,14 @@ function App() {
         />
       </div>
 
+      {fileReferencesPath !== null && (
+        <FileReferenceDialog
+          language={lang}
+          onClose={() => setFileReferencesPath(null)}
+          platform={payload.runtime.platform}
+          projectPath={fileReferencesPath}
+        />
+      )}
       {resourceHealthOpen && (
         <ResourceHealthPanel
           error={resourceHealthError}
