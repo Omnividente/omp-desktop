@@ -129,6 +129,7 @@ fn parse_internal_error_code(default_code: &str, error: &str) -> (String, String
             | "omp_invalid_json"
             | "omp_command_failed"
             | "terminal_restart_stopped"
+            | "reopen_session_unavailable"
     ) {
         return (default_code.to_owned(), error.to_owned());
     }

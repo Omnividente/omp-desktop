@@ -22,7 +22,7 @@ use tauri::AppHandle;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-const TITLE_SLOT_BYTES: usize = 256;
+pub(crate) const TITLE_SLOT_BYTES: usize = 256;
 const CODEX_DISCOVERY_MAX_LINES: usize = 80;
 const CODEX_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
 const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;

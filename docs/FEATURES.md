@@ -125,6 +125,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Terminals and rendering
 
+- The top bar can reopen the last individually closed, known saved OMP session during the current Desktop run. Reopen starts a normal new terminal for the same saved history; earlier terminal output and unsent input are not restored. An unavailable or changed history is not replaced with another session.
+
 - Multiple concurrent terminal tabs.
 
 - Alt+Shift+Left/Right on a header reorders its tab. Open-tab search matches title/path and explicitly focuses the selected terminal. Close successfully exited tabs selects only exit-success tabs without a model switch or input recovery. Running/failed/unknown tabs remain. Closed terminal output is discarded, including utility output not stored in JSONL; saved session history is retained.

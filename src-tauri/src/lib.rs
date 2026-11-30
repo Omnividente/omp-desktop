@@ -1375,6 +1375,7 @@ pub fn run() {
             terminal::resize_terminal,
             start_with_defaults,
             terminal::close_terminal,
+            terminal::close_saved_terminal,
         ])
         .build(context)
         .expect("error while building OMP Desktop");

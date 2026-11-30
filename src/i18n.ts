@@ -83,6 +83,11 @@ export const UI_TEXT = {
     startWork: "Начало работы",
     workspaceReady: "Рабочая папка готова",
     workspaceOverview: "Обзор выбранного проекта",
+    reopenClosedSession: "Вернуть последнюю закрытую сессию",
+    savedSessionClosedWithoutReopen:
+      "Вкладка закрыта. Повторное открытие недоступно: завершение OMP не подтверждено.",
+    reopenClosedSessionUnavailable:
+      "Сохранённая сессия больше не найдена или изменилась. Обновите список сессий.",
     workspaceSelectionNotSaved:
       "Не удалось запомнить выбор проекта для следующего запуска. Текущий выбор не изменён.",
     showInExplorer: "Показать в проводнике",
@@ -923,6 +928,11 @@ export const UI_TEXT = {
     startWork: "Getting started",
     workspaceReady: "Workspace ready",
     workspaceOverview: "Selected project overview",
+    reopenClosedSession: "Reopen last closed session",
+    savedSessionClosedWithoutReopen:
+      "Tab closed. Reopening is unavailable because OMP exit could not be confirmed.",
+    reopenClosedSessionUnavailable:
+      "The saved session is missing or changed. Refresh the session list.",
     workspaceSelectionNotSaved:
       "Could not remember the project selection for the next launch. The current selection is unchanged.",
     showInExplorer: "Show in explorer",
@@ -1800,6 +1810,9 @@ export const UI_TEXT = {
     startWork: "开始使用",
     workspaceReady: "工作区已就绪",
     workspaceOverview: "所选项目概览",
+    reopenClosedSession: "重新打开上次关闭的会话",
+    savedSessionClosedWithoutReopen: "标签页已关闭。由于无法确认 OMP 已退出，不能重新打开。",
+    reopenClosedSessionUnavailable: "找不到已保存的会话，或会话已更改。请刷新会话列表。",
     workspaceSelectionNotSaved: "无法记住下次启动时使用的项目选择。当前选择未改变。",
     showInExplorer: "在资源管理器中显示",
     copyWorkspacePath: "复制项目路径",
