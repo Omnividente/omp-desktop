@@ -135,7 +135,7 @@ export function startTerminal(
   rows = 36,
   args: string[] | null = null,
   forceSessionLease = false,
-  resumeIdentity?: { id: string; cwd: string; createdAt: string },
+  resumeIdentity?: { id: string; cwd: string; createdAt: string; copyWriteNonce?: string },
 ): Promise<TerminalStarted> {
   return invoke("start_terminal", {
     request: {

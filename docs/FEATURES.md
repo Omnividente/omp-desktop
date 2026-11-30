@@ -95,6 +95,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Session copy accepts a known project or the system folder picker and writes only after explicit confirmation. Invalid UTF-8 is rejected before creating a result, without lossy conversion. A post-write list refresh failure preserves known per-item outcomes with a separate warning rather than inviting a blind repeat of a confirmed success.
 
+- After creating a new copy, Open new copy starts the exact new file only on a separate click. Existing skipped destinations and copies missing from the refreshed list are never opened from this dialog. No prompt is sent.
+
 
 ## History and completed answers
 
