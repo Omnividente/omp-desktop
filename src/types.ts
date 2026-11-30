@@ -556,6 +556,8 @@ export interface PtyExitEvent {
 }
 
 export type SavedSessionIdentity = Pick<SessionSummary, "id" | "filePath" | "cwd" | "createdAt">
+export type WorkTabStampRequest = SavedSessionIdentity & { terminalId: string }
+export type SavedWorkTab = SavedSessionIdentity & { fileStamp: string }
 
 export type TerminalStatus = "running" | "exited"
 export type TerminalActivity = "idle" | "thinking" | "error"

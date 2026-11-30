@@ -492,6 +492,7 @@ struct TerminalProcess {
     pending_resume_path: Option<String>,
     discovery_pending: bool,
     session_lease: Option<SessionLease>,
+    saved_work_origin: Option<String>,
     terminal_sessions_dir: PathBuf,
     breadcrumb_snapshot: HashMap<PathBuf, u128>,
     breadcrumb_name: String,
@@ -798,6 +799,18 @@ pub struct ResumeIdentity {
     id: String,
     cwd: String,
     created_at: String,
+    #[serde(default)]
+    file_stamp: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTabStampRequest {
+    terminal_id: String,
+    file_path: String,
+    id: String,
+    cwd: String,
+    created_at: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1088,7 +1101,43 @@ const MAX_REOPEN_HEADER_BYTES: usize = 64 * 1024;
 const REOPEN_SESSION_UNAVAILABLE: &str =
     "[reopen_session_unavailable] Сохранённая сессия отсутствует или изменилась";
 
+fn open_reopen_regular_file(path: &Path) -> Option<(fs::File, fs::Metadata)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let file_type = metadata.file_type();
+    if !file_type.is_file() || file_type.is_symlink() {
+        return None;
+    }
+    Some((file, metadata))
+}
+
+fn read_saved_work_file_stamp(path: &Path) -> Option<String> {
+    let (file, metadata) = open_reopen_regular_file(path)?;
+    saved_work_file_stamp(&file, &metadata)
+}
+
 fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Result<(), String> {
+    checked_reopen_header_stamp(path, identity, cwd, identity.file_stamp.is_some()).map(|_| ())
+}
+
+fn checked_reopen_header_stamp(
+    path: &Path,
+    identity: &ResumeIdentity,
+    cwd: &str,
+    require_stamp: bool,
+) -> Result<Option<String>, String> {
     #[derive(Deserialize)]
     struct Header {
         #[serde(rename = "type")]
@@ -1100,26 +1149,13 @@ fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Res
 
     // The session starts with a JSONL header. Do not consult the length/mtime
     // summary cache: a replaced file can carry the same timestamp and size.
-    let read_header = || -> Option<Header> {
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(
-                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
-            );
-        }
-        let file = options.open(path).ok()?;
-        let file_type = file.metadata().ok()?.file_type();
-        if !file_type.is_file() || file_type.is_symlink() {
-            return None;
-        }
+    let read_header = || -> Option<(Header, Option<String>)> {
+        let (file, metadata) = open_reopen_regular_file(path)?;
+        let stamp = if require_stamp {
+            Some(saved_work_file_stamp(&file, &metadata)?)
+        } else {
+            None
+        };
         let mut reader = BufReader::new(file).take((MAX_REOPEN_HEADER_BYTES + 1) as u64);
         let mut line = Vec::new();
         reader.read_until(b'\n', &mut line).ok()?;
@@ -1145,23 +1181,95 @@ fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Res
         if reader.limit() == 0 {
             return None;
         }
-        serde_json::from_slice(&line).ok()
+        Some((serde_json::from_slice(&line).ok()?, stamp))
     };
 
-    if !identity.id.is_empty()
-        && !identity.created_at.is_empty()
-        && read_header().is_some_and(|header| {
-            header.kind == "session"
-                && header.id == identity.id
-                && header.cwd == identity.cwd
-                && header.timestamp == identity.created_at
-                && path_key(&header.cwd) == path_key(cwd)
-        })
-    {
-        Ok(())
-    } else {
-        Err(REOPEN_SESSION_UNAVAILABLE.to_owned())
+    let failure = || REOPEN_SESSION_UNAVAILABLE.to_owned();
+    if identity.id.is_empty() || identity.created_at.is_empty() {
+        return Err(failure());
     }
+    let (header, stamp) = read_header().ok_or_else(failure)?;
+    if header.kind != "session"
+        || header.id != identity.id
+        || header.cwd != identity.cwd
+        || header.timestamp != identity.created_at
+        || path_key(&header.cwd) != path_key(cwd)
+        || identity
+            .file_stamp
+            .as_deref()
+            .is_some_and(|expected| stamp.as_deref() != Some(expected))
+    {
+        return Err(failure());
+    }
+    Ok(stamp)
+}
+
+const MAX_SAVED_WORK_TABS: usize = 16;
+
+#[tauri::command]
+pub async fn capture_saved_work_tab_stamps(
+    requests: Vec<WorkTabStampRequest>,
+    app: AppHandle,
+) -> Result<Vec<String>, crate::models::AppError> {
+    crate::run_blocking(
+        "сохранения рабочих вкладок",
+        "saved_work_tabs_unavailable",
+        "Не удалось проверить сохранённые истории",
+        move || {
+            if requests.is_empty() || requests.len() > MAX_SAVED_WORK_TABS {
+                return Err(REOPEN_SESSION_UNAVAILABLE.to_owned());
+            }
+            let settings_state = app.state::<SettingsState>();
+            let settings = settings_snapshot(&app, &settings_state)?;
+            let session_root = crate::settings::session_root(&app, &settings)?;
+            let terminals = app.state::<TerminalState>();
+            let _session_file_guard = lock_session_files(&terminals);
+            let mut seen = HashSet::new();
+            requests
+                .into_iter()
+                .map(|request| {
+                    let path = validated_session_file(&request.file_path, &session_root)
+                        .map_err(|_| REOPEN_SESSION_UNAVAILABLE.to_owned())?;
+                    let key = path_key(&path.to_string_lossy());
+                    if !seen.insert(key.clone()) {
+                        return Err(REOPEN_SESSION_UNAVAILABLE.to_owned());
+                    }
+                    // An exited or switched tab no longer owns this path; it
+                    // must not attest a replacement that reused the same header.
+                    let processes = lock_processes(&terminals);
+                    let process = processes
+                        .get(&request.terminal_id)
+                        .filter(|process| {
+                            !process.exit_pending
+                                && !process.exited
+                                && !process.switch_pending
+                                && process
+                                    .resume_path
+                                    .as_deref()
+                                    .is_some_and(|current| path_key(current) == key)
+                                && process
+                                    .session_lease
+                                    .as_ref()
+                                    .is_some_and(|lease| lease.owns_path(&path))
+                        })
+                        .ok_or_else(|| REOPEN_SESSION_UNAVAILABLE.to_owned())?;
+                    let origin = process
+                        .saved_work_origin
+                        .as_ref()
+                        .ok_or_else(|| REOPEN_SESSION_UNAVAILABLE.to_owned())?;
+                    let identity = ResumeIdentity {
+                        id: request.id,
+                        cwd: request.cwd,
+                        created_at: request.created_at,
+                        file_stamp: Some(origin.clone()),
+                    };
+                    checked_reopen_header_stamp(&path, &identity, &process.cwd, true)?
+                        .ok_or_else(|| REOPEN_SESSION_UNAVAILABLE.to_owned())
+                })
+                .collect()
+        },
+    )
+    .await
 }
 
 fn validated_resume_path(
@@ -2432,12 +2540,21 @@ fn spawn_terminal_process(
     } else {
         None
     };
-    if let Some(identity) = resume_identity {
+    let saved_work_origin = if let Some(identity) = resume_identity {
         let path = resume_path
             .as_deref()
             .ok_or_else(|| REOPEN_SESSION_UNAVAILABLE.to_owned())?;
-        check_reopen_header(Path::new(path), identity, &cwd)?;
-    }
+        let path = Path::new(path);
+        let stamp =
+            checked_reopen_header_stamp(path, identity, &cwd, identity.file_stamp.is_some())?;
+        stamp.or_else(|| read_saved_work_file_stamp(path))
+    } else if session_lease.is_some() {
+        resume_path
+            .as_deref()
+            .and_then(|path| read_saved_work_file_stamp(Path::new(path)))
+    } else {
+        None
+    };
     let command = build_omp_command(executable, &cwd, &terminal_id, provider_env, &args);
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -2580,6 +2697,7 @@ fn spawn_terminal_process(
         pending_resume_path: None,
         discovery_pending: false,
         session_lease,
+        saved_work_origin,
         terminal_sessions_dir,
         breadcrumb_snapshot,
         breadcrumb_name,
@@ -2842,6 +2960,11 @@ fn apply_handoff_session_titles(
     })
 }
 
+struct DiscoveredSessionLease {
+    lease: SessionLease,
+    saved_work_origin: Option<String>,
+}
+
 enum ResumePathPoll {
     Stop,
     Continue,
@@ -2849,7 +2972,7 @@ enum ResumePathPoll {
     Discovered {
         resume_path: String,
         previous_path: Option<String>,
-        session_lease: SessionLease,
+        session_lease: Box<DiscoveredSessionLease>,
         output: SharedTerminalOutput,
         session: Box<crate::models::SessionSummary>,
     },
@@ -2918,7 +3041,10 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
         SessionLeasePurpose::RuntimeDiscovered,
         false,
     ) {
-        Ok(lease) => lease,
+        Ok(lease) => DiscoveredSessionLease {
+            saved_work_origin: read_saved_work_file_stamp(Path::new(&resume_path)),
+            lease,
+        },
         Err(error) => return ResumePathPoll::LeaseFailed(error),
     };
 
@@ -2938,7 +3064,7 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
     ResumePathPoll::Discovered {
         resume_path,
         previous_path: context.3,
-        session_lease,
+        session_lease: Box::new(session_lease),
         output: context.4,
         session,
     }
@@ -2950,7 +3076,7 @@ fn publish_discovered_session<F>(
     resume_path: &str,
     previous_path: Option<&str>,
     output: &SharedTerminalOutput,
-    session_lease: SessionLease,
+    session_lease: DiscoveredSessionLease,
     publish: F,
 ) -> bool
 where
@@ -2973,7 +3099,8 @@ where
         process.pending_resume_path = None;
         process.discovery_pending = false;
         process.resume_path = Some(resume_path.to_owned());
-        let previous_lease = process.session_lease.replace(session_lease);
+        process.saved_work_origin = session_lease.saved_work_origin;
+        let previous_lease = process.session_lease.replace(session_lease.lease);
         // Event publication is serialized with close/exit and the path+lease transition.
         // The callback must not reacquire processes/session_files/settings.
         publish();
@@ -3037,7 +3164,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
         &resume_path,
         previous_path.as_deref(),
         &output,
-        session_lease,
+        *session_lease,
         || {
             let _ = app.emit(
                 "pty-session",
@@ -3134,6 +3261,35 @@ impl RuntimeFileIdentity {
                     .map(|duration| duration.as_nanos()),
             }
         }
+    }
+}
+
+// A user-saved list may outlive both Desktop and the JSONL's generation.
+// Reuse the watcher's native file identifiers but additionally require birth on Unix,
+// where a deleted file's inode can be reused. Never fall back to length or mtime.
+fn saved_work_file_stamp(file: &fs::File, metadata: &fs::Metadata) -> Option<String> {
+    let identity = RuntimeFileIdentity::from_file(file, metadata);
+    #[cfg(unix)]
+    {
+        let birth = metadata
+            .created()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        (identity.inode != 0 && birth != 0)
+            .then(|| format!("unix:{}:{}:{birth}", identity.device, identity.inode))
+    }
+    #[cfg(windows)]
+    {
+        let (volume, file_index) = identity.file_id?;
+        (file_index != 0 && identity.creation_time != 0)
+            .then(|| format!("windows:{volume}:{file_index}:{}", identity.creation_time))
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        let _ = identity;
+        None
     }
 }
 
@@ -5643,7 +5799,7 @@ mod tests {
             &resume_path,
             previous_path.as_deref(),
             &output,
-            session_lease,
+            *session_lease,
             || {
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
@@ -5655,12 +5811,14 @@ mod tests {
         assert_eq!(events[0].terminal_id, "terminal-1");
         assert_eq!(events[0].session.id, "fresh-id");
         assert_eq!(events[0].session.file_path, path_string);
+        let saved_work_origin = super::read_saved_work_file_stamp(&path);
         let processes = lock_processes(&state);
         assert_eq!(
             processes["terminal-1"].resume_path.as_deref(),
             Some(path_string.as_str())
         );
         assert!(processes["terminal-1"].session_lease.is_some());
+        assert_eq!(processes["terminal-1"].saved_work_origin, saved_work_origin);
         assert!(processes["terminal-1"].pending_resume_path.is_none());
         drop(processes);
         finalize_switch_result("terminal-1", &state, Ok(())).unwrap();
@@ -5745,7 +5903,7 @@ mod tests {
                 &resume_path,
                 previous_path.as_deref(),
                 &output,
-                session_lease,
+                *session_lease,
                 || publications += 1
             ));
             assert_eq!(publications, 0);
@@ -5800,6 +5958,16 @@ mod tests {
         else {
             panic!("handoff must reserve the next session");
         };
+        let observed = session_lease.saved_work_origin.clone();
+        let substitute = root.join("substitute.jsonl");
+        fs::copy(&next, &substitute).unwrap();
+        fs::remove_file(&next).unwrap();
+        fs::rename(&substitute, &next).unwrap();
+        if observed.is_some() {
+            let replaced = super::read_saved_work_file_stamp(&next);
+            assert!(replaced.is_some());
+            assert_ne!(observed, replaced);
+        }
         let mut events = Vec::new();
         assert!(publish_discovered_session(
             &state,
@@ -5807,7 +5975,7 @@ mod tests {
             &resume_path,
             previous_path.as_deref(),
             &output,
-            session_lease,
+            *session_lease,
             || {
                 for path in [&previous, &next] {
                     let error = SessionLease::acquire(path, SessionLeasePurpose::Resume, false)
@@ -5823,6 +5991,10 @@ mod tests {
         ));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].session.id, "next-id");
+        assert_eq!(
+            lock_processes(&state)["terminal-1"].saved_work_origin,
+            observed
+        );
         let owner = SessionLease::acquire(&previous, SessionLeasePurpose::Resume, false).unwrap();
         drop(owner);
         let error = SessionLease::acquire(&next, SessionLeasePurpose::Resume, false)
@@ -6028,6 +6200,7 @@ mod tests {
             pending_resume_path: None,
             discovery_pending: false,
             session_lease: None,
+            saved_work_origin: None,
             terminal_sessions_dir: PathBuf::new(),
             breadcrumb_snapshot: HashMap::new(),
             breadcrumb_name: "apple-terminal-1".to_owned(),
@@ -9337,6 +9510,7 @@ mod tests {
             id: "resume-test".to_owned(),
             cwd: project_path.clone(),
             created_at: "2026-11-29T15:00:00.000Z".to_owned(),
+            file_stamp: None,
         };
         let path = internal.to_str().expect("test path should be Unicode");
         assert!(validated_resume_path(path, &session_root, &project_path, Some(&expected)).is_ok());
@@ -9398,6 +9572,7 @@ mod tests {
             id: "slot-id".to_owned(),
             cwd: cwd.to_owned(),
             created_at: created_at.to_owned(),
+            file_stamp: None,
         };
         let header = |id: &str| {
             format!(
@@ -9454,6 +9629,67 @@ mod tests {
         let excessive = " ".repeat(super::MAX_REOPEN_HEADER_BYTES - valid_slot.len());
         fs::write(&path, format!("{valid_slot}{excessive}{correct_header}")).unwrap();
         assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn work_tab_stamp_keeps_append_but_rejects_same_header_replacement() {
+        let root = std::env::temp_dir().join(format!(
+            "omp-saved-work-tabs-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_str().unwrap();
+        let path = root.join("imported-omp-0000000000000001-copy-1.jsonl");
+        let replacement = root.join("replacement.jsonl");
+        let created_at = "2026-11-29T15:00:00.000Z";
+        let body = format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "session", "id": "imported-omp-0000000000000001-copy-1",
+                "cwd": cwd, "timestamp": created_at
+            })
+        );
+        let mut identity = super::ResumeIdentity {
+            id: "imported-omp-0000000000000001-copy-1".to_owned(),
+            cwd: cwd.to_owned(),
+            created_at: created_at.to_owned(),
+            file_stamp: None,
+        };
+        fs::write(&path, &body).unwrap();
+        let file = fs::File::open(&path).unwrap();
+        let metadata = file.metadata().unwrap();
+        let Some(stamp) = super::saved_work_file_stamp(&file, &metadata) else {
+            assert!(super::checked_reopen_header_stamp(&path, &identity, cwd, true).is_err());
+            drop(file);
+            fs::remove_dir_all(&root).unwrap();
+            return;
+        };
+        drop(file);
+        assert_eq!(
+            super::checked_reopen_header_stamp(&path, &identity, cwd, true).unwrap(),
+            Some(stamp.clone())
+        );
+        identity.file_stamp = Some(stamp);
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, r#"{{"type":"message"}}"#).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        drop(file);
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_ok());
+        fs::write(&replacement, fs::read(&path).unwrap()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        identity.file_stamp = None;
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_ok());
         fs::remove_dir_all(root).unwrap();
     }
 

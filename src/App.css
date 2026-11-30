@@ -3645,6 +3645,37 @@ button:disabled {
   overflow-y: auto;
 }
 
+.workspace-home-without-project {
+  width: 100%;
+  height: 100%;
+}
+
+.workspace-home-without-project:has(.saved-work-tabs) {
+  padding: clamp(24px, 4vw, 54px);
+  overflow: auto;
+}
+
+.workspace-home-without-project:has(.saved-work-tabs) > .empty-workspace {
+  height: auto;
+}
+
+.saved-work-tabs > p {
+  color: var(--chrome-text-soft, #89948b);
+  font-size: 0.8125rem;
+}
+
+.saved-work-tabs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.saved-work-tabs-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
 .hero-card,
 .stats-grid,
 .recent-card {

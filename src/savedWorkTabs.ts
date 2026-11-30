@@ -1,0 +1,122 @@
+import { closedSavedTab } from "./closedSavedTab"
+import type { SavedWorkTab, TerminalTab, WorkTabStampRequest } from "./types"
+
+export const SAVED_WORK_TABS_LIMIT = 16
+
+const storageKey = "omp-desktop:saved-work-tabs-v2"
+const maxFieldLength = 8_192
+const maxSnapshotLength = 128_000
+
+type SnapshotStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">
+
+export type SavedWorkTabsState =
+  { status: "ready"; tabs: SavedWorkTab[] } | { status: "invalid" | "unavailable"; tabs: [] }
+
+function getStorage(): SnapshotStorage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage
+  } catch {
+    return null
+  }
+}
+
+function isSafeString(value: unknown): value is string {
+  return typeof value === "string" && value.length <= maxFieldLength && Boolean(value.trim())
+}
+
+function parseTabs(raw: unknown): SavedWorkTab[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > SAVED_WORK_TABS_LIMIT) return null
+  const seen = new Set<string>()
+  const tabs: SavedWorkTab[] = []
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return null
+    const { id, filePath, cwd, createdAt, fileStamp } = item as Partial<SavedWorkTab>
+    if (
+      !isSafeString(id) ||
+      !isSafeString(filePath) ||
+      !isSafeString(cwd) ||
+      !isSafeString(createdAt) ||
+      typeof fileStamp !== "string" ||
+      !/^(?:unix|windows):[0-9]{1,39}:[0-9]{1,39}:[0-9]{1,39}$/.test(fileStamp) ||
+      seen.has(filePath)
+    ) {
+      return null
+    }
+    seen.add(filePath)
+    tabs.push({ id, filePath, cwd, createdAt, fileStamp })
+  }
+  return tabs
+}
+
+export function collectSavedWorkTabs(tabs: readonly TerminalTab[]): WorkTabStampRequest[] {
+  const seen = new Set<string>()
+  return tabs.flatMap((tab) => {
+    if (tab.status !== "running" || tab.switching) return []
+    const identity = closedSavedTab(tab)
+    if (!identity || seen.has(identity.filePath)) return []
+    seen.add(identity.filePath)
+    return [{ ...identity, terminalId: tab.id }]
+  })
+}
+
+/** Native returns ordered stamps for the entire request or rejects it. */
+export function bindWorkTabStamps(
+  requests: readonly WorkTabStampRequest[],
+  stamps: unknown,
+): SavedWorkTab[] | null {
+  if (!Array.isArray(stamps) || stamps.length !== requests.length) return null
+  return parseTabs(requests.map((request, index) => ({ ...request, fileStamp: stamps[index] })))
+}
+
+export function readSavedWorkTabs(
+  storage: SnapshotStorage | null = getStorage(),
+): SavedWorkTabsState {
+  if (!storage) return { status: "unavailable", tabs: [] }
+  let raw: string | null
+  try {
+    raw = storage.getItem(storageKey)
+  } catch {
+    return { status: "unavailable", tabs: [] }
+  }
+  if (raw === null) return { status: "ready", tabs: [] }
+  if (raw.length <= maxSnapshotLength) {
+    try {
+      const tabs = parseTabs(JSON.parse(raw))
+      if (tabs) return { status: "ready", tabs }
+    } catch {
+      // A damaged record is never automatically removed or replaced.
+    }
+  }
+  return { status: "invalid", tabs: [] }
+}
+
+export function saveWorkTabs(
+  tabs: readonly SavedWorkTab[],
+  storage: SnapshotStorage | null = getStorage(),
+): "saved" | "invalid" | "unavailable" {
+  if (!storage) return "unavailable"
+  const previous = readSavedWorkTabs(storage)
+  if (previous.status !== "ready") return previous.status
+  const snapshot = parseTabs(tabs)
+  if (!snapshot) return "invalid"
+  const raw = JSON.stringify(snapshot)
+  if (raw.length > maxSnapshotLength) return "invalid"
+  try {
+    storage.setItem(storageKey, raw)
+    return storage.getItem(storageKey) === raw ? "saved" : "unavailable"
+  } catch {
+    return "unavailable"
+  }
+}
+
+export function clearSavedWorkTabs(
+  storage: SnapshotStorage | null = getStorage(),
+): "cleared" | "unavailable" {
+  if (!storage) return "unavailable"
+  try {
+    storage.removeItem(storageKey)
+    return storage.getItem(storageKey) === null ? "cleared" : "unavailable"
+  } catch {
+    return "unavailable"
+  }
+}

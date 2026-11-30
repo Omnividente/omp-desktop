@@ -1,4 +1,4 @@
-import type { RefObject } from "react"
+import type { ReactNode, RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -11,6 +11,7 @@ interface WorkspaceHomeProps {
   sessions: SessionSummary[]
   selectedSession: SessionSummary | null
   runtime: RuntimeInfo
+  savedWorkTabs?: ReactNode
   launching: string | null
   lang: Lang
   onLaunch: (session?: SessionSummary) => void
@@ -26,6 +27,7 @@ export function WorkspaceHome({
   sessions,
   selectedSession,
   runtime,
+  savedWorkTabs,
   launching,
   lang,
   onLaunch,
@@ -35,7 +37,7 @@ export function WorkspaceHome({
   onOpenFolder,
 }: WorkspaceHomeProps) {
   if (!workspace) {
-    return (
+    const empty = (
       <section className="empty-workspace">
         <div className="empty-orbit" aria-hidden="true">
           <span />
@@ -57,6 +59,14 @@ export function WorkspaceHome({
           {formatShortcut("Ctrl + Shift + O", runtime.platform)}
         </span>
       </section>
+    )
+    return savedWorkTabs ? (
+      <div className="workspace-home-without-project">
+        {empty}
+        {savedWorkTabs}
+      </div>
+    ) : (
+      empty
     )
   }
 
@@ -146,6 +156,7 @@ export function WorkspaceHome({
         </article>
       </section>
 
+      {savedWorkTabs}
       <section className="recent-card">
         <div className="card-heading">
           <div>
