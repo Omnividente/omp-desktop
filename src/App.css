@@ -6571,3 +6571,31 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   display: block;
   font-weight: normal;
 }
+
+.model-context-toggle {
+  justify-self: start;
+  font-weight: 600;
+}
+
+.model-context-fields,
+.model-context-plan {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.model-context-fields select,
+.model-context-fields input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.model-context-plan {
+  overflow-wrap: anywhere;
+}
+
+.model-context-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

@@ -280,6 +280,26 @@ export function refreshOmpConfig(): Promise<OmpConfigSnapshot> {
   return invoke("refresh_omp_config")
 }
 
+export interface ModelContextPreview {
+  ticket: string
+  selector: string
+  currentWindow: number
+  nextWindow: number
+}
+
+export function previewModelContext(
+  provider: string,
+  modelId: string,
+  window: number | null,
+): Promise<ModelContextPreview> {
+  return invoke("preview_model_context", { request: { provider, modelId, window } })
+}
+
+export function applyModelContext(ticket: string): Promise<number> {
+  ompConfigFlight = null
+  return invoke("apply_model_context", { ticket })
+}
+
 export function checkOmpUpdate(): Promise<OmpUpdateInfo> {
   return invoke("check_omp_update")
 }

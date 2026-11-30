@@ -252,12 +252,30 @@ impl ProviderFileMutation {
     }
 }
 
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    let file = match fs::File::open(path) {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("Не удалось прочитать файл моделей OMP: {error}")),
     };
+    if !file
+        .metadata()
+        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+    {
+        return Err("Файл моделей OMP нельзя безопасно открыть".to_owned());
+    }
     let mut contents = Vec::new();
     file.take((provider_yaml_splice::MAX_SOURCE_BYTES + 1) as u64)
         .read_to_end(&mut contents)
