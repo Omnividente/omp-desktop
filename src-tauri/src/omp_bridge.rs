@@ -90,7 +90,7 @@ struct ModelCatalogRefresh {
 pub struct ModelCatalogState(Mutex<Option<ModelCatalogAttempt>>);
 
 impl ModelCatalogState {
-    fn invalidate(&self) {
+    pub(crate) fn invalidate(&self) {
         *self
             .0
             .lock()
@@ -453,7 +453,7 @@ struct ModelsYamlProvider {
 
 const CUSTOM_PROVIDER_READ_ONLY: &str = "В активном профиле OMP можно просматривать пользовательских провайдеров, но добавление и удаление из Desktop недоступно: ключи Desktop пока общие для профилей.";
 
-fn custom_provider_write_scope(
+pub(crate) fn custom_provider_write_scope(
     app: &AppHandle,
     settings: &AppSettings,
     reported: &Path,
@@ -1265,6 +1265,21 @@ fn run_models_json(
         &String::from_utf8_lossy(&output.stdout),
         &String::from_utf8_lossy(&output.stderr),
     )
+}
+
+// A new OMP process reads the local model registry. Do not run discovery or use
+// Desktop's last snapshot for a write decision.
+pub(crate) fn read_local_catalog(
+    executable: &str,
+    env: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let output = run_models_json(executable, &["models", "--json", "--kind", "all"], env)?;
+    if output.has_diagnostics {
+        return Err(
+            "OMP вернул предупреждение при чтении каталога. Изменение нельзя проверить.".to_owned(),
+        );
+    }
+    Ok(output.value)
 }
 
 fn resolve_model_catalog<F>(

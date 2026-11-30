@@ -2093,7 +2093,7 @@ describe("SettingsPanel configuration generations", () => {
     const refresh = deferred<OmpConfigSnapshot>()
     refreshOmpConfigMock.mockReturnValueOnce(refresh.promise)
     saveSettingsBundleMock.mockResolvedValue(saveResult(snapshot))
-    await renderPanel(runtime, settings, false, snapshot)
+    await renderPanel({ ...runtime, platform: "linux" }, settings, false, snapshot)
     act(() => container.querySelector<HTMLButtonElement>(".runtime-card button")!.click())
     act(() => container.querySelector<HTMLButtonElement>("#settings-tab-models")!.click())
     act(() =>
@@ -2135,9 +2135,17 @@ describe("SettingsPanel configuration generations", () => {
       "extra-role",
     )
     expect(container.querySelector('[data-agent="security-reviewer"]')).not.toBeNull()
-    expect(
-      container.querySelectorAll(".settings-models-controls > .settings-section"),
-    ).toHaveLength(3)
+    for (const section of [
+      ".settings-models-section",
+      ".model-context-editor",
+      ".settings-fallbacks-section",
+      ".settings-auxiliary-section",
+    ]) {
+      expect(container.querySelectorAll(`.settings-models-controls > ${section}`)).toHaveLength(1)
+    }
+    expect(container.querySelector<HTMLFieldSetElement>(".model-context-fields")?.disabled).toBe(
+      true,
+    )
     expect(
       container.querySelector<HTMLButtonElement>('[data-role="default"] .model-picker-trigger')!
         .textContent,

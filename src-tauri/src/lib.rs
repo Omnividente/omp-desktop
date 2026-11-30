@@ -4,6 +4,9 @@
 mod content_links;
 mod desktop_updater;
 mod diagnostics;
+mod model_context;
+mod model_context_patch;
+mod model_file_access;
 mod models;
 mod omp_bridge;
 mod omp_command;
@@ -1331,6 +1334,7 @@ pub fn run() {
             app.manage(SettingsState::new_uninitialized());
             app.manage(desktop_updater::DesktopUpdaterState::default());
             app.manage(omp_bridge::ModelCatalogState::default());
+            app.manage(model_context::ContextPlans::default());
             app.manage(StartupWorkspace(Mutex::new(StartupWorkspaceIntent::new(
                 startup_workspace(&std::env::args().collect::<Vec<_>>()),
             ))));
@@ -1357,6 +1361,8 @@ pub fn run() {
             content_links::open_content_link,
             load_omp_config,
             refresh_omp_config,
+            model_context::preview_model_context,
+            model_context::apply_model_context,
             check_omp_update,
             sample_resource_health,
             desktop_updater::desktop_update_status,

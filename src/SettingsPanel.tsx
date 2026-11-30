@@ -25,6 +25,7 @@ import {
 import { localeTag } from "./uiUtils"
 import { AgentDefinitionPassport } from "./AgentDefinitionPassport"
 import { ModelPicker } from "./ModelPicker"
+import { ModelContextEditor } from "./ModelContextEditor"
 import { useModalFocus } from "./useModalFocus"
 import type {
   AppSettings,
@@ -430,11 +431,16 @@ export function SettingsPanel({
     revisions.set(field, (revisions.get(field) ?? 0) + 1)
   }
   const [saving, setSaving] = useState(false)
+  const [writingModelContext, setWritingModelContext] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saveSucceeded, setSaveSucceeded] = useState(false)
   const [loadingConfig, setLoadingConfig] = useState(false)
   const [loadingSlow, setLoadingSlow] = useState(false)
   const [ompConfig, setOmpConfig] = useState<OmpConfigSnapshot | null>(initialOmpConfig)
+  const latestOmpConfig = useRef(ompConfig)
+  useLayoutEffect(() => {
+    latestOmpConfig.current = ompConfig
+  }, [ompConfig])
   const configGenerationRef = useRef(0)
   const disposedRef = useRef(false)
   const configRuntimeRef = useRef<RuntimeInfo | null>(initialOmpConfig ? runtime : null)
@@ -1063,7 +1069,7 @@ export function SettingsPanel({
     (newKeyName.trim() !== "" && newKeyName.trim() !== addedKeyName)
   const requestDismiss = () => {
     // An in-flight write is not cancelled by closing. Never queue a close for its ACK.
-    if (saving || discardOpen) return
+    if (saving || writingModelContext || discardOpen) return
     if (!hasUnsavedDraft) {
       onClose()
       return
@@ -1281,6 +1287,32 @@ export function SettingsPanel({
     } finally {
       if (!disposedRef.current) setSaving(false)
     }
+  }
+
+  const acceptVerifiedContext = (target: OmpModelInfo, before: number, after: number) => {
+    if (disposedRef.current) return
+    const current = latestOmpConfig.current
+    if (!current) return
+    const update = (model: OmpModelInfo) =>
+      model.provider === target.provider &&
+      model.id === target.id &&
+      model.selector === target.selector &&
+      model.kind === target.kind &&
+      model.contextWindow === before
+        ? { ...model, contextWindow: after }
+        : model
+    const next = {
+      ...current,
+      models: current.models.map(update),
+      roles: current.roles.map((role) => ({
+        ...role,
+        model: role.model ? update(role.model) : role.model,
+      })),
+    }
+    invalidateConfig()
+    setLoadingConfig(false)
+    setOmpConfig(next)
+    onConfigLoaded?.(next)
   }
 
   const renderRole = (role: OmpRoleInfo) => (
@@ -2028,6 +2060,18 @@ export function SettingsPanel({
 
                     {ompConfig && primaryRoles.map(renderRole)}
                   </section>
+
+                  {ompConfig && (
+                    <ModelContextEditor
+                      blocked={hasUnsavedDraft || loadingConfig || saving}
+                      language={language}
+                      models={ompConfig.models}
+                      supported={runtime.platform === "linux"}
+                      onApplyStart={() => setWritingModelContext(true)}
+                      onApplyEnd={() => setWritingModelContext(false)}
+                      onApplied={acceptVerifiedContext}
+                    />
+                  )}
 
                   {ompConfig && (
                     <section className="settings-section settings-fallbacks-section">
@@ -2930,7 +2974,7 @@ export function SettingsPanel({
           </button>
           <button
             className="button primary"
-            disabled={saving || !hasChanges}
+            disabled={saving || writingModelContext || !hasChanges}
             onClick={() => void save()}
             type="button"
           >

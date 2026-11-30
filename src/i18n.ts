@@ -2,6 +2,24 @@ export type Lang = "ru" | "en" | "zh"
 
 export const UI_TEXT = {
   ru: {
+    modelContextLinuxOnly:
+      "Редактирование пока доступно только в Linux. Здесь файл моделей не меняется.",
+    modelContextTitle: "Окно контекста одной модели",
+    modelContextHelp:
+      "Для новых сессий активного профиля OMP. Поддерживаются явно описанные текстовые модели. Это не лимит запроса, тарифа или прокси.",
+    modelContextBlocked:
+      "Сначала сохраните или отмените изменения настроек и дождитесь обновления каталога.",
+    modelContextSearch: "Найти модель по имени или провайдеру",
+    modelContextModel: "Точная запись каталога",
+    modelContextChoose: "Выберите модель",
+    modelContextNoModels: "Нет подходящих моделей",
+    modelContextRefine: "Показаны первые 25 моделей. Уточните поиск.",
+    modelContextRequested: "Новое окно, токены (от 32 768)",
+    modelContextPreview: "Проверить уменьшение",
+    modelContextRestore: "Проверить возврат исходного окна",
+    modelContextApply: "Применить к модели",
+    modelContextChecking: "Проверяю в OMP…",
+    modelContextConfirmed: "OMP подтвердил окно",
     modelPassportInputRate: "Входной токен",
     modelPassportOutputRate: "Выходной токен",
     modelPassportCacheReadRate: "Чтение кэша",
@@ -842,6 +860,24 @@ export const UI_TEXT = {
     failed: "Ошибок",
   },
   en: {
+    modelContextLinuxOnly:
+      "Editing is currently available only on Linux. The models file is not changed here.",
+    modelContextTitle: "Context window for one model",
+    modelContextHelp:
+      "For new sessions in the active OMP profile. Only explicitly configured text models are supported. This is not a request, billing, or proxy limit.",
+    modelContextBlocked:
+      "Save or discard settings edits and wait for the catalog to finish loading.",
+    modelContextSearch: "Find a model by name or provider",
+    modelContextModel: "Exact catalog entry",
+    modelContextChoose: "Choose a model",
+    modelContextNoModels: "No matching models",
+    modelContextRefine: "Showing the first 25 models. Refine your search.",
+    modelContextRequested: "New window, tokens (at least 32,768)",
+    modelContextPreview: "Preview reduction",
+    modelContextRestore: "Preview restoring original window",
+    modelContextApply: "Apply to model",
+    modelContextChecking: "Checking in OMP…",
+    modelContextConfirmed: "OMP confirmed the window",
     modelPassportInputRate: "Input",
     modelPassportOutputRate: "Output",
     modelPassportCacheReadRate: "Cache read",
@@ -1678,6 +1714,22 @@ export const UI_TEXT = {
     failed: "Failed",
   },
   zh: {
+    modelContextLinuxOnly: "目前仅可在 Linux 上编辑。此处不会更改模型文件。",
+    modelContextTitle: "单个模型的上下文窗口",
+    modelContextHelp:
+      "适用于当前 OMP 配置中的新会话。仅支持显式配置的文本模型。不限制请求、计费或代理。",
+    modelContextBlocked: "请先保存或放弃设置更改，并等待目录加载完成。",
+    modelContextSearch: "按名称或提供商查找模型",
+    modelContextModel: "准确的目录条目",
+    modelContextChoose: "选择模型",
+    modelContextNoModels: "没有匹配的模型",
+    modelContextRefine: "仅显示前 25 个模型。请缩小搜索范围。",
+    modelContextRequested: "新窗口（至少 32,768 个词元）",
+    modelContextPreview: "预览缩减",
+    modelContextRestore: "预览恢复原始窗口",
+    modelContextApply: "应用到模型",
+    modelContextChecking: "正在 OMP 中检查…",
+    modelContextConfirmed: "OMP 已确认窗口",
     modelComparisonTitle: "比较元数据",
     modelComparisonSelected: "已选择",
     modelComparisonCandidate: "预览",
