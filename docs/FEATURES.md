@@ -14,6 +14,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
 
 - On Home, the separate Read button beside each recent session opens its saved history without launching OMP. Resuming a session remains a separate action.
+- Project overview can compare the last completed text answer found in two saved sessions of that project. Filter by title, model or path, choose two sessions and click Read answers. Each side shows the exact file and answer timestamp (when known), with notices for partial history or a shortened long answer. This is a local plain-text snapshot, not a diff or a full history export. No terminal starts and no session file is modified.
 
 - Home distinguishes the latest session from an explicitly selected resume target. Recent-session launch actions are disabled when OMP is unavailable or another launch is pending; the independent Read action remains available.
 

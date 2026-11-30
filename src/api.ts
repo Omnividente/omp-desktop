@@ -7,6 +7,7 @@ import type {
   ImportSessionRequest,
   OmpConfigSnapshot,
   OmpUpdateInfo,
+  SavedAnswerPreview,
   SessionTranscript,
   ResourceHealthSnapshot,
   RuntimeInfo,
@@ -241,6 +242,14 @@ export function readSessionTranscript(path: string): Promise<SessionTranscript> 
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
   return invoke("read_session_answers", { path })
+}
+
+export function readSavedAnswerPreview(
+  path: string,
+  expectedId: string,
+  expectedProjectKey: string,
+): Promise<SavedAnswerPreview> {
+  return invoke("read_saved_answer_preview", { path, expectedId, expectedProjectKey })
 }
 
 export function openContentLink(

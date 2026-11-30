@@ -4,6 +4,7 @@ import type { StartupWorkspaceWarning } from "./types"
 import type { KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useDesktopTheme } from "./useDesktopTheme"
+import { SavedAnswerComparison } from "./SavedAnswerComparison"
 import { useProjectFolderDrop } from "./useProjectFolderDrop"
 import { getVersion } from "@tauri-apps/api/app"
 import { listen } from "@tauri-apps/api/event"
@@ -451,6 +452,7 @@ function App() {
   const [pendingOmpImportPath, setPendingOmpImportPath] = useState<string | null>(null)
   const [resourceHealth, setResourceHealth] = useState<ResourceHealthSnapshot | null>(null)
   const [resourceHealthError, setResourceHealthError] = useState<string | null>(null)
+  const [answerComparisonKey, setAnswerComparisonKey] = useState<string | null>(null)
   const [resourceHealthOpen, setResourceHealthOpen] = useState(false)
   const [resourceHealthRefresh, setResourceHealthRefresh] = useState(0)
   const resourceHealthTriggerRef = useRef<HTMLButtonElement>(null)
@@ -1584,6 +1586,20 @@ function App() {
     if (!payload || !selectedWorkspace) return []
     return payload.sessions.filter((session) => session.projectKey === selectedWorkspace.key)
   }, [payload, selectedWorkspace])
+  const answerComparisonOpen =
+    answerComparisonKey !== null && answerComparisonKey === selectedWorkspace?.key
+  useLayoutEffect(() => {
+    if (answerComparisonKey !== null && !answerComparisonOpen) setAnswerComparisonKey(null)
+  }, [answerComparisonKey, answerComparisonOpen])
+  const canCompareSavedAnswers = useMemo(
+    () =>
+      new Set(
+        workspaceSessions
+          .filter((session) => session.hasMessages)
+          .map((session) => session.filePath),
+      ).size >= 2,
+    [workspaceSessions],
+  )
 
   const visibleSessions = useMemo(() => {
     const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
@@ -2860,6 +2876,7 @@ function App() {
       )
         return
       if (
+        answerComparisonOpen ||
         incidentCenterOpen ||
         resourceHealthOpen ||
         settingsOpen ||
@@ -2897,6 +2914,7 @@ function App() {
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [
     activeTabId,
+    answerComparisonOpen,
     changeRailMode,
     closeTab,
     closeTranscript,
@@ -3085,6 +3103,7 @@ function App() {
       <div className={`workbench rail-${railMode === "autoHide" ? "auto-hide" : railMode}`}>
         <ProjectRail
           autoHidePaused={
+            answerComparisonOpen ||
             codexOpen ||
             ompFilePickerOpen ||
             copySession !== null ||
@@ -3189,6 +3208,11 @@ function App() {
           }}
           onLaunch={(session) => void launchSession(session)}
           onOpenFolder={() => void openFolder()}
+          onCompareSavedAnswers={
+            selectedWorkspace && canCompareSavedAnswers && !installingClientUpdate
+              ? () => setAnswerComparisonKey(selectedWorkspace.key)
+              : undefined
+          }
           onReadTranscript={readTerminalTranscript}
           onReorderTabs={handleReorderTabs}
           onReady={handleTerminalReady}
@@ -3260,6 +3284,17 @@ function App() {
           onSaved={handleSettingsSaved}
           runtime={payload.runtime}
           settings={payload.settings}
+        />
+      )}
+
+      {answerComparisonOpen && selectedWorkspace && (
+        <SavedAnswerComparison
+          key={selectedWorkspace.key}
+          lang={lang}
+          onClose={() => setAnswerComparisonKey(null)}
+          platform={payload.runtime.platform}
+          sessions={workspaceSessions}
+          workspace={selectedWorkspace}
         />
       )}
 

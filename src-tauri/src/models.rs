@@ -875,6 +875,15 @@ pub struct SessionTranscript {
     pub incomplete_last_record: bool,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnswerPreview {
+    pub body: String,
+    pub timestamp: Option<String>,
+    pub partial: bool,
+    pub cropped: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

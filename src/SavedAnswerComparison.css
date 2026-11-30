@@ -1,0 +1,75 @@
+.settings-backdrop.answer-comparison-backdrop {
+  padding: 12px;
+}
+
+.settings-panel.answer-comparison-panel {
+  width: min(72rem, 100%);
+  height: auto;
+  max-height: 100%;
+  padding: 20px;
+  overflow: auto;
+  animation: none;
+  container-type: inline-size;
+}
+
+.answer-comparison-filter,
+.answer-comparison-side {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.answer-comparison-filter {
+  margin-block: 12px;
+}
+
+.answer-comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.answer-comparison-side {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.answer-comparison-side h3,
+.answer-comparison-side p,
+.answer-comparison-text {
+  margin: 0;
+}
+
+.answer-comparison-path {
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.answer-comparison-filter input,
+.answer-comparison-side select,
+.answer-comparison-text {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--chrome-surface-raised, #141715);
+}
+
+.answer-comparison-text {
+  max-height: min(37vh, 26rem);
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+
+@container (max-width: 640px) {
+  .answer-comparison-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

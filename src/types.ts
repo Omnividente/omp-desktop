@@ -177,6 +177,13 @@ export interface SessionTranscript {
   incompleteLastRecord: boolean
 }
 
+export interface SavedAnswerPreview {
+  body: string
+  timestamp: string | null
+  partial: boolean
+  cropped: boolean
+}
+
 export interface WorkspaceSummary {
   key: string
   path: string
