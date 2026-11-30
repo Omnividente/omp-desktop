@@ -1,10 +1,12 @@
-use crate::{models::OmpCustomProviderRequest, sessions::atomic_write_private_file};
+use crate::{
+    models::OmpCustomProviderRequest, provider_yaml_splice, sessions::atomic_write_private_file,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 use url::Url;
@@ -157,12 +159,38 @@ pub fn prepare_provider_file_mutation(
         added.insert(provider, (normalized.base_url, normalized.api));
     }
 
-    let mut updated = serde_saphyr::to_string(&document)
-        .map_err(|_| "Не удалось сериализовать models.yml".to_owned())?
-        .into_bytes();
-    if !updated.ends_with(b"\n") {
-        updated.push(b'\n');
-    }
+    let updated = match original.as_deref().filter(|bytes| !bytes.is_empty()) {
+        Some(bytes) => {
+            let source = std::str::from_utf8(bytes)
+                .map_err(|_| "Файл моделей OMP должен быть сохранён в UTF-8".to_owned())?;
+            let expected = serde_json::to_value(&document)
+                .map_err(|_| "Не удалось подготовить конфигурацию провайдеров".to_owned())?;
+            let inserted = added
+                .keys()
+                .filter_map(|id| {
+                    document
+                        .providers
+                        .get(id)
+                        .map(|record| (id.clone(), record.clone()))
+                })
+                .collect();
+            let output = provider_yaml_splice::splice(source, &inserted, &normalized_removals, &expected)
+                .ok_or_else(|| "Формат файла моделей OMP не позволяет безопасно изменить провайдеров без перезаписи остальных настроек. Файл оставлен без изменений.".to_owned())?;
+            output.into_bytes()
+        }
+        None => {
+            let mut new = serde_saphyr::to_string(&document)
+                .map_err(|_| "Не удалось сериализовать файл моделей OMP".to_owned())?
+                .into_bytes();
+            if !new.ends_with(b"\n") {
+                new.push(b'\n');
+            }
+            if new.len() > provider_yaml_splice::MAX_SOURCE_BYTES {
+                return Err("Файл моделей OMP слишком большой для безопасного изменения".to_owned());
+            }
+            new
+        }
+    };
     let changed = original.as_deref() != Some(updated.as_slice());
 
     Ok(Some(ProviderFileMutation {
@@ -225,11 +253,19 @@ impl ProviderFileMutation {
 }
 
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match fs::read(path) {
-        Ok(contents) => Ok(Some(contents)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("Не удалось прочитать models.yml: {error}")),
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Не удалось прочитать файл моделей OMP: {error}")),
+    };
+    let mut contents = Vec::new();
+    file.take((provider_yaml_splice::MAX_SOURCE_BYTES + 1) as u64)
+        .read_to_end(&mut contents)
+        .map_err(|error| format!("Не удалось прочитать файл моделей OMP: {error}"))?;
+    if contents.len() > provider_yaml_splice::MAX_SOURCE_BYTES {
+        return Err("Файл моделей OMP слишком большой для безопасного изменения".to_owned());
     }
+    Ok(Some(contents))
 }
 
 fn parse_models_file(contents: Option<&[u8]>) -> Result<ModelsYamlFile, String> {
@@ -463,6 +499,54 @@ mod tests {
         assert!(models_path(dir, true).is_err());
         assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
         assert_eq!(fs::read(&real).unwrap(), b"providers: {}\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn existing_file_save_preserves_manual_comment_layout_and_other_provider() {
+        let path = temp_models_path("provider-preserved-text");
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        let original = "# Fixture пояснение\r\nproviders: # routes\r\n  keep:\r\n    apiKey: SYNTHETIC_ENV\r\n    modelOverrides: # omp-desktop: context window\r\n      \"test\": # omp-desktop: context window\r\n        contextWindow: 500000\r\nother: [x, y] # exact";
+        fs::write(&path, original).unwrap();
+        let mutation = prepare_provider_file_mutation(
+            path.clone(),
+            vec![request("new-fixture", "synthetic-new-key")],
+            Vec::new(),
+        )
+        .unwrap()
+        .unwrap();
+        mutation.apply().unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        let start = written.find("  new-fixture:").unwrap();
+        let end = written.find("  keep:").unwrap();
+        assert!(!written.contains("synthetic-new-key"));
+        let mut without_added = written;
+        without_added.replace_range(start..end, "");
+        assert_eq!(without_added, original);
+        let remove =
+            prepare_provider_file_mutation(path.clone(), Vec::new(), vec!["new-fixture".into()])
+                .unwrap()
+                .unwrap();
+        remove.apply().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn uncommon_flow_layout_fails_closed_before_file_mutation() {
+        let path = temp_models_path("provider-protected-flow");
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        let original = "providers: {keep: {apiKey: SYNTHETIC_ENV}} # leave this\n";
+        fs::write(&path, original).unwrap();
+        assert!(prepare_provider_file_mutation(
+            path.clone(),
+            vec![request("new-fixture", "synthetic-key")],
+            Vec::new()
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
         fs::remove_dir_all(dir).unwrap();
     }
 

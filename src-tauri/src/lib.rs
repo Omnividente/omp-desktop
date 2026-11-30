@@ -9,6 +9,7 @@ mod omp_bridge;
 mod omp_command;
 mod operational_config;
 mod provider_config;
+mod provider_yaml_splice;
 mod resource_health;
 mod secrets;
 mod session_deletion;
