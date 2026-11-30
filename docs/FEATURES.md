@@ -99,6 +99,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 ## History and completed answers
 
 - In a fully loaded history, bookmark one user or assistant message per session. **Go to bookmark** returns to it after restarting Desktop. Desktop keeps up to 128 recently set bookmarks on this device, without storing message text or changing the history file. Messages without a verifiable source ID cannot be bookmarked; Desktop refuses to jump from a partial snapshot or when the source session path, ID, creation time, or working folder no longer matches.
+- OMP labels created with `/tree` are available as read-only shortcuts in a complete saved dialogue. Pick a label and use **Go to OMP label** to jump to its message without starting OMP or changing the active branch. The list excludes labels on non-dialogue entries and is separate from the local Desktop bookmark.
 
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 

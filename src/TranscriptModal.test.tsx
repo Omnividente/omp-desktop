@@ -1216,6 +1216,41 @@ it("jumps to an unmounted user message after search and keeps subsequent manual 
   expect(currentOccurrence()).not.toBeNull()
 })
 
+it("jumps to the selected OMP label without making its label searchable as dialogue", async () => {
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    ompLabels: {
+      items: [
+        { entryId: "entry-40", label: "Plan landmark" },
+        { entryId: "entry-150", label: "Review landmark" },
+      ],
+      limited: false,
+    },
+  })
+  await click("Reread file")
+  await click("Dialogue only")
+  await searchFor("Review landmark")
+  expect(currentOccurrence()).toBeNull()
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="OMP /tree labels"]')!
+  expect(select.options[2].textContent).toBe("2. Review landmark")
+  const readingIndex = readingRow().dataset.virtualIndex
+  await act(async () => {
+    select.focus()
+    select.value = "entry-150"
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  await flushFrames()
+  expect(readingRow().dataset.virtualIndex).toBe(readingIndex)
+  await click("Go to OMP label")
+  expect(readingRow().textContent).toContain("Message 150")
+  expect(container.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("")
+  expect(readSessionTranscript).toHaveBeenLastCalledWith(session.filePath)
+
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, truncated: true })
+  await click("Reread file")
+  expect(container.querySelector('[aria-label="OMP /tree labels"]')).toBeNull()
+})
+
 it("disables the user-message outline when there are no loaded user entries", () => {
   const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
   expect(select.disabled).toBe(true)
