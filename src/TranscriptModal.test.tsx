@@ -268,6 +268,48 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it("jumps to the last loaded compaction without searching or copying its metadata", async () => {
+  const records: SessionTranscript["entries"] = [
+    ...transcript.entries.slice(0, 40),
+    {
+      id: "compaction-1",
+      role: "system",
+      timestamp: "2026-01-01T00:00:00Z",
+      text: "",
+      category: "compaction",
+      dialogueText: null,
+    },
+    ...transcript.entries.slice(40, 145),
+    {
+      id: "compaction-2",
+      role: "system",
+      timestamp: "2026-01-01T01:00:00Z",
+      text: "",
+      category: "compaction",
+      dialogueText: null,
+      contextTokensBefore: 510123,
+      contextTokensAfter: 11000,
+    },
+    ...transcript.entries.slice(145),
+  ]
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries: records })
+  await click("Open transcript")
+  expect(container.querySelector('[data-category="compaction"]')).toBeNull()
+  const reads = vi.mocked(readSessionTranscript).mock.calls.length
+  await click("Go to last compaction")
+  expect(readingRow().textContent).toContain("Context compacted")
+  expect(readingRow().textContent).toContain("510,123")
+  expect(readingRow().textContent).toContain("11,000")
+  expect(readingRow().querySelector("button")).toBeNull()
+  await searchFor("510,123")
+  expect(currentOccurrence()).toBeNull()
+  await click("Dialogue only")
+  expect(container.textContent).not.toContain("Go to last compaction")
+  expect(container.querySelector('[data-category="compaction"]')).toBeNull()
+  expect(vi.mocked(readSessionTranscript).mock.calls.length).toBe(reads)
+  expect(writeText).not.toHaveBeenCalled()
+})
+
 it("offers match case for loaded transcript text and resets match navigation without rereading", async () => {
   transcript.entries[120] = { ...transcript.entries[120], text: "path PATH Path" }
   transcript.entries[170] = {

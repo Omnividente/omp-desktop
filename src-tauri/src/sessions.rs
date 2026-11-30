@@ -1643,6 +1643,8 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text,
                 category,
                 kind: Some(event_type.to_owned()),
+                context_tokens_before: None,
+                context_tokens_after: None,
                 model: message
                     .get("model")
                     .and_then(Value::as_str)
@@ -1665,7 +1667,34 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(event_type.to_owned()),
+                context_tokens_before: None,
+                context_tokens_after: None,
                 model: Some(model),
+            })
+        }
+        "compaction" => {
+            // Only the top-level persisted boundary. Never return summary, details,
+            // retained entry IDs or provider replay state to the transcript UI.
+            value.get("summary").and_then(Value::as_str)?;
+            // Native full-tail compaction uses an empty retained-entry ID.
+            value.get("firstKeptEntryId").and_then(Value::as_str)?;
+            let count = |key: &str| {
+                value
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .filter(|n| (1..=(1u64 << 53) - 1).contains(n))
+            };
+            Some(TranscriptEntry {
+                id: format!("compaction-{line_index}-{id}"),
+                timestamp,
+                role: "system".to_owned(),
+                text: String::new(),
+                dialogue_text: None,
+                category: TranscriptEntryCategory::Compaction,
+                kind: None,
+                context_tokens_before: count("tokensBefore"),
+                context_tokens_after: count("tokensAfter"),
+                model: None,
             })
         }
         "thinking_level_change" => {
@@ -1681,6 +1710,8 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(event_type.to_owned()),
+                context_tokens_before: None,
+                context_tokens_after: None,
                 model: None,
             })
         }
@@ -1721,6 +1752,8 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(custom_type.to_owned()),
+                context_tokens_before: None,
+                context_tokens_after: None,
                 model: None,
             })
         }
@@ -5031,6 +5064,49 @@ mod tests {
         assert!(!transcript.truncated);
 
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn transcript_compaction_exposes_only_bounded_counter_metadata() {
+        use serde_json::json;
+        let mut value = json!({
+            "type":"compaction", "id":"cmp", "timestamp":"2026-01-01T00:00:00Z",
+            "summary":"DO_NOT_EXPOSE_SUMMARY", "shortSummary":"DO_NOT_EXPOSE_SHORT",
+            "firstKeptEntryId":"DO_NOT_EXPOSE_KEPT_ID", "details":{"text":"DO_NOT_EXPOSE_DETAILS"},
+            "preserveData":{"opaque":"DO_NOT_EXPOSE_REPLAY"},
+            "tokensBefore":510123, "tokensAfter":11000
+        });
+        let item = super::transcript_entry_from_value(&value, 1).unwrap();
+        assert_eq!(item.category, TranscriptEntryCategory::Compaction);
+        assert!(item.text.is_empty() && item.dialogue_text.is_none());
+        assert_eq!(item.context_tokens_before, Some(510123));
+        assert_eq!(item.context_tokens_after, Some(11000));
+        assert!(!serde_json::to_string(&item)
+            .unwrap()
+            .contains("DO_NOT_EXPOSE"));
+        assert!(!super::TranscriptEntryFilter::CompletedAnswers.allows(&value));
+
+        value["tokensBefore"] = json!(0);
+        value["tokensAfter"] = json!(-1);
+        let item = super::transcript_entry_from_value(&value, 2).unwrap();
+        assert!(item.context_tokens_before.is_none() && item.context_tokens_after.is_none());
+        value["tokensBefore"] = json!(9007199254740992_u64);
+        assert!(super::transcript_entry_from_value(&value, 3)
+            .unwrap()
+            .context_tokens_before
+            .is_none());
+
+        value["type"] = json!("branch_summary");
+        assert!(super::transcript_entry_from_value(&value, 4).is_none());
+        value["type"] = json!("compaction");
+        value["firstKeptEntryId"] = json!("");
+        let native_full_tail = super::transcript_entry_from_value(&value, 5).unwrap();
+        assert_eq!(
+            native_full_tail.category,
+            TranscriptEntryCategory::Compaction
+        );
+        value["firstKeptEntryId"] = json!(null);
+        assert!(super::transcript_entry_from_value(&value, 6).is_none());
     }
 
     #[test]

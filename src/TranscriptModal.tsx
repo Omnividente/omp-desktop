@@ -255,6 +255,12 @@ export function TranscriptModal({
       sourceMode,
     ],
   )
+  const latestCompaction = useMemo(() => {
+    for (let index = visibleEntries.length - 1; index >= 0; index -= 1) {
+      if (visibleEntries[index].category === "compaction") return visibleEntries[index]
+    }
+    return undefined
+  }, [visibleEntries])
   const userOutline = useMemo(() => transcriptUserMessages(visibleEntries), [visibleEntries])
   const userMessages = userOutline.messages
   const selectedMessage =
@@ -708,6 +714,25 @@ export function TranscriptModal({
                 {t(lang, "transcriptSource")}
               </button>
             </div>
+            {latestCompaction &&
+              !transcriptLoading &&
+              !transcriptError &&
+              transcript?.session.filePath === transcriptSession.filePath && (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => {
+                    onClearSearch()
+                    setMessageRequest({
+                      path: transcriptSession.filePath,
+                      entryId: latestCompaction.id,
+                      token: transcriptToken,
+                    })
+                  }}
+                >
+                  {t(lang, "transcriptJumpToCompaction")}
+                </button>
+              )}
             <select
               aria-label={t(lang, "transcriptSelectUserMessage")}
               title={t(lang, "transcriptSelectUserMessage")}
@@ -878,14 +903,18 @@ export function TranscriptModal({
                     }}
                   >
                     <header>
-                      <strong>{transcriptRoleLabelLocal(entry.role, lang)}</strong>
+                      <strong>
+                        {entry.category === "compaction"
+                          ? t(lang, "transcriptCompaction")
+                          : transcriptRoleLabelLocal(entry.role, lang)}
+                      </strong>
                       <div className="transcript-entry-meta">
                         {entry.kind && <span>{entry.kind}</span>}
                         {entry.model && <span>{entry.model}</span>}
                         <time dateTime={entry.timestamp}>
                           {formatTimestampLocal(entry.timestamp, lang)}
                         </time>
-                        {!sourceMode && (
+                        {entry.category !== "compaction" && !sourceMode && (
                           <CopyButton
                             text={contents[vi.index].text}
                             label={t(lang, "copyMessage")}
@@ -893,42 +922,63 @@ export function TranscriptModal({
                             onError={onError}
                           />
                         )}
-                        <CopyButton
-                          text={
-                            (transcriptMode === "dialogue" ? entry.dialogueText : entry.text) ?? ""
-                          }
-                          label={t(lang, "copyMarkdown")}
-                          lang={lang}
-                          onError={onError}
-                        />
+                        {entry.category !== "compaction" && (
+                          <CopyButton
+                            text={
+                              (transcriptMode === "dialogue" ? entry.dialogueText : entry.text) ??
+                              ""
+                            }
+                            label={t(lang, "copyMarkdown")}
+                            lang={lang}
+                            onError={onError}
+                          />
+                        )}
                       </div>
                     </header>
-                    <MarkdownContent
-                      lang={lang}
-                      onError={onError}
-                      onOpen={openLink}
-                      content={contents[vi.index]}
-                      matches={renderedMatches.get(vi.index)}
-                      currentMatch={currentIndex}
-                      onLinkContextMenu={(event, uri) => {
-                        const selection = window.getSelection()
-                        if (
-                          selection &&
-                          !selection.isCollapsed &&
-                          selection.rangeCount > 0 &&
-                          selection.getRangeAt(0).intersectsNode(event.currentTarget)
-                        )
-                          return
-                        event.preventDefault()
-                        event.stopPropagation()
-                        setMenu({
-                          left: event.clientX,
-                          top: event.clientY,
-                          uri,
-                          focus: event.currentTarget,
-                        })
-                      }}
-                    />
+                    {entry.category === "compaction" ? (
+                      <p className="transcript-compaction-details">
+                        {t(lang, "transcriptCompactionNote")}
+                        {entry.contextTokensBefore !== undefined && (
+                          <span>
+                            {t(lang, "transcriptCompactionBefore")}{" "}
+                            {entry.contextTokensBefore.toLocaleString(localeTag(lang))}
+                          </span>
+                        )}
+                        {entry.contextTokensAfter !== undefined && (
+                          <span>
+                            {t(lang, "transcriptCompactionAfter")}{" "}
+                            {entry.contextTokensAfter.toLocaleString(localeTag(lang))}
+                          </span>
+                        )}
+                      </p>
+                    ) : (
+                      <MarkdownContent
+                        lang={lang}
+                        onError={onError}
+                        onOpen={openLink}
+                        content={contents[vi.index]}
+                        matches={renderedMatches.get(vi.index)}
+                        currentMatch={currentIndex}
+                        onLinkContextMenu={(event, uri) => {
+                          const selection = window.getSelection()
+                          if (
+                            selection &&
+                            !selection.isCollapsed &&
+                            selection.rangeCount > 0 &&
+                            selection.getRangeAt(0).intersectsNode(event.currentTarget)
+                          )
+                            return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setMenu({
+                            left: event.clientX,
+                            top: event.clientY,
+                            uri,
+                            focus: event.currentTarget,
+                          })
+                        }}
+                      />
+                    )}
                   </article>
                 )
               })}

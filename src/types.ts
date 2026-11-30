@@ -163,7 +163,9 @@ export interface TranscriptEntry {
   role: string
   text: string
   dialogueText: string | null
-  category: "dialogue" | "service"
+  category: "dialogue" | "service" | "compaction"
+  contextTokensBefore?: number
+  contextTokensAfter?: number
   kind?: string
   model?: string
 }
