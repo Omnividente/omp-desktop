@@ -1332,6 +1332,137 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  describe("reopen last closed saved session", () => {
+    const control = `button[aria-label="${t("ru", "reopenClosedSession")}"]`
+
+    it("waits for native close acknowledgement, then resumes the file without sending input", async () => {
+      const close = deferred<boolean>()
+      invokeMock.mockImplementation((command: string) =>
+        command === "close_saved_terminal" ? close.promise : Promise.resolve(undefined),
+      )
+      await mountAndResume()
+      expect(container.querySelector(control)).toBeNull()
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(control)).toBeNull()
+      expect(container.querySelector(".terminal-tab")).not.toBeNull()
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      await act(async () => close.resolve(true))
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      const original = bootstrap.sessions[0]
+      const restarted = { ...started, terminalId: "terminal-reopened", processId: 103 }
+      vi.mocked(api.startTerminal).mockResolvedValueOnce(restarted)
+      await act(async () => element(control).click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      expect(api.startTerminal).toHaveBeenLastCalledWith(
+        original.cwd,
+        original.filePath,
+        120,
+        36,
+        null,
+        false,
+        { id: original.id, cwd: original.cwd, createdAt: original.createdAt },
+      )
+      expect(element('[data-terminal-id="terminal-reopened"]').dataset.active).toBe("true")
+      expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+      expect(container.querySelector(control)).toBeNull()
+    })
+
+    it("does not remember a cancelled or failed close", async () => {
+      invokeMock.mockImplementation((command: string) =>
+        command === "close_saved_terminal"
+          ? Promise.reject(new Error("Synthetic close failure"))
+          : Promise.resolve(undefined),
+      )
+      await mountAndResume()
+      vi.mocked(confirm).mockResolvedValueOnce(false)
+      await act(async () => element(".tab-close").click())
+      expect(invokeMock.mock.calls.some(([command]) => command === "close_saved_terminal")).toBe(
+        false,
+      )
+      expect(container.querySelector(control)).toBeNull()
+      await act(async () => element(".tab-close").click())
+      expect(container.textContent).toContain("Synthetic close failure")
+      expect(container.querySelector(".terminal-tab")).not.toBeNull()
+      expect(container.querySelector(control)).toBeNull()
+    })
+
+    it("retains the terminal’s original identity if the saved file is replaced before close", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await mountAndResume()
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        sessions: [{ ...bootstrap.sessions[0], createdAt: "2026-11-30T05:00:00Z" }],
+      })
+      await act(async () => element(`button[title="${t("ru", "refresh")}"]`).click())
+      await act(async () => element(".tab-close").click())
+      await act(async () => element(control).click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(container.textContent).toContain(t("ru", "reopenClosedSessionUnavailable"))
+    })
+
+    it("keeps a failed reopen available rather than opening a new blank session", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await mountAndResume()
+      await act(async () => element(".tab-close").click())
+      vi.mocked(api.startTerminal).mockRejectedValueOnce(new Error("Synthetic unavailable session"))
+      await act(async () => element(control).click())
+      expect(container.textContent).toContain("Synthetic unavailable session")
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      expect(element(control).disabled).toBe(false)
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(api.startTerminal).mock.lastCall?.[1]).toBe(bootstrap.sessions[0].filePath)
+    })
+
+    it("does not reactivate the old project terminal after newer project navigation", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      const projects = workspacePayload("Alpha", "Beta")
+      vi.mocked(api.bootstrap).mockResolvedValue(projects)
+      await act(async () => root.render(<App />))
+      await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
+      await act(async () => element(".hero-actions .secondary").click())
+      await act(async () => element(".tab-close").click())
+      const pending = deferred<TerminalStarted>()
+      vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+      await act(async () => element(control).click())
+      await act(async () => element('.project-item[aria-label^="Beta,"]').click())
+      await act(async () =>
+        pending.resolve({
+          ...started,
+          terminalId: "old-project-reopen",
+          cwd: projects.workspaces[0].path,
+        }),
+      )
+      expect(element('[data-terminal-id="old-project-reopen"]').dataset.active).toBe("false")
+      expect(element(".workspace-home h1").textContent).toBe("Beta")
+    })
+
+    it("dismisses a finalized wait error without offering to reopen the session", async () => {
+      invokeMock.mockResolvedValue(false)
+      await mountAndResume()
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      expect(container.querySelector(control)).toBeNull()
+      expect(container.textContent).toContain(t("ru", "savedSessionClosedWithoutReopen"))
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not remember a closed new tab without a saved session", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await act(async () => root.render(<App />))
+      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(control)).toBeNull()
+    })
+  })
+
   it("opens the selected project overview without closing its running terminal", async () => {
     await mountAndResume()
     const pane = element(".terminal-pane")

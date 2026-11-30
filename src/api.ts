@@ -135,9 +135,18 @@ export function startTerminal(
   rows = 36,
   args: string[] | null = null,
   forceSessionLease = false,
+  resumeIdentity?: { id: string; cwd: string; createdAt: string },
 ): Promise<TerminalStarted> {
   return invoke("start_terminal", {
-    request: { cwd, resumePath, cols, rows, args, forceSessionLease },
+    request: {
+      cwd,
+      resumePath,
+      cols,
+      rows,
+      args,
+      forceSessionLease,
+      ...(resumeIdentity && { resumeIdentity }),
+    },
   })
 }
 
@@ -225,6 +234,10 @@ export function resizeTerminal(terminalId: string, cols: number, rows: number): 
 
 export function closeTerminal(terminalId: string): Promise<void> {
   return invoke("close_terminal", { terminalId })
+}
+
+export function closeSavedTerminal(terminalId: string): Promise<boolean> {
+  return invoke("close_saved_terminal", { terminalId })
 }
 
 export function setSessionTitlePin(path: string, title: string | null): Promise<BootstrapPayload> {
@@ -365,6 +378,11 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     en: "Failed to check system resources",
 
     zh: "检查系统资源失败",
+  },
+  saved_terminal_close_failed: {
+    ru: "Не удалось подтвердить завершение сессии. Вкладка оставлена открытой.",
+    en: "Session exit could not be confirmed. The tab was kept open.",
+    zh: "无法确认会话已退出，标签页仍保持打开。",
   },
   terminal_capture_failed: {
     ru: "Не удалось сохранить вывод терминала",

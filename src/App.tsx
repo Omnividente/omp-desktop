@@ -20,6 +20,7 @@ import {
   bootstrap as loadBootstrap,
   backendErrorCode,
   checkOmpUpdate,
+  closeSavedTerminal,
   closeTerminal,
   discardSwitchInputRecovery,
   deleteSession,
@@ -47,6 +48,7 @@ import {
   switchInputRecoveryDetails,
   writeTerminal,
 } from "./api"
+import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
@@ -109,6 +111,7 @@ import type {
   PtySessionTitleEvent,
   PtyUpdateEvent,
   OmpConfigSnapshot,
+  SavedSessionIdentity,
   SessionSummary,
   SettingsUnavailableDetails,
   SettingsSavePayload,
@@ -162,7 +165,7 @@ type SessionLaunchTarget = Pick<
   | "thinkingLevel"
   | "configuredThinkingLevel"
   | "primaryProviderPinned"
->
+> & { createdAt?: string }
 const MAX_ENDED_RUNTIME_TERMINALS = 256
 
 async function runWithSessionLeaseReclaim<T>(
@@ -284,6 +287,12 @@ function App() {
   const pendingLaunchDiscoveriesRef = useRef(new Map<symbol, PendingLaunchDiscovery>())
   const [search, setSearch] = useState("")
   const [tabs, setTabs] = useState<TerminalTab[]>([])
+  const [lastClosedSavedTab, setLastClosedSavedTab] = useState<SavedSessionIdentity | null>(null)
+  const closedSavedTabSequenceRef = useRef(0)
+  const rememberedCloseSequenceRef = useRef(0)
+  const [savedCloseCount, setSavedCloseCount] = useState(0)
+  const closingSavedTerminalIds = useRef(new Set<string>())
+  const reopeningClosedTabRef = useRef(false)
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
   const runtimeModelsRef = useRef(
@@ -1215,6 +1224,11 @@ function App() {
                 pinnedTitle: session.pinnedTitle,
                 sessionId: session.id,
                 sessionPath: session.filePath,
+                savedSessionIdentity:
+                  tab.savedSessionIdentity?.id === session.id &&
+                  tab.savedSessionIdentity.filePath === session.filePath
+                    ? tab.savedSessionIdentity
+                    : savedSessionIdentity(session),
                 currentModel: session.model ?? tab.currentModel,
                 currentThinking: session.thinkingLevel ?? tab.currentThinking,
                 currentThinkingConfigured:
@@ -1845,7 +1859,11 @@ function App() {
   )
 
   const launchSession = useCallback(
-    async (session?: SessionLaunchTarget, initialInput?: string) => {
+    async (
+      session?: SessionLaunchTarget,
+      initialInput?: string,
+      resumeIdentity?: SavedSessionIdentity,
+    ) => {
       if (
         !payload ||
         startupWorkspaceWarningRef.current ||
@@ -1866,18 +1884,27 @@ function App() {
       if (session) {
         const platform = payload.runtime.platform
         const existing = tabs.find(
-          (tab) => tab.status === "running" && tabMatchesSession(tab, session, platform),
+          (tab) =>
+            tab.status === "running" &&
+            (resumeIdentity
+              ? closedSavedTab(tab)?.createdAt === resumeIdentity.createdAt &&
+                tab.sessionId === session.id &&
+                tab.sessionPath === session.filePath &&
+                tab.savedSessionIdentity?.cwd === resumeIdentity.cwd
+              : tabMatchesSession(tab, session, platform)),
         )
         if (existing) {
           focusTab(existing.id)
           if (initialInput) await queueInitialInput(existing.id, initialInput)
-          return
+          return true
         }
       }
       const launchKey = session?.id ?? "new"
       launchingRef.current = true
       setLaunching(launchKey)
       const tabSelectionRequest = tabSelectionRequestRef.current
+      const workspaceSelectionRequest = workspaceSelectionRequestRef.current
+      const reopenFocusOrigin = resumeIdentity ? document.activeElement : null
       const pendingDiscovery = Symbol()
       pendingLaunchDiscoveriesRef.current.set(pendingDiscovery, {
         freshSession: !session,
@@ -1890,7 +1917,13 @@ function App() {
           lang,
           "reclaimSessionLeaseConfirm",
           (forceSessionLease) =>
-            startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+            resumeIdentity
+              ? startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease, {
+                  id: resumeIdentity.id,
+                  cwd: resumeIdentity.cwd,
+                  createdAt: resumeIdentity.createdAt,
+                })
+              : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
         )
         if (!started) return
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
@@ -1921,6 +1954,11 @@ function App() {
           processId: started.processId,
           sessionId: session?.id ?? discoveredSession?.id ?? null,
           sessionPath: session?.filePath ?? discoveredSession?.filePath ?? null,
+          savedSessionIdentity: savedSessionIdentity(runtimeSession),
+          preserveFocusOnAttach:
+            resumeIdentity !== undefined &&
+            document.activeElement !== reopenFocusOrigin &&
+            document.activeElement !== document.body,
           status: "running",
           activity: "idle",
           exitCode: null,
@@ -1959,9 +1997,18 @@ function App() {
         unpublishedTerminalIdsRef.current.add(tab.id)
         setTabs((current) => [...current, publishedTab])
         // Publish the new terminal without taking back a newer explicit tab choice.
-        if (tabSelectionRequest === tabSelectionRequestRef.current) setActiveTabId(tab.id)
+        if (
+          tabSelectionRequest === tabSelectionRequestRef.current &&
+          (!resumeIdentity || workspaceSelectionRequest === workspaceSelectionRequestRef.current)
+        )
+          setActiveTabId(tab.id)
+        return true
       } catch (error) {
-        showError(errorMessage(error, lang))
+        showError(
+          backendErrorCode(error) === "reopen_session_unavailable"
+            ? t(lang, "reopenClosedSessionUnavailable")
+            : errorMessage(error, lang),
+        )
       } finally {
         if (pendingLaunchDiscoveriesRef.current.get(pendingDiscovery)?.terminalId === null)
           pendingLaunchDiscoveriesRef.current.delete(pendingDiscovery)
@@ -1982,6 +2029,33 @@ function App() {
       tabs,
     ],
   )
+
+  const reopenClosedSavedTab = useCallback(async () => {
+    if (
+      !lastClosedSavedTab ||
+      !payload?.runtime.ompAvailable ||
+      startupWorkspaceWarningRef.current ||
+      launchingRef.current ||
+      reopeningClosedTabRef.current ||
+      closingSavedTerminalIds.current.size > 0 ||
+      isInstallingClientUpdate()
+    )
+      return
+    const target = lastClosedSavedTab
+    const session = resolveClosedSavedTab(target, payload.sessions)
+    if (!session) {
+      showError(t(lang, "reopenClosedSessionUnavailable"))
+      return
+    }
+    reopeningClosedTabRef.current = true
+    try {
+      if (await launchSession(session, undefined, target)) {
+        setLastClosedSavedTab((current) => (current === target ? null : current))
+      }
+    } finally {
+      reopeningClosedTabRef.current = false
+    }
+  }, [isInstallingClientUpdate, lang, lastClosedSavedTab, launchSession, payload, showError])
 
   const openAndRereadSession = useCallback(
     async (session: SessionSummary) => {
@@ -2548,7 +2622,7 @@ function App() {
   }, [tabs])
 
   const performCloseTab = useCallback(
-    (terminalId: string) => {
+    (terminalId: string, nativeAlreadyClosed = false) => {
       forgetTerminalContinuity(terminalId)
       rememberEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, terminalId)
       setRuntimeIncidentState((current) =>
@@ -2565,9 +2639,13 @@ function App() {
       completionNotifiedRef.current.delete(terminalId)
       restartingTerminalIdsRef.current.delete(terminalId)
       restartExitEventsRef.current.delete(terminalId)
-      void closeTerminal(terminalId)
-        .then(() => refresh())
-        .catch((error) => showError(errorMessage(error, lang)))
+      if (nativeAlreadyClosed) {
+        void refresh()
+      } else {
+        void closeTerminal(terminalId)
+          .then(() => refresh())
+          .catch((error) => showError(errorMessage(error, lang)))
+      }
       setTabs((current) => {
         const index = current.findIndex((tab) => tab.id === terminalId)
         const remaining = current.filter((tab) => tab.id !== terminalId)
@@ -2584,33 +2662,70 @@ function App() {
   const closeSuccessfulTabs = useCallback(() => {
     if (closingSuccessfulTabsRef.current) return
     // Recheck the current tabs, not the count from the triggering render.
-    const completed = tabsRef.current.filter(isSuccessfulTerminalTab)
+    const completed = tabsRef.current.filter(
+      (tab) => isSuccessfulTerminalTab(tab) && !closingSavedTerminalIds.current.has(tab.id),
+    )
     if (completed.length === 0) return
     closingSuccessfulTabsRef.current = true
     for (const tab of completed) performCloseTab(tab.id)
   }, [performCloseTab])
 
   const closeTab = useCallback(
-    (terminalId: string) => {
-      const target = tabs.find((tab) => tab.id === terminalId)
+    (terminalId: string, rememberSavedSession = true) => {
+      const target = tabsRef.current.find((tab) => tab.id === terminalId)
       if (!target || target.switching || target.primaryProviderPinPending) return
+      const close = () => {
+        const current = tabsRef.current.find((tab) => tab.id === terminalId)
+        if (!current || current.switching || current.primaryProviderPinPending) return
+        if (closingSavedTerminalIds.current.has(terminalId)) return
+        const closedSession = rememberSavedSession ? closedSavedTab(current) : null
+        if (!closedSession) {
+          performCloseTab(terminalId)
+          return
+        }
+        const sequence = ++closedSavedTabSequenceRef.current
+        closingSavedTerminalIds.current.add(terminalId)
+        setSavedCloseCount(closingSavedTerminalIds.current.size)
+        void closeSavedTerminal(terminalId)
+          .then((confirmedExit) => {
+            if (!mountedRef.current) return
+            if (confirmedExit && sequence > rememberedCloseSequenceRef.current) {
+              rememberedCloseSequenceRef.current = sequence
+              setLastClosedSavedTab(closedSession)
+            } else if (!confirmedExit) {
+              setLastClosedSavedTab((record) =>
+                record?.id === closedSession.id &&
+                record.filePath === closedSession.filePath &&
+                record.cwd === closedSession.cwd &&
+                record.createdAt === closedSession.createdAt
+                  ? null
+                  : record,
+              )
+              showNotice(t(langRef.current, "savedSessionClosedWithoutReopen"))
+            }
+            performCloseTab(terminalId, true)
+          })
+          .catch((error) => showError(errorMessage(error, langRef.current)))
+          .finally(() => {
+            closingSavedTerminalIds.current.delete(terminalId)
+            if (mountedRef.current) setSavedCloseCount(closingSavedTerminalIds.current.size)
+          })
+      }
       if (target.status === "running") {
         void confirm(t(lang, "stopAndCloseConfirm"), {
           title: target.label,
           kind: "warning",
         }).then(
           (shouldClose) => {
-            if (shouldClose) {
-              performCloseTab(terminalId)
-            }
+            if (shouldClose) close()
           },
           (error) => showError(errorMessage(error, lang)),
         )
       } else {
-        performCloseTab(terminalId)
+        close()
       }
     },
-    [lang, performCloseTab, showError, tabs],
+    [lang, performCloseTab, showError, showNotice],
   )
 
   useEffect(() => {
@@ -2645,7 +2760,7 @@ function App() {
           (forceSessionLease) => deleteSession(session.filePath, forceSessionLease),
         )
         if (!next) return
-        for (const tab of matchingTabs) closeTab(tab.id)
+        for (const tab of matchingTabs) closeTab(tab.id, false)
         // An acknowledged deletion is authoritative even if other files failed discovery.
         setSelectedSessionPath((current) => (current === session.filePath ? null : current))
         applyPayload(next)
@@ -2825,6 +2940,7 @@ function App() {
               pinnedTitle: pendingUpdate.sourceTab.pinnedTitle,
               cwd: pendingUpdate.sourceTab.cwd,
               filePath: pendingUpdate.sourceTab.sessionPath,
+              createdAt: pendingUpdate.sourceTab.savedSessionIdentity?.createdAt,
               model: pendingUpdate.sourceTab.currentModel ?? null,
               thinkingLevel: pendingUpdate.sourceTab.currentThinking ?? null,
               configuredThinkingLevel: pendingUpdate.sourceTab.currentThinkingConfigured ?? null,
@@ -2993,6 +3109,10 @@ function App() {
           setSettingsOpenedAt(Date.now())
         }}
         onRefresh={() => void refresh()}
+        onReopenClosedSession={lastClosedSavedTab ? () => void reopenClosedSavedTab() : undefined}
+        reopenClosedSessionDisabled={
+          launching !== null || installingClientUpdate || savedCloseCount > 0
+        }
         onUpdate={() => void launchUpdate()}
         refreshing={refreshing}
         runtime={payload.runtime}

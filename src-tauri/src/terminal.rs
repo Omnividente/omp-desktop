@@ -26,7 +26,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -794,9 +794,19 @@ fn try_lock_session_files(state: &TerminalState) -> Option<std::sync::MutexGuard
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ResumeIdentity {
+    id: String,
+    cwd: String,
+    created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LaunchRequest {
     pub cwd: String,
     pub resume_path: Option<String>,
+    #[serde(default)]
+    pub resume_identity: Option<ResumeIdentity>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
     #[serde(default)]
@@ -1074,12 +1084,90 @@ struct PtyUpdateEvent {
     terminal_id: String,
 }
 
-fn validated_resume_path(path: &str, session_root: &Path, cwd: &str) -> Result<String, String> {
-    let path = validated_session_file(path, session_root)?;
-    let session = parse_session(&path)?
-        .ok_or_else(|| format!("В файле нет session header: {}", path.display()))?;
-    if session.project_key != path_key(cwd) {
-        return Err("Сессия принадлежит другой папке проекта".to_owned());
+const MAX_REOPEN_HEADER_BYTES: usize = 64 * 1024;
+const REOPEN_SESSION_UNAVAILABLE: &str =
+    "[reopen_session_unavailable] Сохранённая сессия отсутствует или изменилась";
+
+fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(rename = "type")]
+        kind: String,
+        id: String,
+        cwd: String,
+        timestamp: String,
+    }
+
+    // The session starts with a JSONL header. Do not consult the length/mtime
+    // summary cache: a replaced file can carry the same timestamp and size.
+    let read_header = || -> Option<Header> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+        }
+        let file = options.open(path).ok()?;
+        let file_type = file.metadata().ok()?.file_type();
+        if !file_type.is_file() || file_type.is_symlink() {
+            return None;
+        }
+        let mut first = Vec::new();
+        BufReader::new(file)
+            .take((MAX_REOPEN_HEADER_BYTES + 1) as u64)
+            .read_until(b'\n', &mut first)
+            .ok()?;
+        if first.len() > MAX_REOPEN_HEADER_BYTES {
+            return None;
+        }
+        serde_json::from_slice(&first).ok()
+    };
+
+    if !identity.id.is_empty()
+        && !identity.created_at.is_empty()
+        && read_header().is_some_and(|header| {
+            header.kind == "session"
+                && header.id == identity.id
+                && header.cwd == identity.cwd
+                && header.timestamp == identity.created_at
+                && path_key(&header.cwd) == path_key(cwd)
+        })
+    {
+        Ok(())
+    } else {
+        Err(REOPEN_SESSION_UNAVAILABLE.to_owned())
+    }
+}
+
+fn validated_resume_path(
+    path: &str,
+    session_root: &Path,
+    cwd: &str,
+    identity: Option<&ResumeIdentity>,
+) -> Result<String, String> {
+    let path = validated_session_file(path, session_root).map_err(|error| {
+        if identity.is_some() {
+            REOPEN_SESSION_UNAVAILABLE.to_owned()
+        } else {
+            error
+        }
+    })?;
+    if let Some(identity) = identity {
+        check_reopen_header(&path, identity, cwd)?;
+    } else {
+        let session = parse_session(&path)?
+            .ok_or_else(|| format!("В файле нет session header: {}", path.display()))?;
+        if session.project_key != path_key(cwd) {
+            return Err("Сессия принадлежит другой папке проекта".to_owned());
+        }
     }
     Ok(path.to_string_lossy().into_owned())
 }
@@ -1109,10 +1197,16 @@ fn start_terminal_blocking(
     let cwd = canonical_project_path(&request.cwd)?;
     let cwd = cwd.to_string_lossy().into_owned();
     let session_root = crate::settings::session_root(&app, &settings)?;
+    let restartable = request.args.as_ref().is_none_or(Vec::is_empty);
+    if request.resume_identity.is_some() && (request.resume_path.is_none() || !restartable) {
+        return Err(REOPEN_SESSION_UNAVAILABLE.to_owned());
+    }
     let resume_path = request
         .resume_path
         .as_deref()
-        .map(|path| validated_resume_path(path, &session_root, &cwd))
+        .map(|path| {
+            validated_resume_path(path, &session_root, &cwd, request.resume_identity.as_ref())
+        })
         .transpose()?;
 
     let omp = resolve_omp(&app, &settings);
@@ -1123,7 +1217,6 @@ fn start_terminal_blocking(
         ));
     }
 
-    let restartable = request.args.as_ref().is_none_or(Vec::is_empty);
     let proxy_overlay = if restartable {
         ensure_proxy_provider_overlay(&app, &settings.proxy_providers)?
     } else {
@@ -1168,6 +1261,7 @@ fn start_terminal_blocking(
         },
         restartable,
         request.force_session_lease,
+        request.resume_identity.as_ref(),
     )
 }
 
@@ -1234,7 +1328,7 @@ fn set_terminal_primary_provider_pin_blocking(
                 )
             })
             .ok_or_else(|| "Сессия OMP ещё не готова к перезапуску".to_owned())?;
-        let resume_path = validated_resume_path(&resume_path, &session_root, &cwd)?;
+        let resume_path = validated_resume_path(&resume_path, &session_root, &cwd, None)?;
         if !Path::new(&resume_path).is_file() {
             return Err(format!("Файл сессии не найден: {resume_path}"));
         }
@@ -1272,6 +1366,7 @@ fn set_terminal_primary_provider_pin_blocking(
             },
             true,
             false,
+            None,
         )
         .map_err(terminal_restart_stopped_error)?;
 
@@ -2297,6 +2392,7 @@ fn spawn_terminal_process(
     size: PtySize,
     restartable: bool,
     force_session_lease: bool,
+    resume_identity: Option<&ResumeIdentity>,
 ) -> Result<TerminalStarted, String> {
     let terminal_id = format!(
         "terminal-{}-{}",
@@ -2319,6 +2415,12 @@ fn spawn_terminal_process(
     } else {
         None
     };
+    if let Some(identity) = resume_identity {
+        let path = resume_path
+            .as_deref()
+            .ok_or_else(|| REOPEN_SESSION_UNAVAILABLE.to_owned())?;
+        check_reopen_header(Path::new(path), identity, &cwd)?;
+    }
     let command = build_omp_command(executable, &cwd, &terminal_id, provider_env, &args);
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -4463,6 +4565,78 @@ pub fn close_terminal(
     terminals: State<'_, TerminalState>,
 ) -> Result<(), String> {
     close_terminal_in_state(&terminal_id, &terminals)
+}
+
+#[tauri::command]
+pub async fn close_saved_terminal(
+    terminal_id: String,
+    app: AppHandle,
+) -> Result<bool, crate::models::AppError> {
+    crate::run_blocking(
+        "закрытия сохранённой сессии",
+        "saved_terminal_close_failed",
+        "Не удалось подтвердить завершение сессии",
+        move || {
+            close_saved_terminal_in_state(
+                &terminal_id,
+                &app.state::<TerminalState>(),
+                TERMINAL_STOP_TIMEOUT,
+            )
+        },
+    )
+    .await
+}
+
+fn close_saved_terminal_in_state(
+    terminal_id: &str,
+    terminals: &TerminalState,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let (exit_waiter, writer) = {
+        let mut processes = lock_processes(terminals);
+        let process = processes
+            .get_mut(terminal_id)
+            .ok_or_else(|| "Терминал больше не открыт".to_owned())?;
+        if process.exited {
+            let confirmed = process.exit_code.is_some();
+            drop(processes.remove(terminal_id));
+            return Ok(confirmed);
+        }
+        if process.exit_waiter.is_none() {
+            return Err("Остановка процесса OMP уже выполняется".to_owned());
+        }
+        if !process.exit_pending {
+            let killer = process
+                .killer
+                .as_mut()
+                .ok_or_else(|| "Процесс OMP нельзя остановить".to_owned())?;
+            killer
+                .kill()
+                .map_err(|error| format!("Не удалось остановить процесс OMP: {error}"))?;
+            process.exit_pending = true;
+        }
+        (process.exit_waiter.take(), process.writer.clone())
+    };
+    if let Some(writer) = writer {
+        writer.close();
+    }
+    let exit_waiter =
+        exit_waiter.ok_or_else(|| "Остановка процесса OMP уже выполняется".to_owned())?;
+    let _ = exit_waiter.recv_timeout(timeout);
+    let mut processes = lock_processes(terminals);
+    let process = processes
+        .get_mut(terminal_id)
+        .ok_or_else(|| "Терминал больше не открыт".to_owned())?;
+    if !process.exited {
+        // A timeout is not permission to drop a still-tracked process/lease.
+        process.exit_waiter = Some(exit_waiter);
+        return Err("Завершение процесса OMP не подтверждено".to_owned());
+    }
+    // An already finalized wait error can be dismissed like an ordinary close,
+    // but the caller must not offer reopening without a confirmed process exit.
+    let confirmed = process.exit_code.is_some();
+    drop(processes.remove(terminal_id));
+    Ok(confirmed)
 }
 
 fn close_terminal_in_state(terminal_id: &str, terminals: &TerminalState) -> Result<(), String> {
@@ -9039,6 +9213,62 @@ mod tests {
         );
     }
     #[test]
+    fn saved_terminal_close_waits_for_confirmed_exit_without_dropping_lease_on_timeout() {
+        let root =
+            std::env::temp_dir().join(format!("omp-saved-close-{:032x}", rand::random::<u128>()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.jsonl");
+        fs::write(&path, b"synthetic").unwrap();
+        let state = TerminalState::default();
+        let id = "saved-close-test";
+        let mut process = terminal_process(Some(path.to_string_lossy().into_owned()), None);
+        process.session_lease =
+            Some(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).unwrap());
+        // Controlled boundary: stop already requested, wait/exit acknowledgement withheld.
+        process.exit_pending = true;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        process.exit_waiter = Some(receiver);
+        let output = process.output.clone();
+        lock_processes(&state).insert(id.to_owned(), process);
+
+        assert!(super::close_saved_terminal_in_state(id, &state, Duration::ZERO).is_err());
+        assert!(lock_processes(&state)
+            .get(id)
+            .unwrap()
+            .exit_waiter
+            .is_some());
+        assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_err());
+
+        let confirmed = PtyExitEvent {
+            terminal_id: id.to_owned(),
+            exit_code: Some(1),
+            success: false,
+            error: None,
+            output_truncated: false,
+        };
+        assert!(super::finalize_terminal_exit_in_state(
+            &state, id, &output, &confirmed
+        ));
+        sender.send(()).unwrap();
+        assert!(super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap());
+        assert!(lock_processes(&state).get(id).is_none());
+        assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saved_terminal_close_dismisses_a_finalized_wait_error_without_confirming_exit() {
+        let state = TerminalState::default();
+        let id = "saved-close-finalized-wait-error";
+        let mut process = terminal_process(None, None);
+        process.exited = true;
+        process.exit_code = None;
+        lock_processes(&state).insert(id.to_owned(), process);
+        assert!(!super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap());
+        assert!(lock_processes(&state).get(id).is_none());
+    }
+
+    #[test]
     fn resume_path_must_be_internal_and_match_the_project() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -9056,32 +9286,83 @@ mod tests {
         fs::create_dir_all(&other_project).expect("other project should be writable");
         let project_path = project.to_string_lossy().into_owned();
         let body = format!(
-            "{{\"type\":\"session\",\"id\":\"resume-test\",\"cwd\":{}}}\n",
+            "{{\"type\":\"session\",\"id\":\"resume-test\",\"timestamp\":\"2026-11-29T15:00:00.000Z\",\"cwd\":{}}}\n",
             serde_json::to_string(&project_path).expect("project path should serialize")
         );
         let internal = session_root.join("session.jsonl");
         let external = root.join("external.jsonl");
         fs::write(&internal, &body).expect("internal fixture should be writable");
-        fs::write(&external, body).expect("external fixture should be writable");
+        fs::write(&external, &body).expect("external fixture should be writable");
 
         assert!(validated_resume_path(
             internal.to_string_lossy().as_ref(),
             &session_root,
             &project_path,
+            None,
         )
         .is_ok());
         assert!(validated_resume_path(
             external.to_string_lossy().as_ref(),
             &session_root,
             &project_path,
+            None,
         )
         .is_err());
         assert!(validated_resume_path(
             internal.to_string_lossy().as_ref(),
             &session_root,
             other_project.to_string_lossy().as_ref(),
+            None,
         )
         .is_err());
+
+        let expected = super::ResumeIdentity {
+            id: "resume-test".to_owned(),
+            cwd: project_path.clone(),
+            created_at: "2026-11-29T15:00:00.000Z".to_owned(),
+        };
+        let path = internal.to_str().expect("test path should be Unicode");
+        assert!(validated_resume_path(path, &session_root, &project_path, Some(&expected)).is_ok());
+        let altered_spelling = super::ResumeIdentity {
+            cwd: format!("{project_path}/"),
+            ..expected
+        };
+        assert!(
+            validated_resume_path(path, &session_root, &project_path, Some(&altered_spelling))
+                .is_err()
+        );
+        let expected = super::ResumeIdentity {
+            cwd: project_path.clone(),
+            ..altered_spelling
+        };
+        let before = fs::metadata(&internal).unwrap();
+        fs::write(
+            &internal,
+            body.replace("2026-11-29T15:00:00.000Z", "2026-11-29T16:00:00.000Z"),
+        )
+        .expect("replacement fixture should be writable");
+        fs::File::options()
+            .write(true)
+            .open(&internal)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(before.modified().unwrap()))
+            .unwrap();
+        let after = fs::metadata(&internal).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+        assert!(
+            validated_resume_path(path, &session_root, &project_path, Some(&expected)).is_err()
+        );
+        assert!(validated_resume_path(path, &session_root, &project_path, None).is_ok());
+
+        let oversized_header = body.replace(
+            "resume-test",
+            &"x".repeat(super::MAX_REOPEN_HEADER_BYTES + 1),
+        );
+        fs::write(&internal, oversized_header).unwrap();
+        assert!(
+            validated_resume_path(path, &session_root, &project_path, Some(&expected)).is_err()
+        );
 
         fs::remove_dir_all(root).expect("fixture should be removable");
     }
