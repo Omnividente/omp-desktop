@@ -3158,7 +3158,7 @@ enum ResumePathPoll {
     Discovered {
         resume_path: String,
         previous_path: Option<String>,
-        session_lease: DiscoveredSessionLease,
+        session_lease: Box<DiscoveredSessionLease>,
         output: SharedTerminalOutput,
         session: Box<crate::models::SessionSummary>,
     },
@@ -3250,7 +3250,7 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
     ResumePathPoll::Discovered {
         resume_path,
         previous_path: context.3,
-        session_lease,
+        session_lease: Box::new(session_lease),
         output: context.4,
         session,
     }
@@ -3350,7 +3350,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
         &resume_path,
         previous_path.as_deref(),
         &output,
-        session_lease,
+        *session_lease,
         |scope| {
             let _ = app.emit(
                 "pty-session",
@@ -6173,7 +6173,7 @@ mod tests {
             &resume_path,
             previous_path.as_deref(),
             &output,
-            session_lease,
+            *session_lease,
             |scope| {
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
@@ -6279,7 +6279,7 @@ mod tests {
                 &resume_path,
                 previous_path.as_deref(),
                 &output,
-                session_lease,
+                *session_lease,
                 |_| publications += 1
             )
             .is_none());
@@ -6352,7 +6352,7 @@ mod tests {
             &resume_path,
             previous_path.as_deref(),
             &output,
-            session_lease,
+            *session_lease,
             |scope| {
                 for path in [&previous, &next] {
                     let error = SessionLease::acquire(path, SessionLeasePurpose::Resume, false)
