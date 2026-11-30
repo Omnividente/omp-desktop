@@ -97,7 +97,9 @@ export function useTranscript(language: Lang): TranscriptState {
   const visibleEntries = useMemo(
     () =>
       (transcript?.entries ?? []).filter((entry) =>
-        Boolean(transcriptMode === "dialogue" ? entry.dialogueText : entry.text),
+        transcriptMode === "dialogue"
+          ? Boolean(entry.dialogueText)
+          : entry.category === "compaction" || Boolean(entry.text),
       ),
     [transcript, transcriptMode],
   )

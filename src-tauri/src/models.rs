@@ -848,6 +848,7 @@ pub struct CodexSessionSummary {
 pub enum TranscriptEntryCategory {
     Dialogue,
     Service,
+    Compaction,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -860,7 +861,10 @@ pub struct TranscriptEntry {
     pub dialogue_text: Option<String>,
     pub category: TranscriptEntryCategory,
     pub kind: Option<String>,
-
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_before: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_after: Option<u64>,
     pub model: Option<String>,
 }
 
