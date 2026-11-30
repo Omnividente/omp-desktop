@@ -58,6 +58,7 @@ import { catalogModelForSelector } from "./modelPassportMetadata"
 import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectRail } from "./ProjectRail"
+import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
 import {
   applyRuntimeEventToTab,
   rememberPendingRuntimeTab,
@@ -407,6 +408,9 @@ function App() {
   const [importTargetPath, setImportTargetPath] = useState<string | null>(null)
   const [importMode, setImportMode] = useState<ImportMode>("skip")
   const [ompFilePickerOpen, setOmpFilePickerOpen] = useState(false)
+  const [projectPromptDraft, setProjectPromptDraft] = useState<ProjectPromptDraftTarget | null>(
+    null,
+  )
   const copyCloseFocusRef = useRef<{ workspace: number; session: number } | null>(null)
   const [copySession, setCopySession] = useState<{
     session: SessionSummary
@@ -2865,6 +2869,7 @@ function App() {
         settingsOpen ||
         codexOpen ||
         ompFilePickerOpen ||
+        projectPromptDraft ||
         copySession ||
         pendingOmpImportPath ||
         transcriptSession
@@ -2906,6 +2911,7 @@ function App() {
     launchSession,
     openFolder,
     ompFilePickerOpen,
+    projectPromptDraft,
     pendingOmpImportPath,
     copySession,
     railMode,
@@ -3087,6 +3093,7 @@ function App() {
           autoHidePaused={
             codexOpen ||
             ompFilePickerOpen ||
+            projectPromptDraft !== null ||
             copySession !== null ||
             pendingOmpImportPath !== null ||
             transcriptSession !== null
@@ -3190,6 +3197,11 @@ function App() {
           onLaunch={(session) => void launchSession(session)}
           onOpenFolder={() => void openFolder()}
           onReadTranscript={readTerminalTranscript}
+          onOpenProjectPromptDraft={() => {
+            if (selectedWorkspace) {
+              setProjectPromptDraft({ path: selectedWorkspace.path, name: selectedWorkspace.name })
+            }
+          }}
           onReorderTabs={handleReorderTabs}
           onReady={handleTerminalReady}
           onSendSwitchRecovery={(terminalId) => void sendRecoveredSwitchInput(terminalId)}
@@ -3260,6 +3272,16 @@ function App() {
           onSaved={handleSettingsSaved}
           runtime={payload.runtime}
           settings={payload.settings}
+        />
+      )}
+
+      {projectPromptDraft && (
+        <ProjectPromptDraftDialog
+          key={projectPromptDraft.path}
+          project={projectPromptDraft}
+          lang={lang}
+          onClose={() => setProjectPromptDraft(null)}
+          onError={showError}
         />
       )}
 

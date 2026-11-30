@@ -9,6 +9,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Projects and session selection
 
+- On the project overview, **Prompt draft** keeps one explicitly saved text per project in the current Desktop profile. Copy is separate: opening, editing or saving the draft does not launch OMP, send text, or modify project files. Clear the editor and save to remove the saved draft. This is local storage, not a backup or a place for secrets.
 - Project sidebar with persisted recent workspaces.
 
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
