@@ -3053,6 +3053,14 @@ button:disabled {
   margin-bottom: 8px;
 }
 
+.file-reference-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 10px;
+  color: var(--text);
+}
+
 .file-reference-preview {
   display: grid;
   gap: 6px;

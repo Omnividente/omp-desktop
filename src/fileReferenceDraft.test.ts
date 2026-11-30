@@ -36,6 +36,48 @@ describe("file reference draft", () => {
     expect(makeFileReferenceDraft([good, path], platform)).toEqual({ error: "unsupportedPath" })
   })
 
+  it("makes exact quoted references for the same relative layout in another checkout", () => {
+    for (const root of ["/tmp/проект A", "/work/second checkout/"]) {
+      const base = root.replace(/\/$/, "")
+      expect(
+        makeFileReferenceDraft(
+          [base + "/docs/данные @2.txt", base + '/src/"spec".txt', base + "/@root.txt"],
+          "linux",
+          root,
+        ),
+      ).toEqual({ text: `@"./docs/данные @2.txt" @'./src/"spec".txt' @"./@root.txt"` })
+    }
+  })
+
+  it("uses portable separators only in relative mode on Windows", () => {
+    expect(
+      makeFileReferenceDraft(
+        [String.raw`D:\Work folder\docs\file @2.txt`],
+        "windows",
+        "D:/Work folder/",
+      ),
+    ).toEqual({ text: '@"./docs/file @2.txt"' })
+  })
+
+  it.each([
+    ["/p/other/file", "/p/repo", "linux"],
+    ["/p/repo-copy/file", "/p/repo", "linux"],
+    ["/p/repo", "/p/repo", "linux"],
+    ["/p/repo//file", "/p/repo", "linux"],
+    ["/p/repo/./file", "/p/repo", "linux"],
+    ["/p/repo/link/../file", "/p/repo", "linux"],
+    ["/p/../repo/file", "/p/../repo", "linux"],
+    ["D:/Work/dir./file", "D:/Work", "windows"],
+    ["D:/Work/dir /file", "D:/Work", "windows"],
+    ["D:/work/file", "D:/Work", "windows"],
+    ["E:/Work/file", "D:/Work", "windows"],
+  ])("does not convert %s from %s (%s)", (outside, root, platform) => {
+    const inside = root + "/file"
+    expect(makeFileReferenceDraft([inside, outside], platform, root)).toEqual({
+      error: "notProjectRelative",
+    })
+  })
+
   it("does not silently truncate many paths or large text", () => {
     expect(
       makeFileReferenceDraft(

@@ -235,6 +235,11 @@ export const UI_TEXT = {
     fileRefsHelp:
       "Проверьте ссылки перед копированием. Вставьте их в запрос OMP после пробела или с новой строки. Desktop не читает файлы. Если вы отправите запрос, OMP может прочитать файлы и передать содержимое модели.",
     fileRefsPreview: "Текст для запроса",
+    fileRefsRelative: "Пути от корня проекта",
+    fileRefsRelativeBase:
+      "Вставляйте в OMP из этого корня или из копии с теми же файлами. В другом проекте может открыться другой файл.",
+    fileRefsNotProjectRelative:
+      "Не все файлы можно указать от корня проекта. Выберите другие файлы или отключите этот режим.",
     fileRefsChoose: "Выбрать файлы",
     fileRefsCopy: "Копировать ссылки",
     fileRefsTooMany: "Выберите меньше файлов. Максимум 16, если ссылки помещаются в черновик.",
@@ -1087,6 +1092,11 @@ export const UI_TEXT = {
     fileRefsHelp:
       "Review the references before copying. Paste them into the OMP prompt after a space or on a new line. Desktop doesn't read the files. If you submit the prompt, OMP may read the files and send their contents to the model.",
     fileRefsPreview: "Prompt text",
+    fileRefsRelative: "Paths relative to the project root",
+    fileRefsRelativeBase:
+      "Paste into OMP from this root or a checkout with the same files. A different project may resolve to a different file.",
+    fileRefsNotProjectRelative:
+      "Not all files can be referenced from the project root. Choose other files or turn this option off.",
     fileRefsChoose: "Choose files",
     fileRefsCopy: "Copy references",
     fileRefsTooMany:
@@ -1965,6 +1975,11 @@ export const UI_TEXT = {
     fileRefsHelp:
       "复制前请核对引用。请将引用粘贴到 OMP 提示词中的空格后或新的一行。Desktop 不读取文件。提交提示词后，OMP 可能读取文件并将内容发送给模型。",
     fileRefsPreview: "提示词文本",
+    fileRefsRelative: "使用相对于项目根目录的路径",
+    fileRefsRelativeBase:
+      "请在此根目录或具有相同文件的副本中粘贴到 OMP。其他项目可能会解析到不同的文件。",
+    fileRefsNotProjectRelative:
+      "部分文件无法使用相对于项目根目录的路径。请选择其他文件或关闭此选项。",
     fileRefsChoose: "选择文件",
     fileRefsCopy: "复制引用",
     fileRefsTooMany: "请选择较少的文件。在引用长度允许的情况下，最多可选 16 个文件。",
