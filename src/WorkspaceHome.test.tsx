@@ -33,6 +33,7 @@ it("keeps each recent read target separate from resume and limits both to four c
   const root = createRoot(container)
   const read = vi.fn(),
     launch = vi.fn()
+  const prompt = vi.fn()
   const sessions = ["one", "two", "three", "four", "five"].map(session)
   const props = {
     primaryActionRef: { current: null },
@@ -61,10 +62,19 @@ it("keeps each recent read target separate from resume and limits both to four c
     onError: vi.fn(),
     onReadTranscript: read,
     onReveal: vi.fn(),
+    onOpenProjectPromptDraft: prompt,
     onOpenFolder: vi.fn(),
   }
   try {
     act(() => root.render(<WorkspaceHome {...props} />))
+    const promptButton = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Prompt draft",
+    )!
+    expect(document.activeElement).not.toBe(promptButton)
+    act(() => promptButton.click())
+    expect(document.activeElement).toBe(promptButton)
+    expect(prompt).toHaveBeenCalledOnce()
+    expect(launch).not.toHaveBeenCalled()
     const reads = container.querySelectorAll<HTMLButtonElement>(".recent-read")
     expect(reads).toHaveLength(4)
     expect(container.querySelectorAll(".recent-resume")).toHaveLength(4)

@@ -18,6 +18,7 @@ interface WorkspaceHomeProps {
   onError: (message: string) => void
   onReveal: (path: string) => void
   onOpenFolder: () => void
+  onOpenProjectPromptDraft?: () => void
 }
 
 export function WorkspaceHome({
@@ -33,6 +34,7 @@ export function WorkspaceHome({
   onError,
   onReveal,
   onOpenFolder,
+  onOpenProjectPromptDraft,
 }: WorkspaceHomeProps) {
   if (!workspace) {
     return (
@@ -114,6 +116,18 @@ export function WorkspaceHome({
                     ? "btnResumeSelected"
                     : "btnResumeLast",
                 )}
+              </button>
+            )}
+            {onOpenProjectPromptDraft && (
+              <button
+                className="button large"
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true })
+                  onOpenProjectPromptDraft()
+                }}
+                type="button"
+              >
+                {t(lang, "projectPromptDraft")}
               </button>
             )}
           </div>
