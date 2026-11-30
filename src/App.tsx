@@ -320,7 +320,35 @@ function App() {
   const readyTerminalIdsRef = useRef(new Set<string>())
   const restartingTerminalIdsRef = useRef(new Set<string>())
   const restartExitEventsRef = useRef(new Map<string, PtyExitEvent>())
-  const [activeTabId, setActiveTabId] = useState<string | null>(null)
+  const [{ activeTabId, unreadAnswerPaths }, setTabAttention] = useState<{
+    activeTabId: string | null
+    unreadAnswerPaths: ReadonlyMap<string, string>
+  }>(() => ({ activeTabId: null, unreadAnswerPaths: new Map() }))
+  // Answer receipt and selection share one state queue so IPC batching cannot
+  // reclassify an answer after a later tab switch.
+  const setActiveTabId = useCallback((action: SetStateAction<string | null>) => {
+    setTabAttention((current) => {
+      const active = typeof action === "function" ? action(current.activeTabId) : action
+      if (!active || !current.unreadAnswerPaths.has(active)) {
+        return active === current.activeTabId ? current : { ...current, activeTabId: active }
+      }
+      const paths = new Map(current.unreadAnswerPaths)
+      paths.delete(active)
+      return { activeTabId: active, unreadAnswerPaths: paths }
+    })
+  }, [])
+  const keepAnswerPaths = useCallback((keep: (terminalId: string, path: string) => boolean) => {
+    setTabAttention((current) => {
+      const paths = new Map([...current.unreadAnswerPaths].filter(([id, path]) => keep(id, path)))
+      return paths.size === current.unreadAnswerPaths.size
+        ? current
+        : { ...current, unreadAnswerPaths: paths }
+    })
+  }, [])
+  useEffect(() => {
+    const ids = new Set([...tabs.map((tab) => tab.id), ...unpublishedTerminalIdsRef.current])
+    keepAnswerPaths((id) => ids.has(id))
+  }, [keepAnswerPaths, tabs])
   const tabSelectionRequestRef = useRef(0)
   const activeTabIdRef = useRef(activeTabId)
   activeTabIdRef.current = activeTabId
@@ -1164,6 +1192,7 @@ function App() {
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
       const { session } = event
       discoveredSessionsRef.current.set(event.terminalId, session)
+      keepAnswerPaths((id, path) => id !== event.terminalId || path === session.filePath)
       if (
         session.model &&
         (tabsRef.current.some((tab) => tab.id === event.terminalId) ||
@@ -1314,6 +1343,24 @@ function App() {
       if (disposed) return
       if (endedRuntimeTerminalIdsRef.current.includes(event.terminalId)) return
       const terminal = tabsRef.current.find((tab) => tab.id === event.terminalId)
+      const savedPath = event.savedAnswerPath
+      if (
+        savedPath &&
+        (terminal || unpublishedTerminalIdsRef.current.has(event.terminalId)) &&
+        (discoveredSessionsRef.current.get(event.terminalId)?.filePath ?? terminal?.sessionPath) ===
+          savedPath
+      ) {
+        setTabAttention((current) => {
+          if (
+            current.activeTabId === event.terminalId ||
+            current.unreadAnswerPaths.get(event.terminalId) === savedPath
+          )
+            return current
+          const paths = new Map(current.unreadAnswerPaths)
+          paths.set(event.terminalId, savedPath)
+          return { ...current, unreadAnswerPaths: paths }
+        })
+      }
       // Error records may omit their model. Classification must follow IPC order,
       // including model changes waiting for a frame or a batched React commit.
       if (
@@ -1406,7 +1453,14 @@ function App() {
       void unlistenRuntime.then((stop) => stop?.())
       void unlistenUpdate.then((stop) => stop?.())
     }
-  }, [applyPayload, changeUpdateSource, pushToast, showError, updateReminderAllowed])
+  }, [
+    applyPayload,
+    changeUpdateSource,
+    keepAnswerPaths,
+    pushToast,
+    showError,
+    updateReminderAllowed,
+  ])
 
   const checkForUpdates = useCallback(async () => {
     const request = ++updateCheckRequestRef.current
@@ -1625,7 +1679,7 @@ function App() {
         setSelectedSessionPath(target.sessionPath)
       }
     },
-    [tabs],
+    [setActiveTabId, tabs],
   )
   const focusTerminal = useCallback(
     (tabId: string) => {
@@ -1978,6 +2032,7 @@ function App() {
       payload,
       queueInitialInput,
       selectedWorkspace,
+      setActiveTabId,
       showError,
       tabs,
     ],
@@ -2060,6 +2115,7 @@ function App() {
     lang,
     payload?.runtime.ompAvailable,
     selectedWorkspace?.path,
+    setActiveTabId,
     showError,
     tabs,
     updateSourceTerminalId,
@@ -2535,7 +2591,7 @@ function App() {
         showError(errorMessage(error, langRef.current))
       }
     },
-    [changeUpdateSource, isInstallingClientUpdate, refresh, showError, showNotice],
+    [changeUpdateSource, isInstallingClientUpdate, refresh, setActiveTabId, showError, showNotice],
   )
 
   const handleReorderTabs = useCallback((draggedId: string, targetId: string) => {
@@ -2578,7 +2634,7 @@ function App() {
         return remaining
       })
     },
-    [lang, refresh, showError],
+    [lang, refresh, setActiveTabId, showError],
   )
 
   const closeSuccessfulTabs = useCallback(() => {
@@ -3177,6 +3233,15 @@ function App() {
           ompConfig={ompConfig}
           onDiscardSwitchRecovery={(terminalId) => void discardRecoveredSwitchInput(terminalId)}
           onCloseTab={closeTab}
+          tabsWithNewAnswers={
+            new Set(
+              tabs
+                .filter(
+                  (tab) => tab.sessionPath && unreadAnswerPaths.get(tab.id) === tab.sessionPath,
+                )
+                .map((tab) => tab.id),
+            )
+          }
           onCloseSuccessfulTabs={closeSuccessfulTabs}
           onError={showError}
           onExit={handleExit}
