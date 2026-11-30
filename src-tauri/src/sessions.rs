@@ -2,8 +2,8 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
-        TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        ImportMode, ImportSessionRequest, SavedAnswerPreview, SessionScanWarning, SessionSummary,
+        SessionTranscript, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -28,6 +28,8 @@ const CODEX_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
 const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;
 const TRANSCRIPT_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 const TRANSCRIPT_TAIL_BYTES: usize = 12 * 1024 * 1024;
+const SAVED_ANSWER_PREVIEW_BYTES: usize = 128 * 1024;
+const SAVED_ANSWER_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_ENTRIES: usize = 10_000;
@@ -1306,6 +1308,141 @@ pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTr
     )
 }
 
+// This reader checks identity against the very same retained bytes that feed answer
+// extraction. Do not take identity from the discovery cache or a separate file open.
+pub(crate) fn read_saved_answer_preview(
+    path: &str,
+    session_root: &Path,
+    expected_id: &str,
+    expected_project_key: &str,
+) -> Result<SavedAnswerPreview, String> {
+    let path = validated_session_file(path, session_root)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
+    let is_regular = file
+        .metadata()
+        .map(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_regular {
+        return Err("Ожидался обычный файл сессии OMP".to_owned());
+    }
+    let check_header = |file: &mut fs::File| -> Result<(), String> {
+        file.seek(SeekFrom::Start(0))
+            .map_err(|_| "Не удалось проверить заголовок сессии OMP".to_owned())?;
+        let mut metadata = Vec::new();
+        Read::by_ref(file)
+            .take(SAVED_ANSWER_HEADER_BYTES)
+            .read_to_end(&mut metadata)
+            .map_err(|_| "Не удалось проверить заголовок сессии OMP".to_owned())?;
+        verify_saved_answer_header(&metadata, expected_id, expected_project_key)
+    };
+    check_header(&mut file)?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| "Не удалось перейти к началу сессии OMP".to_owned())?;
+    let regions = read_transcript_regions_from_file(
+        &mut file,
+        &path,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+    )?;
+    verify_saved_answer_header(&regions.prefix, expected_id, expected_project_key)?;
+    // An in-place rewrite can preserve the open descriptor but replace the header
+    // between prefix and tail reads. Check the header again on that descriptor.
+    check_header(&mut file)?;
+    Ok(saved_answer_preview_from_regions(regions))
+}
+
+fn verify_saved_answer_header(
+    prefix: &[u8],
+    expected_id: &str,
+    expected_project_key: &str,
+) -> Result<(), String> {
+    let mismatch = || "Сохранённая сессия больше не соответствует выбранной".to_owned();
+    // OMP may write a title slot before the session record. A random later JSONL
+    // record must not stand in for the header of the captured file.
+    let mut metadata = prefix
+        .split(|byte| *byte == b'\n')
+        .filter(|row| !row.iter().all(u8::is_ascii_whitespace));
+    let mut header: Value =
+        serde_json::from_slice(metadata.next().ok_or_else(mismatch)?).map_err(|_| mismatch())?;
+    if header.get("type").and_then(Value::as_str) == Some("title") {
+        header = serde_json::from_slice(metadata.next().ok_or_else(mismatch)?)
+            .map_err(|_| mismatch())?;
+    }
+    // path_key("/") is empty on Unix; the header cwd, not its normalized key,
+    // is required to be nonempty.
+    if expected_id.is_empty()
+        || header.get("type").and_then(Value::as_str) != Some("session")
+        || header.get("id").and_then(Value::as_str) != Some(expected_id)
+        || header
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|cwd| !cwd.trim().is_empty())
+            .is_none_or(|cwd| path_key(cwd) != expected_project_key)
+    {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerPreview {
+    let mut entries = Vec::new();
+    let mut index = 0;
+    let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
+        &regions.prefix,
+        !regions.truncated,
+        &mut index,
+        &mut entries,
+        TranscriptEntryFilter::CompletedAnswers,
+    );
+    let (tail_malformed, tail_incomplete) = parse_transcript_region(
+        &regions.tail,
+        regions.tail_reaches_end,
+        &mut index,
+        &mut entries,
+        TranscriptEntryFilter::CompletedAnswers,
+    );
+    let entry = entries.pop();
+    let (mut body, timestamp) = entry
+        .map(|item| {
+            let timestamp = (!item.timestamp.is_empty() && item.timestamp.len() <= 64)
+                .then_some(item.timestamp);
+            (item.dialogue_text.unwrap_or_default(), timestamp)
+        })
+        .unwrap_or_default();
+    let cropped = body.len() > SAVED_ANSWER_PREVIEW_BYTES;
+    if cropped {
+        let mut boundary = SAVED_ANSWER_PREVIEW_BYTES;
+        while !body.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        body.truncate(boundary);
+    }
+    SavedAnswerPreview {
+        body,
+        timestamp,
+        partial: regions.truncated
+            || prefix_malformed > 0
+            || tail_malformed > 0
+            || prefix_incomplete
+            || tail_incomplete,
+        cropped,
+    }
+}
+
 fn read_session_transcript_with_limits(
     path: &str,
     session_root: &Path,
@@ -1364,14 +1501,23 @@ fn read_transcript_regions(
     prefix_limit: usize,
     tail_limit: usize,
 ) -> Result<TranscriptRegions, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
+    read_transcript_regions_from_file(&mut file, path, prefix_limit, tail_limit)
+}
+
+fn read_transcript_regions_from_file(
+    file: &mut fs::File,
+    path: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+) -> Result<TranscriptRegions, String> {
     if prefix_limit == 0 || tail_limit == 0 {
         return Err("Лимиты чтения транскрипта должны быть больше нуля".to_owned());
     }
     let total_limit = prefix_limit
         .checked_add(tail_limit)
         .ok_or_else(|| "Лимит чтения транскрипта слишком велик".to_owned())?;
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
     let declared_size = file
         .metadata()
         .map_err(|error| {
@@ -1384,7 +1530,7 @@ fn read_transcript_regions(
 
     if declared_size <= total_limit as u64 {
         let mut full = Vec::new();
-        Read::by_ref(&mut file)
+        Read::by_ref(file)
             .take(total_limit as u64 + 1)
             .read_to_end(&mut full)
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
@@ -1401,7 +1547,7 @@ fn read_transcript_regions(
     file.seek(SeekFrom::Start(0))
         .map_err(|error| format!("Не удалось перейти к началу {}: {error}", path.display()))?;
     let mut prefix = Vec::with_capacity(prefix_limit);
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(prefix_limit as u64)
         .read_to_end(&mut prefix)
         .map_err(|error| format!("Не удалось прочитать начало {}: {error}", path.display()))?;
@@ -1427,7 +1573,7 @@ fn read_transcript_regions(
     let mut tail = Vec::with_capacity(tail_limit + 1);
     // Probe one byte beyond the budget: concurrent append can turn the old EOF into
     // an artificial boundary. Never report the clipped record as file corruption.
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(tail_limit as u64 + 1)
         .read_to_end(&mut tail)
         .map_err(|error| format!("Не удалось прочитать конец {}: {error}", path.display()))?;
@@ -4095,6 +4241,92 @@ mod tests {
                 names.replace(self.0.take());
             });
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compared_answer_root_project_can_have_an_empty_canonical_key() {
+        let metadata = b"{\"type\":\"session\",\"id\":\"fixture\",\"cwd\":\"/\"}";
+        assert!(super::verify_saved_answer_header(metadata, "fixture", "").is_ok());
+    }
+
+    fn comparison_fixture(path: &std::path::Path, project: &std::path::Path, id: &str, text: &str) {
+        let records = [
+            serde_json::json!({"type": "title", "v": 1, "title": "Synthetic", "updatedAt": "", "pad": ""}),
+            serde_json::json!({"type": "session", "id": id, "cwd": project}),
+            serde_json::json!({"type": "message", "message": {"role": "user", "content": "user data"}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "stopReason": "stop", "content": [
+                {"type": "thinking", "thinking": "reasoning not returned"},
+                {"type": "text", "text": text}
+            ]}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "stopReason": "aborted", "content": "unfinished"}}),
+        ];
+        let mut body = records
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect::<String>();
+        body.push_str("{\"type\":");
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn compared_answer_checks_captured_header_and_returns_only_bounded_dialogue() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!(
+            "omp-desktop-compare-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&temp).unwrap();
+        let root = temp.join("histories");
+        let project = temp.join("project");
+        let other = temp.join("other");
+        for directory in [&root, &project, &other] {
+            std::fs::create_dir(directory).unwrap();
+        }
+        let path = root.join("source.jsonl");
+        let path_text = path.to_string_lossy();
+        let key = super::path_key(&project.to_string_lossy());
+        let prefix = "a".repeat(super::SAVED_ANSWER_PREVIEW_BYTES - 1);
+        comparison_fixture(&path, &project, "same", &(prefix.clone() + "😀 tail"));
+        let first = super::read_saved_answer_preview(&path_text, &root, "same", &key).unwrap();
+        assert_eq!(first.body, prefix);
+        assert!(first.cropped && first.partial);
+        assert!(first.timestamp.is_none());
+        comparison_fixture(&path, &other, "same", "different project");
+        assert!(super::read_saved_answer_preview(&path_text, &root, "same", &key).is_err());
+        comparison_fixture(&path, &project, "changed-id", "different session");
+        assert!(super::read_saved_answer_preview(&path_text, &root, "same", &key).is_err());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compared_answer_accepts_session_root_alias_without_guessing_identity() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!(
+            "omp-desktop-compare-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&temp).unwrap();
+        let root = temp.join("histories");
+        let alias = temp.join("history alias");
+        std::fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let path = alias.join("source.jsonl");
+        comparison_fixture(&path, &temp, "same", "exact dialogue");
+        let key = super::path_key(&temp.to_string_lossy());
+        let result =
+            super::read_saved_answer_preview(&path.to_string_lossy(), &alias, "same", &key)
+                .unwrap();
+        assert_eq!(result.body, "exact dialogue");
+        assert!(!result.cropped && result.partial);
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]

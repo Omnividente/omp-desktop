@@ -25,8 +25,8 @@ pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
-    SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning,
+    SavedAnswerPreview, SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest,
+    SettingsUpdate, StartupWorkspaceWarning,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -1225,6 +1225,27 @@ async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTra
 }
 
 #[tauri::command]
+async fn read_saved_answer_preview(
+    path: String,
+    expected_id: String,
+    expected_project_key: String,
+    app: AppHandle,
+) -> Result<SavedAnswerPreview, AppError> {
+    run_blocking(
+        "сравнения сохранённых ответов",
+        "session_answers_read_failed",
+        "Не удалось прочитать сохранённый ответ",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            let root = settings::session_root(&app, &snapshot)?;
+            sessions::read_saved_answer_preview(&path, &root, &expected_id, &expected_project_key)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn load_omp_config(app: AppHandle) -> Result<OmpConfigSnapshot, AppError> {
     run_blocking(
         "загрузки настроек OMP",
@@ -1353,6 +1374,7 @@ pub fn run() {
             list_codex_sessions,
             read_session_transcript,
             read_session_answers,
+            read_saved_answer_preview,
             content_links::open_content_link,
             load_omp_config,
             refresh_omp_config,

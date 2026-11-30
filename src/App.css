@@ -3845,6 +3845,14 @@ button:disabled {
   margin-bottom: 13px;
 }
 
+.recent-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
 .card-heading h2 {
   margin: 4px 0 0;
   color: var(--chrome-text, #dfe4e1);

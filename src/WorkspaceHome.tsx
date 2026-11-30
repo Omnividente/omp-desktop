@@ -14,6 +14,7 @@ interface WorkspaceHomeProps {
   launching: string | null
   lang: Lang
   onLaunch: (session?: SessionSummary) => void
+  onCompareSavedAnswers?: () => void
   onReadTranscript: (path: string) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
@@ -29,6 +30,7 @@ export function WorkspaceHome({
   launching,
   lang,
   onLaunch,
+  onCompareSavedAnswers,
   onReadTranscript,
   onError,
   onReveal,
@@ -152,9 +154,24 @@ export function WorkspaceHome({
             <span className="eyebrow">{t(lang, "recent")}</span>
             <h2>{t(lang, "continueWork")}</h2>
           </div>
-          <span className="muted-count">
-            {sessions.length} {t(lang, "total")}
-          </span>
+          <div className="recent-card-actions">
+            {onCompareSavedAnswers && (
+              <button
+                aria-haspopup="dialog"
+                className="button secondary"
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true })
+                  onCompareSavedAnswers()
+                }}
+                type="button"
+              >
+                {t(lang, "answerCompareTitle")}
+              </button>
+            )}
+            <span className="muted-count">
+              {sessions.length} {t(lang, "total")}
+            </span>
+          </div>
         </div>
         {sessions.length === 0 ? (
           <div className="inline-empty">
