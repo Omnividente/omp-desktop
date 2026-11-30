@@ -40,7 +40,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-function show(target = project) {
+function show(target: Parameters<typeof ProjectPromptDraftDialog>[0]["project"] = project) {
   return act(async () =>
     root.render(
       <ProjectPromptDraftDialog
@@ -117,6 +117,21 @@ it("keeps unsaved text through Escape and a concurrent edit without overwriting"
   await press("Close without saving")
   expect(container.querySelector('section[role="dialog"]')).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
+})
+
+it("keeps the existing draft until explicit editor replacement and a separate save", async () => {
+  expect(saveProjectPromptDraft(project.path, "", "saved earlier")).toBe("saved")
+  const proposedText = "  edit this loaded message\n"
+  await show({ ...project, proposedText })
+  expect(field().value).toBe("saved earlier")
+  expect(control("Save draft").disabled).toBe(true)
+  await press("Use the message in the editor")
+  expect(field().value).toBe(proposedText)
+  expect(document.activeElement).toBe(field())
+  expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: "saved earlier" })
+  expect(writeText).not.toHaveBeenCalled()
+  await press("Save draft")
+  expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: proposedText })
 })
 
 it("keeps oversized input intact and refuses to save a truncated prompt", async () => {

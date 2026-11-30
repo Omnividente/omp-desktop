@@ -8,6 +8,7 @@ type TranscriptMode = "dialogue" | "all"
 export interface TranscriptState {
   transcriptSession: SessionSummary | null
   transcript: SessionTranscript | null
+  transcriptRequestedPath: string | null
   transcriptLoading: boolean
   transcriptError: string | null
   transcriptSearch: string
@@ -25,6 +26,7 @@ export function useTranscript(language: Lang): TranscriptState {
   const requestRef = useRef(0)
   const sessionPathRef = useRef<string | null>(null)
   const [transcriptSession, setTranscriptSession] = useState<SessionSummary | null>(null)
+  const [transcriptRequestedPath, setTranscriptRequestedPath] = useState<string | null>(null)
   const [transcript, setTranscript] = useState<SessionTranscript | null>(null)
   const [transcriptLoading, setTranscriptLoading] = useState(false)
   const [transcriptError, setTranscriptError] = useState<string | null>(null)
@@ -51,6 +53,7 @@ export function useTranscript(language: Lang): TranscriptState {
       }
       sessionPathRef.current = session ? path : null
       setTranscriptSession(session ?? null)
+      setTranscriptRequestedPath(path)
       setTranscript(null)
       setTranscriptError(null)
       setTranscriptLoading(true)
@@ -86,6 +89,7 @@ export function useTranscript(language: Lang): TranscriptState {
     requestRef.current += 1
     sessionPathRef.current = null
     setTranscriptSession(null)
+    setTranscriptRequestedPath(null)
     setTranscript(null)
     setTranscriptError(null)
     setTranscriptLoading(false)
@@ -105,6 +109,7 @@ export function useTranscript(language: Lang): TranscriptState {
   return {
     transcriptSession,
     transcript,
+    transcriptRequestedPath,
     transcriptLoading,
     transcriptError,
     transcriptSearch,

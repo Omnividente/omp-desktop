@@ -6594,6 +6594,15 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   margin: 0;
 }
 
+.project-draft-source {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 8px;
+}
+
 .project-prompt-draft-body textarea {
   width: 100%;
   min-width: 0;

@@ -9,7 +9,7 @@ import {
 } from "./projectPromptDraft"
 import { useModalFocus } from "./useModalFocus"
 
-export type ProjectPromptDraftTarget = { path: string; name: string }
+export type ProjectPromptDraftTarget = { path: string; name: string; proposedText?: string }
 
 export function ProjectPromptDraftDialog({
   project,
@@ -28,7 +28,12 @@ export function ProjectPromptDraftDialog({
   const detailsId = useId()
   const editorId = useId()
   const [stored, setStored] = useState(() => readProjectPromptDraft(project.path))
-  const [text, setText] = useState(() => (stored.status === "ready" ? stored.text : ""))
+  const [text, setText] = useState(() =>
+    stored.status === "ready" && stored.text ? stored.text : (project.proposedText ?? ""),
+  )
+  const [replacement, setReplacement] = useState(() =>
+    stored.status === "ready" && stored.text ? project.proposedText : undefined,
+  )
   const [feedback, setFeedback] = useState<"saved" | "changed" | "unavailable" | "too-long" | null>(
     null,
   )
@@ -83,6 +88,25 @@ export function ProjectPromptDraftDialog({
         </header>
         <div className="settings-scroll project-prompt-draft-body">
           <p id={detailsId}>{t(lang, "projectPromptDraftScope")}</p>
+          {replacement && (
+            <div className="project-draft-source">
+              <p>{t(lang, "projectDraftReplaceHint")}</p>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={dirty}
+                onClick={() => {
+                  setText(replacement)
+                  setReplacement(undefined)
+                  setFeedback(null)
+                  setConfirmClose(false)
+                  editor.current?.focus({ preventScroll: true })
+                }}
+              >
+                {t(lang, "projectDraftReplaceEditor")}
+              </button>
+            </div>
+          )}
           <label htmlFor={editorId}>{t(lang, "projectPromptDraftText")}</label>
           <textarea
             id={editorId}
@@ -93,6 +117,7 @@ export function ProjectPromptDraftDialog({
             value={text}
             onChange={(event) => {
               setText(event.currentTarget.value)
+              setReplacement(undefined)
               setFeedback(null)
               setConfirmClose(false)
             }}

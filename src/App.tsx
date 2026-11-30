@@ -59,6 +59,7 @@ import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectRail } from "./ProjectRail"
 import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
+import { projectDraftMessageText } from "./projectPromptDraft"
 import {
   applyRuntimeEventToTab,
   rememberPendingRuntimeTab,
@@ -538,6 +539,7 @@ function App() {
   const {
     transcriptSession,
     transcript,
+    transcriptRequestedPath,
     transcriptLoading,
     transcriptError,
     transcriptSearch,
@@ -3287,6 +3289,7 @@ function App() {
 
       {transcriptSession && (
         <TranscriptModal
+          suspended={projectPromptDraft !== null}
           initialPosition={transcriptInitialPosition}
           lang={lang}
           launching={launching}
@@ -3297,6 +3300,33 @@ function App() {
           onRefresh={() => void loadTranscript(transcriptSession)}
           onReread={() => void openAndRereadSession(transcriptSession)}
           onSearchChange={setTranscriptSearch}
+          onUsePromptDraft={
+            selectedWorkspace &&
+            transcript?.sourceIdentityVerified === true &&
+            !transcriptLoading &&
+            !transcriptError &&
+            transcriptRequestedPath === transcript.session.filePath &&
+            transcript.session.cwd === selectedWorkspace.path &&
+            payload.sessions.some(
+              (known) =>
+                known.filePath === transcriptRequestedPath &&
+                known.id === transcript.session.id &&
+                known.cwd === transcript.session.cwd &&
+                known.createdAt === transcript.session.createdAt,
+            )
+              ? (entry) => {
+                  if (!transcript.entries.includes(entry)) return
+                  const proposedText = projectDraftMessageText(entry)
+                  if (proposedText !== null) {
+                    setProjectPromptDraft({
+                      path: selectedWorkspace.path,
+                      name: selectedWorkspace.name,
+                      proposedText,
+                    })
+                  }
+                }
+              : undefined
+          }
           runtimeAvailable={payload.runtime.ompAvailable && !installingClientUpdate}
           transcript={transcript}
           transcriptError={transcriptError}

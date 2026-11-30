@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import type { SessionSummary, SessionTranscript } from "./types"
+import type { SessionSummary, SessionTranscript, TranscriptEntry } from "./types"
 import type { Lang } from "./i18n"
 import { Icon } from "./Icon"
 import { t } from "./i18n"
@@ -16,6 +16,7 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import { projectDraftMessageText } from "./projectPromptDraft"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -36,6 +37,8 @@ interface TranscriptModalProps {
   onSearchChange: (value: string) => void
   onClearSearch: () => void
   onModeChange: (mode: "dialogue" | "all") => void
+  onUsePromptDraft?: (entry: TranscriptEntry) => void
+  suspended?: boolean
 }
 
 const transcriptEntryKey = (entry: SessionTranscript["entries"][number]): string => entry.id
@@ -80,11 +83,20 @@ export function TranscriptModal({
   onSearchChange,
   onClearSearch,
   onModeChange,
+  onUsePromptDraft,
+  suspended = false,
 }: TranscriptModalProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  const handleModalKeyDown = useModalFocus(panelRef, onClose)
+  const returnToDraftSource = useRef<HTMLButtonElement | null>(null)
+  const handleModalKeyDown = useModalFocus(panelRef, onClose, { enabled: !suspended })
+  useLayoutEffect(() => {
+    if (suspended) return
+    const action = returnToDraftSource.current
+    returnToDraftSource.current = null
+    if (action?.isConnected && !action.disabled) action.focus({ preventScroll: true })
+  }, [suspended])
   const [sourceMode, setSourceMode] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
   const [latestRequest, setLatestRequest] = useState(0)
@@ -491,7 +503,13 @@ export function TranscriptModal({
   }
 
   return (
-    <div className="settings-backdrop" onMouseDown={onClose} role="presentation">
+    <div
+      className="settings-backdrop"
+      inert={suspended || undefined}
+      onMouseDown={suspended ? undefined : onClose}
+      role="presentation"
+      style={suspended ? { visibility: "hidden" } : undefined}
+    >
       <section
         aria-labelledby="transcript-title"
         aria-modal="true"
@@ -885,6 +903,20 @@ export function TranscriptModal({
                         <time dateTime={entry.timestamp}>
                           {formatTimestampLocal(entry.timestamp, lang)}
                         </time>
+                        {onUsePromptDraft && projectDraftMessageText(entry) && (
+                          <button
+                            type="button"
+                            className="icon-button compact"
+                            aria-label={t(lang, "transcriptUsePromptDraft")}
+                            title={t(lang, "transcriptUsePromptDraft")}
+                            onClick={(event) => {
+                              returnToDraftSource.current = event.currentTarget
+                              onUsePromptDraft(entry)
+                            }}
+                          >
+                            <Icon name="edit" size={14} />
+                          </button>
+                        )}
                         {!sourceMode && (
                           <CopyButton
                             text={contents[vi.index].text}
