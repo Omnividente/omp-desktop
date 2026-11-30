@@ -44,7 +44,8 @@
 }
 
 .answer-comparison-path,
-.answer-comparison-model {
+.answer-comparison-model,
+.answer-comparison-usage {
   color: var(--text-soft);
   overflow-wrap: anywhere;
 }
@@ -59,6 +60,19 @@
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--chrome-surface-raised, #141715);
+}
+
+.answer-comparison-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 4px 0 0;
+}
+
+.answer-comparison-tokens dd {
+  margin: 0;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 
 .answer-comparison-text {

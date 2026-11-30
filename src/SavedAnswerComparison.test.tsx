@@ -43,6 +43,7 @@ function preview(body: string, flags: Partial<SavedAnswerPreview> = {}): SavedAn
     body,
     timestamp: "2026-11-30T12:00:00Z",
     authorModel: null,
+    recordedTokens: null,
     partial: false,
     cropped: false,
     ...flags,
@@ -161,6 +162,30 @@ describe("Compare saved answers", () => {
       "Model for this answer: stored-id (provider not recorded)",
     ])
     expect(container.textContent).not.toContain("current/session-model")
+  })
+
+  it("separates cache from recorded input and never puts zeroes on an unknown answer", async () => {
+    read
+      .mockResolvedValueOnce(
+        preview("A", {
+          recordedTokens: { input: 11_123, cacheRead: 499_000, cacheWrite: 0, output: 17 },
+        }),
+      )
+      .mockResolvedValueOnce(preview("B"))
+    await show([first, second])
+    await choose(0, first.filePath)
+    await choose(1, second.filePath)
+    await act(async () => compare().click())
+    const sides = container.querySelectorAll(".answer-comparison-side")
+    expect(sides[0].textContent).toContain("Tokens recorded by OMP (not a quota)")
+    expect([...sides[0].querySelectorAll("dl div")].map((row) => row.textContent)).toEqual([
+      "Input including cache510,123",
+      "Cache read499,000",
+      "Cache write0",
+      "Output17",
+    ])
+    expect(sides[1].textContent).toContain("Token data for this answer is unavailable.")
+    expect(sides[1].querySelector("dl")).toBeNull()
   })
 
   it("refuses stale identity, keeps an independently readable answer, and labels partial history and crop", async () => {

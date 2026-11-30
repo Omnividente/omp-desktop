@@ -181,6 +181,12 @@ export interface SavedAnswerPreview {
   body: string
   timestamp: string | null
   authorModel: { id: string; provider: string | null } | null
+  recordedTokens: {
+    input: number
+    cacheRead: number
+    cacheWrite: number
+    output: number
+  } | null
   partial: boolean
   cropped: boolean
 }

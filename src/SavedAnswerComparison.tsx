@@ -42,6 +42,39 @@ function answerDate(timestamp: string, lang: Lang): string {
   return Number.isFinite(date.getTime()) ? date.toLocaleString(localeTag(lang)) : ""
 }
 
+function RecordedTokens({
+  lang,
+  tokens,
+}: {
+  lang: Lang
+  tokens: SavedAnswerPreview["recordedTokens"]
+}) {
+  const labelId = useId()
+  if (!tokens) {
+    return <p className="answer-comparison-usage">{t(lang, "answerCompareTokensUnknown")}</p>
+  }
+  const format = new Intl.NumberFormat(localeTag(lang))
+  const rows = [
+    ["answerCompareTokensInput", tokens.input + tokens.cacheRead + tokens.cacheWrite],
+    ["answerCompareTokensRead", tokens.cacheRead],
+    ["answerCompareTokensWrite", tokens.cacheWrite],
+    ["answerCompareTokensOutput", tokens.output],
+  ] as const
+  return (
+    <div className="answer-comparison-usage">
+      <p id={labelId}>{t(lang, "answerCompareTokensLabel")}</p>
+      <dl aria-labelledby={labelId} className="answer-comparison-tokens">
+        {rows.map(([label, count]) => (
+          <div key={label}>
+            <dt>{t(lang, label)}</dt>
+            <dd>{format.format(count)}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
 function AnswerSide({
   lang,
   label,
@@ -119,6 +152,7 @@ function AnswerSide({
                   t(lang, "answerCompareModelNotRecorded")
                 )}
               </p>
+              <RecordedTokens lang={lang} tokens={result.recordedTokens} />
               <pre aria-label={label} className="answer-comparison-text" tabIndex={0}>
                 {result.body}
               </pre>

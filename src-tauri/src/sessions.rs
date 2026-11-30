@@ -2,9 +2,9 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SavedAnswerModel, SavedAnswerPreview, SessionScanWarning,
-        SessionSummary, SessionTranscript, TranscriptEntry, TranscriptEntryCategory,
-        WorkspaceSummary,
+        ImportMode, ImportSessionRequest, SavedAnswerModel, SavedAnswerPreview, SavedAnswerTokens,
+        SessionScanWarning, SessionSummary, SessionTranscript, TranscriptEntry,
+        TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -1402,7 +1402,11 @@ fn verify_saved_answer_header(
 fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerPreview {
     let mut newest = None;
     let mut remember_answer = |entry: TranscriptEntry, record: &Value| {
-        newest = Some((entry, saved_answer_model(record)));
+        newest = Some((
+            entry,
+            saved_answer_model(record),
+            saved_answer_tokens(record),
+        ));
     };
     let mut index = 0;
     let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
@@ -1419,14 +1423,15 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
         &mut remember_answer,
         TranscriptEntryFilter::CompletedAnswers,
     );
-    let (mut body, timestamp, author_model) = newest
-        .map(|(item, author_model)| {
+    let (mut body, timestamp, author_model, recorded_tokens) = newest
+        .map(|(item, author_model, recorded_tokens)| {
             let timestamp = (!item.timestamp.is_empty() && item.timestamp.len() <= 64)
                 .then_some(item.timestamp);
             (
                 item.dialogue_text.unwrap_or_default(),
                 timestamp,
                 author_model,
+                recorded_tokens,
             )
         })
         .unwrap_or_default();
@@ -1442,6 +1447,7 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
         body,
         timestamp,
         author_model,
+        recorded_tokens,
         partial: regions.truncated
             || prefix_malformed > 0
             || tail_malformed > 0
@@ -1473,6 +1479,24 @@ fn saved_answer_model(record: &Value) -> Option<SavedAnswerModel> {
         id: identifier(message.get("model"), 256)?,
         provider: identifier(message.get("provider"), 128),
     })
+}
+
+// An OMP completion can persist four zeroes if the provider never sent usage.
+fn saved_answer_tokens(record: &Value) -> Option<SavedAnswerTokens> {
+    let stats = record.get("message").unwrap_or(record).get("usage")?;
+    let tokens = SavedAnswerTokens {
+        input: stats.get("input")?.as_u64()?,
+        cache_read: stats.get("cacheRead")?.as_u64()?,
+        cache_write: stats.get("cacheWrite")?.as_u64()?,
+        output: stats.get("output")?.as_u64()?,
+    };
+    let sum = tokens
+        .input
+        .checked_add(tokens.cache_read)?
+        .checked_add(tokens.cache_write)?
+        .checked_add(tokens.output)?;
+    // Keep every number and the sum exact in the frontend.
+    (1..=(1u64 << 53) - 1).contains(&sum).then_some(tokens)
 }
 
 fn read_session_transcript_with_limits(
@@ -4398,6 +4422,58 @@ mod tests {
             "visible",
         )]);
         assert!(blocked.author_model.unwrap().provider.is_none());
+    }
+
+    #[test]
+    fn compared_answer_tokens_come_from_that_answer_not_the_session_or_other_calls() {
+        use serde_json::{json, Value};
+        let recorded = json!({
+            "input": 11123, "cacheRead": 499000, "cacheWrite": 0, "output": 17,
+            "totalTokens": 510140, "cost": {"total": 123}, "orchestration": {"input": 500}
+        });
+        let mut answer = json!({"type": "message", "usage": {"input": 99}, "message": {
+            "role": "assistant", "stopReason": "stop", "content": "stored answer",
+            "usage": recorded
+        }});
+        let preview = |records: &[&Value]| {
+            super::saved_answer_preview_from_regions(super::TranscriptRegions {
+                prefix: records
+                    .iter()
+                    .map(|v| format!("{v}\n"))
+                    .collect::<String>()
+                    .into_bytes(),
+                tail: Vec::new(),
+                truncated: false,
+                tail_reaches_end: true,
+            })
+        };
+        let aborted = json!({"type": "message", "message": {
+            "role": "assistant", "stopReason": "aborted", "content": "not finished",
+            "usage": {"input": 7, "cacheRead": 6, "cacheWrite": 5, "output": 4}
+        }});
+        let auxiliary = json!({"type": "model_usage", "usage": recorded});
+        let result = preview(&[&answer, &aborted, &auxiliary]);
+        assert_eq!(result.body, "stored answer");
+        assert_eq!(
+            serde_json::to_value(result.recorded_tokens.unwrap()).unwrap(),
+            json!({"input": 11123, "cacheRead": 499000, "cacheWrite": 0, "output": 17})
+        );
+        let older = answer.clone();
+        for unknown in [
+            Value::Null,
+            json!({"input":0,"cacheRead":0,"cacheWrite":0,"output":0}),
+            json!({"input":1,"cacheRead":0,"output":1}),
+            json!({"input":"1","cacheRead":0,"cacheWrite":0,"output":1}),
+            json!({"input":-1,"cacheRead":0,"cacheWrite":0,"output":1}),
+            json!({"input":1,"cacheRead":0,"cacheWrite":0,"output":1.5}),
+            json!({"input":9007199254740991_u64,"cacheRead":1,"cacheWrite":0,"output":0}),
+            json!({"input":u64::MAX,"cacheRead":1,"cacheWrite":0,"output":0}),
+        ] {
+            answer["message"]["usage"] = unknown;
+            let result = preview(&[&older, &answer, &auxiliary, &aborted]);
+            assert_eq!(result.body, "stored answer");
+            assert!(result.recorded_tokens.is_none());
+        }
     }
 
     #[cfg(unix)]
