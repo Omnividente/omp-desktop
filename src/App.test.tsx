@@ -4651,6 +4651,83 @@ describe("App lifecycle serialization", () => {
     expect(element(".codex-import-panel").querySelectorAll("[role=alert]")).toHaveLength(1)
   })
 
+  it.each(["bound", "other-cwd", "unverified", "replacement", "response-path"] as const)(
+    "stages only an eligible user prompt from a bound current-project history (%s)",
+    async (mode) => {
+      const matchesWorkspace = mode === "bound"
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: { ...bootstrap.settings, language: "en" },
+      })
+      const workspace = bootstrap.workspaces[0]
+      const text = "  Original user text\nReview <fixture>  "
+      invokeMock.mockImplementation((command: string) => {
+        if (command !== "read_session_transcript") {
+          throw new Error(`Unexpected fixture command: ${command}`)
+        }
+        const user = {
+          id: "source-message",
+          timestamp: "2026-01-01T00:00:00Z",
+          role: "user",
+          text: "SHOULD NOT CARRY NON-DIALOGUE CONTENT",
+          dialogueText: text,
+          category: "dialogue",
+        } as const
+        return Promise.resolve({
+          session: {
+            ...bootstrap.sessions[0],
+            cwd: mode === "other-cwd" ? workspace.path + "-other" : workspace.path,
+            id: mode === "replacement" ? "replacement" : bootstrap.sessions[0].id,
+            filePath:
+              mode === "response-path"
+                ? bootstrap.sessions[0].filePath + "-other"
+                : bootstrap.sessions[0].filePath,
+          },
+          sourceIdentityVerified: mode !== "unverified",
+          entries: [
+            user,
+            { ...user, id: "assistant", role: "assistant" },
+            { ...user, id: "long", dialogueText: "x".repeat(16385) },
+          ],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+        })
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".recent-read").click())
+      expect(container.querySelector(".transcript-panel")).not.toBeNull()
+      const action = '[aria-label="Use text as project draft"]'
+      expect(container.querySelectorAll(action)).toHaveLength(matchesWorkspace ? 1 : 0)
+      if (!matchesWorkspace) return
+      const sourceAction = element(action)
+      await act(async () => {
+        sourceAction.focus()
+        sourceAction.click()
+      })
+      expect(container.querySelector(".transcript-panel")?.closest("[inert]")).not.toBeNull()
+      expect(element<HTMLTextAreaElement>(".project-prompt-draft textarea").value).toBe(text)
+      expect(
+        Object.keys(localStorage).some((k) => k.startsWith("omp-desktop.project-prompt-draft.v1:")),
+      ).toBe(false)
+      await act(async () => element('.project-prompt-draft [aria-label="Close"]').click())
+      expect(container.querySelector(".project-prompt-draft [role=alert]")).not.toBeNull()
+      const discard = [
+        ...container.querySelectorAll<HTMLButtonElement>(".project-prompt-draft button"),
+      ].find((button) => button.textContent === "Close without saving")!
+      await act(async () => discard.click())
+      expect(container.querySelector(".project-prompt-draft")).toBeNull()
+      expect(container.querySelector(".transcript-panel")?.closest("[inert]")).toBeNull()
+      expect(document.activeElement).toBe(sourceAction)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(invokeMock).toHaveBeenCalledTimes(1)
+      expect(
+        Object.keys(localStorage).some((k) => k.startsWith("omp-desktop.project-prompt-draft.v1:")),
+      ).toBe(false)
+    },
+  )
+
   it.each(["en", "ru"] as const)(
     "reads a recent session from Home without launching OMP (%s)",
     async (language) => {

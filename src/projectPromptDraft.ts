@@ -1,3 +1,5 @@
+import type { TranscriptEntry } from "./types"
+
 /** A user-written note in this Desktop profile; never sourced from or sent to OMP. */
 export const MAX_PROJECT_PROMPT_DRAFT_CHARS = 16_384
 
@@ -51,4 +53,16 @@ export function saveProjectPromptDraft(
   } catch {
     return "unavailable"
   }
+}
+
+/** Only the exact loaded textual part of a saved user message is reusable. */
+export function projectDraftMessageText(entry: TranscriptEntry): string | null {
+  const text = entry.dialogueText
+  return entry.category === "dialogue" &&
+    entry.role.trim().toLowerCase() === "user" &&
+    typeof text === "string" &&
+    text.length <= MAX_PROJECT_PROMPT_DRAFT_CHARS &&
+    text.trim()
+    ? text
+    : null
 }

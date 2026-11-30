@@ -104,6 +104,10 @@ export const UI_TEXT = {
     projectPromptDraftCloseQuestion: "Закрыть без сохранения изменений?",
     projectPromptDraftKeep: "Продолжить редактирование",
     projectPromptDraftDiscard: "Закрыть без сохранения",
+    transcriptUsePromptDraft: "В черновик проекта",
+    projectDraftReplaceEditor: "В редактор вместо черновика",
+    projectDraftReplaceHint:
+      "Есть сохранённый черновик. Можно поставить в редактор текст из истории вместо него. Сохранённый черновик изменится только по кнопке «Сохранить».",
     workspaceDesc:
       "Новый терминал наследует эту папку. История OMP остаётся в обычном формате JSONL.",
     btnNewSession: "Новая сессия",
@@ -960,6 +964,10 @@ export const UI_TEXT = {
     projectPromptDraftCloseQuestion: "Close without saving changes?",
     projectPromptDraftKeep: "Keep editing",
     projectPromptDraftDiscard: "Close without saving",
+    transcriptUsePromptDraft: "Use text as project draft",
+    projectDraftReplaceEditor: "Use the message in the editor",
+    projectDraftReplaceHint:
+      "You have a saved draft. You can replace the editor text with the message from history. The saved draft changes only when you save.",
     workspaceDesc:
       "New terminal inherits this folder. OMP history remains in standard JSONL format.",
     btnNewSession: "New session",
@@ -1849,6 +1857,10 @@ export const UI_TEXT = {
     projectPromptDraftCloseQuestion: "不保存更改并关闭？",
     projectPromptDraftKeep: "继续编辑",
     projectPromptDraftDiscard: "不保存并关闭",
+    transcriptUsePromptDraft: "用作项目草稿",
+    projectDraftReplaceEditor: "在编辑器中使用此消息",
+    projectDraftReplaceHint:
+      "已有保存的草稿。你可以用历史消息替换编辑器中的文本。只有保存后，已保存的草稿才会改变。",
     workspaceDesc: "新终端将继承此文件夹。OMP 历史记录保持标准 JSONL 格式。",
     btnNewSession: "新建会话",
     btnResumeLast: "恢复上一个",

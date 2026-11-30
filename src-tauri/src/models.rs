@@ -869,6 +869,8 @@ pub struct TranscriptEntry {
 pub struct SessionTranscript {
     pub session: SessionSummary,
     pub entries: Vec<TranscriptEntry>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub source_identity_verified: bool,
     pub updated_at: u64,
     pub truncated: bool,
     pub malformed_records: usize,

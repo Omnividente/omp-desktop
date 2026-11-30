@@ -171,6 +171,7 @@ export interface TranscriptEntry {
 export interface SessionTranscript {
   session: SessionSummary
   entries: TranscriptEntry[]
+  sourceIdentityVerified?: boolean
   updatedAt: number
   truncated: boolean
   malformedRecords: number
