@@ -2647,6 +2647,35 @@ describe("SettingsPanel configuration generations", () => {
     },
   )
 
+  it.each(["omp_custom_provider_profile_read_only", "omp_agent_directory_failed"])(
+    "displays provider information but disables file edits for %s",
+    async (code) => {
+      confirmMock.mockClear()
+      loadOmpConfigMock.mockResolvedValue({
+        ...ompConfig,
+        warnings: [{ source: "providers", code, message: "Synthetic read-only profile" }],
+      })
+      await renderPanel()
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
+      expect(container.querySelector(".provider-credential-list")?.textContent).toContain(
+        "codex-lb",
+      )
+      const remove = container.querySelector<HTMLButtonElement>(".provider-remove-button")!
+      expect(remove.disabled).toBe(true)
+      act(() => remove.click())
+      expect(confirmMock).not.toHaveBeenCalled()
+      const fields = Array.from(
+        container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+          ".custom-provider-form input, .custom-provider-form select",
+        ),
+      )
+      expect(fields).toHaveLength(4)
+      expect(fields.every((field) => field.disabled)).toBe(true)
+      expect(container.textContent).toContain("Synthetic read-only profile")
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
   it("restarts a pending config load without submitting the custom provider draft", async () => {
     const initial = deferred<OmpConfigSnapshot>()
     const retry = deferred<OmpConfigSnapshot>()
