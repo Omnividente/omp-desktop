@@ -176,6 +176,83 @@ describe("open terminal tab search", () => {
     outside.remove()
   })
 
+  it("previews another terminal without focusing or remounting it", () => {
+    const monitorButton = container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!
+    expect(document.activeElement).toBe(outside)
+    act(() => monitorButton.click())
+    expect(dialog()?.querySelector("h2")?.textContent).toBe("Show another tab alongside")
+    expect(document.activeElement).toBe(input())
+    expect(results()).toHaveLength(29)
+    expect(
+      results().some((button) => button.querySelector("strong")?.textContent === "Task 0"),
+    ).toBe(false)
+    search("project-29")
+    key(input(), "Enter")
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(monitorButton)
+    expect(focus).not.toHaveBeenCalled()
+    expect(
+      container.querySelector(".terminal-pane.is-active [data-terminal-view='terminal-0']"),
+    ).not.toBeNull()
+    expect(
+      container.querySelector(
+        ".terminal-pane.is-monitor [inert] [data-terminal-view='terminal-29']",
+      ),
+    ).not.toBeNull()
+    expect(container.querySelector(".terminal-pane.is-monitor")?.getAttribute("aria-label")).toBe(
+      "Preview · no input: Task 29",
+    )
+    act(() => monitorButton.click())
+    expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
+    expect(document.activeElement).toBe(monitorButton)
+    expect(mounted).toHaveBeenCalledTimes(30)
+    expect(unmounted).not.toHaveBeenCalled()
+  })
+
+  it("shows a pinned tab only once when active, restores the preview on return and clears it on close", () => {
+    const monitor = container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!
+    act(() => monitor.click())
+    act(() => results()[0].click())
+    expect(
+      container.querySelector(".terminal-pane.is-monitor [data-terminal-view='terminal-1']"),
+    ).not.toBeNull()
+
+    const headers = container.querySelectorAll<HTMLButtonElement>(
+      ".terminal-tab > button:first-child",
+    )
+    act(() => headers[1].click())
+    expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
+    expect(
+      container.querySelector(".terminal-pane.is-active [data-terminal-view='terminal-1']"),
+    ).not.toBeNull()
+    expect(
+      container.querySelector("[data-terminal-view='terminal-1']")?.closest("[inert]"),
+    ).toBeNull()
+    act(() => headers[2].click())
+    expect(
+      container.querySelector(".terminal-pane.is-monitor [data-terminal-view='terminal-1']"),
+    ).not.toBeNull()
+
+    act(() =>
+      root.render(<Harness tabs={initialTabs.filter((item) => item.id !== "terminal-1")} />),
+    )
+    expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
+    expect(monitor.getAttribute("aria-label")).toBe("Show another tab alongside")
+    expect(unmounted.mock.calls).toEqual([["terminal-1"]])
+  })
+
+  it("cancels the preview picker with Escape and returns keyboard focus to the button", () => {
+    const monitor = container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!
+    monitor.focus()
+    act(() => monitor.click())
+    search("PROJECT-29")
+    key(input(), "Escape")
+    expect(dialog()).toBeNull()
+    expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
+    expect(document.activeElement).toBe(monitor)
+    expect(focus).not.toHaveBeenCalled()
+  })
+
   it("finds and activates an off-strip tab without filtering or remounting terminals", () => {
     expect(document.activeElement).toBe(outside)
     expect(dialog()).toBeNull()

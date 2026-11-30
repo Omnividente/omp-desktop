@@ -8,6 +8,7 @@ import { useModalFocus } from "./useModalFocus"
 interface TerminalTabPickerProps {
   tabs: TerminalTab[]
   activeTabId: string | null
+  monitoring?: boolean
   language: Lang
   runtimeStatusByTerminal: Record<string, RuntimeHealthStatus>
   onClose: () => void
@@ -18,6 +19,7 @@ export function TerminalTabPicker({
   tabs,
   activeTabId,
   language,
+  monitoring = false,
   runtimeStatusByTerminal,
   onClose,
   onSelect,
@@ -61,7 +63,9 @@ export function TerminalTabPicker({
         tabIndex={-1}
       >
         <header className="settings-header">
-          <h2 id={titleId}>{t(language, "terminalTabPickerTitle")}</h2>
+          <h2 id={titleId}>
+            {t(language, monitoring ? "terminalMonitorPick" : "terminalTabPickerTitle")}
+          </h2>
           <button
             aria-label={t(language, "close")}
             className="icon-button"

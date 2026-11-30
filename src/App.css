@@ -4040,7 +4040,7 @@ button:disabled {
 
 .terminal-tabs {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 35px auto;
+  grid-template-columns: auto minmax(0, 1fr) 35px 35px auto;
   min-width: 0;
   border-bottom: 1px solid var(--chrome-border, #252b27);
   background: var(--chrome-surface-raised, #141714);
@@ -4090,7 +4090,13 @@ button:disabled {
   cursor: pointer;
 }
 
-.terminal-tab-picker-trigger:hover {
+.terminal-monitor-trigger:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.terminal-monitor-trigger.is-set,
+.terminal-tab-picker-trigger:not(:disabled):hover {
   color: var(--accent);
   background: var(--chrome-hover-surface, #242925);
 }
@@ -4687,8 +4693,69 @@ button:disabled {
   min-height: 0;
 }
 
-.terminal-pane.is-active {
+.terminal-pane.is-active,
+.terminal-pane.is-monitor {
   display: flex;
+}
+
+.terminal-stack.is-monitoring {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 1px;
+  background: var(--chrome-border, #252b27);
+}
+
+.terminal-stack.is-monitoring > .terminal-pane {
+  position: relative;
+  inset: auto;
+  overflow: hidden;
+  background: #101312;
+}
+
+.terminal-pane.is-monitor {
+  order: 1;
+}
+
+.terminal-stack.is-monitoring .terminal-pane-console {
+  min-height: 0;
+}
+
+.terminal-pane.is-monitor > .completed-answers {
+  display: none;
+}
+
+/* Keep the interactive console reachable when an answer is expanded. */
+.terminal-stack.is-monitoring .terminal-pane.is-active > .completed-answers {
+  max-height: 50%;
+  overflow: auto;
+}
+
+.terminal-monitor-caption {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  color: var(--chrome-text-soft, #7c857f);
+  background: var(--chrome-surface-raised, #141714);
+  font-size: 0.7rem;
+}
+
+.terminal-monitor-caption span {
+  flex: none;
+}
+
+.terminal-monitor-caption strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--chrome-text, #dfe8dc);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-pane.is-monitor .terminal-pane-console {
+  pointer-events: none;
 }
 
 .terminal-pane-console {
@@ -4706,7 +4773,8 @@ button:disabled {
   background: #101312;
 }
 
-.terminal-view.is-active {
+.terminal-view.is-active,
+.terminal-view.is-monitor {
   display: block;
 }
 
@@ -6312,7 +6380,7 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   }
 
   .terminal-tabs {
-    grid-template-columns: auto minmax(0, 1fr) 35px;
+    grid-template-columns: auto minmax(0, 1fr) 35px 35px;
     grid-template-rows: minmax(39px, auto) auto;
   }
 

@@ -148,7 +148,13 @@ export function TerminalWorkspace({
     if (strip && header) revealTabHeader(strip, header)
   }, [tabs])
 
-  const [tabPickerOpen, setTabPickerOpen] = useState(false)
+  const [tabPicker, setTabPicker] = useState<"focus" | "monitor" | null>(null)
+  const [monitoredTabId, setMonitoredTabId] = useState<string | null>(null)
+  // Keep the existing terminal and attachment mounted. A monitor is just another view state.
+  const monitoredTab = tabs.find((tab) => tab.id === monitoredTabId) ?? null
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
+  const monitoring = activeTab !== null && monitoredTab !== null && activeTab.id !== monitoredTab.id
+  const monitorCandidates = tabs.filter((tab) => tab.id !== activeTabId)
   const successfulTabCount = tabs.filter(isSuccessfulTerminalTab).length
   const cleanupButtonRef = useRef<HTMLButtonElement>(null)
   const cleanupFocusRef = useRef(false)
@@ -241,8 +247,9 @@ export function TerminalWorkspace({
   const lastRevealSequenceRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (tabs.length === 0) setTabPickerOpen(false)
-  }, [tabs.length])
+    if (tabs.length === 0) setTabPicker(null)
+    if (!monitoredTab && monitoredTabId !== null) setMonitoredTabId(null)
+  }, [tabs.length, monitoredTab, monitoredTabId])
 
   useLayoutEffect(() => {
     const requested = cleanupFocusRef.current
@@ -382,7 +389,6 @@ export function TerminalWorkspace({
     )
   }
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const activeRuntimeStatus = activeTab
     ? (runtimeStatusByTerminal[activeTab.id] ?? "normal")
     : "normal"
@@ -591,15 +597,34 @@ export function TerminalWorkspace({
             </button>
           </div>
           <button
-            aria-expanded={tabPickerOpen}
+            aria-expanded={tabPicker === "focus"}
             aria-haspopup="dialog"
             aria-label={t(language, "terminalTabPickerTitle")}
             className="terminal-tab-picker-trigger"
-            onClick={() => setTabPickerOpen(true)}
+            onClick={() => setTabPicker("focus")}
             title={t(language, "terminalTabPickerTitle")}
             type="button"
           >
             <Icon name="search" size={15} />
+          </button>
+          <button
+            aria-expanded={monitoredTab ? undefined : tabPicker === "monitor"}
+            aria-haspopup={monitoredTab ? undefined : "dialog"}
+            aria-label={t(language, monitoredTab ? "terminalMonitorClear" : "terminalMonitorPick")}
+            className={`terminal-tab-picker-trigger terminal-monitor-trigger${monitoredTab ? " is-set" : ""}`}
+            disabled={!monitoredTab && (!activeTab || monitorCandidates.length === 0)}
+            onClick={(event) => {
+              if (monitoredTab) setMonitoredTabId(null)
+              else {
+                // Native pointer activation doesn't always focus a button (e.g. WebKit).
+                event.currentTarget.focus({ preventScroll: true })
+                setTabPicker("monitor")
+              }
+            }}
+            title={t(language, monitoredTab ? "terminalMonitorClear" : "terminalMonitorPick")}
+            type="button"
+          >
+            <Icon name="split" size={15} />
           </button>
           <div className="terminal-meta">
             {onCloseSuccessfulTabs && (
@@ -659,41 +684,59 @@ export function TerminalWorkspace({
             {activeTab?.processId && <span>PID {activeTab.processId}</span>}
           </div>
         </div>
-        <div className="terminal-stack">
-          {tabs.map((tab) => (
-            <div
-              className={`terminal-pane${tab.id === activeTabId ? " is-active" : ""}`}
-              key={tab.id}
-            >
-              {tab.kind === "agent" && tab.sessionPath && (
-                <CompletedAnswers
-                  key={tab.sessionPath}
-                  active={tab.id === activeTabId}
-                  busy={tab.status === "running" && (tab.activity === "thinking" || tab.switching)}
-                  version={tab.completedResponseVersion ?? 0}
-                  sessionPath={tab.sessionPath}
-                  lang={language}
-                  onError={onError}
-                />
-              )}
-              <div className="terminal-pane-console">
-                <TerminalView
-                  active={tab.id === activeTabId}
-                  focusRequestSequence={
-                    focusRequest?.terminalId === tab.id ? focusRequest.sequence : 0
-                  }
-                  language={language}
-                  platform={runtime.platform}
-                  terminalFontFamily={terminalFontFamily}
-                  terminalFontSize={terminalFontSize}
-                  onError={onError}
-                  onExit={onExit}
-                  onReady={onReady}
-                  tab={tab}
-                />
+        <div className={`terminal-stack${monitoring ? " is-monitoring" : ""}`}>
+          {tabs.map((tab) => {
+            const isMonitored = monitoring && tab.id === monitoredTabId
+            return (
+              <div
+                className={`terminal-pane${tab.id === activeTabId ? " is-active" : ""}${isMonitored ? " is-monitor" : ""}`}
+                key={tab.id}
+                role={isMonitored ? "region" : undefined}
+                aria-label={
+                  isMonitored
+                    ? `${t(language, "terminalMonitorReadOnly")}: ${tab.label}`
+                    : undefined
+                }
+              >
+                {isMonitored && (
+                  <div className="terminal-monitor-caption" title={tab.cwd}>
+                    <span>{t(language, "terminalMonitorReadOnly")}</span>
+                    <strong>{tab.label}</strong>
+                  </div>
+                )}
+                {tab.kind === "agent" && tab.sessionPath && (
+                  <CompletedAnswers
+                    key={tab.sessionPath}
+                    active={tab.id === activeTabId}
+                    busy={
+                      tab.status === "running" && (tab.activity === "thinking" || tab.switching)
+                    }
+                    version={tab.completedResponseVersion ?? 0}
+                    sessionPath={tab.sessionPath}
+                    lang={language}
+                    onError={onError}
+                  />
+                )}
+                <div className="terminal-pane-console" inert={isMonitored || undefined}>
+                  <TerminalView
+                    active={tab.id === activeTabId}
+                    monitoring={isMonitored}
+                    focusRequestSequence={
+                      focusRequest?.terminalId === tab.id ? focusRequest.sequence : 0
+                    }
+                    language={language}
+                    platform={runtime.platform}
+                    terminalFontFamily={terminalFontFamily}
+                    terminalFontSize={terminalFontSize}
+                    onError={onError}
+                    onExit={onExit}
+                    onReady={onReady}
+                    tab={tab}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
           {activeTabId === null && (
             <WorkspaceHome
               lang={language}
@@ -712,17 +755,20 @@ export function TerminalWorkspace({
           )}
         </div>
       </div>
-      {tabPickerOpen && (
+      {tabPicker !== null && (
         <TerminalTabPicker
           activeTabId={activeTabId}
           language={language}
-          onClose={() => setTabPickerOpen(false)}
+          monitoring={tabPicker === "monitor"}
+          onClose={() => setTabPicker(null)}
           onSelect={(terminalId) => {
-            setTabPickerOpen(false)
-            onFocusTerminal(terminalId)
+            setTabPicker(null)
+            if (tabPicker === "focus") onFocusTerminal(terminalId)
+            else if (activeTab && monitorCandidates.some((tab) => tab.id === terminalId))
+              setMonitoredTabId(terminalId)
           }}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
-          tabs={tabs}
+          tabs={tabPicker === "monitor" ? monitorCandidates : tabs}
         />
       )}
     </main>

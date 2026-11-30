@@ -45,6 +45,7 @@ const TERMINAL_URL_PATTERN = new RegExp(CONTENT_URL_PATTERN.source, "i")
 interface TerminalViewProps {
   tab: TerminalTab
   active: boolean
+  monitoring?: boolean
   focusRequestSequence: number
   language: Lang
   terminalFontFamily: string
@@ -81,6 +82,7 @@ function canFocusTerminal(explicitlyRequested = false): boolean {
 export function TerminalView({
   tab,
   active,
+  monitoring = false,
   focusRequestSequence,
   language,
   terminalFontFamily,
@@ -101,8 +103,9 @@ export function TerminalView({
   const selectAllArmedRef = useRef(false)
   const terminalRef = useRef<Terminal | null>(null)
   const fitRef = useRef<(() => void) | null>(null)
-  const jumpToBottomRef = useRef<(() => void) | null>(null)
+  const jumpToBottomRef = useRef<((focus: boolean) => void) | null>(null)
   const activeRef = useRef(active)
+  const monitoringRef = useRef(monitoring)
   const lastFocusRequestRef = useRef(focusRequestSequence)
   const activationTerminalIdRef = useRef<string | null>(null)
   const languageRef = useRef(language)
@@ -115,6 +118,7 @@ export function TerminalView({
   const sessionPathRef = useRef(tab.sessionPath)
 
   activeRef.current = active
+  monitoringRef.current = monitoring
   languageRef.current = language
   terminalFontFamilyRef.current = terminalFontFamily
   terminalFontSizeRef.current = terminalFontSize
@@ -537,7 +541,7 @@ export function TerminalView({
       if (disposed || pendingWrites !== 0) return
       const userScrolled = userScrolledDuringWrite
       userScrolledDuringWrite = false
-      if (!userScrolled && followingOutput && !atBottom()) {
+      if ((monitoringRef.current || (!userScrolled && followingOutput)) && !atBottom()) {
         restoringBottom = true
         terminal.scrollToBottom()
       }
@@ -547,12 +551,13 @@ export function TerminalView({
       pendingWrites += 1
       terminal.write(output, afterWrite)
     }
-    jumpToBottomRef.current = () => {
+    jumpToBottomRef.current = (focus) => {
       followingOutput = true
+      userScrolledDuringWrite = false
       restoringBottom = true
       terminal.scrollToBottom()
       syncScrollPosition()
-      terminal.focus()
+      if (focus) terminal.focus()
     }
     const outputBatcher = createTerminalOutputBatcher(
       writeOutput,
@@ -603,7 +608,7 @@ export function TerminalView({
       const width = container.clientWidth
       const height = isLinuxRuntime ? container.clientHeight : 0
       if (
-        !activeRef.current ||
+        (!activeRef.current && !monitoringRef.current) ||
         width === 0 ||
         (isLinuxRuntime &&
           (height === 0 || document.hidden || container.getClientRects().length === 0))
@@ -626,12 +631,16 @@ export function TerminalView({
           )
             return
         }
-        const followAfterFit = followingOutput && atBottom()
+        const followAfterFit = monitoringRef.current || (followingOutput && atBottom())
         const previousCols = terminal.cols
         const previousRows = terminal.rows
         const previousWebglFit = lastWebglFit
         // DOM and WebGL round cell widths differently; fit the chosen renderer.
-        activateWebgl(width, height)
+        // A preview uses DOM rows without allocating a second WebGL surface.
+        if (monitoringRef.current) {
+          lastWebglFit = null
+          releaseWebgl()
+        } else activateWebgl(width, height)
         fitAddon.fit()
         if (
           webglAddon &&
@@ -831,8 +840,15 @@ export function TerminalView({
     const initialAttachment = activationTerminalIdRef.current !== tab.id
     activationTerminalIdRef.current = tab.id
     if (!active) {
-      if (platform === "linux") fitRef.current?.()
-      return
+      if (!monitoring) {
+        if (platform === "linux") fitRef.current?.()
+        return
+      }
+      const frame = window.requestAnimationFrame(() => {
+        fitRef.current?.()
+        jumpToBottomRef.current?.(false)
+      })
+      return () => window.cancelAnimationFrame(frame)
     }
     const explicitlyRequested = focusRequestSequence !== lastFocusRequestRef.current
     lastFocusRequestRef.current = focusRequestSequence
@@ -850,7 +866,7 @@ export function TerminalView({
       }
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [active, focusRequestSequence, platform, tab.id, tab.preserveFocusOnAttach])
+  }, [active, focusRequestSequence, monitoring, platform, tab.id, tab.preserveFocusOnAttach])
 
   useEffect(() => {
     if (active) return
@@ -864,15 +880,17 @@ export function TerminalView({
 
   return (
     <div
-      className={`terminal-view${active ? " is-active" : ""}`}
-      onMouseDown={() => terminalRef.current?.focus()}
+      className={`terminal-view${active ? " is-active" : monitoring ? " is-monitor" : ""}`}
+      onMouseDown={() => {
+        if (active) terminalRef.current?.focus()
+      }}
     >
       <div className="terminal-host" ref={containerRef} />
-      {scrolledUp && (
+      {active && scrolledUp && (
         <button
           aria-label={t(language, "terminalScrollToBottom")}
           className="terminal-scroll-bottom"
-          onClick={() => jumpToBottomRef.current?.()}
+          onClick={() => jumpToBottomRef.current?.(true)}
           title={t(language, "terminalScrollToBottom")}
           type="button"
         >
