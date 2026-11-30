@@ -35,6 +35,7 @@ function button(label: string) {
 }
 const choose = () => button("Choose files")
 const copy = () => button("Copy references")
+const relative = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
 const preview = () => container.querySelector<HTMLTextAreaElement>("textarea")!
 const message = (role: string) => container.querySelector(`[role="${role}"]`)?.textContent
 async function press(key: string) {
@@ -98,6 +99,51 @@ describe("File references for OMP", () => {
     expect(preview().value).toBe("")
     expect(copy().disabled).toBe(true)
     expect(bridge.copy).not.toHaveBeenCalled()
+  })
+
+  it("makes relative references explicitly without reopening the picker or copying automatically", async () => {
+    bridge.pick.mockResolvedValue(["/tmp/synthetic project/dir/report 1.txt"])
+    bridge.copy.mockResolvedValue(undefined)
+    await renderDialog()
+    expect(relative().checked).toBe(false)
+    await act(async () => choose().click())
+    expect(preview().value).toBe('@"/tmp/synthetic project/dir/report 1.txt"')
+    await act(async () => relative().click())
+    expect(preview().value).toBe('@"./dir/report 1.txt"')
+    expect(container.querySelector("#file-reference-base")?.textContent).toContain(
+      "/tmp/synthetic project",
+    )
+    expect(bridge.copy).not.toHaveBeenCalled()
+    expect(bridge.pick).toHaveBeenCalledTimes(1)
+    await act(async () => copy().click())
+    expect(bridge.copy).toHaveBeenCalledExactlyOnceWith('@"./dir/report 1.txt"')
+    expect(message("status")).toBeTruthy()
+    await act(async () => relative().click())
+    expect(preview().value).toBe('@"/tmp/synthetic project/dir/report 1.txt"')
+    expect(message("status")).toBeUndefined()
+  })
+
+  it("requires a fresh explicit choice instead of copying a mixed selection in relative mode", async () => {
+    bridge.pick
+      .mockResolvedValueOnce([
+        "/tmp/synthetic project/report",
+        "/tmp/synthetic project-other/report",
+      ])
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(["/tmp/synthetic project/final report"])
+    await renderDialog()
+    await act(async () => relative().click())
+    await act(async () => choose().click())
+    expect(message("alert")).toContain("Not all files")
+    expect(preview().value).toBe("")
+    expect(copy().disabled).toBe(true)
+    await act(async () => choose().click())
+    expect(copy().disabled).toBe(true)
+    expect(bridge.copy).not.toHaveBeenCalled()
+    await act(async () => choose().click())
+    expect(message("alert")).toBeUndefined()
+    expect(preview().value).toBe('@"./final report"')
+    expect(copy().disabled).toBe(false)
   })
 
   it("does not copy twice or claim clipboard success on failure", async () => {

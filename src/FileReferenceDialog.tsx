@@ -23,11 +23,23 @@ export function FileReferenceDialog({
   const alive = useRef(false)
   const operation = useRef<"pick" | "copy" | null>(null)
   const [busy, setBusy] = useState(false)
-  const [draft, setDraft] = useState("")
+  const [paths, setPaths] = useState<string[]>([])
+  const [relative, setRelative] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [error, setError] = useState<
-    "fileRefsTooMany" | "fileRefsUnsupported" | "fileRefsPickerFailed" | "fileRefsCopyFailed" | null
-  >(null)
+  const [error, setError] = useState<"fileRefsPickerFailed" | "fileRefsCopyFailed" | null>(null)
+  const preview = makeFileReferenceDraft(paths, platform, relative ? projectPath : undefined)
+  const draft = "text" in preview ? preview.text : ""
+  const draftError =
+    "error" in preview
+      ? (
+          {
+            tooMany: "fileRefsTooMany",
+            unsupportedPath: "fileRefsUnsupported",
+            notProjectRelative: "fileRefsNotProjectRelative",
+          } as const
+        )[preview.error]
+      : null
+  const feedback = error ?? draftError
   useEffect(() => {
     alive.current = true
     return () => {
@@ -53,16 +65,10 @@ export function FileReferenceDialog({
       })
       if (!alive.current || !result) return
       setCopied(false)
-      const next = makeFileReferenceDraft(result, platform)
-      if ("text" in next) {
-        setDraft(next.text)
-      } else {
-        setDraft("")
-        setError(next.error === "tooMany" ? "fileRefsTooMany" : "fileRefsUnsupported")
-      }
+      setPaths(result)
     } catch {
       if (!alive.current) return
-      setDraft("")
+      setPaths([])
       setCopied(false)
       setError("fileRefsPickerFailed")
     } finally {
@@ -118,11 +124,31 @@ export function FileReferenceDialog({
         </header>
         <div className="settings-scroll">
           <p className="field-help">{t(language, "fileRefsHelp")}</p>
+          <label className="file-reference-mode">
+            <input
+              aria-describedby={relative ? "file-reference-base" : undefined}
+              checked={relative}
+              disabled={busy}
+              onChange={(event) => {
+                setRelative(event.currentTarget.checked)
+                setCopied(false)
+                setError(null)
+              }}
+              type="checkbox"
+            />
+            {t(language, "fileRefsRelative")}
+          </label>
+          {relative && (
+            <p className="field-help" id="file-reference-base">
+              {t(language, "fileRefsRelativeBase")}{" "}
+              <bdi className="import-project-path">{projectPath}</bdi>
+            </p>
+          )}
           <label className="file-reference-preview">
             <span>{t(language, "fileRefsPreview")}</span>
             <textarea dir="ltr" readOnly rows={5} value={draft} />
           </label>
-          {error && <p role="alert">{t(language, error)}</p>}
+          {feedback && <p role="alert">{t(language, feedback)}</p>}
           {copied && <p role="status">{t(language, "clipboardCopied")}</p>}
         </div>
         <footer className="settings-actions">
