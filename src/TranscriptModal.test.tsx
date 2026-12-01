@@ -4,7 +4,7 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readSessionTranscript, openContentLink } from "./api"
+import { readSessionTranscript, readTranscriptPage, openContentLink } from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 }))
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
+  readTranscriptPage: vi.fn(),
   openContentLink: vi.fn().mockResolvedValue(undefined),
   errorMessage: (error: unknown) => String(error),
 }))
@@ -1859,4 +1860,61 @@ it("reuses a retained snapshot only after Retry succeeds without displaying it d
   expect(lexer).not.toHaveBeenCalled()
   expect(writeText).not.toHaveBeenCalled()
   expect(openContentLink).not.toHaveBeenCalled()
+})
+
+it("opens only explicitly and navigates independent history parts without retaining stale content", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  vi.mocked(readTranscriptPage)
+    .mockResolvedValueOnce({
+      index: 4,
+      total: 25,
+      snapshot: "synthetic-token",
+      unreadableRecords: 0,
+      skippedLongRecord: false,
+      dialogue: [
+        {
+          role: "user",
+          text: "Question from the omitted middle",
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      index: 5,
+      total: 25,
+      snapshot: "synthetic-token",
+      unreadableRecords: 0,
+      skippedLongRecord: true,
+      dialogue: [],
+    })
+    .mockRejectedValueOnce(new Error("Snapshot changed"))
+  await click("Open transcript")
+  expect(readTranscriptPage).not.toHaveBeenCalled()
+  await click("Browse in parts")
+  expect(readTranscriptPage).toHaveBeenNthCalledWith(1, overview, null)
+  expect(container.textContent).toContain("Question from the omitted middle")
+  expect(container.textContent).toContain("Part 5 of 25")
+  expect(container.querySelector("input[type=search]")).toBeNull()
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  await click("Later")
+  expect(readTranscriptPage).toHaveBeenNthCalledWith(2, overview, {
+    index: 5,
+    snapshot: "synthetic-token",
+  })
+  expect(container.textContent).not.toContain("Question from the omitted middle")
+  expect(container.textContent).toContain("Part of a long record was skipped")
+  await click("Later")
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("refresh the overview")
+  expect(container.textContent).not.toContain("Part 6 of 25")
+  await act(async () =>
+    container
+      .querySelector('[role="dialog"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  )
+  expect(document.activeElement?.textContent).toBe("Browse in parts")
+  expect(container.querySelector("input[type=search]")).not.toBeNull()
+  await flushFrames()
+  const before = readingRow().dataset.virtualIndex
+  await scrollTo(3000)
+  expect(readingRow().dataset.virtualIndex).not.toBe(before)
 })

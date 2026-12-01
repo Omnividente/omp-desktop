@@ -16,6 +16,7 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import { TranscriptPages } from "./TranscriptPages"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -90,6 +91,27 @@ export function TranscriptModal({
   const [latestRequest, setLatestRequest] = useState(0)
   // A small identity token invalidates pending jumps without retaining old content.
   const transcriptToken = useMemo(() => ({ path: transcript?.session.filePath }), [transcript])
+  const [pagedToken, setPagedToken] = useState<typeof transcriptToken | null>(null)
+  const pagesButtonRef = useRef<HTMLButtonElement>(null)
+  const returningFromPages = useRef(false)
+  const paging = transcript !== null && transcriptToken === pagedToken
+  // The overview's viewport is replaced while paging. Rebind the virtual
+  // list's scroll/resize observers when that viewport is mounted again.
+  const virtualScrollRef = useMemo(
+    () => ({
+      get current() {
+        return paging ? null : scrollRef.current
+      },
+    }),
+    [paging],
+  )
+
+  useLayoutEffect(() => {
+    if (!paging && returningFromPages.current) {
+      returningFromPages.current = false
+      pagesButtonRef.current?.focus({ preventScroll: true })
+    }
+  }, [paging])
   const [messageSelection, setMessageSelection] = useState({ path: "", entryId: "" })
   const [messageRequest, setMessageRequest] = useState<{
     path: string
@@ -120,7 +142,7 @@ export function TranscriptModal({
   )
   const { measureElement, virtualItems, totalHeight, scrollToIndex } = useVirtualList(
     visibleEntries,
-    scrollRef,
+    virtualScrollRef,
     {
       estimatedRowHeight: 92,
       getItemKey: transcriptEntryKey,
@@ -490,6 +512,20 @@ export function TranscriptModal({
     onRefresh()
   }
 
+  if (transcript && paging) {
+    return (
+      <TranscriptPages
+        lang={lang}
+        onBack={() => {
+          returningFromPages.current = true
+          setPagedToken(null)
+        }}
+        onClose={onClose}
+        transcript={transcript}
+      />
+    )
+  }
+
   return (
     <div className="settings-backdrop" onMouseDown={onClose} role="presentation">
       <section
@@ -563,9 +599,23 @@ export function TranscriptModal({
           />
         )}
         {transcript?.truncated && (
-          <div className="transcript-truncated" role="status">
+          <div className="transcript-truncated transcript-page-launch">
             <Icon name="alert" size={14} />
-            <span>{t(lang, "transcriptTruncated")}</span>
+            <span role="status">{t(lang, "transcriptTruncated")}</span>
+            {!transcriptLoading && !transcriptError && (
+              <button
+                className="button secondary"
+                onClick={() => {
+                  dismissMenu(false)
+                  preservePosition()
+                  setPagedToken(transcriptToken)
+                }}
+                ref={pagesButtonRef}
+                type="button"
+              >
+                {t(lang, "transcriptBrowseParts")}
+              </button>
+            )}
           </div>
         )}
         {transcript && transcript.malformedRecords > 0 && (
