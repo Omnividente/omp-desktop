@@ -540,6 +540,7 @@ function App() {
     transcriptSession,
     transcript,
     transcriptRequestedPath,
+    transcriptFromShortcut,
     transcriptLoading,
     transcriptError,
     transcriptSearch,
@@ -548,6 +549,8 @@ function App() {
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
     loadTranscriptPath,
+    loadProjectShortcut,
+    refreshTranscript,
     closeTranscript,
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
@@ -3199,6 +3202,7 @@ function App() {
           onLaunch={(session) => void launchSession(session)}
           onOpenFolder={() => void openFolder()}
           onReadTranscript={readTerminalTranscript}
+          onReadShortcut={(session) => void loadProjectShortcut(session)}
           onOpenProjectPromptDraft={() => {
             if (selectedWorkspace) {
               setProjectPromptDraft({ path: selectedWorkspace.path, name: selectedWorkspace.name })
@@ -3297,8 +3301,10 @@ function App() {
           onClose={closeTranscript}
           onError={showError}
           onModeChange={setTranscriptMode}
-          onRefresh={() => void loadTranscript(transcriptSession)}
-          onReread={() => void openAndRereadSession(transcriptSession)}
+          onRefresh={() => void refreshTranscript()}
+          onReread={
+            transcriptFromShortcut ? undefined : () => void openAndRereadSession(transcriptSession)
+          }
           onSearchChange={setTranscriptSearch}
           onUsePromptDraft={
             selectedWorkspace &&

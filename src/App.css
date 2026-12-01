@@ -3645,6 +3645,33 @@ button:disabled {
   overflow-y: auto;
 }
 
+.project-session-shortcut .recent-session {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.project-session-shortcut .recent-session .recent-copy {
+  flex: 1;
+  min-width: 0;
+  padding-inline-start: 10px;
+}
+
+.project-shortcut-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.project-shortcut-actions > button > span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.project-session-shortcut > p {
+  margin: 0;
+  color: var(--text-soft);
+}
+
 .hero-card,
 .stats-grid,
 .recent-card {
