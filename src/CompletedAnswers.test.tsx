@@ -643,3 +643,14 @@ it("keeps unrequested content deferred across read error retry and busy transiti
     lexer.mockRestore()
   }
 })
+
+it("shows a known reply limit in the saved answer bar and clears it on a normal answer", async () => {
+  const saved = transcript(tab.sessionPath!, "Normal answer", "Limit reached after some text")
+  saved.entries[1].answerOutcome = "limit"
+  vi.mocked(readSessionAnswers).mockResolvedValue(saved)
+  await render()
+  expect(container.querySelector(".saved-answer-outcome")?.textContent).toBe("Reply limit reached")
+  await act(async () => button("Previous answer").click())
+  expect(container.querySelector(".saved-answer-outcome")).toBeNull()
+  expect(container.textContent).toContain("Normal answer")
+})

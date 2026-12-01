@@ -1860,3 +1860,35 @@ it("reuses a retained snapshot only after Retry succeeds without displaying it d
   expect(writeText).not.toHaveBeenCalled()
   expect(openContentLink).not.toHaveBeenCalled()
 })
+
+it("distinguishes an interrupted saved reply from an ordinary reply without changing source text", async () => {
+  transcript = {
+    ...transcript,
+    updatedAt: 2,
+    entries: [
+      {
+        ...transcript.entries[0],
+        answerOutcome: "interrupted",
+        text: "Visible partial output",
+        dialogueText: "Visible partial output",
+      },
+      {
+        ...transcript.entries[1],
+        text: "Ordinary saved output",
+        dialogueText: "Ordinary saved output",
+      },
+    ],
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValue(transcript)
+  await click("Reread file")
+  expect(container.querySelectorAll(".saved-answer-outcome")).toHaveLength(1)
+  const badge = container.querySelector(".saved-answer-outcome")!
+  expect(badge.textContent).toBe("Reply interrupted")
+  expect(badge.getAttribute("role")).toBe("note")
+  expect(badge.getAttribute("aria-label")).toBe("Reply interrupted")
+  const row = badge.closest("article")!
+  expect(row.textContent).toContain("Visible partial output")
+  expect(row.textContent).not.toContain("Ordinary saved output")
+  await click("Source")
+  expect(container.querySelector(".saved-answer-outcome")?.textContent).toBe("Reply interrupted")
+})

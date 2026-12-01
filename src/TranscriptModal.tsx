@@ -1,3 +1,4 @@
+import { SavedAnswerOutcome } from "./SavedAnswerOutcome"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import type { SessionSummary, SessionTranscript } from "./types"
@@ -878,7 +879,10 @@ export function TranscriptModal({
                     }}
                   >
                     <header>
-                      <strong>{transcriptRoleLabelLocal(entry.role, lang)}</strong>
+                      <div className="transcript-speaker">
+                        <strong>{transcriptRoleLabelLocal(entry.role, lang)}</strong>
+                        <SavedAnswerOutcome outcome={entry.answerOutcome} lang={lang} />
+                      </div>
                       <div className="transcript-entry-meta">
                         {entry.kind && <span>{entry.kind}</span>}
                         {entry.model && <span>{entry.model}</span>}
