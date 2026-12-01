@@ -133,6 +133,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Closing the final terminal tab restores lost focus to Home's New session action, to Open folder when no workspace is selected, or to another enabled Home action when launching is unavailable. Restoration requires focus to have belonged to the removed interface; canceled closes and a newer focus choice outside it are respected. An initially empty workspace is not autofocused.
 
+- Closing the main window asks before stopping active terminals. **Keep open** or dismissing the dialog leaves them running; Desktop does not save unsubmitted terminal input when closing. If a terminal is starting or switching, wait for that operation and try again. An idle window closes normally. This applies to the window close action, not an operating-system shutdown or updater relaunch.
+
 - The Selected project overview button to the left of the terminal tabs opens Home without closing terminals. Selecting a tab or resuming a session returns to the terminal; overview navigation is disabled during launch and Desktop update installation.
 
 - A real native PTY with resize, interrupt, and reliable process cleanup. Refitting after a font or tab change keeps terminal and PTY dimensions synchronized and restores focus if fitting fails. Refitting the active terminal after layout or visibility changes redraws the full viewport even when the grid dimensions are unchanged; there is no periodic redraw, buffer reset, or process restart.

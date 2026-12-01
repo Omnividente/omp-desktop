@@ -72,6 +72,10 @@ impl SettingsState {
         self.lock_committed().initialized
     }
 
+    pub(crate) fn committed_language(&self) -> String {
+        self.lock_committed().settings.language.clone()
+    }
+
     fn committed_snapshot(&self) -> Option<AppSettings> {
         let committed = self.lock_committed();
         committed.initialized.then(|| committed.settings.clone())

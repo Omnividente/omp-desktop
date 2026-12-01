@@ -476,6 +476,7 @@ impl OutputReplay {
 
 #[derive(Default)]
 pub struct TerminalState {
+    pub(crate) close_gate: crate::window_close::WindowCloseGate,
     processes: Mutex<HashMap<String, TerminalProcess>>,
     session_files: Mutex<()>,
 }
@@ -678,6 +679,10 @@ impl TerminalState {
             }
         }
         crate::sessions::import_sessions(requests, root, &active_paths)
+    }
+
+    pub(crate) fn has_live_terminals(&self) -> bool {
+        lock_processes(self).values().any(|process| !process.exited)
     }
 
     pub fn shutdown_all(&self) {
@@ -1103,6 +1108,7 @@ fn start_terminal_blocking(
     app: AppHandle,
 ) -> Result<TerminalStarted, String> {
     let terminals = app.state::<TerminalState>();
+    let _operation = terminals.close_gate.terminal_operation()?;
     let settings_state = app.state::<SettingsState>();
     let settings = settings_snapshot(&app, &settings_state)?;
     let _session_file_guard = lock_session_files(&terminals);
@@ -1190,6 +1196,7 @@ fn set_terminal_primary_provider_pin_blocking(
     app: AppHandle,
 ) -> Result<TerminalStarted, String> {
     let terminals = app.state::<TerminalState>();
+    let _operation = terminals.close_gate.terminal_operation()?;
     let settings_state = app.state::<SettingsState>();
     let (known_resume_path, cwd, terminal_sessions_dir, breadcrumb_snapshot, breadcrumb_name) = {
         let processes = lock_processes(&terminals);
@@ -1320,6 +1327,10 @@ fn switch_terminal_blocking(
 ) -> Result<TerminalRuntime, TerminalSwitchError> {
     validate_switch_request(&request).map_err(TerminalSwitchError::from)?;
     let terminals = app.state::<TerminalState>();
+    let _operation = terminals
+        .close_gate
+        .terminal_operation()
+        .map_err(TerminalSwitchError::from)?;
     let (
         known_resume_path,
         pending_resume_path,
