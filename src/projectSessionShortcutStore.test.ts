@@ -3,7 +3,7 @@ import {
   matchingProjectSession,
   readProjectSessionShortcut,
   writeProjectSessionShortcut,
-} from "./projectSessionShortcut"
+} from "./projectSessionShortcutStore"
 import type { SessionSummary } from "./types"
 
 const first: SessionSummary = {

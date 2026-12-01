@@ -6,7 +6,7 @@ import {
   readProjectSessionShortcut,
   writeProjectSessionShortcut,
   type ProjectShortcutSnapshot,
-} from "./projectSessionShortcut"
+} from "./projectSessionShortcutStore"
 import type { SessionSummary } from "./types"
 
 interface ProjectSessionShortcutProps {

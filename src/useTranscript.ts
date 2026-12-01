@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { errorMessage, readSessionTranscript } from "./api"
 import { t, type Lang } from "./i18n"
 import type { SessionSummary, SessionTranscript } from "./types"
-import { canUseProjectShortcut, sameProjectSessionIdentity } from "./projectSessionShortcut"
+import { canUseProjectShortcut, sameProjectSessionIdentity } from "./projectSessionShortcutStore"
 
 type TranscriptMode = "dialogue" | "all"
 
