@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use serde_saphyr::Spanned;
 use std::{collections::BTreeMap, ops::Range};
 
-const MARKER: &str = "# omp-desktop: context window";
+const MARKER: &str = " # omp-desktop: context window";
 const MAX_FILE_BYTES: usize = 1_048_576;
 const MIN_WINDOW: u64 = 32_768;
 const MAX_JS_INTEGER: u64 = 9_007_199_254_740_991;
@@ -23,14 +23,24 @@ struct Provider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Edit {
     Lower { observed: u64, requested: u64 },
+    DeclaredLower { requested: u64 },
     Restore { observed: u64 },
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ManualInsertion {
+    pub before_line: usize,
+    pub yaml: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Change {
     pub contents: String,
     pub expected_window: u64,
+    pub declared_window: u64,
     pub output_tokens: u64,
+    pub manual_insertion: Option<ManualInsertion>,
 }
 
 pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) -> Option<Change> {
@@ -69,6 +79,31 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
     }
     let baseline = model.get("contextWindow")?.as_u64()?;
     let output = model.get("maxTokens")?.as_u64()?;
+    let manual_only = matches!(edit, Edit::DeclaredLower { .. });
+    let edit = match edit {
+        // A read-only plan deliberately doesn't run the runtime's model listing:
+        // it can load extensions and do network discovery on an empty cache.
+        Edit::DeclaredLower { requested } => {
+            let api = model
+                .get("api")
+                .or_else(|| provider.value.get("api"))
+                .and_then(Value::as_str);
+            if !matches!(
+                api,
+                Some("openai-completions" | "openai-responses" | "anthropic-messages")
+            ) || model
+                .get("kind")
+                .is_some_and(|kind| kind.as_str() != Some("chat"))
+            {
+                return None;
+            }
+            Edit::Lower {
+                observed: baseline,
+                requested,
+            }
+        }
+        edit => edit,
+    };
     if baseline > MAX_JS_INTEGER || output == 0 {
         return None;
     }
@@ -98,21 +133,26 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
         .get_mut(provider_id)?
         .as_object_mut()?;
     let mut modified = source.to_owned();
+    let mut manual_insertion = None;
     let expected_window = match edit {
         Edit::Lower {
             observed,
             requested,
         } if observed == baseline && acceptable(requested) && current.is_none() => {
+            let annotation = if manual_only { "" } else { MARKER };
             let (start, block) = if let Some((_, line)) = &overrides {
                 let rows = selected.get_mut("modelOverrides")?.as_object_mut()?;
                 rows.insert(model_id.to_owned(), json!({ "contextWindow": requested }));
-                (line.start, row(line.indent, line.newline, &key, requested))
+                (
+                    line.start,
+                    row(line.indent, line.newline, &key, requested, annotation),
+                )
             } else {
                 let indent = provider_line.indent;
                 let nl = provider_line.newline;
                 let block = format!(
-                    "{indent}modelOverrides: {MARKER}{nl}{}",
-                    row(&format!("{indent}  "), nl, &key, requested)
+                    "{indent}modelOverrides:{annotation}{nl}{}",
+                    row(&format!("{indent}  "), nl, &key, requested, annotation)
                 );
                 selected.insert(
                     "modelOverrides".to_owned(),
@@ -121,6 +161,15 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
                 (provider_line.start, block)
             };
             modified.insert_str(start, &block);
+            manual_insertion = Some(ManualInsertion {
+                before_line: source
+                    .get(..start)?
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count()
+                    + 1,
+                yaml: block,
+            });
             requested
         }
         Edit::Restore { observed }
@@ -129,7 +178,7 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
                     .is_some_and(|entry| entry.value == json!({ "contextWindow": observed })) =>
         {
             let (_, line) = overrides.as_ref()?;
-            let block = row(line.indent, line.newline, &key, observed);
+            let block = row(line.indent, line.newline, &key, observed, MARKER);
             let records = selected.get_mut("modelOverrides")?.as_object_mut()?;
             // Anchor the generated row at the parsed value of the exact provider
             // and ID, never a byte-identical row under a different provider.
@@ -143,7 +192,7 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
             if records.len() == 1 {
                 let indent = provider_line.indent;
                 let nl = line.newline;
-                let header = format!("{indent}modelOverrides: {MARKER}{nl}");
+                let header = format!("{indent}modelOverrides:{MARKER}{nl}");
                 let start = removal.start.checked_sub(header.len())?;
                 if start.checked_add(header.len())? != removal.start
                     || source.get(start..removal.start)? != header
@@ -175,7 +224,9 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
     (reparsed == intended).then_some(Change {
         contents: modified,
         expected_window,
+        declared_window: baseline,
         output_tokens: output,
+        manual_insertion,
     })
 }
 
@@ -213,8 +264,8 @@ fn first_block_line<'a, T>(source: &'a str, block: &Spanned<T>) -> Option<Line<'
     })
 }
 
-fn row(indent: &str, newline: &str, key: &str, window: u64) -> String {
-    format!("{indent}{key}: {MARKER}{newline}{indent}  contextWindow: {window}{newline}")
+fn row(indent: &str, newline: &str, key: &str, window: u64, annotation: &str) -> String {
+    format!("{indent}{key}:{annotation}{newline}{indent}  contextWindow: {window}{newline}")
 }
 
 fn has_following_nested_comment(
@@ -278,6 +329,74 @@ mod tests {
     fn new_override_round_trip_preserves_original_lf_and_crlf_bytes() {
         round_trip(SAMPLE);
         round_trip(&SAMPLE.replace('\n', "\r\n"));
+    }
+
+    #[test]
+    fn manual_block_replays_only_the_validated_insertion_without_exposing_other_yaml() {
+        for source in [SAMPLE.to_owned(), SAMPLE.replace('\n', "\r\n")] {
+            let change = plan(
+                &source,
+                "alpha",
+                MODEL,
+                Edit::DeclaredLower { requested: 500_000 },
+            )
+            .unwrap();
+            assert_eq!(change.declared_window, 600_000);
+            let manual = change.manual_insertion.unwrap();
+            let offset = source
+                .match_indices('\n')
+                .nth(manual.before_line - 2)
+                .unwrap()
+                .0
+                + 1;
+            let mut replayed = source.clone();
+            replayed.insert_str(offset, &manual.yaml);
+            assert_eq!(replayed, change.contents);
+            assert!(manual.yaml.starts_with("    modelOverrides:"));
+            assert!(!manual.yaml.contains(MARKER));
+            assert!(manual.yaml.contains("contextWindow: 500000"));
+            for private in [
+                "FAKE_RUNTIME_ENV",
+                "Leave this comment",
+                "neighbour",
+                "baseUrl",
+            ] {
+                assert!(!manual.yaml.contains(private));
+            }
+            assert_eq!(manual.yaml.contains("\r\n"), source.contains("\r\n"));
+            assert!(plan(&change.contents, "alpha", MODEL, RESTORE).is_none());
+            let next_row = plan(
+                &change.contents,
+                "alpha",
+                "neighbour",
+                Edit::Lower {
+                    observed: 640_000,
+                    requested: 520_000,
+                },
+            )
+            .unwrap()
+            .manual_insertion
+            .unwrap();
+            assert!(next_row.yaml.starts_with("      \"neighbour\": "));
+            assert!(!next_row.yaml.contains("modelOverrides"));
+        }
+    }
+
+    #[test]
+    fn manual_block_refuses_changed_nonchat_or_unrecognized_protocols() {
+        let manual = Edit::DeclaredLower { requested: 500_000 };
+        for api in ["openai-embeddings", "openai-speech", "unrecognized"] {
+            let changed = SAMPLE.replace("api: openai-completions", &format!("api: {api}"));
+            assert!(plan(&changed, "alpha", MODEL, manual).is_none());
+        }
+        let no_api = SAMPLE.replace("    api: openai-completions\n", "");
+        assert!(plan(&no_api, "alpha", MODEL, manual).is_none());
+        let stale_chat = SAMPLE.replacen(
+            "        contextWindow: 600000",
+            "        api: openai-embeddings\n        kind: chat\n        contextWindow: 600000",
+            1,
+        );
+        assert!(plan(&stale_chat, "alpha", MODEL, manual).is_none());
     }
 
     #[test]
@@ -363,7 +482,7 @@ mod tests {
     #[test]
     fn restore_does_not_remove_unmanaged_manually_edited_or_moved_rows() {
         let edit = plan(SAMPLE, "alpha", MODEL, LOWER).unwrap().contents;
-        let downgraded = edit.replace(MARKER, "# my override");
+        let downgraded = edit.replace(MARKER, " # my override");
         assert!(plan(&downgraded, "alpha", MODEL, RESTORE).is_none());
         let modified = edit.replacen("contextWindow: 500000", "contextWindow: 500000 # mine", 1);
         assert!(plan(&modified, "alpha", MODEL, RESTORE).is_none());

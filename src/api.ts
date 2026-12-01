@@ -281,7 +281,8 @@ export function refreshOmpConfig(): Promise<OmpConfigSnapshot> {
 }
 
 export interface ModelContextPreview {
-  ticket: string
+  ticket?: string
+  manual?: { path: string; beforeLine: number; yaml: string }
   selector: string
   currentWindow: number
   nextWindow: number

@@ -207,13 +207,15 @@ pub fn load_config_snapshot(
     app: &AppHandle,
     app_settings: &AppSettings,
 ) -> Result<OmpConfigSnapshot, String> {
-    load_config_snapshot_with_refresh(app, app_settings, false)
+    let generation = crate::model_context::begin_windows_manual_observation(app);
+    load_config_snapshot_with_refresh(app, app_settings, false, generation)
 }
 
 fn load_config_snapshot_with_refresh(
     app: &AppHandle,
     app_settings: &AppSettings,
     force_catalog: bool,
+    generation: Option<u64>,
 ) -> Result<OmpConfigSnapshot, String> {
     let omp = resolve_omp(app, app_settings);
     if omp.version.is_none() {
@@ -353,6 +355,12 @@ fn load_config_snapshot_with_refresh(
         agent_directory.as_deref(),
     );
 
+    crate::model_context::observe_windows_manual_profile(
+        app,
+        generation,
+        app_settings,
+        agent_directory.as_deref(),
+    );
     Ok(OmpConfigSnapshot {
         roles,
         agents,
@@ -382,6 +390,7 @@ pub fn refresh_config_snapshot(
     app: &AppHandle,
     app_settings: &AppSettings,
 ) -> Result<OmpConfigSnapshot, String> {
+    let generation = crate::model_context::begin_windows_manual_observation(app);
     let omp = resolve_omp(app, app_settings);
     if omp.version.is_none() {
         return Err(format!("OMP не найден: {}", omp.executable));
@@ -393,7 +402,7 @@ pub fn refresh_config_snapshot(
         OmpOperation::Usage,
     )
     .err();
-    let mut snapshot = load_config_snapshot_with_refresh(app, app_settings, true)?;
+    let mut snapshot = load_config_snapshot_with_refresh(app, app_settings, true, generation)?;
     if let Some(error) = usage_error {
         snapshot.warnings.push(OmpConfigWarning {
             source: "usage".to_owned(),
