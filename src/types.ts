@@ -177,6 +177,18 @@ export interface SessionTranscript {
   incompleteLastRecord: boolean
 }
 
+export interface TranscriptPageCursor {
+  index: number
+  snapshot: string
+}
+
+export interface TranscriptPage extends TranscriptPageCursor {
+  total: number
+  dialogue: Array<{ role: "user" | "assistant"; text: string }>
+  skippedLongRecord: boolean
+  unreadableRecords: number
+}
+
 export interface WorkspaceSummary {
   key: string
   path: string

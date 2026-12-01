@@ -9,6 +9,8 @@ import type {
   OmpUpdateInfo,
   SessionSummary,
   SessionTranscript,
+  TranscriptPage,
+  TranscriptPageCursor,
   ResourceHealthSnapshot,
   RuntimeInfo,
   SettingsSavePayload,
@@ -241,6 +243,21 @@ export function readSessionTranscript(
   expectedIdentity?: Pick<SessionSummary, "id" | "cwd" | "createdAt">,
 ): Promise<SessionTranscript> {
   return invoke("read_session_transcript", expectedIdentity ? { path, expectedIdentity } : { path })
+}
+
+export function readTranscriptPage(
+  transcript: SessionTranscript,
+  continuation: TranscriptPageCursor | null,
+): Promise<TranscriptPage> {
+  const { filePath, id, cwd, createdAt } = transcript.session
+  return invoke("read_transcript_page", {
+    request: {
+      path: filePath,
+      overviewUpdatedAt: transcript.updatedAt,
+      expectedIdentity: { id, cwd, createdAt },
+      continuation,
+    },
+  })
 }
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {

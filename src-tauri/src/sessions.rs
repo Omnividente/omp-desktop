@@ -3,12 +3,14 @@ use crate::{
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
         ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
-        SessionTranscriptIdentity, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        SessionTranscriptIdentity, TranscriptEntry, TranscriptEntryCategory, TranscriptPage,
+        TranscriptPageMessage, TranscriptPageRequest, TranscriptPageRole, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -1326,24 +1328,8 @@ pub(crate) fn read_verified_session_transcript(
     session_root: &Path,
     expected: &SessionTranscriptIdentity,
 ) -> Result<SessionTranscript, String> {
-    let path = validated_session_file(requested, session_root)?;
+    let (path, mut file) = open_verified_transcript(requested, session_root)?;
     let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
-    if path.to_str() != Some(requested) {
-        return Err(unverified());
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let mut file = options.open(&path).map_err(|_| unverified())?;
     let before = open_transcript_stamp(&file).ok_or_else(unverified)?;
     let regions = read_transcript_regions_from_file(
         &mut file,
@@ -1372,6 +1358,31 @@ pub(crate) fn read_verified_session_transcript(
         regions,
         TranscriptEntryFilter::All,
     ))
+}
+
+fn open_verified_transcript(
+    requested: &str,
+    session_root: &Path,
+) -> Result<(PathBuf, fs::File), String> {
+    let path = validated_session_file(requested, session_root)?;
+    let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
+    if path.to_str() != Some(requested) {
+        return Err(unverified());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(&path).map_err(|_| unverified())?;
+    Ok((path, file))
 }
 
 fn open_transcript_stamp(file: &fs::File) -> Option<SessionFileStamp> {
@@ -1432,6 +1443,207 @@ fn transcript_header_matches(bytes: &[u8], expected: &SessionTranscriptIdentity)
         && header.get("id").and_then(Value::as_str) == Some(expected.id.as_str())
         && header.get("cwd").and_then(Value::as_str) == Some(expected.cwd.as_str())
         && header.get("timestamp").and_then(Value::as_str) == Some(expected.created_at.as_str())
+}
+
+const TRANSCRIPT_PAGE_BYTES: u64 = 1024 * 1024;
+const TRANSCRIPT_PAGE_ROW_BYTES: usize = 256 * 1024;
+const TRANSCRIPT_PAGE_HEADER_BYTES: u64 = 257 + 16 * 1024;
+
+pub(crate) fn read_transcript_page(
+    request: &TranscriptPageRequest,
+    session_root: &Path,
+) -> Result<TranscriptPage, String> {
+    let changed = || "Не удалось открыть часть истории: файл изменился или недоступен".to_owned();
+    let (path, mut file) = open_verified_transcript(&request.path, session_root)?;
+    let stamp = open_transcript_stamp(&file).ok_or_else(changed)?;
+    let modified = stamp
+        .modified
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| changed())?;
+    if stamp.size <= (TRANSCRIPT_PREFIX_BYTES + TRANSCRIPT_TAIL_BYTES) as u64
+        || modified.as_millis() != u128::from(request.overview_updated_at)
+    {
+        return Err(changed());
+    }
+    let mut header = Vec::new();
+    Read::by_ref(&mut file)
+        .take(TRANSCRIPT_PAGE_HEADER_BYTES)
+        .read_to_end(&mut header)
+        .map_err(|_| changed())?;
+    if !transcript_header_matches(&header, &request.expected_identity) {
+        return Err(changed());
+    }
+    let identity = transcript_page_file_identity(&file).ok_or_else(changed)?;
+    let mut token = Sha256::new();
+    token.update(request.path.as_bytes());
+    token.update([0]);
+    token.update(identity.as_bytes());
+    token.update(stamp.size.to_le_bytes());
+    token.update(modified.as_nanos().to_le_bytes());
+    let mut snapshot = String::with_capacity(64);
+    for byte in token.finalize() {
+        use std::fmt::Write as _;
+        write!(&mut snapshot, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    let index = match &request.continuation {
+        Some(next) if next.snapshot == snapshot => next.index,
+        Some(_) => return Err(changed()),
+        None => TRANSCRIPT_PREFIX_BYTES as u64 / TRANSCRIPT_PAGE_BYTES,
+    };
+    let total = stamp.size.div_ceil(TRANSCRIPT_PAGE_BYTES);
+    if index >= total {
+        return Err(changed());
+    }
+    let start = index * TRANSCRIPT_PAGE_BYTES;
+    let owned = (stamp.size - start).min(TRANSCRIPT_PAGE_BYTES) as usize;
+    let amount = (stamp.size - start).min(TRANSCRIPT_PAGE_BYTES + TRANSCRIPT_PAGE_ROW_BYTES as u64);
+    let aligned = if start == 0 {
+        file.seek(SeekFrom::Start(0)).map_err(|_| changed())?;
+        true
+    } else {
+        file.seek(SeekFrom::Start(start - 1))
+            .map_err(|_| changed())?;
+        let mut preceding = [0];
+        file.read_exact(&mut preceding).map_err(|_| changed())?;
+        preceding[0] == b'\n'
+    };
+    let mut bytes = vec![0; amount as usize];
+    file.read_exact(&mut bytes).map_err(|_| changed())?;
+    let (dialogue, skipped_long_record, unreadable_records) =
+        parse_transcript_page(&bytes, owned, aligned, start + amount == stamp.size);
+    let (same_path, current) = open_verified_transcript(&request.path, session_root)?;
+    if same_path != path
+        || open_transcript_stamp(&file) != Some(stamp)
+        || open_transcript_stamp(&current) != Some(stamp)
+        || transcript_page_file_identity(&file).as_ref() != Some(&identity)
+        || transcript_page_file_identity(&current).as_ref() != Some(&identity)
+    {
+        return Err(changed());
+    }
+    Ok(TranscriptPage {
+        index,
+        total,
+        snapshot,
+        dialogue,
+        skipped_long_record,
+        unreadable_records,
+    })
+}
+
+fn transcript_page_file_identity(file: &fs::File) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata().ok()?;
+        Some(format!(
+            "{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        ))
+    }
+    #[cfg(windows)]
+    {
+        use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) }
+            == 0
+        {
+            return None;
+        }
+        let info = unsafe { information.assume_init() };
+        Some(format!(
+            "{}:{}:{}:{}:{}",
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+            info.ftCreationTime.dwHighDateTime,
+            info.ftCreationTime.dwLowDateTime,
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+fn parse_transcript_page(
+    bytes: &[u8],
+    owned: usize,
+    aligned: bool,
+    reaches_end: bool,
+) -> (Vec<TranscriptPageMessage>, bool, usize) {
+    // Each complete row belongs to the page containing its first byte. Lookahead
+    // completes ordinary boundary rows. A giant row cannot block later pages.
+    let mut entries = Vec::new();
+    let mut offset = if aligned {
+        0
+    } else {
+        let Some(end) = bytes[..owned].iter().position(|byte| *byte == b'\n') else {
+            // A short final fragment may already have been returned by its owner.
+            return (entries, owned > TRANSCRIPT_PAGE_ROW_BYTES, 0);
+        };
+        end + 1
+    };
+    let mut skipped_long = offset > TRANSCRIPT_PAGE_ROW_BYTES;
+    let mut unreadable = 0;
+    while offset < owned {
+        let capped_end = (offset + TRANSCRIPT_PAGE_ROW_BYTES + 1).min(bytes.len());
+        let next = bytes[offset..capped_end]
+            .iter()
+            .position(|byte| *byte == b'\n');
+        let end = match next {
+            Some(end) => offset + end + 1,
+            None if reaches_end && capped_end == bytes.len() => bytes.len(),
+            None => {
+                skipped_long = true;
+                // The remaining owned portion may still contain the end of the giant row.
+                let Some(end) = bytes[capped_end..owned.max(capped_end)]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                else {
+                    break;
+                };
+                offset = capped_end + end + 1;
+                continue;
+            }
+        };
+        let start = offset;
+        offset = end;
+        let row = &bytes[start..end];
+        if row.len() > TRANSCRIPT_PAGE_ROW_BYTES {
+            skipped_long = true;
+        } else if !row.iter().all(u8::is_ascii_whitespace) {
+            match serde_json::from_slice::<Value>(row) {
+                Ok(value) if value.get("type").and_then(Value::as_str) == Some("message") => {
+                    if let Some(message) = transcript_page_message(&value, start) {
+                        entries.push(message);
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+    }
+    (entries, skipped_long, unreadable)
+}
+
+fn transcript_page_message(value: &Value, row_offset: usize) -> Option<TranscriptPageMessage> {
+    let entry = transcript_entry_from_value(value, row_offset)?;
+    let role = match entry.role.trim().to_ascii_lowercase().as_str() {
+        "user" => TranscriptPageRole::User,
+        "assistant" => TranscriptPageRole::Assistant,
+        _ => return None,
+    };
+    Some(TranscriptPageMessage {
+        role,
+        text: entry.dialogue_text?,
+    })
 }
 
 fn read_session_transcript_with_filter(
@@ -5316,6 +5528,149 @@ mod tests {
         assert!(read_session_transcript(external.to_string_lossy().as_ref(), &root).is_err());
         fs::remove_file(external).expect("external fixture should be removable");
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn bounded_page_owns_rows_by_start_and_can_move_past_large_rows() {
+        let q = br#"{"type":"message","message":{"role":"user","content":"Boundary question"}}"#;
+        let a = br#"{"type":"message","message":{"role":"assistant","content":"Next answer"}}"#;
+        let mut bytes = q.to_vec();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(a);
+        let boundary = q.len() - 3;
+        let (first, skipped, bad) = super::parse_transcript_page(&bytes, boundary, true, true);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].text, "Boundary question");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+        let tail = &bytes[boundary..];
+        let (second, skipped, bad) = super::parse_transcript_page(tail, tail.len(), false, true);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].text, "Next answer");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+
+        let limit = super::TRANSCRIPT_PAGE_ROW_BYTES;
+        let mut giant = vec![b'x'; limit + 40];
+        giant.push(b'\n');
+        giant.extend_from_slice(a);
+        let (found, skipped, bad) = super::parse_transcript_page(&giant, giant.len(), true, true);
+        assert!(skipped);
+        assert_eq!(bad, 0);
+        assert_eq!(found[0].text, "Next answer");
+        let (empty, split, bad) =
+            super::parse_transcript_page(&giant[..limit + 1], limit + 1, false, false);
+        assert!(empty.is_empty());
+        assert!(split);
+        assert_eq!(bad, 0);
+
+        let final_boundary = a.len() - 3;
+        let (owner, skipped, bad) = super::parse_transcript_page(a, final_boundary, true, true);
+        assert_eq!(owner[0].text, "Next answer");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+        let (last, skipped, bad) =
+            super::parse_transcript_page(&a[final_boundary..], 3, false, true);
+        assert!(last.is_empty());
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+    }
+
+    #[test]
+    fn bounded_page_reaches_missing_middle_and_invalidates_changed_snapshot() {
+        use super::{read_transcript_page, TranscriptPageRequest, TRANSCRIPT_PAGE_BYTES};
+        use crate::models::{SessionTranscriptIdentity, TranscriptPageCursor};
+        use std::io::{Seek, SeekFrom, Write};
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("omp-bounded-page-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let path = base.join("fixture.jsonl");
+        let timestamp = "2026-12-01T10:00:00.000Z";
+        {
+            let mut file = std::fs::File::create(&path).unwrap();
+            let header = serde_json::json!({
+                "type": "session", "cwd": "/synthetic", "id": "test-key", "timestamp": timestamp
+            });
+            writeln!(file, "{header}").unwrap();
+            file.seek(SeekFrom::Start(4 * TRANSCRIPT_PAGE_BYTES - 1))
+                .unwrap();
+            writeln!(file).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"message","id":"middle","message":{
+                    "role":"user","content":"Середина"
+                }})
+            )
+            .unwrap();
+            file.seek(SeekFrom::Start(17 * TRANSCRIPT_PAGE_BYTES))
+                .unwrap();
+            writeln!(file).unwrap();
+        }
+        let path = super::validated_session_file(path.to_str().unwrap(), &base).unwrap();
+        let mut request = TranscriptPageRequest {
+            path: path.to_str().unwrap().to_owned(),
+            expected_identity: SessionTranscriptIdentity {
+                id: "test-key".to_owned(),
+                cwd: "/synthetic".to_owned(),
+                created_at: timestamp.to_owned(),
+            },
+            overview_updated_at: super::modified_millis(&path),
+            continuation: None,
+        };
+        let page = read_transcript_page(&request, &base).unwrap();
+        assert_eq!(page.index, 4);
+        assert_eq!(page.total, 18);
+        assert_eq!(page.dialogue[0].text, "Середина");
+        request.continuation = Some(TranscriptPageCursor {
+            index: 5,
+            snapshot: page.snapshot,
+        });
+        assert!(read_transcript_page(&request, &base).is_ok());
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
+        request.overview_updated_at = super::modified_millis(&path);
+        assert!(read_transcript_page(&request, &base).is_err());
+        request.continuation = None;
+        request.expected_identity.id = "new-file".to_owned();
+        assert!(read_transcript_page(&request, &base).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn bounded_page_wire_contains_neither_private_blocks_nor_session_metadata() {
+        let row = serde_json::json!({
+            "type": "message",
+            "id": "PRIVATE_ID",
+            "timestamp": "PRIVATE_TIME",
+            "message": {
+                "role": " ASSISTANT ", "model": "PRIVATE_MODEL",
+                "content": [
+                    {"type":"text","text":"visible"},
+                    {"type":"thinking","thinking":"PRIVATE_THOUGHT"},
+                    {"type":"toolCall","id":"tool","name":"PRIVATE_TOOL","arguments":{"v":"hidden"}}
+                ]
+            }
+        })
+        .to_string();
+        let (page, skipped, unreadable) =
+            super::parse_transcript_page(row.as_bytes(), row.len(), true, true);
+        assert!(!skipped);
+        assert_eq!(unreadable, 0);
+        assert_eq!(
+            serde_json::to_value(page).unwrap(),
+            serde_json::json!([
+                {"role": "assistant", "text": "visible"}
+            ])
+        );
     }
 
     #[test]

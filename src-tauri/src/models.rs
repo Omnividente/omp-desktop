@@ -883,6 +883,46 @@ pub struct SessionTranscript {
     pub incomplete_last_record: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPageRequest {
+    pub path: String,
+    pub expected_identity: SessionTranscriptIdentity,
+    pub overview_updated_at: u64,
+    pub continuation: Option<TranscriptPageCursor>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPageCursor {
+    pub index: u64,
+    pub snapshot: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPage {
+    pub index: u64,
+    pub total: u64,
+    pub snapshot: String,
+    pub dialogue: Vec<TranscriptPageMessage>,
+    pub skipped_long_record: bool,
+    pub unreadable_records: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptPageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TranscriptPageMessage {
+    pub role: TranscriptPageRole,
+    pub text: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

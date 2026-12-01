@@ -26,7 +26,8 @@ use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
     SessionTranscript, SessionTranscriptIdentity, SettingsPatch, SettingsSavePayload,
-    SettingsSaveRequest, SettingsUpdate, StartupWorkspaceWarning,
+    SettingsSaveRequest, SettingsUpdate, StartupWorkspaceWarning, TranscriptPage,
+    TranscriptPageRequest,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -1213,6 +1214,33 @@ async fn read_session_transcript(
 }
 
 #[tauri::command]
+async fn read_transcript_page(
+    request: TranscriptPageRequest,
+    app: AppHandle,
+) -> Result<TranscriptPage, AppError> {
+    run_blocking(
+        "чтения части истории",
+        "transcript_page_read_failed",
+        "Не удалось прочитать часть истории",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            let key = path_key(&request.expected_identity.cwd);
+            if snapshot
+                .hidden_workspaces
+                .iter()
+                .any(|hidden| path_key(hidden) == key)
+            {
+                return Err("Не удалось подтвердить выбранную сессию".to_owned());
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            sessions::read_transcript_page(&request, &root)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTranscript, AppError> {
     run_blocking(
         "чтения завершённых ответов",
@@ -1366,6 +1394,7 @@ pub fn run() {
             list_codex_sessions,
             read_session_transcript,
             read_session_answers,
+            read_transcript_page,
             content_links::open_content_link,
             load_omp_config,
             refresh_omp_config,
