@@ -47,7 +47,7 @@ struct DirectoryNode {
     _parent: Option<Arc<DirectoryNode>>,
 }
 
-pub(super) struct Directory(Arc<DirectoryNode>);
+pub(crate) struct Directory(Arc<DirectoryNode>);
 
 impl Directory {
     fn open_dir(path: PathBuf, parent: Option<Arc<DirectoryNode>>) -> io::Result<Self> {
@@ -81,7 +81,7 @@ impl Directory {
         })))
     }
 
-    pub(super) fn project(path: &Path) -> io::Result<Self> {
+    pub(crate) fn project(path: &Path) -> io::Result<Self> {
         let mut segments = path.components();
         let Some(Component::Prefix(prefix)) = segments.next() else {
             return Err(unavailable());
@@ -107,11 +107,11 @@ impl Directory {
         Ok(dir)
     }
 
-    pub(super) fn subdir(&self, name: &str) -> io::Result<Self> {
+    pub(crate) fn subdir(&self, name: &str) -> io::Result<Self> {
         Self::open_dir(self.0.path.join(name), Some(Arc::clone(&self.0)))
     }
 
-    pub(super) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<Option<String>>>> {
+    pub(crate) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<Option<String>>>> {
         // Preserve the pins even if this iterator outlives the Directory value.
         let pins = Arc::clone(&self.0);
         Ok(fs::read_dir(&self.0.path)?.map(move |item| {
@@ -135,7 +135,7 @@ impl Directory {
         )
     }
 
-    pub(super) fn open_template(&self, name: &str) -> io::Result<File> {
+    pub(crate) fn open_regular(&self, name: &str) -> io::Result<File> {
         // The entire ancestor chain is pinned and each step refused redirection.
         // Open the file itself without resolution and check the same handle we read.
         let file = OpenOptions::new()

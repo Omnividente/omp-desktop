@@ -83,6 +83,32 @@ export function readProjectPrompt(workspacePath: string, relativePath: string): 
   return invoke("read_project_prompt", { workspacePath, relativePath })
 }
 
+export interface LinkedGitWorktree {
+  id: string
+  path: string
+  branch: string | null
+}
+
+export interface ProjectWorktreeCatalog {
+  rows: LinkedGitWorktree[]
+  partial: boolean
+}
+
+export function listProjectWorktrees(workspacePath: string): Promise<ProjectWorktreeCatalog> {
+  return invoke("list_project_worktrees", { workspacePath })
+}
+
+export function confirmProjectWorktreePath(
+  workspacePath: string,
+  row: LinkedGitWorktree,
+): Promise<string> {
+  return invoke("confirm_project_worktree_path", {
+    workspacePath,
+    worktreeId: row.id,
+    path: row.path,
+  })
+}
+
 export function resolveStartupWorkspace(
   requestedPath: string,
   action: "retry" | "continue",

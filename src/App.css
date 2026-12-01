@@ -6613,3 +6613,30 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   resize: vertical;
   font-family: var(--font-mono);
 }
+
+.project-worktrees {
+  margin-top: 16px;
+  min-width: 0;
+}
+
+.project-worktree-list {
+  display: grid;
+  gap: 6px;
+  max-height: 12rem;
+  overflow: auto;
+  padding: 4px;
+  list-style: none;
+}
+
+.project-worktree-row {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
+}
+
+.project-worktree-row span {
+  color: var(--muted);
+}

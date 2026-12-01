@@ -2,6 +2,17 @@ export type Lang = "ru" | "en" | "zh"
 
 export const UI_TEXT = {
   ru: {
+    projectWorktreesTitle: "Рабочие копии Git",
+    projectWorktreesLoading: "Читаю список…",
+    projectWorktreesUnavailable:
+      "Список недоступен. Откройте основную папку Git-репозитория или выберите папку вручную.",
+    projectWorktreesEmpty: "Нет связанных рабочих копий.",
+    projectWorktreesPartial: "Показана только часть рабочих копий.",
+    projectWorktreesHint: "Скопируйте путь для терминала или кнопки «Открыть папку».",
+    projectWorktreesCopyError:
+      "Не удалось скопировать подтверждённый путь. Закройте и откройте список заново.",
+    projectWorktreesCopy: "Копировать путь",
+    projectWorktreesDetached: "Без привязки к ветке",
     projectPromptsTitle: "Шаблоны проекта",
     projectPromptsBrowse: "Посмотреть шаблоны",
     projectPromptsScope:
@@ -854,6 +865,16 @@ export const UI_TEXT = {
     failed: "Ошибок",
   },
   en: {
+    projectWorktreesTitle: "Git worktrees",
+    projectWorktreesLoading: "Reading worktrees…",
+    projectWorktreesUnavailable:
+      "Worktrees are unavailable. Open the main Git checkout or choose a folder manually.",
+    projectWorktreesEmpty: "No linked worktrees.",
+    projectWorktreesPartial: "Only some worktrees are shown.",
+    projectWorktreesHint: "Copy the path for a terminal or the Open Folder picker.",
+    projectWorktreesCopyError: "Could not copy a verified path. Close and reopen the list.",
+    projectWorktreesCopy: "Copy path",
+    projectWorktreesDetached: "Detached HEAD",
     projectPromptsTitle: "Project templates",
     projectPromptsBrowse: "Browse templates",
     projectPromptsScope:
@@ -1702,6 +1723,15 @@ export const UI_TEXT = {
     failed: "Failed",
   },
   zh: {
+    projectWorktreesTitle: "Git 工作树",
+    projectWorktreesLoading: "正在读取工作树…",
+    projectWorktreesUnavailable: "无法查看工作树。请打开 Git 仓库的主工作树，或手动选择文件夹。",
+    projectWorktreesEmpty: "没有关联工作树。",
+    projectWorktreesPartial: "仅显示部分工作树。",
+    projectWorktreesHint: "复制路径后可在终端或“打开文件夹”中使用。",
+    projectWorktreesCopyError: "无法复制已验证的路径。请关闭并重新打开列表。",
+    projectWorktreesCopy: "复制路径",
+    projectWorktreesDetached: "分离的 HEAD",
     projectPromptsTitle: "项目模板",
     projectPromptsBrowse: "查看模板",
     projectPromptsScope: "仅显示 .omp/prompts 中 Markdown 文件的源文本。不展开参数，也不启动 OMP。",

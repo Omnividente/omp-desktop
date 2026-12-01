@@ -9,6 +9,7 @@ mod omp_bridge;
 mod omp_command;
 mod operational_config;
 mod project_prompts;
+mod project_worktrees;
 mod provider_config;
 mod resource_health;
 mod secrets;
@@ -1356,6 +1357,8 @@ pub fn run() {
             read_session_answers,
             content_links::open_content_link,
             project_prompts::list_project_prompts,
+            project_worktrees::list_project_worktrees,
+            project_worktrees::confirm_project_worktree_path,
             project_prompts::read_project_prompt,
             load_omp_config,
             refresh_omp_config,

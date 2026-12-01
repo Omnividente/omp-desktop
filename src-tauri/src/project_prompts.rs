@@ -15,11 +15,11 @@ use tauri::{AppHandle, Manager};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-use unix::Directory;
+pub(crate) use unix::Directory;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows::Directory;
+pub(crate) use windows::Directory;
 
 const MAX_SCANNED: usize = 512;
 const MAX_TEMPLATES: usize = 80;
@@ -53,7 +53,7 @@ fn safe_name(name: &str) -> bool {
     !name.starts_with('.') && safe_segment(name)
 }
 
-fn safe_segment(name: &str) -> bool {
+pub(crate) fn safe_segment(name: &str) -> bool {
     // Match the visible project subset. Do not interpret DOS streams, backslashes,
     // dot-prefixed metadata, or pathname spellings Windows may silently normalize.
     !name.is_empty()
@@ -192,7 +192,7 @@ fn read(path: &Path, relative_path: &str) -> io::Result<String> {
     for segment in dirs {
         dir = dir.subdir(segment)?;
     }
-    let file = dir.open_template(name)?;
+    let file = dir.open_regular(name)?;
     read_bounded(file)
 }
 

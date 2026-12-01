@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path},
 };
 
-pub(super) struct Directory(OwnedFd);
+pub(crate) struct Directory(OwnedFd);
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -15,7 +15,7 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 
 impl Directory {
-    pub(super) fn project(path: &Path) -> io::Result<Self> {
+    pub(crate) fn project(path: &Path) -> io::Result<Self> {
         let mut components = path.components();
         if components.next() != Some(Component::RootDir) {
             return Err(unavailable());
@@ -30,7 +30,7 @@ impl Directory {
         Ok(Self(dir))
     }
 
-    pub(super) fn subdir(&self, name: &str) -> io::Result<Self> {
+    pub(crate) fn subdir(&self, name: &str) -> io::Result<Self> {
         let child = openat(&self.0, name, DIRECTORY, Mode::empty())?;
         if fstat(&child)?.st_dev != fstat(&self.0)?.st_dev {
             return Err(unavailable());
@@ -38,7 +38,7 @@ impl Directory {
         Ok(Self(child))
     }
 
-    pub(super) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<Option<String>>>> {
+    pub(crate) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<Option<String>>>> {
         Ok(Dir::read_from(&self.0)?.map(|entry| {
             let entry = entry?;
             Ok(entry.file_name().to_str().ok().map(str::to_owned))
@@ -54,7 +54,7 @@ impl Directory {
         })
     }
 
-    pub(super) fn open_template(&self, name: &str) -> io::Result<File> {
+    pub(crate) fn open_regular(&self, name: &str) -> io::Result<File> {
         let before = statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile || before.st_nlink != 1
         {
