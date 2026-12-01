@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import type { OmpModelInfo, SessionSummary, SessionTranscript } from "./types"
 import type { Lang } from "./i18n"
@@ -85,6 +85,8 @@ export function TranscriptModal({
   onClearSearch,
   onModeChange,
 }: TranscriptModalProps) {
+  const resumeHelpId = useId()
+  const resumeScheduleWarningId = useId()
   const scrollRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -581,7 +583,10 @@ export function TranscriptModal({
           <details className="session-details transcript-resume-model">
             <summary>{t(lang, "transcriptResumeModel")}</summary>
             <div className="transcript-resume-model-content">
-              <p>{t(lang, "transcriptResumeModelHelp")}</p>
+              <p id={resumeHelpId}>{t(lang, "transcriptResumeModelHelp")}</p>
+              <p id={resumeScheduleWarningId} className="transcript-resume-schedule-warning">
+                {t(lang, "transcriptResumeScheduleWarning")}
+              </p>
               <label>
                 <span>{t(lang, "chooseModel")}</span>
                 <select
@@ -614,6 +619,7 @@ export function TranscriptModal({
                   launching !== null ||
                   !resumeChoices.some((model) => model.selector === resumeSelector)
                 }
+                aria-describedby={`${resumeHelpId} ${resumeScheduleWarningId}`}
                 onClick={() => onResumeWithModel(resumeSelector)}
                 type="button"
               >

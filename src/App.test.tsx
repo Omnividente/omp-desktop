@@ -4828,6 +4828,15 @@ describe("App lifecycle serialization", () => {
       panel.open = true
       const select = element<HTMLSelectElement>(".transcript-resume-model select")
       const confirm = element<HTMLButtonElement>(".transcript-resume-model button")
+      const consent = (confirm.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent)
+        .join(" ")
+      expect(consent).toContain("history to the selected provider")
+      expect(consent).toContain("as soon as it resumes, without new input")
+      expect(panel.querySelector(".transcript-resume-schedule-warning")?.textContent).toContain(
+        "scheduled prompts",
+      )
       expect([...select.options].map((option) => option.value)).toEqual(["", model.selector])
       expect(confirm.disabled).toBe(true)
       expect(api.startTerminal).not.toHaveBeenCalled()

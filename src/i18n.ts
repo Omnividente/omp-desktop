@@ -340,7 +340,9 @@ export const UI_TEXT = {
     transcriptRefresh: "Перечитать файл",
     transcriptResumeModel: "Продолжить с другой моделью",
     transcriptResumeModelHelp:
-      "Откроется та же сессия. При следующем запросе история диалога может быть передана выбранному провайдеру.",
+      "Откроется та же сессия. Запросы могут передавать её историю выбранному провайдеру.",
+    transcriptResumeScheduleWarning:
+      "Если в сессии есть отложенные запросы, OMP может отправить их сразу при возобновлении, без нового ввода.",
     transcriptResumeModelConfirm: "Продолжить с выбранной моделью",
     transcriptResumeModelAlreadyRunning:
       "Эта сессия уже запущена. Перед повторным открытием завершите её.",
@@ -1189,7 +1191,9 @@ export const UI_TEXT = {
     transcriptRefresh: "Reread file",
     transcriptResumeModel: "Resume with a different model",
     transcriptResumeModelHelp:
-      "This opens the same session. Future requests may send its conversation history to the selected provider.",
+      "This opens the same session. Requests may send its history to the selected provider.",
+    transcriptResumeScheduleWarning:
+      "If the session has scheduled prompts, OMP may send them as soon as it resumes, without new input.",
     transcriptResumeModelConfirm: "Resume with selected model",
     transcriptResumeModelAlreadyRunning:
       "This session is already running. End it before resuming it here.",
@@ -2051,7 +2055,9 @@ export const UI_TEXT = {
     transcriptTitle: "会话记录",
     transcriptRefresh: "重新读取文件",
     transcriptResumeModel: "使用其他模型继续",
-    transcriptResumeModelHelp: "将打开同一会话。后续请求可能会将对话历史发送给选定的提供商。",
+    transcriptResumeModelHelp: "将打开同一会话。请求可能会将对话历史发送给选定的提供商。",
+    transcriptResumeScheduleWarning:
+      "如果会话中有定时提示，OMP 可能在恢复会话后立即发送，无需再次输入。",
     transcriptResumeModelConfirm: "使用选定的模型继续",
     transcriptResumeModelAlreadyRunning: "此会话已在运行。请先结束它，再重新打开。",
     transcriptOpenAndReread: "打开并重读",

@@ -3246,6 +3246,11 @@ button:disabled {
   color: var(--text-soft);
 }
 
+.transcript-resume-model-content .transcript-resume-schedule-warning {
+  color: var(--warning);
+  font-weight: 600;
+}
+
 .transcript-resume-model-content label {
   display: grid;
   flex: 1 1 12rem;
