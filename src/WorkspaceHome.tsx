@@ -1,6 +1,7 @@
 import type { RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
+import { ProjectSessionShortcut } from "./ProjectSessionShortcut"
 import { t, type Lang } from "./i18n"
 import type { RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
 import { formatRelative, formatShortcut } from "./uiUtils"
@@ -9,12 +10,14 @@ interface WorkspaceHomeProps {
   primaryActionRef: RefObject<HTMLButtonElement | null>
   workspace: WorkspaceSummary | null
   sessions: SessionSummary[]
+  shortcutSessions?: SessionSummary[]
   selectedSession: SessionSummary | null
   runtime: RuntimeInfo
   launching: string | null
   lang: Lang
   onLaunch: (session?: SessionSummary) => void
   onReadTranscript: (path: string) => void
+  onReadShortcut?: (session: SessionSummary) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
   onOpenFolder: () => void
@@ -25,12 +28,14 @@ export function WorkspaceHome({
   primaryActionRef,
   workspace,
   sessions,
+  shortcutSessions = sessions,
   selectedSession,
   runtime,
   launching,
   lang,
   onLaunch,
   onReadTranscript,
+  onReadShortcut,
   onError,
   onReveal,
   onOpenFolder,
@@ -160,6 +165,16 @@ export function WorkspaceHome({
         </article>
       </section>
 
+      {onReadShortcut && (
+        <ProjectSessionShortcut
+          key={workspace.path}
+          project={workspace.path}
+          sessions={shortcutSessions}
+          selected={selectedSession}
+          lang={lang}
+          onRead={onReadShortcut}
+        />
+      )}
       <section className="recent-card">
         <div className="card-heading">
           <div>

@@ -45,6 +45,7 @@ interface TerminalWorkspaceProps {
   onOpenFolder: () => void
   onOpenProjectPromptDraft?: () => void
   onReadTranscript: (path: string) => void
+  onReadShortcut?: (session: SessionSummary) => void
   onReady: (terminalId: string) => void
   onReveal: (path: string) => void
   onSendSwitchRecovery: (terminalId: string) => void
@@ -125,6 +126,7 @@ export function TerminalWorkspace({
   onOpenFolder,
   onOpenProjectPromptDraft,
   onReadTranscript,
+  onReadShortcut,
   onReady,
   onReorderTabs,
   onReveal,
@@ -375,10 +377,12 @@ export function TerminalWorkspace({
           onOpenFolder={onOpenFolder}
           onOpenProjectPromptDraft={onOpenProjectPromptDraft}
           onReadTranscript={onReadTranscript}
+          onReadShortcut={onReadShortcut}
           onReveal={onReveal}
           runtime={runtime}
           selectedSession={selectedSession}
           sessions={homeSessions}
+          shortcutSessions={workspaceSessions}
           workspace={selectedWorkspace}
         />
       </main>
@@ -706,11 +710,13 @@ export function TerminalWorkspace({
               onOpenFolder={onOpenFolder}
               onOpenProjectPromptDraft={onOpenProjectPromptDraft}
               onReadTranscript={onReadTranscript}
+              onReadShortcut={onReadShortcut}
               onError={onError}
               onReveal={onReveal}
               runtime={runtime}
               selectedSession={selectedSession}
               sessions={homeSessions}
+              shortcutSessions={workspaceSessions}
               workspace={selectedWorkspace}
             />
           )}
