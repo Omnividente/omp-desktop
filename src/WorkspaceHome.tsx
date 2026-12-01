@@ -1,6 +1,7 @@
 import type { RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
+import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
 import { t, type Lang } from "./i18n"
 import type { RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
 import { formatRelative, formatShortcut } from "./uiUtils"
@@ -200,6 +201,14 @@ export function WorkspaceHome({
           </div>
         )}
       </section>
+      {workspace.pinned && (
+        <ProjectPromptTemplates
+          key={workspace.path}
+          workspacePath={workspace.path}
+          lang={lang}
+          onError={onError}
+        />
+      )}
     </div>
   )
 }

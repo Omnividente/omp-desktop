@@ -52,6 +52,7 @@ sysinfo = { version = "0.40.4", default-features = false, features = ["system"] 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1.1.4", features = ["fs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "4.1.5", default-features = false, features = ["v1", "windows-native-keyring-store"] }

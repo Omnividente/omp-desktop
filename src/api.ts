@@ -70,6 +70,19 @@ export function bootstrap(): Promise<BootstrapPayload> {
   return invokeBootstrap("bootstrap")
 }
 
+export interface ProjectPromptCatalog {
+  paths: string[]
+  partial: boolean
+}
+
+export function listProjectPrompts(workspacePath: string): Promise<ProjectPromptCatalog> {
+  return invoke("list_project_prompts", { workspacePath })
+}
+
+export function readProjectPrompt(workspacePath: string, relativePath: string): Promise<string> {
+  return invoke("read_project_prompt", { workspacePath, relativePath })
+}
+
 export function resolveStartupWorkspace(
   requestedPath: string,
   action: "retry" | "continue",
