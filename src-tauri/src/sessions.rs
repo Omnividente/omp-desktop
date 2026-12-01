@@ -3,7 +3,7 @@ use crate::{
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
         ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
-        TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        SessionTranscriptIdentity, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -1321,6 +1321,119 @@ fn read_session_transcript_with_limits(
     )
 }
 
+pub(crate) fn read_verified_session_transcript(
+    requested: &str,
+    session_root: &Path,
+    expected: &SessionTranscriptIdentity,
+) -> Result<SessionTranscript, String> {
+    let path = validated_session_file(requested, session_root)?;
+    let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
+    if path.to_str() != Some(requested) {
+        return Err(unverified());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options.open(&path).map_err(|_| unverified())?;
+    let before = open_transcript_stamp(&file).ok_or_else(unverified)?;
+    let regions = read_transcript_regions_from_file(
+        &mut file,
+        &path,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+    )?;
+    // Bind both the metadata and the returned body to the captured bytes.
+    // Prefix and tail use the same open file; cached discovery is not evidence.
+    if open_transcript_stamp(&file) != Some(before)
+        || !transcript_header_matches(&regions.prefix, expected)
+        || validated_session_file(requested, session_root)? != path
+    {
+        return Err(unverified());
+    }
+    let session = parse_session_regions(&path, &load_codex_thread_names(), &regions)?
+        .filter(|session| {
+            session.id == expected.id
+                && session.cwd == expected.cwd
+                && session.created_at == expected.created_at
+        })
+        .ok_or_else(unverified)?;
+    Ok(assemble_session_transcript(
+        &path,
+        session,
+        regions,
+        TranscriptEntryFilter::All,
+    ))
+}
+
+fn open_transcript_stamp(file: &fs::File) -> Option<SessionFileStamp> {
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return None;
+        }
+    }
+    Some(SessionFileStamp {
+        size: metadata.len(),
+        modified: metadata.modified().ok()?,
+    })
+}
+
+fn transcript_header_matches(bytes: &[u8], expected: &SessionTranscriptIdentity) -> bool {
+    if expected.id.is_empty() || expected.cwd.is_empty() || expected.created_at.is_empty() {
+        return false;
+    }
+    let parse_header = |row: &[u8]| {
+        (row.len() <= 16 * 1024 && row.last() == Some(&b'\n'))
+            .then(|| serde_json::from_slice::<Value>(row).ok())
+            .flatten()
+    };
+    let mut rows = bytes.split_inclusive(|byte| *byte == b'\n');
+    let Some(row) = rows.next() else {
+        return false;
+    };
+    let Some(first) = parse_header(row) else {
+        return false;
+    };
+    let header = if row.len() == TITLE_SLOT_BYTES
+        && first.get("type").and_then(Value::as_str) == Some("title")
+        && first.get("v").and_then(Value::as_u64) == Some(1)
+        && ["title", "updatedAt", "pad"]
+            .iter()
+            .all(|key| first.get(key).is_some_and(Value::is_string))
+        && first
+            .get("source")
+            .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+    {
+        let Some(header) = rows.next().and_then(parse_header) else {
+            return false;
+        };
+        header
+    } else {
+        first
+    };
+    header.get("type").and_then(Value::as_str) == Some("session")
+        && header.get("id").and_then(Value::as_str) == Some(expected.id.as_str())
+        && header.get("cwd").and_then(Value::as_str) == Some(expected.cwd.as_str())
+        && header.get("timestamp").and_then(Value::as_str) == Some(expected.created_at.as_str())
+}
+
 fn read_session_transcript_with_filter(
     path: &str,
     session_root: &Path,
@@ -1332,6 +1445,20 @@ fn read_session_transcript_with_filter(
     let session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
     let regions = read_transcript_regions(&path, prefix_limit, tail_limit)?;
+    Ok(assemble_session_transcript(
+        &path,
+        session,
+        regions,
+        entry_filter,
+    ))
+}
+
+fn assemble_session_transcript(
+    path: &Path,
+    session: SessionSummary,
+    regions: TranscriptRegions,
+    entry_filter: TranscriptEntryFilter,
+) -> SessionTranscript {
     let mut entries = Vec::new();
     let mut line_index = 0_usize;
     let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
@@ -1349,17 +1476,28 @@ fn read_session_transcript_with_filter(
         entry_filter,
     );
 
-    Ok(SessionTranscript {
+    SessionTranscript {
         session,
         entries,
-        updated_at: modified_millis(&path),
+        updated_at: modified_millis(path),
         truncated: regions.truncated,
         malformed_records: prefix_malformed + tail_malformed,
         incomplete_last_record: prefix_incomplete || tail_incomplete,
-    })
+    }
 }
 
 fn read_transcript_regions(
+    path: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+) -> Result<TranscriptRegions, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
+    read_transcript_regions_from_file(&mut file, path, prefix_limit, tail_limit)
+}
+
+fn read_transcript_regions_from_file(
+    file: &mut fs::File,
     path: &Path,
     prefix_limit: usize,
     tail_limit: usize,
@@ -1370,8 +1508,6 @@ fn read_transcript_regions(
     let total_limit = prefix_limit
         .checked_add(tail_limit)
         .ok_or_else(|| "Лимит чтения транскрипта слишком велик".to_owned())?;
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
     let declared_size = file
         .metadata()
         .map_err(|error| {
@@ -1384,7 +1520,7 @@ fn read_transcript_regions(
 
     if declared_size <= total_limit as u64 {
         let mut full = Vec::new();
-        Read::by_ref(&mut file)
+        Read::by_ref(file)
             .take(total_limit as u64 + 1)
             .read_to_end(&mut full)
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
@@ -1401,7 +1537,7 @@ fn read_transcript_regions(
     file.seek(SeekFrom::Start(0))
         .map_err(|error| format!("Не удалось перейти к началу {}: {error}", path.display()))?;
     let mut prefix = Vec::with_capacity(prefix_limit);
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(prefix_limit as u64)
         .read_to_end(&mut prefix)
         .map_err(|error| format!("Не удалось прочитать начало {}: {error}", path.display()))?;
@@ -1427,7 +1563,7 @@ fn read_transcript_regions(
     let mut tail = Vec::with_capacity(tail_limit + 1);
     // Probe one byte beyond the budget: concurrent append can turn the old EOF into
     // an artificial boundary. Never report the clipped record as file corruption.
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(tail_limit as u64 + 1)
         .read_to_end(&mut tail)
         .map_err(|error| format!("Не удалось прочитать конец {}: {error}", path.display()))?;
@@ -3255,17 +3391,25 @@ fn parse_session_with_names(
     path: &Path,
     thread_names: &HashMap<String, String>,
 ) -> Result<Option<SessionSummary>, String> {
+    let regions = read_transcript_regions(
+        path,
+        SESSION_SUMMARY_REGION_BYTES,
+        SESSION_SUMMARY_REGION_BYTES,
+    )?;
+    parse_session_regions(path, thread_names, &regions)
+}
+
+fn parse_session_regions(
+    path: &Path,
+    thread_names: &HashMap<String, String>,
+    regions: &TranscriptRegions,
+) -> Result<Option<SessionSummary>, String> {
     #[derive(serde::Deserialize)]
     struct RecordType<'a> {
         #[serde(rename = "type", borrow)]
         kind: Cow<'a, str>,
     }
 
-    let regions = read_transcript_regions(
-        path,
-        SESSION_SUMMARY_REGION_BYTES,
-        SESSION_SUMMARY_REGION_BYTES,
-    )?;
     let mut line_index = 0_usize;
     let mut id = None;
     let mut cwd = None;
@@ -5172,6 +5316,67 @@ mod tests {
         assert!(read_session_transcript(external.to_string_lossy().as_ref(), &root).is_err());
         fs::remove_file(external).expect("external fixture should be removable");
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn verified_transcript_reads_the_selected_body_and_rejects_replaced_history() {
+        let _names = IsolatedCodexThreadNames::new();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-verified-transcript-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("session.jsonl");
+        let timestamp = "2026-07-22T00:00:00Z";
+        let expected = super::SessionTranscriptIdentity {
+            id: "original".to_owned(),
+            cwd: "/tmp/first-workspace".to_owned(),
+            created_at: timestamp.to_owned(),
+        };
+        let slot = serialize_title_slot("Saved title", Some("user"), timestamp).unwrap();
+        let contents = |id: &str, cwd: &str, text: &str| {
+            let header = serde_json::json!({
+                "type": "session", "id": id, "cwd": cwd, "timestamp": timestamp,
+            });
+            let body = serde_json::json!({
+                "type": "message", "id": "m1", "timestamp": timestamp,
+                "message": {"role": "assistant", "content": text},
+            });
+            format!("{slot}{header}\n{body}\n")
+        };
+        let original = contents(&expected.id, &expected.cwd, "Saved answer");
+        let replacement = contents("replacement", "/tmp/another-workspace", "Unrelated answer");
+        fs::write(&path, &original).unwrap();
+        let path = super::validated_session_file(path.to_str().unwrap(), &root).unwrap();
+        let read =
+            || super::read_verified_session_transcript(path.to_str().unwrap(), &root, &expected);
+        let saved = read().unwrap();
+        assert_eq!(saved.session.title, "Saved title");
+        assert_eq!(
+            saved.entries[0].dialogue_text.as_deref(),
+            Some("Saved answer")
+        );
+        // Discovery previously accepted the original path and metadata, not this new body.
+        fs::write(&path, &replacement).unwrap();
+        assert!(read().is_err());
+        assert!(!super::transcript_header_matches(
+            replacement.as_bytes(),
+            &expected
+        ));
+        assert!(super::transcript_header_matches(
+            original.as_bytes(),
+            &expected
+        ));
+        let artificial_preamble = format!("{{}}\n{original}");
+        assert!(!super::transcript_header_matches(
+            artificial_preamble.as_bytes(),
+            &expected
+        ));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

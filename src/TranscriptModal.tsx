@@ -32,7 +32,7 @@ interface TranscriptModalProps {
   onClose: () => void
   onRefresh: () => void
   onError: (message: string) => void
-  onReread: () => void
+  onReread?: () => void
   onSearchChange: (value: string) => void
   onClearSearch: () => void
   onModeChange: (mode: "dialogue" | "all") => void
@@ -524,15 +524,17 @@ export function TranscriptModal({
             </small>
           </div>
           <div className="transcript-header-actions">
-            <button
-              className="button secondary transcript-reread-button"
-              disabled={launching !== null || !runtimeAvailable}
-              onClick={onReread}
-              type="button"
-            >
-              <Icon name="terminal" size={14} />
-              {t(lang, "transcriptOpenAndReread")}
-            </button>
+            {onReread && (
+              <button
+                className="button secondary transcript-reread-button"
+                disabled={launching !== null || !runtimeAvailable}
+                onClick={onReread}
+                type="button"
+              >
+                <Icon name="terminal" size={14} />
+                {t(lang, "transcriptOpenAndReread")}
+              </button>
+            )}
             <button
               className={`icon-button${transcriptLoading ? " is-spinning" : ""}`}
               disabled={transcriptLoading}

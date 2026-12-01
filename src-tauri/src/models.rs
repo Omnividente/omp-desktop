@@ -485,6 +485,14 @@ pub struct SessionSummary {
     pub primary_provider_pinned: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTranscriptIdentity {
+    pub id: String,
+    pub cwd: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSummary {
