@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import type { SessionSummary, SessionTranscript } from "./types"
+import type { OmpModelInfo, SessionSummary, SessionTranscript } from "./types"
 import type { Lang } from "./i18n"
 import { Icon } from "./Icon"
 import { t } from "./i18n"
@@ -28,6 +28,8 @@ interface TranscriptModalProps {
   initialPosition?: "start" | "end"
   launching: string | null
   runtimeAvailable: boolean
+  resumeModels?: OmpModelInfo[]
+  onResumeWithModel?: (selector: string) => void
   visibleEntries: Array<SessionTranscript["entries"][number]>
   onClose: () => void
   onRefresh: () => void
@@ -72,6 +74,8 @@ export function TranscriptModal({
   initialPosition = "start",
   launching,
   runtimeAvailable,
+  resumeModels,
+  onResumeWithModel,
   visibleEntries,
   onClose,
   onRefresh,
@@ -81,10 +85,33 @@ export function TranscriptModal({
   onClearSearch,
   onModeChange,
 }: TranscriptModalProps) {
+  const resumeHelpId = useId()
+  const resumeScheduleWarningId = useId()
   const scrollRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
+  const [resumeSelection, setResumeSelection] = useState<{ path: string; selector: string } | null>(
+    null,
+  )
+  const resumeSelector =
+    resumeSelection?.path === transcriptSession.filePath ? resumeSelection.selector : ""
+  const resumeChoices = useMemo(() => {
+    const catalog = resumeModels?.filter((model) => (model.kind ?? "chat") === "chat") ?? []
+    const counts = new Map<string, number>()
+    for (const model of catalog) {
+      const key = model.selector.toLowerCase()
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return catalog.filter(
+      (model) =>
+        model.available &&
+        counts.get(model.selector.toLowerCase()) === 1 &&
+        model.selector === `${model.provider}/${model.id}` &&
+        new TextEncoder().encode(model.selector).length <= 512 &&
+        /^[A-Za-z0-9][^\s,*?\[\]]*\/[^\s,*?\[\]]+$/.test(model.selector),
+    )
+  }, [resumeModels])
   const [sourceMode, setSourceMode] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
   const [latestRequest, setLatestRequest] = useState(0)
@@ -552,6 +579,55 @@ export function TranscriptModal({
             </button>
           </div>
         </header>
+        {transcript && runtimeAvailable && onResumeWithModel && resumeChoices.length > 0 && (
+          <details className="session-details transcript-resume-model">
+            <summary>{t(lang, "transcriptResumeModel")}</summary>
+            <div className="transcript-resume-model-content">
+              <p id={resumeHelpId}>{t(lang, "transcriptResumeModelHelp")}</p>
+              <p id={resumeScheduleWarningId} className="transcript-resume-schedule-warning">
+                {t(lang, "transcriptResumeScheduleWarning")}
+              </p>
+              <label>
+                <span>{t(lang, "chooseModel")}</span>
+                <select
+                  disabled={launching !== null}
+                  onChange={(event) =>
+                    setResumeSelection({
+                      path: transcriptSession.filePath,
+                      selector: event.target.value,
+                    })
+                  }
+                  value={
+                    resumeChoices.some((model) => model.selector === resumeSelector)
+                      ? resumeSelector
+                      : ""
+                  }
+                >
+                  <option value="" disabled>
+                    {t(lang, "chooseModel")}
+                  </option>
+                  {resumeChoices.map((model) => (
+                    <option key={model.selector} value={model.selector}>
+                      {model.selector}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="button secondary"
+                disabled={
+                  launching !== null ||
+                  !resumeChoices.some((model) => model.selector === resumeSelector)
+                }
+                aria-describedby={`${resumeHelpId} ${resumeScheduleWarningId}`}
+                onClick={() => onResumeWithModel(resumeSelector)}
+                type="button"
+              >
+                {t(lang, "transcriptResumeModelConfirm")}
+              </button>
+            </div>
+          </details>
+        )}
         {transcript && (
           <SessionDetails
             key={transcript.session.filePath}

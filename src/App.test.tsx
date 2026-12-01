@@ -4778,6 +4778,186 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
+  it.each(["started", "active external lease"] as const)(
+    "resumes the same transcript only after an explicit model choice (%s)",
+    async (outcome) => {
+      const session = { ...bootstrap.sessions[0], model: "retired/old-model" }
+      const snapshot = config("new-model")
+      const [model] = snapshot.models
+      const unavailable = {
+        ...model,
+        id: "offline",
+        selector: "provider/offline",
+        available: false,
+      }
+      const ambiguous = { ...model, id: "duplicate", selector: "provider/duplicate" }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: {
+          ...bootstrap.settings,
+          language: "en",
+          proxyProviders: ["provider", "retired"],
+        },
+        sessions: [session],
+      })
+      vi.mocked(api.loadOmpConfig).mockResolvedValue({
+        ...snapshot,
+        models: [
+          model,
+          unavailable,
+          ambiguous,
+          { ...ambiguous, provider: "Provider", selector: "Provider/duplicate" },
+        ],
+      })
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "read_session_transcript") {
+          return Promise.resolve({
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          })
+        }
+        throw new Error(`Unexpected explicit session resume command: ${command}`)
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".recent-read").click())
+      const panel = element<HTMLDetailsElement>(".transcript-resume-model")
+      panel.open = true
+      const select = element<HTMLSelectElement>(".transcript-resume-model select")
+      const confirm = element<HTMLButtonElement>(".transcript-resume-model button")
+      const consent = (confirm.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent)
+        .join(" ")
+      expect(consent).toContain("history to the selected provider")
+      expect(consent).toContain("as soon as it resumes, without new input")
+      expect(panel.querySelector(".transcript-resume-schedule-warning")?.textContent).toContain(
+        "scheduled prompts",
+      )
+      expect([...select.options].map((option) => option.value)).toEqual(["", model.selector])
+      expect(confirm.disabled).toBe(true)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      await act(async () => {
+        select.value = model.selector
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      if (outcome === "active external lease") {
+        vi.mocked(api.startTerminal).mockRejectedValueOnce(
+          "[session_lease_active] Synthetic active terminal",
+        )
+      }
+      const launch = outcome === "started" ? deferred<TerminalStarted>() : null
+      if (launch) vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
+      await act(async () => confirm.click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        session.cwd,
+        session.filePath,
+        120,
+        36,
+        null,
+        false,
+        model.selector,
+      )
+      if (launch) {
+        const discover = vi
+          .mocked(listen)
+          .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+        const receive = vi
+          .mocked(listen)
+          .mock.calls.find(([name]) => name === "pty-runtime")![1] as EventCallback<PtyRuntimeEvent>
+        const frames: FrameRequestCallback[] = []
+        vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+          frames.push(callback)
+          return frames.length
+        })
+        const discovered = (id: number) =>
+          discover({
+            event: "pty-session",
+            id,
+            payload: { terminalId: started.terminalId, session },
+          })
+        const send = (reported: string | null, error?: string) =>
+          receive({
+            event: "pty-runtime",
+            id: 1,
+            payload: {
+              terminalId: started.terminalId,
+              kind: error ? "modelError" : "modelChange",
+              activity: error ? "error" : null,
+              model: reported,
+              modelRole: null,
+              thinkingLevel: null,
+              configuredThinkingLevel: null,
+              errorMessage: error ?? null,
+              fallbackFrom: null,
+              fallbackTo: null,
+              fallbackRole: null,
+              resolvedModelIsFallback: null,
+            },
+          })
+        const flush = async () =>
+          act(async () => frames.splice(0).forEach((callback) => callback(0)))
+        const report = async (reported: string | null, error?: string) => {
+          await act(async () => send(reported, error))
+          expect(frames.length).toBe(1)
+          await flush()
+        }
+        await act(async () => {
+          launch.resolve(started)
+          for (let tick = 0; tick < 6; tick++) await Promise.resolve()
+          expect(container.querySelector(".terminal-tab")).toBeNull()
+          discovered(2)
+          send(null, "Synthetic unidentified failure before tab commit")
+        })
+        await flush()
+        expect(container.textContent).toContain("Synthetic unidentified failure before tab commit")
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        await act(async () => terminalReady.get(started.terminalId)!(started.terminalId))
+        const toolbar = element<HTMLSelectElement>(".session-model-select")
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("Requested: new-model")
+        expect(toolbar.getAttribute("aria-label")).toBe(
+          "The requested model is not confirmed. Check the terminal.",
+        )
+        const pin = element<HTMLButtonElement>(".primary-provider-pin")
+        expect(pin.disabled).toBe(true)
+        await act(async () => pin.click())
+        expect(api.setTerminalPrimaryProviderPin).not.toHaveBeenCalled()
+        await report(null, "Synthetic unidentified failure after tab commit")
+        expect(container.textContent).toContain("Synthetic unidentified failure after tab commit")
+        await report(null)
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("Requested: new-model")
+        await report(model.selector)
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("new-model")
+        expect(toolbar.getAttribute("aria-label")).toBe("Current session model")
+        expect(pin.disabled).toBe(false)
+        await report("other/runtime-confirmed")
+        await act(async () =>
+          discover({
+            event: "pty-session",
+            id: 3,
+            payload: { terminalId: started.terminalId, session },
+          }),
+        )
+        expect(toolbar.value).toBe("other/runtime-confirmed")
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("other/runtime-confirmed")
+      } else {
+        expect(container.querySelector(".transcript-panel")).not.toBeNull()
+        expect(select.value).toBe(model.selector)
+        expect(confirm.disabled).toBe(false)
+      }
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "write_terminal"),
+      ).toHaveLength(0)
+    },
+  )
+
   it.each([
     ["en", "new"],
     ["ru", "new"],

@@ -338,6 +338,14 @@ export const UI_TEXT = {
     openTranscript: "Открыть транскрипт",
     transcriptTitle: "Транскрипт сессии",
     transcriptRefresh: "Перечитать файл",
+    transcriptResumeModel: "Продолжить с другой моделью",
+    transcriptResumeModelHelp:
+      "Откроется та же сессия. Запросы могут передавать её историю выбранному провайдеру.",
+    transcriptResumeScheduleWarning:
+      "Если в сессии есть отложенные запросы, OMP может отправить их сразу при возобновлении, без нового ввода.",
+    transcriptResumeModelConfirm: "Продолжить с выбранной моделью",
+    transcriptResumeModelAlreadyRunning:
+      "Эта сессия уже запущена. Перед повторным открытием завершите её.",
     transcriptOpenAndReread: "Открыть и перечитать",
     transcriptRereadPrompt:
       "Перед ответом полностью перечитай JSONL-историю этой сессии по пути «{path}». Учитывай весь транскрипт, включая ранние сообщения и результаты инструментов.",
@@ -485,6 +493,8 @@ export const UI_TEXT = {
     thinkingMax: "Максимальный",
     thinkingAuto: "Автоматически",
     sessionModel: "Модель текущей сессии",
+    requestedSessionModel: "Запрошена: {model}",
+    requestedSessionModelHint: "Запрошенная модель ещё не подтверждена. Проверьте её в терминале.",
     sessionThinking: "Рассуждение текущей сессии",
     primaryProvider: "Основной провайдер",
     pinPrimaryProvider:
@@ -1179,6 +1189,14 @@ export const UI_TEXT = {
     openTranscript: "Open transcript",
     transcriptTitle: "Session transcript",
     transcriptRefresh: "Reread file",
+    transcriptResumeModel: "Resume with a different model",
+    transcriptResumeModelHelp:
+      "This opens the same session. Requests may send its history to the selected provider.",
+    transcriptResumeScheduleWarning:
+      "If the session has scheduled prompts, OMP may send them as soon as it resumes, without new input.",
+    transcriptResumeModelConfirm: "Resume with selected model",
+    transcriptResumeModelAlreadyRunning:
+      "This session is already running. End it before resuming it here.",
     transcriptOpenAndReread: "Open and reread",
     transcriptRereadPrompt:
       "Before answering, fully reread this session's JSONL history at “{path}”. Account for the entire transcript, including early messages and tool results.",
@@ -1324,6 +1342,8 @@ export const UI_TEXT = {
     thinkingMax: "Maximum",
     thinkingAuto: "Automatic",
     sessionModel: "Current session model",
+    requestedSessionModel: "Requested: {model}",
+    requestedSessionModelHint: "The requested model is not confirmed. Check the terminal.",
     sessionThinking: "Current session reasoning",
     primaryProvider: "Primary provider",
     pinPrimaryProvider: "Wait for the primary provider without fallback and restart the session",
@@ -2034,6 +2054,12 @@ export const UI_TEXT = {
     openTranscript: "打开会话记录",
     transcriptTitle: "会话记录",
     transcriptRefresh: "重新读取文件",
+    transcriptResumeModel: "使用其他模型继续",
+    transcriptResumeModelHelp: "将打开同一会话。请求可能会将对话历史发送给选定的提供商。",
+    transcriptResumeScheduleWarning:
+      "如果会话中有定时提示，OMP 可能在恢复会话后立即发送，无需再次输入。",
+    transcriptResumeModelConfirm: "使用选定的模型继续",
+    transcriptResumeModelAlreadyRunning: "此会话已在运行。请先结束它，再重新打开。",
     transcriptOpenAndReread: "打开并重读",
     transcriptRereadPrompt:
       "回答前，请完整重读此会话在 “{path}” 的 JSONL 历史。请考虑整份会话记录，包括早期消息和工具结果。",
@@ -2158,6 +2184,8 @@ export const UI_TEXT = {
     thinkingMax: "最高",
     thinkingAuto: "自动",
     sessionModel: "当前会话模型",
+    requestedSessionModel: "已请求：{model}",
+    requestedSessionModelHint: "尚未确认请求的模型，请查看终端。",
     sessionThinking: "当前会话思考",
     primaryProvider: "主提供商",
     pinPrimaryProvider: "等待主提供商且不使用备用，并重启会话",

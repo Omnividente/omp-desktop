@@ -135,9 +135,18 @@ export function startTerminal(
   rows = 36,
   args: string[] | null = null,
   forceSessionLease = false,
+  resumeModelSelector?: string,
 ): Promise<TerminalStarted> {
   return invoke("start_terminal", {
-    request: { cwd, resumePath, cols, rows, args, forceSessionLease },
+    request: {
+      cwd,
+      resumePath,
+      cols,
+      rows,
+      args,
+      forceSessionLease,
+      ...(resumeModelSelector === undefined ? {} : { resumeModelSelector }),
+    },
   })
 }
 

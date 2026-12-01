@@ -84,6 +84,10 @@ export function SessionControls({
   const configured = sessionModelSelection(chatModels, tab.currentModel ?? defaultSelector)
   const selectedModel = configured.model
   const baseModel = configured.base
+  const resumeUnconfirmed = !!tab.resumeModelUnconfirmed
+  const modelLabel = (name: string) =>
+    resumeUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
+  const modelTitle = t(lang, resumeUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
   const thinkingOptions = thinkingOptionsForModel(selectedModel)
   const preferredThinking =
     tab.currentThinkingConfigured ??
@@ -158,11 +162,13 @@ export function SessionControls({
     lang,
     tab.primaryProviderPinned ? "primaryProviderPinOn" : "primaryProviderPinOff",
   )
-  const providerPinTitle = tab.sessionPath
-    ? tab.activity === "thinking"
-      ? t(lang, "primaryProviderPinBusy")
-      : providerPinAction
-    : t(lang, "primaryProviderPinNotReady")
+  const providerPinTitle = resumeUnconfirmed
+    ? t(lang, "requestedSessionModelHint")
+    : tab.sessionPath
+      ? tab.activity === "thinking"
+        ? t(lang, "primaryProviderPinBusy")
+        : providerPinAction
+      : t(lang, "primaryProviderPinNotReady")
 
   const showFallback =
     runtimeStatus === "fallback" && !tab.switching && !tab.primaryProviderPinPending
@@ -223,16 +229,16 @@ export function SessionControls({
           )}
           <div className="session-model-choice">
             <select
-              aria-label={t(lang, "sessionModel")}
+              aria-label={modelTitle}
               className="session-model-select"
               disabled={modelControlsDisabled}
               onChange={handleModelChange}
-              title={t(lang, "sessionModel")}
+              title={modelTitle}
               value={baseModel}
             >
               {baseModel && (!selectedModel || !matchingModels.includes(selectedModel)) && (
                 <option value={baseModel}>
-                  {selectedModel ? `${selectedModel.name} (${baseModel})` : baseModel}
+                  {modelLabel(selectedModel ? `${selectedModel.name} (${baseModel})` : baseModel)}
                 </option>
               )}
               {matchingModels.length === 0 && normalizedQuery && (
@@ -246,7 +252,7 @@ export function SessionControls({
                     const selector = model.selector
                     return (
                       <option disabled={!model.available} key={model.selector} value={selector}>
-                        {model.name}
+                        {selector === baseModel ? modelLabel(model.name) : model.name}
                       </option>
                     )
                   })}
@@ -304,6 +310,7 @@ export function SessionControls({
             tab.sessionPath === null ||
             tab.activity === "thinking" ||
             tab.switching ||
+            resumeUnconfirmed ||
             recoveryPending ||
             tab.primaryProviderPinPending
           }

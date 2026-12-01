@@ -17,6 +17,7 @@ export interface TranscriptState {
   loadTranscript: (session: SessionSummary) => Promise<void>
   loadTranscriptPath: (path: string) => Promise<void>
   closeTranscript: () => void
+  prepareCloseCurrentTranscript: () => () => void
   setSearch: (value: string) => void
   setMode: (value: TranscriptMode) => void
 }
@@ -94,6 +95,13 @@ export function useTranscript(language: Lang): TranscriptState {
     setTranscriptInitialPosition("start")
   }, [])
 
+  const prepareCloseCurrentTranscript = useCallback(() => {
+    const request = requestRef.current
+    return () => {
+      if (requestRef.current === request) closeTranscript()
+    }
+  }, [closeTranscript])
+
   const visibleEntries = useMemo(
     () =>
       (transcript?.entries ?? []).filter((entry) =>
@@ -114,6 +122,7 @@ export function useTranscript(language: Lang): TranscriptState {
     loadTranscript,
     loadTranscriptPath,
     closeTranscript,
+    prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   }

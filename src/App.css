@@ -3232,6 +3232,37 @@ button:disabled {
   font-size: 0.6875rem;
 }
 
+.transcript-resume-model-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+
+.transcript-resume-model-content p {
+  width: 100%;
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.transcript-resume-model-content .transcript-resume-schedule-warning {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.transcript-resume-model-content label {
+  display: grid;
+  flex: 1 1 12rem;
+  min-width: 0;
+  gap: 4px;
+}
+
+.transcript-resume-model-content select {
+  width: 100%;
+  min-width: 0;
+}
+
 .session-details summary {
   padding: 8px 10px;
   cursor: pointer;

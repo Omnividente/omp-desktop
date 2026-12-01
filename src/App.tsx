@@ -290,12 +290,17 @@ function App() {
     new Map<string, Pick<TerminalTab, "currentModel" | "currentModelRole">>(),
   )
   const unpublishedTerminalIdsRef = useRef(new Set<string>())
+  const explicitResumeTerminalIdsRef = useRef(new Set<string>())
   useLayoutEffect(() => {
     const unpublished = unpublishedTerminalIdsRef.current
     // A command response may race tab closure; keep only owned live identities.
     for (const terminalId of runtimeModelsRef.current.keys()) {
       if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
         runtimeModelsRef.current.delete(terminalId)
+    }
+    for (const terminalId of explicitResumeTerminalIdsRef.current) {
+      if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
+        explicitResumeTerminalIdsRef.current.delete(terminalId)
     }
     if (unpublished.size === 0) return
     // A spawned process remains guarded until its tab reaches the committed tree.
@@ -543,6 +548,7 @@ function App() {
     loadTranscript,
     loadTranscriptPath,
     closeTranscript,
+    prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
@@ -1164,9 +1170,12 @@ function App() {
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
       const { session } = event
       discoveredSessionsRef.current.set(event.terminalId, session)
+      const published = tabsRef.current.find((tab) => tab.id === event.terminalId)
+      // A discovered session can still carry the historical model, not a startup acknowledgement.
       if (
         session.model &&
-        (tabsRef.current.some((tab) => tab.id === event.terminalId) ||
+        !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
+        (published ||
           unpublishedTerminalIdsRef.current.has(event.terminalId) ||
           runtimeModelsRef.current.has(event.terminalId))
       ) {
@@ -1215,7 +1224,10 @@ function App() {
                 pinnedTitle: session.pinnedTitle,
                 sessionId: session.id,
                 sessionPath: session.filePath,
-                currentModel: session.model ?? tab.currentModel,
+                currentModel:
+                  tab.resumeModelUnconfirmed === undefined
+                    ? (session.model ?? tab.currentModel)
+                    : tab.currentModel,
                 currentThinking: session.thinkingLevel ?? tab.currentThinking,
                 currentThinkingConfigured:
                   session.configuredThinkingLevel ??
@@ -1336,7 +1348,9 @@ function App() {
           pendingProxyErrorsRef.current,
           event,
           runtimeModelsRef.current.get(event.terminalId)?.currentModel ??
-            terminal?.currentModel ??
+            (explicitResumeTerminalIdsRef.current.has(event.terminalId)
+              ? undefined
+              : terminal?.currentModel) ??
             earlyRuntimeRef.current.get(event.terminalId)?.currentModel,
           proxyProvidersRef.current,
         )
@@ -1845,7 +1859,12 @@ function App() {
   )
 
   const launchSession = useCallback(
-    async (session?: SessionLaunchTarget, initialInput?: string) => {
+    async (
+      session?: SessionLaunchTarget,
+      initialInput?: string,
+      resumeModelSelector?: string,
+      onStarted?: () => void,
+    ) => {
       if (
         !payload ||
         startupWorkspaceWarningRef.current ||
@@ -1863,12 +1882,32 @@ function App() {
         showError(t(lang, "requireOmp"))
         return
       }
+      if (resumeModelSelector !== undefined) {
+        const candidates = ompConfig?.models.filter(
+          (model) =>
+            (model.kind ?? "chat") === "chat" &&
+            model.selector.toLowerCase() === resumeModelSelector.toLowerCase(),
+        )
+        if (
+          !session ||
+          initialInput ||
+          !candidates ||
+          candidates.length !== 1 ||
+          candidates[0].selector !== resumeModelSelector ||
+          !candidates[0].available
+        )
+          return
+      }
       if (session) {
         const platform = payload.runtime.platform
-        const existing = tabs.find(
+        const existing = (resumeModelSelector === undefined ? tabs : tabsRef.current).find(
           (tab) => tab.status === "running" && tabMatchesSession(tab, session, platform),
         )
         if (existing) {
+          if (resumeModelSelector !== undefined) {
+            showNotice(t(lang, "transcriptResumeModelAlreadyRunning"))
+            return
+          }
           focusTab(existing.id)
           if (initialInput) await queueInitialInput(existing.id, initialInput)
           return
@@ -1890,9 +1929,20 @@ function App() {
           lang,
           "reclaimSessionLeaseConfirm",
           (forceSessionLease) =>
-            startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+            resumeModelSelector === undefined
+              ? startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease)
+              : startTerminal(
+                  cwd,
+                  session?.filePath ?? null,
+                  120,
+                  36,
+                  null,
+                  forceSessionLease,
+                  resumeModelSelector,
+                ),
         )
         if (!started) return
+        onStarted?.()
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
         const discoveredSession = discoveredSessionsRef.current.get(started.terminalId) ?? null
         const runtimeSession = session ?? discoveredSession
@@ -1900,7 +1950,7 @@ function App() {
           ompConfig?.roles.find((role) => role.role === "default")?.selector ?? ""
         const initialSelector = sessionModelSelection(
           ompConfig?.models.filter((model) => (model.kind ?? "chat") === "chat") ?? [],
-          runtimeSession?.model ?? defaultSelector,
+          resumeModelSelector ?? runtimeSession?.model ?? defaultSelector,
         )
         const initialConfiguredThinking =
           initialSelector.thinking ??
@@ -1928,6 +1978,10 @@ function App() {
           switching: false,
           switchRecovery: null,
           currentModel: initialSelector.base || undefined,
+          resumeModelUnconfirmed:
+            resumeModelSelector === undefined
+              ? undefined
+              : !earlyRuntimeRef.current.get(started.terminalId)?.currentModel,
           currentModelRole: null,
           currentThinking: initialThinking,
           currentThinkingConfigured: initialConfiguredThinking,
@@ -1951,7 +2005,8 @@ function App() {
               ),
             }
           : tab
-        if (publishedTab.currentModel)
+        if (resumeModelSelector !== undefined) explicitResumeTerminalIdsRef.current.add(tab.id)
+        if (publishedTab.currentModel && !publishedTab.resumeModelUnconfirmed)
           runtimeModelsRef.current.set(tab.id, {
             currentModel: publishedTab.currentModel,
             currentModelRole: publishedTab.currentModelRole,
@@ -1979,6 +2034,7 @@ function App() {
       queueInitialInput,
       selectedWorkspace,
       showError,
+      showNotice,
       tabs,
     ],
   )
@@ -2268,7 +2324,7 @@ function App() {
           model,
           thinking,
           thinkingOptionsForModel(targetModel),
-          tab.currentModel ?? null,
+          tab.resumeModelUnconfirmed ? null : (tab.currentModel ?? null),
           tab.currentThinking ?? null,
           tab.currentThinkingConfigured ?? tab.currentThinking ?? null,
         )
@@ -2284,6 +2340,8 @@ function App() {
                   switching: false,
                   switchRecovery: null,
                   currentModel: runtime.model,
+                  resumeModelUnconfirmed:
+                    candidate.resumeModelUnconfirmed === undefined ? undefined : false,
                   currentModelRole: runtime.modelRole,
                   currentThinking: runtime.thinkingLevel,
                   currentThinkingConfigured: runtime.configuredThinkingLevel,
@@ -2432,6 +2490,7 @@ function App() {
         tab.activity === "thinking" ||
         tab.sessionPath === null ||
         tab.switching ||
+        tab.resumeModelUnconfirmed ||
         tab.switchRecovery ||
         tab.primaryProviderPinPending ||
         tab.primaryProviderPinned === pinned
@@ -2490,7 +2549,9 @@ function App() {
         setTabs((current) =>
           current.map((candidate) =>
             replaceTerminalAfterRestart(
-              candidate.id === terminalId ? { ...candidate, ...runtimeModel } : candidate,
+              candidate.id === terminalId
+                ? { ...candidate, ...runtimeModel, resumeModelUnconfirmed: undefined }
+                : candidate,
               terminalId,
               started,
               pinned,
@@ -3266,6 +3327,34 @@ function App() {
       {transcriptSession && (
         <TranscriptModal
           initialPosition={transcriptInitialPosition}
+          resumeModels={
+            !ompConfigLoading &&
+            !ompConfigError &&
+            !tabs.some(
+              (tab) =>
+                tab.status === "running" &&
+                tabMatchesSession(tab, transcriptSession, payload.runtime.platform),
+            )
+              ? (ompConfig?.models ?? [])
+              : []
+          }
+          onResumeWithModel={(model) => {
+            if (
+              launchingRef.current ||
+              isInstallingClientUpdate() ||
+              startupWorkspaceWarningRef.current
+            )
+              return
+            if (
+              tabsRef.current.some(
+                (tab) =>
+                  tab.status === "running" &&
+                  tabMatchesSession(tab, transcriptSession, payload.runtime.platform),
+              )
+            )
+              return
+            void launchSession(transcriptSession, undefined, model, prepareCloseCurrentTranscript())
+          }}
           lang={lang}
           launching={launching}
           onClearSearch={() => setTranscriptSearch("")}
