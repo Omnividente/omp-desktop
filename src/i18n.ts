@@ -2,6 +2,11 @@ export type Lang = "ru" | "en" | "zh"
 
 export const UI_TEXT = {
   ru: {
+    otherProjectHistory: "Недавняя история других проектов",
+    otherProjectHistoryHelp:
+      "До восьми сессий из видимых проектов. Открывается только история, текущий проект не меняется.",
+    otherProjectHistoryChanged:
+      "Не удалось подтвердить выбранную сессию. Обновите список проектов и попробуйте снова.",
     modelPassportInputRate: "Входной токен",
     modelPassportOutputRate: "Выходной токен",
     modelPassportCacheReadRate: "Чтение кэша",
@@ -842,6 +847,11 @@ export const UI_TEXT = {
     failed: "Ошибок",
   },
   en: {
+    otherProjectHistory: "Recent history in other projects",
+    otherProjectHistoryHelp:
+      "Up to eight sessions from visible projects. Reading does not switch the current project.",
+    otherProjectHistoryChanged:
+      "Could not verify the selected session. Refresh the project list and try again.",
     modelPassportInputRate: "Input",
     modelPassportOutputRate: "Output",
     modelPassportCacheReadRate: "Cache read",
@@ -1678,6 +1688,9 @@ export const UI_TEXT = {
     failed: "Failed",
   },
   zh: {
+    otherProjectHistory: "其他项目的最近历史",
+    otherProjectHistoryHelp: "最多显示可见项目的八个会话。阅读历史不会切换当前项目。",
+    otherProjectHistoryChanged: "无法验证所选会话。请刷新项目列表并重试。",
     modelComparisonTitle: "比较元数据",
     modelComparisonSelected: "已选择",
     modelComparisonCandidate: "预览",

@@ -25,8 +25,8 @@ pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
-    SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning,
+    SessionTranscript, SessionTranscriptIdentity, SettingsPatch, SettingsSavePayload,
+    SettingsSaveRequest, SettingsUpdate, StartupWorkspaceWarning,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -1174,6 +1174,7 @@ async fn list_codex_sessions() -> Result<Vec<CodexSessionSummary>, AppError> {
 #[tauri::command]
 async fn read_session_transcript(
     path: String,
+    expected_identity: Option<SessionTranscriptIdentity>,
     app: AppHandle,
 ) -> Result<SessionTranscript, AppError> {
     run_blocking(
@@ -1184,7 +1185,19 @@ async fn read_session_transcript(
             let settings = app.state::<SettingsState>();
             let snapshot = settings_snapshot(&app, &settings)?;
             let root = settings::session_root(&app, &snapshot)?;
-            let mut transcript = sessions::read_session_transcript(&path, &root)?;
+            let mut transcript = if let Some(expected) = &expected_identity {
+                let key = path_key(&expected.cwd);
+                if snapshot
+                    .hidden_workspaces
+                    .iter()
+                    .any(|hidden| path_key(hidden) == key)
+                {
+                    return Err("Не удалось подтвердить выбранную сессию".to_owned());
+                }
+                sessions::read_verified_session_transcript(&path, &root, expected)?
+            } else {
+                sessions::read_session_transcript(&path, &root)?
+            };
             sessions::apply_session_title_pin(
                 &mut transcript.session,
                 &snapshot.session_title_pins,

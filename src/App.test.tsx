@@ -4746,6 +4746,62 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("reads a visible other project's exact saved session without selecting it or starting OMP", async () => {
+    const payload = workspacePayload("Fixture", "Other", "Hidden")
+    const other = payload.sessions[1]
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, lastWorkspace: payload.workspaces[0].path },
+      workspaces: payload.workspaces.slice(0, 2),
+    })
+    await act(async () => root.render(<App />))
+    expect(container.querySelector(".topbar-context")?.textContent).toContain("Fixture")
+    const initialSelectionWrites = vi.mocked(api.saveWorkspaceSelection).mock.calls.length
+    const section = container.querySelector<HTMLDetailsElement>(".other-project-history")!
+    expect(section.open).toBe(false)
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([])
+    section.open = true
+    expect(section.textContent).toContain("C:/fixture/Other")
+    expect(section.textContent).not.toContain("C:/fixture/Hidden")
+    const read = section.querySelector("button")!
+    expect(read.textContent).toContain(other.title)
+    const loaded: SessionTranscript = {
+      session: other,
+      entries: [],
+      updatedAt: 1,
+      truncated: false,
+      malformedRecords: 0,
+      incompleteLastRecord: false,
+    }
+    invokeMock.mockResolvedValueOnce(loaded)
+    await act(async () => read.click())
+    const panel = element(".transcript-panel")
+    expect(panel.textContent).toContain(other.title)
+    expect(panel.querySelector(".transcript-reread-button")).toBeNull()
+    expect(container.querySelector(".topbar-context")?.textContent).toContain("Fixture")
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([
+      [
+        "read_session_transcript",
+        {
+          path: other.filePath,
+          expectedIdentity: { id: other.id, cwd: other.cwd, createdAt: other.createdAt },
+        },
+        undefined,
+      ],
+    ])
+    await act(async () =>
+      panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    )
+    expect(container.querySelector(".transcript-panel")).toBeNull()
+    expect(document.activeElement).toBe(read)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveWorkspaceSelection).toHaveBeenCalledTimes(initialSelectionWrites)
+  })
+
   it("keeps old history dismissed after Settings closes and allows a fresh read", async () => {
     const pending = deferred<SessionTranscript>()
     const loaded: SessionTranscript = {

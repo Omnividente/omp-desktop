@@ -1,4 +1,4 @@
-import type { RefObject } from "react"
+import type { ReactNode, RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -17,6 +17,7 @@ interface WorkspaceHomeProps {
   onReadTranscript: (path: string) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
+  otherProjectHistory?: ReactNode
   onOpenFolder: () => void
 }
 
@@ -33,6 +34,7 @@ export function WorkspaceHome({
   onError,
   onReveal,
   onOpenFolder,
+  otherProjectHistory,
 }: WorkspaceHomeProps) {
   if (!workspace) {
     return (
@@ -200,6 +202,7 @@ export function WorkspaceHome({
           </div>
         )}
       </section>
+      {otherProjectHistory}
     </div>
   )
 }

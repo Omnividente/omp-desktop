@@ -139,3 +139,24 @@ it("honors a sidebar open of the same path rather than the preceding pending dir
   expect(container.querySelector("h1")?.textContent).toBe("/a.jsonl")
   expect(container.textContent).toContain("Service output")
 })
+
+it("does not display a cross-project read of a replaced file and can retry the same choice", async () => {
+  const saved = transcript("/shared.jsonl")
+  const replacement = transcript("/shared.jsonl")
+  replacement.session.id = "different-id"
+  replacement.session.title = "Wrong history"
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replacement)
+  await act(async () => state.loadTranscript(saved.session, true))
+  expect(state.otherProjectRead).toBe(true)
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("Could not verify the selected session")
+  expect(container.textContent).not.toContain("Wrong history")
+
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(saved)
+  await act(async () => state.loadTranscript(saved.session, true))
+  expect(state.otherProjectRead).toBe(true)
+  expect(state.transcript).toEqual(saved)
+
+  act(() => state.closeTranscript())
+  expect(state.otherProjectRead).toBe(false)
+})

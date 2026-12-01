@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { errorMessage, readSessionTranscript } from "./api"
-import { type Lang } from "./i18n"
+import { t, type Lang } from "./i18n"
+import { matchesOtherProjectHistory } from "./otherProjectHistoryModel"
 import type { SessionSummary, SessionTranscript } from "./types"
 
 type TranscriptMode = "dialogue" | "all"
@@ -12,9 +13,10 @@ export interface TranscriptState {
   transcriptError: string | null
   transcriptSearch: string
   transcriptMode: TranscriptMode
+  otherProjectRead: boolean
   transcriptInitialPosition: "start" | "end"
   visibleEntries: SessionTranscript["entries"]
-  loadTranscript: (session: SessionSummary) => Promise<void>
+  loadTranscript: (session: SessionSummary, otherProjectRead?: boolean) => Promise<void>
   loadTranscriptPath: (path: string) => Promise<void>
   closeTranscript: () => void
   setSearch: (value: string) => void
@@ -24,6 +26,7 @@ export interface TranscriptState {
 export function useTranscript(language: Lang): TranscriptState {
   const requestRef = useRef(0)
   const sessionPathRef = useRef<string | null>(null)
+  const [otherProjectRead, setOtherProjectRead] = useState(false)
   const [transcriptSession, setTranscriptSession] = useState<SessionSummary | null>(null)
   const [transcript, setTranscript] = useState<SessionTranscript | null>(null)
   const [transcriptLoading, setTranscriptLoading] = useState(false)
@@ -42,21 +45,33 @@ export function useTranscript(language: Lang): TranscriptState {
   )
 
   const load = useCallback(
-    async (path: string, session?: SessionSummary) => {
+    async (path: string, session?: SessionSummary, restricted = false) => {
       const requestId = ++requestRef.current
       if (!session || sessionPathRef.current !== path) {
         setTranscriptSearch("")
-        setTranscriptMode(session ? "all" : "dialogue")
-        setTranscriptInitialPosition(session ? "start" : "end")
+        setTranscriptMode(session && !restricted ? "all" : "dialogue")
+        setTranscriptInitialPosition(session && !restricted ? "start" : "end")
       }
       sessionPathRef.current = session ? path : null
+      setOtherProjectRead(restricted)
       setTranscriptSession(session ?? null)
       setTranscript(null)
       setTranscriptError(null)
       setTranscriptLoading(true)
       try {
-        const next = await readSessionTranscript(path)
+        const next =
+          restricted && session
+            ? await readSessionTranscript(path, {
+                id: session.id,
+                cwd: session.cwd,
+                createdAt: session.createdAt,
+              })
+            : await readSessionTranscript(path)
         if (requestRef.current === requestId) {
+          if (restricted && session && !matchesOtherProjectHistory(session, next.session)) {
+            setTranscriptError(t(language, "otherProjectHistoryChanged"))
+            return
+          }
           sessionPathRef.current = path
           setTranscript(next)
           setTranscriptSession(next.session)
@@ -64,7 +79,9 @@ export function useTranscript(language: Lang): TranscriptState {
       } catch (error) {
         if (requestRef.current === requestId) {
           if (!session) throw error
-          setTranscriptError(errorMessage(error, language))
+          setTranscriptError(
+            restricted ? t(language, "otherProjectHistoryChanged") : errorMessage(error, language),
+          )
         }
       } finally {
         if (requestRef.current === requestId) {
@@ -76,7 +93,7 @@ export function useTranscript(language: Lang): TranscriptState {
   )
 
   const loadTranscript = useCallback(
-    (session: SessionSummary) => load(session.filePath, session),
+    (session: SessionSummary, restricted?: boolean) => load(session.filePath, session, restricted),
     [load],
   )
 
@@ -85,6 +102,7 @@ export function useTranscript(language: Lang): TranscriptState {
   const closeTranscript = useCallback(() => {
     requestRef.current += 1
     sessionPathRef.current = null
+    setOtherProjectRead(false)
     setTranscriptSession(null)
     setTranscript(null)
     setTranscriptError(null)
@@ -110,6 +128,7 @@ export function useTranscript(language: Lang): TranscriptState {
     transcriptSearch,
     transcriptMode,
     transcriptInitialPosition,
+    otherProjectRead,
     visibleEntries,
     loadTranscript,
     loadTranscriptPath,

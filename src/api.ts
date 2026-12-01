@@ -7,6 +7,7 @@ import type {
   ImportSessionRequest,
   OmpConfigSnapshot,
   OmpUpdateInfo,
+  SessionSummary,
   SessionTranscript,
   ResourceHealthSnapshot,
   RuntimeInfo,
@@ -235,8 +236,11 @@ export function deleteSession(path: string, forceSessionLease = false): Promise<
   return invokeBootstrap("delete_session", { path, forceSessionLease })
 }
 
-export function readSessionTranscript(path: string): Promise<SessionTranscript> {
-  return invoke("read_session_transcript", { path })
+export function readSessionTranscript(
+  path: string,
+  expectedIdentity?: Pick<SessionSummary, "id" | "cwd" | "createdAt">,
+): Promise<SessionTranscript> {
+  return invoke("read_session_transcript", expectedIdentity ? { path, expectedIdentity } : { path })
 }
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {

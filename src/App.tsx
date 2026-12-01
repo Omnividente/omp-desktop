@@ -76,6 +76,8 @@ import {
   runtimeHealthStatus,
   type RuntimeHealthStatus,
 } from "./runtimeIncidents"
+import { OtherProjectHistory } from "./OtherProjectHistory"
+import { recentOtherProjectHistory } from "./otherProjectHistoryModel"
 import { ResourceHealthPanel } from "./ResourceHealthPanel"
 import { SettingsPanel } from "./SettingsPanel"
 import { SettingsRecoveryScreen } from "./SettingsRecoveryScreen"
@@ -533,6 +535,7 @@ function App() {
   const railMode = payload?.settings.railMode ?? "expanded"
   const {
     transcriptSession,
+    otherProjectRead,
     transcript,
     transcriptLoading,
     transcriptError,
@@ -546,6 +549,13 @@ function App() {
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
+  const otherProjectReadHidden =
+    otherProjectRead &&
+    transcriptSession !== null &&
+    !payload?.workspaces.some((workspace) => workspace.key === transcriptSession.projectKey)
+  useEffect(() => {
+    if (otherProjectReadHidden) closeTranscript()
+  }, [otherProjectReadHidden, closeTranscript])
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!payload) return
@@ -1584,6 +1594,14 @@ function App() {
     if (!payload || !selectedWorkspace) return []
     return payload.sessions.filter((session) => session.projectKey === selectedWorkspace.key)
   }, [payload, selectedWorkspace])
+
+  const otherProjectRows = useMemo(
+    () =>
+      payload && selectedWorkspace
+        ? recentOtherProjectHistory(payload.sessions, payload.workspaces, selectedWorkspace.key)
+        : [],
+    [payload, selectedWorkspace],
+  )
 
   const visibleSessions = useMemo(() => {
     const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
@@ -3205,6 +3223,13 @@ function App() {
           selectedWorkspace={selectedWorkspace}
           tabs={tabs}
           workspaceSessions={workspaceSessions}
+          otherProjectHistory={
+            <OtherProjectHistory
+              lang={lang}
+              rows={otherProjectRows}
+              onRead={(session) => void loadTranscript(session, true)}
+            />
+          }
         />
       </div>
 
@@ -3263,7 +3288,7 @@ function App() {
         />
       )}
 
-      {transcriptSession && (
+      {transcriptSession && !otherProjectReadHidden && (
         <TranscriptModal
           initialPosition={transcriptInitialPosition}
           lang={lang}
@@ -3272,8 +3297,10 @@ function App() {
           onClose={closeTranscript}
           onError={showError}
           onModeChange={setTranscriptMode}
-          onRefresh={() => void loadTranscript(transcriptSession)}
-          onReread={() => void openAndRereadSession(transcriptSession)}
+          onRefresh={() => void loadTranscript(transcriptSession, otherProjectRead)}
+          onReread={
+            otherProjectRead ? undefined : () => void openAndRereadSession(transcriptSession)
+          }
           onSearchChange={setTranscriptSearch}
           runtimeAvailable={payload.runtime.ompAvailable && !installingClientUpdate}
           transcript={transcript}

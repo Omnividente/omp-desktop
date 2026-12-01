@@ -15,6 +15,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - On Home, the separate Read button beside each recent session opens its saved history without launching OMP. Resuming a session remains a separate action.
 
+- On a project’s Home, **Recent history in other projects** lists up to eight already discovered sessions from other visible projects. Opening one reads its saved history without switching projects or starting OMP. The list does not search message contents.
+
 - Home distinguishes the latest session from an explicitly selected resume target. Recent-session launch actions are disabled when OMP is unavailable or another launch is pending; the independent Read action remains available.
 
 - The last selected project is restored after a Desktop restart; an explicit `--project` takes precedence. If the launch folder is unavailable, Desktop retains the intent and offers Retry, another folder, or explicit continuation in the previous project. A background selection-save failure remains visible with its own retry action. Missing or hidden workspaces are not revived automatically, and no terminal starts without a user action.
