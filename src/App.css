@@ -3311,6 +3311,14 @@ button:disabled {
   font-size: 0.625rem;
 }
 
+.transcript-excerpt-checkbox {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .transcript-search-field {
   flex: 1 1 240px;
   display: grid;

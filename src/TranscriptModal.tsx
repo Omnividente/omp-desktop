@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import type { SessionSummary, SessionTranscript } from "./types"
+import type { SessionSummary, SessionTranscript, TranscriptEntry } from "./types"
 import type { Lang } from "./i18n"
 import { Icon } from "./Icon"
 import { t } from "./i18n"
@@ -10,7 +10,7 @@ import { MarkdownContent } from "./MarkdownContent"
 import { TranscriptContentCache } from "./transcriptContentCache"
 import { tryCreateTranscriptSearch } from "./transcriptSearch"
 import { CopyButton } from "./CopyButton"
-import { loadedDialogue } from "./loadedDialogue"
+import { canSelectDialogueEntry, loadedDialogue } from "./loadedDialogue"
 import { ContentActionMenu } from "./ContentActionMenu"
 import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
@@ -90,6 +90,11 @@ export function TranscriptModal({
   const [latestRequest, setLatestRequest] = useState(0)
   // A small identity token invalidates pending jumps without retaining old content.
   const transcriptToken = useMemo(() => ({ path: transcript?.session.filePath }), [transcript])
+  const [excerpt, setExcerpt] = useState<{
+    token: object
+    path: string
+    entries: ReadonlySet<TranscriptEntry>
+  } | null>(null)
   const [messageSelection, setMessageSelection] = useState({ path: "", entryId: "" })
   const [messageRequest, setMessageRequest] = useState<{
     path: string
@@ -224,6 +229,37 @@ export function TranscriptModal({
     visibleEntries,
   ])
 
+  const excerptSnapshot =
+    !transcriptLoading &&
+    !transcriptError &&
+    transcript?.session.filePath === transcriptSession.filePath
+      ? transcript
+      : null
+  const canSelectExcerpt = useMemo(
+    () => excerptSnapshot?.entries.some(canSelectDialogueEntry) ?? false,
+    [excerptSnapshot],
+  )
+  const excerptSelection =
+    excerptSnapshot &&
+    excerpt?.token === transcriptToken &&
+    excerpt.path === transcriptSession.filePath
+      ? excerpt
+      : null
+  const excerptCopyText = useMemo(
+    () =>
+      excerptSnapshot && excerptSelection?.entries.size
+        ? loadedDialogue(excerptSnapshot, lang, excerptSelection.entries)
+        : "",
+    [excerptSnapshot, excerptSelection, lang],
+  )
+  const toggleExcerptEntry = (entry: TranscriptEntry) => {
+    setExcerpt((existing) => {
+      if (!existing || existing !== excerptSelection) return existing
+      const entries = new Set(existing.entries)
+      if (!entries.delete(entry)) entries.add(entry)
+      return { ...existing, entries }
+    })
+  }
   const dialogueCopyText = useMemo(
     () =>
       !transcriptLoading &&
@@ -445,6 +481,9 @@ export function TranscriptModal({
   useEffect(() => {
     setMenu(null)
   }, [sessionPath, transcript, transcriptMode, transcriptSearch])
+  useEffect(() => {
+    setExcerpt(null)
+  }, [transcriptToken, transcriptLoading, transcriptError, transcriptSession.filePath])
   const dismissMenu = (restoreFocus: boolean) => {
     if (restoreFocus)
       (menu?.focus?.isConnected ? menu.focus : panelRef.current)?.focus({ preventScroll: true })
@@ -486,6 +525,7 @@ export function TranscriptModal({
     setSourceMode(nextSourceMode)
   }
   const refresh = () => {
+    setExcerpt(null)
     preservePosition()
     onRefresh()
   }
@@ -747,11 +787,53 @@ export function TranscriptModal({
               {t(lang, "transcriptJumpToUserMessage")}
             </button>
             {userOutline.limited && <span>{t(lang, "transcriptUserOutlineLimited")}</span>}
-            {(dialogueCopyText || dialogueCopyText === null) && (
+            {(canSelectExcerpt || dialogueCopyText || dialogueCopyText === null) && (
               <div className="transcript-copy-action">
-                {dialogueCopyText === null ? (
+                {canSelectExcerpt && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    aria-pressed={excerptSelection !== null}
+                    onClick={() =>
+                      setExcerpt(
+                        excerptSelection
+                          ? null
+                          : {
+                              token: transcriptToken,
+                              path: transcriptSession.filePath,
+                              entries: new Set(),
+                            },
+                      )
+                    }
+                  >
+                    {t(lang, "transcriptSelectExcerpt")}
+                  </button>
+                )}
+                {excerptSelection ? (
+                  <>
+                    <span role="status" aria-live="polite">
+                      {t(lang, "transcriptExcerptCount").replace(
+                        "{count}",
+                        String(excerptSelection.entries.size),
+                      )}
+                    </span>
+                    {excerptCopyText === null ? (
+                      <span role="status">{t(lang, "transcriptExcerptTooLarge")}</span>
+                    ) : excerptCopyText ? (
+                      <CopyButton
+                        text={excerptCopyText}
+                        label={t(lang, "transcriptCopyExcerpt")}
+                        describedBy="transcript-excerpt-hint"
+                        scope={excerptSelection}
+                        lang={lang}
+                        onError={onError}
+                      />
+                    ) : null}
+                    <span id="transcript-excerpt-hint">{t(lang, "transcriptExcerptHint")}</span>
+                  </>
+                ) : dialogueCopyText === null ? (
                   <span role="status">{t(lang, "transcriptCopyTooLarge")}</span>
-                ) : (
+                ) : dialogueCopyText ? (
                   <>
                     <CopyButton
                       text={dialogueCopyText}
@@ -763,7 +845,7 @@ export function TranscriptModal({
                     />
                     <span id="transcript-copy-hint">{t(lang, "transcriptCopyHint")}</span>
                   </>
-                )}
+                ) : null}
               </div>
             )}
             <button
@@ -885,6 +967,17 @@ export function TranscriptModal({
                         <time dateTime={entry.timestamp}>
                           {formatTimestampLocal(entry.timestamp, lang)}
                         </time>
+                        {excerptSelection && canSelectDialogueEntry(entry) && (
+                          <input
+                            className="transcript-excerpt-checkbox"
+                            type="checkbox"
+                            aria-label={t(lang, "transcriptExcerptMessage")
+                              .replace("{index}", String(vi.index + 1))
+                              .replace("{role}", transcriptRoleLabelLocal(entry.role, lang))}
+                            checked={excerptSelection.entries.has(entry)}
+                            onChange={() => toggleExcerptEntry(entry)}
+                          />
+                        )}
                         {!sourceMode && (
                           <CopyButton
                             text={contents[vi.index].text}

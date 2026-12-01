@@ -1,13 +1,26 @@
 import { t, type Lang } from "./i18n"
-import type { SessionTranscript } from "./types"
+import type { SessionTranscript, TranscriptEntry } from "./types"
 
 // Bound additional serialization and the clipboard request, not the source reader.
 // String.length counts UTF-16 code units; this is not an OS clipboard byte limit.
 export const MAX_DIALOGUE_COPY_CHARS = 4 * 1024 * 1024
 
+export function canSelectDialogueEntry(entry: TranscriptEntry): boolean {
+  const role = entry.role.trim().toLocaleLowerCase("en-US")
+  return (
+    entry.category === "dialogue" &&
+    Boolean(entry.dialogueText) &&
+    (role === "user" || role === "assistant")
+  )
+}
+
 /** A portable reading excerpt, not a backup or a complete session export. null means too large. */
-export function loadedDialogue(transcript: SessionTranscript, lang: Lang): string | null {
-  const notes = [t(lang, "transcriptCopyScope")]
+export function loadedDialogue(
+  transcript: SessionTranscript,
+  lang: Lang,
+  selected?: ReadonlySet<TranscriptEntry>,
+): string | null {
+  const notes = [t(lang, selected ? "transcriptExcerptScope" : "transcriptCopyScope")]
   if (transcript.truncated) notes.push(t(lang, "transcriptTruncated"))
   if (transcript.malformedRecords > 0)
     notes.push(
@@ -19,6 +32,7 @@ export function loadedDialogue(transcript: SessionTranscript, lang: Lang): strin
   const parts = [notes.join("\n\n")]
   let length = parts[0].length
   for (const entry of transcript.entries) {
+    if (selected && (!selected.has(entry) || !canSelectDialogueEntry(entry))) continue
     const role = entry.role.trim().toLocaleLowerCase("en-US")
     if (!entry.dialogueText || (role !== "user" && role !== "assistant")) continue
     const heading = `## ${t(lang, role === "user" ? "transcriptRoleUser" : "transcriptRoleAssistant")}\n\n`
