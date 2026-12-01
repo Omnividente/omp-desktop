@@ -18,6 +18,7 @@ interface WorkspaceHomeProps {
   onError: (message: string) => void
   onReveal: (path: string) => void
   onOpenFolder: () => void
+  onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
 }
 
 export function WorkspaceHome({
@@ -33,6 +34,7 @@ export function WorkspaceHome({
   onError,
   onReveal,
   onOpenFolder,
+  onReconnectWorkspace,
 }: WorkspaceHomeProps) {
   if (!workspace) {
     return (
@@ -60,6 +62,7 @@ export function WorkspaceHome({
     )
   }
 
+  const missing = workspace.directoryMissing === true
   const latest = sessions[0] ?? null
   const focusSession = selectedSession ?? latest
   return (
@@ -68,7 +71,7 @@ export function WorkspaceHome({
         <div className="hero-copy">
           <span className="eyebrow">
             <Icon name="spark" size={14} />
-            {t(lang, "workspaceReady")}
+            {t(lang, missing ? "workspaceFolderMissing" : "workspaceReady")}
           </span>
           <h1>{workspace.name}</h1>
           <div className="hero-path-actions">
@@ -88,22 +91,35 @@ export function WorkspaceHome({
               onError={onError}
             />
           </div>
-          <p>{t(lang, "workspaceDesc")}</p>
+          <p>{t(lang, missing ? "workspaceFolderMissingHelp" : "workspaceDesc")}</p>
           <div className="hero-actions">
-            <button
-              className="button primary large"
-              disabled={launching !== null || !runtime.ompAvailable}
-              onClick={() => onLaunch()}
-              ref={primaryActionRef}
-              type="button"
-            >
-              <Icon name="plus" />
-              {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
-            </button>
+            {missing && onReconnectWorkspace ? (
+              <button
+                className="button primary large"
+                disabled={launching !== null}
+                onClick={() => onReconnectWorkspace(workspace)}
+                ref={primaryActionRef}
+                type="button"
+              >
+                <Icon name="folderOpen" />
+                {t(lang, "workspaceReconnect")}
+              </button>
+            ) : (
+              <button
+                className="button primary large"
+                disabled={missing || launching !== null || !runtime.ompAvailable}
+                onClick={() => onLaunch()}
+                ref={primaryActionRef}
+                type="button"
+              >
+                <Icon name="plus" />
+                {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
+              </button>
+            )}
             {focusSession && (
               <button
                 className="button secondary large"
-                disabled={launching !== null || !runtime.ompAvailable}
+                disabled={missing || launching !== null || !runtime.ompAvailable}
                 onClick={() => onLaunch(focusSession)}
                 type="button"
               >
@@ -170,7 +186,7 @@ export function WorkspaceHome({
               <div className="recent-session" key={session.id}>
                 <button
                   className="recent-resume"
-                  disabled={launching !== null || !runtime.ompAvailable}
+                  disabled={missing || launching !== null || !runtime.ompAvailable}
                   onClick={() => onLaunch(session)}
                   type="button"
                 >
