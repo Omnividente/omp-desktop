@@ -166,6 +166,7 @@ export interface TranscriptEntry {
   category: "dialogue" | "service"
   kind?: string
   model?: string
+  answerOutcome?: "interrupted" | "error" | "limit"
 }
 
 export interface SessionTranscript {
