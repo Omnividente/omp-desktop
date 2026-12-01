@@ -2886,6 +2886,7 @@ dependencies = [
  "rand",
  "reqwest",
  "ring",
+ "rustix",
  "rustls",
  "semver",
  "serde",

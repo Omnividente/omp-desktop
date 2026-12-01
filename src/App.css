@@ -6571,3 +6571,45 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   display: block;
   font-weight: normal;
 }
+
+.project-prompt-card .card-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.project-prompt-note {
+  color: var(--muted);
+}
+
+.project-prompt-list {
+  display: grid;
+  gap: 4px;
+  max-height: 11rem;
+  overflow: auto;
+  padding: 4px;
+  list-style: none;
+}
+
+.project-prompt-file {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.project-prompt-file[aria-current="true"] {
+  outline: 1px solid currentColor;
+}
+
+.project-prompt-preview h3 {
+  overflow-wrap: anywhere;
+}
+
+.project-prompt-preview textarea {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}

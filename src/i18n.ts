@@ -2,6 +2,18 @@ export type Lang = "ru" | "en" | "zh"
 
 export const UI_TEXT = {
   ru: {
+    projectPromptsTitle: "Шаблоны проекта",
+    projectPromptsBrowse: "Посмотреть шаблоны",
+    projectPromptsScope:
+      "Файлы Markdown из .omp/prompts. Здесь виден исходник: параметры не подставляются, OMP не запускается.",
+    projectPromptsLoading: "Чтение шаблонов…",
+    projectPromptsListError: "Не удалось открыть список.",
+    projectPromptsRetry: "Повторить",
+    projectPromptsEmpty: "Нет доступных файлов Markdown.",
+    projectPromptsPartial: "Список неполный: часть файлов пропущена.",
+    projectPromptsReadError:
+      "Файл недоступен, изменился или не подходит для просмотра. Выберите его снова или закройте список.",
+    projectPromptsCopySource: "Копировать исходник",
     modelPassportInputRate: "Входной токен",
     modelPassportOutputRate: "Выходной токен",
     modelPassportCacheReadRate: "Чтение кэша",
@@ -842,6 +854,18 @@ export const UI_TEXT = {
     failed: "Ошибок",
   },
   en: {
+    projectPromptsTitle: "Project templates",
+    projectPromptsBrowse: "Browse templates",
+    projectPromptsScope:
+      "Markdown files from .omp/prompts. This is source text: arguments are not expanded and OMP does not start.",
+    projectPromptsLoading: "Reading templates…",
+    projectPromptsListError: "Could not open the list.",
+    projectPromptsRetry: "Retry",
+    projectPromptsEmpty: "No available Markdown files.",
+    projectPromptsPartial: "Some files were skipped. This list is not complete.",
+    projectPromptsReadError:
+      "This file is unavailable, has changed, or cannot be previewed. Select it again or close the list.",
+    projectPromptsCopySource: "Copy source",
     modelPassportInputRate: "Input",
     modelPassportOutputRate: "Output",
     modelPassportCacheReadRate: "Cache read",
@@ -1678,6 +1702,16 @@ export const UI_TEXT = {
     failed: "Failed",
   },
   zh: {
+    projectPromptsTitle: "项目模板",
+    projectPromptsBrowse: "查看模板",
+    projectPromptsScope: "仅显示 .omp/prompts 中 Markdown 文件的源文本。不展开参数，也不启动 OMP。",
+    projectPromptsLoading: "正在读取模板…",
+    projectPromptsListError: "无法打开列表。",
+    projectPromptsRetry: "重试",
+    projectPromptsEmpty: "没有可用的 Markdown 文件。",
+    projectPromptsPartial: "部分文件已跳过，列表不完整。",
+    projectPromptsReadError: "文件不可用、已更改或无法预览。请重新选择该文件或关闭列表。",
+    projectPromptsCopySource: "复制源文本",
     modelComparisonTitle: "比较元数据",
     modelComparisonSelected: "已选择",
     modelComparisonCandidate: "预览",
