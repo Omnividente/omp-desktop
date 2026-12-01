@@ -3,6 +3,7 @@ import { t, thinkingLevelLabel, type Lang } from "./i18n"
 import type {
   OmpModelInfo,
   StartupModelSelection,
+  SessionSummary,
   TerminalTab,
   WorkspaceLaunchPreset,
 } from "./types"
@@ -44,6 +45,19 @@ export function launchPresetIsAvailable(
     (selection.thinkingLevel === null ||
       presetThinkingLevels(selected).includes(selection.thinkingLevel)),
   )
+}
+
+export function savedSessionModelStart(
+  models: OmpModelInfo[],
+  workspacePath: string,
+  session: Pick<SessionSummary, "cwd" | "source" | "model">,
+): StartupModelSelection | null {
+  if (session.source !== "omp" || session.cwd !== workspacePath || !session.model) return null
+  const candidates = models.filter((model) => model.selector === session.model)
+  const selection = { selector: session.model, thinkingLevel: null }
+  return candidates.length === 1 && launchPresetIsAvailable(candidates, selection)
+    ? selection
+    : null
 }
 
 type PresetEvidenceTab = Pick<

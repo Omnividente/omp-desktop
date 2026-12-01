@@ -2440,6 +2440,49 @@ describe("App lifecycle serialization", () => {
     vi.restoreAllMocks()
   })
 
+  it("starts a blank terminal with the selected history model, not its contents or reasoning", async () => {
+    const latest = {
+      ...bootstrap.sessions[0],
+      model: "obsolete/Initial",
+      updatedAt: 2,
+    }
+    const older = {
+      ...latest,
+      id: "older-record",
+      title: "Older model",
+      filePath: "C:/fixture/sessions/older.jsonl",
+      model: "provider/Initial",
+      configuredThinkingLevel: "auto",
+      primaryProviderPinned: true,
+      updatedAt: 1,
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [latest, older] })
+    await act(async () => root.render(<App />))
+    const button = () => element<HTMLButtonElement>(".hero-saved-model button")
+    expect(button().disabled).toBe(true)
+    expect(button().parentElement?.textContent).toContain("obsolete/Initial")
+    await act(async () => button().click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+
+    await act(async () => element('.session-select[aria-label="Older model"]').click())
+    expect(button().disabled).toBe(false)
+    expect(button().parentElement?.textContent).toContain("provider/Initial")
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => button().click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      older.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+      { selector: older.model, thinkingLevel: null },
+    )
+    expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+  })
+
   it("saves a project launch preset and requests it only on explicit preset start", async () => {
     await act(async () => root.render(<App />))
     const edit = () =>

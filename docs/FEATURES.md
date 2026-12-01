@@ -26,6 +26,9 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - A project can keep one named launch preset with an available chat model and optional reasoning setting. In the Sessions panel, choose **Launch preset** to add or change it, then use the named launch button. **New session** still uses normal OMP defaults; reopening history is unchanged. Launching a preset sends no message and does not edit global OMP configuration.
 
+- From Home, **Request model in a new session** requests the model recorded in the same project’s selected or latest saved OMP session. Desktop requires one exact, available match in the loaded catalog. OMP resolves the request at launch; the toolbar distinguishes requested from confirmed. This is a new session: it does not carry over history, scheduled prompts, reasoning, or a session’s pin.
+
+
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.

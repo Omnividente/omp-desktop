@@ -90,6 +90,10 @@ export const UI_TEXT = {
     workspaceDesc:
       "Новый терминал наследует эту папку. История OMP остаётся в обычном формате JSONL.",
     btnNewSession: "Новая сессия",
+    newWithSavedModel: "Запросить модель в новой сессии",
+    newWithSavedModelHint:
+      "OMP проверит запрос при запуске. История и отложенные запросы не переносятся.",
+    newWithSavedModelUnavailable: "В загруженном каталоге нет однозначного выбора.",
     projectLaunchPreset: "Пресет запуска",
     projectLaunchPresetName: "Название",
     projectLaunchPresetModel: "Модель",
@@ -942,6 +946,10 @@ export const UI_TEXT = {
     workspaceDesc:
       "New terminal inherits this folder. OMP history remains in standard JSONL format.",
     btnNewSession: "New session",
+    newWithSavedModel: "Request model in a new session",
+    newWithSavedModelHint:
+      "OMP resolves the model at launch. History and scheduled prompts are not carried over.",
+    newWithSavedModelUnavailable: "No unambiguous available match in the loaded catalog.",
     projectLaunchPreset: "Launch preset",
     projectLaunchPresetName: "Name",
     projectLaunchPresetModel: "Model",
@@ -1830,6 +1838,9 @@ export const UI_TEXT = {
     copyWorkspacePath: "复制项目路径",
     workspaceDesc: "新终端将继承此文件夹。OMP 历史记录保持标准 JSONL 格式。",
     btnNewSession: "新建会话",
+    newWithSavedModel: "在新会话中请求此模型",
+    newWithSavedModelHint: "OMP 在启动时解析模型。不带入旧对话或定时提示。",
+    newWithSavedModelUnavailable: "已加载的目录中没有唯一可用的匹配项。",
     projectLaunchPreset: "启动预设",
     projectLaunchPresetName: "名称",
     projectLaunchPresetModel: "模型",

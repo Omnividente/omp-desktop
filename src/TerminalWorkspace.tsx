@@ -42,6 +42,7 @@ interface TerminalWorkspaceProps {
   onFocusTerminal: (terminalId: string) => void
   onShowWorkspace: () => void
   onLaunch: (session?: SessionSummary) => void
+  onLaunchWithSavedModel?: (session: SessionSummary) => void
   onOpenFolder: () => void
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void
@@ -121,6 +122,7 @@ export function TerminalWorkspace({
   onFocusTerminal,
   onShowWorkspace,
   onLaunch,
+  onLaunchWithSavedModel,
   onOpenFolder,
   onReadTranscript,
   onReady,
@@ -370,6 +372,8 @@ export function TerminalWorkspace({
           primaryActionRef={homePrimaryActionRef}
           launching={launching}
           onLaunch={onLaunch}
+          models={ompConfig?.models}
+          onLaunchWithSavedModel={onLaunchWithSavedModel}
           onOpenFolder={onOpenFolder}
           onReadTranscript={onReadTranscript}
           onReveal={onReveal}
@@ -700,6 +704,8 @@ export function TerminalWorkspace({
               primaryActionRef={homePrimaryActionRef}
               launching={launching}
               onLaunch={onLaunch}
+              models={ompConfig?.models}
+              onLaunchWithSavedModel={onLaunchWithSavedModel}
               onOpenFolder={onOpenFolder}
               onReadTranscript={onReadTranscript}
               onError={onError}
