@@ -175,6 +175,7 @@ export interface SessionTranscript {
   truncated: boolean
   malformedRecords: number
   incompleteLastRecord: boolean
+  savedSchedule?: { count: number; earliestDueAt: number }
 }
 
 export interface WorkspaceSummary {

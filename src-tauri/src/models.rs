@@ -864,6 +864,14 @@ pub struct TranscriptEntry {
     pub model: Option<String>,
 }
 
+/// Numeric metadata only; an unsent scheduled prompt is not transcript content.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedScheduleSummary {
+    pub count: usize,
+    pub earliest_due_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTranscript {
@@ -873,6 +881,8 @@ pub struct SessionTranscript {
     pub truncated: bool,
     pub malformed_records: usize,
     pub incomplete_last_record: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_schedule: Option<SavedScheduleSummary>,
 }
 
 #[cfg(test)]

@@ -344,6 +344,8 @@ export const UI_TEXT = {
     transcriptLoading: "Читаем историю сессии…",
     transcriptError: "Не удалось прочитать транскрипт",
     transcriptEmpty: "В транскрипте пока нет записей",
+    transcriptSavedSchedule:
+      "В сохранённой истории есть отложенные запросы OMP: {count}. Ближайший срок: {time} (местное время). OMP может отправить их после возобновления сессии. Это снимок файла, а не статус отправки.",
     transcriptTruncated:
       "Большой транскрипт ограничен: показаны начало и последние записи, середина пропущена.",
     transcriptUpdated: "Обновлено",
@@ -1185,6 +1187,8 @@ export const UI_TEXT = {
     transcriptLoading: "Reading the session history…",
     transcriptError: "Could not read the transcript",
     transcriptEmpty: "There are no transcript entries yet",
+    transcriptSavedSchedule:
+      "OMP scheduled prompts in saved history: {count}. Earliest due: {time} (local time). OMP may send them after resuming the session. This is a file snapshot, not delivery status.",
     transcriptTruncated:
       "This large transcript is bounded: the beginning and latest entries are shown; the middle is omitted.",
     transcriptUpdated: "Updated",
@@ -2040,6 +2044,8 @@ export const UI_TEXT = {
     transcriptLoading: "正在读取会话历史…",
     transcriptError: "无法读取会话记录",
     transcriptEmpty: "会话记录暂无条目",
+    transcriptSavedSchedule:
+      "保存的历史中有 {count} 条 OMP 定时提示。最早时间：{time}（本地时间）。恢复会话后 OMP 可能发送它们。这是文件快照，不是发送状态。",
     transcriptTruncated: "此会话记录较大，已做限制：显示开头和最新条目，中间部分省略。",
     transcriptUpdated: "已更新",
     transcriptSearch: "搜索会话记录",

@@ -560,6 +560,25 @@ export function TranscriptModal({
             onError={onError}
           />
         )}
+        {transcript?.savedSchedule &&
+          !transcriptLoading &&
+          !transcriptError &&
+          transcript.session.filePath === transcriptSession.filePath && (
+            <div className="transcript-truncated" role="status">
+              <Icon name="alert" size={14} />
+              <span>
+                {t(lang, "transcriptSavedSchedule")
+                  .replace("{count}", String(transcript.savedSchedule.count))
+                  .replace(
+                    "{time}",
+                    new Intl.DateTimeFormat(lang, {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    }).format(transcript.savedSchedule.earliestDueAt),
+                  )}
+              </span>
+            </div>
+          )}
         {transcript?.truncated && (
           <div className="transcript-truncated" role="status">
             <Icon name="alert" size={14} />
