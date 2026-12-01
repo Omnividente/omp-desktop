@@ -518,6 +518,191 @@ mod single_instance_tests {
     }
 
     #[test]
+    fn reconnects_only_the_missing_recent_path_and_its_custom_name() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("old ");
+        let new = fixture.path(" new");
+        let neighbor = fixture.path("old");
+        fs::create_dir(&new).unwrap();
+        fs::create_dir(&neighbor).unwrap();
+        let mut settings = AppSettings {
+            recent_workspaces: vec![neighbor.clone(), old.clone()],
+            workspace_names: [
+                (path_key(&old), "Remembered label".into()),
+                (path_key(&neighbor), "Neighbor".into()),
+            ]
+            .into(),
+            last_workspace: Some(old.clone()),
+            ..AppSettings::default()
+        };
+
+        super::reconnect_workspace_in_settings(&mut settings, &old, &new).unwrap();
+        assert_eq!(settings.recent_workspaces, [neighbor.clone(), new.clone()]);
+        assert_eq!(settings.last_workspace.as_deref(), Some(new.as_str()));
+        assert_eq!(
+            settings.workspace_names[&path_key(&new)],
+            "Remembered label"
+        );
+        assert_eq!(settings.workspace_names[&path_key(&neighbor)], "Neighbor");
+        assert!(!settings.workspace_names.contains_key(&path_key(&old)));
+        assert!(settings.hidden_workspaces.is_empty());
+        assert!(super::sessions::workspace_directory_missing(
+            std::path::Path::new(&old)
+        ));
+        assert!(std::path::Path::new(&new).is_dir());
+    }
+
+    #[test]
+    fn refuses_reconnect_if_source_or_destination_no_longer_matches() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("missing");
+        let new = fixture.path("destination");
+        let other = fixture.path("other");
+        fs::create_dir(&new).unwrap();
+        fs::create_dir(&other).unwrap();
+        let clean = AppSettings {
+            recent_workspaces: vec![old.clone()],
+            workspace_names: [(path_key(&old), "Old".into())].into(),
+            last_workspace: Some(other.clone()),
+            ..AppSettings::default()
+        };
+        for mut settings in [
+            AppSettings {
+                recent_workspaces: vec![],
+                ..clean.clone()
+            },
+            AppSettings {
+                recent_workspaces: vec![old.clone(), old.clone()],
+                ..clean.clone()
+            },
+            AppSettings {
+                recent_workspaces: vec![old.clone(), new.clone()],
+                ..clean.clone()
+            },
+            AppSettings {
+                hidden_workspaces: vec![old.clone()],
+                ..clean.clone()
+            },
+            AppSettings {
+                hidden_workspaces: vec![new.clone()],
+                ..clean.clone()
+            },
+            AppSettings {
+                workspace_names: [(path_key(&new), "Separate".into())].into(),
+                ..clean.clone()
+            },
+        ] {
+            let recent = settings.recent_workspaces.clone();
+            let names = settings.workspace_names.clone();
+            let hidden = settings.hidden_workspaces.clone();
+            assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &new).is_err());
+            assert_eq!(settings.recent_workspaces, recent);
+            assert_eq!(settings.workspace_names, names);
+            assert_eq!(settings.hidden_workspaces, hidden);
+            assert_eq!(settings.last_workspace.as_deref(), Some(other.as_str()));
+        }
+
+        let mut settings = clean.clone();
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, "relative").is_err());
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &old).is_err());
+        fs::write(&old, "not a directory").unwrap();
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &new).is_err());
+        fs::remove_file(&old).unwrap();
+        fs::create_dir(&old).unwrap();
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &new).is_err());
+        assert_eq!(settings.recent_workspaces, [old]);
+        assert_eq!(settings.workspace_names, clean.workspace_names);
+        assert_eq!(settings.last_workspace.as_deref(), Some(other.as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_aliases_instead_of_binding_an_unconfirmed_physical_destination() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("old");
+        let target = fixture.path("target");
+        let alias = fixture.path("alias");
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(std::path::Path::new(&target).join("nested")).unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let mut settings = AppSettings {
+            recent_workspaces: vec![old.clone()],
+            ..AppSettings::default()
+        };
+        for candidate in [&alias, &format!("{alias}/nested")] {
+            assert!(
+                super::reconnect_workspace_in_settings(&mut settings, &old, candidate).is_err()
+            );
+            assert_eq!(settings.recent_workspaces, std::slice::from_ref(&old));
+        }
+        let broken = fixture.path("broken");
+        std::os::unix::fs::symlink(&old, &broken).unwrap();
+        assert!(!super::sessions::workspace_directory_missing(
+            std::path::Path::new(&broken)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_reconnect_of_a_literal_backslash_path() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("old\\folder");
+        let target = fixture.path("target");
+        let literal = fixture.path("different\\target");
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(&literal).unwrap();
+        let ordinary = fixture.path("old");
+        let mut settings = AppSettings {
+            recent_workspaces: vec![old.clone(), ordinary.clone()],
+            ..AppSettings::default()
+        };
+        let original = settings.recent_workspaces.clone();
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &target).is_err());
+        assert!(
+            super::reconnect_workspace_in_settings(&mut settings, &ordinary, &literal).is_err()
+        );
+        assert_eq!(settings.recent_workspaces, original);
+    }
+
+    #[test]
+    fn distinguishes_discovered_history_from_another_literal_project() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("Old");
+        let target = fixture.path("Target");
+        let other = fixture.path("Different");
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(&other).unwrap();
+        let previous = std::path::Path::new(&old);
+        let canonical = std::path::Path::new(&target).canonicalize().unwrap();
+        assert!(super::observed_workspace_matches(previous, previous, true));
+        assert!(super::observed_workspace_matches(
+            std::path::Path::new(&target),
+            &canonical,
+            false
+        ));
+        assert!(!super::observed_workspace_matches(
+            std::path::Path::new(&other),
+            &canonical,
+            false
+        ));
+        assert!(!super::observed_workspace_matches(
+            std::path::Path::new(&old),
+            std::path::Path::new(&fixture.path("old")),
+            true
+        ));
+        #[cfg(unix)]
+        {
+            let alias = fixture.path("alias");
+            std::os::unix::fs::symlink(&other, &alias).unwrap();
+            assert!(!super::observed_workspace_matches(
+                std::path::Path::new(&alias),
+                &canonical,
+                false
+            ));
+        }
+    }
+
+    #[test]
     fn adding_ordinary_workspace_retains_existing_alias_and_recent_limit_rules() {
         let fixture = WorkspaceFixture::new();
         let workspace = fixture.path("project");
@@ -831,6 +1016,153 @@ async fn rename_workspace(
         },
     )
     .await
+}
+
+#[tauri::command]
+async fn reconnect_workspace(
+    previous: String,
+    destination: String,
+    app: AppHandle,
+) -> Result<BootstrapPayload, AppError> {
+    run_blocking(
+        "перепривязки проекта",
+        "workspace_reconnect_failed",
+        "Не удалось изменить папку проекта",
+        move || {
+            let startup = app.state::<StartupWorkspace>();
+            let requested = startup
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if requested.is_pending() {
+                return Err("Сначала завершите восстановление проекта запуска".to_owned());
+            }
+            let state = app.state::<SettingsState>();
+            with_settings_transaction(&app, &state, |transaction| {
+                let snapshot = transaction.candidate_mut();
+                let target = reconnect_workspace_in_settings(snapshot, &previous, &destination)?;
+                let next = sessions::build_reconnect_bootstrap(&app, snapshot)?;
+                if !next.session_warnings.is_empty() {
+                    return Err(
+                        "Проверены не все файлы истории. Сначала обновите список сессий".to_owned(),
+                    );
+                }
+                let old_key = sessions::workspace_lexical_path_key(Path::new(&previous));
+                let new_key = sessions::workspace_lexical_path_key(&target);
+                if next.sessions.iter().any(|session| {
+                    let cwd = Path::new(&session.cwd);
+                    (session.project_key == old_key
+                        && !observed_workspace_matches(cwd, Path::new(&previous), true))
+                        || (session.project_key == new_key
+                            && !observed_workspace_matches(cwd, &target, false))
+                }) {
+                    return Err("Пути записанной истории проекта неоднозначны".to_owned());
+                }
+                if !sessions::workspace_directory_missing(Path::new(&previous))
+                    || reconnect_destination(&destination).ok().as_ref() != Some(&target)
+                {
+                    return Err("Состояние папок изменилось. Обновите список проектов".to_owned());
+                }
+                save_settings(&app, snapshot)?;
+                Ok(next)
+            })
+        },
+    )
+    .await
+}
+
+fn same_literal_workspace(left: &Path, right: &Path) -> bool {
+    sessions::normalize_windows_verbatim_path(left.to_path_buf())
+        == sessions::normalize_windows_verbatim_path(right.to_path_buf())
+}
+
+fn observed_workspace_matches(cwd: &Path, expected: &Path, allow_missing: bool) -> bool {
+    if !cwd.is_absolute() {
+        return false;
+    }
+    match cwd.canonicalize() {
+        Ok(actual) => same_literal_workspace(&actual, expected),
+        Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => {
+            sessions::workspace_directory_missing(cwd) && same_literal_workspace(cwd, expected)
+        }
+        Err(_) => false,
+    }
+}
+
+fn reconnect_destination(destination: &str) -> Result<PathBuf, String> {
+    let path = Path::new(destination);
+    if !path.is_absolute() {
+        return Err("Выберите существующую папку проекта".to_owned());
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Не удалось открыть выбранную папку".to_owned())?;
+    if canonical.to_str().is_none()
+        || !same_literal_workspace(path, &canonical)
+        || !canonical.is_dir()
+    {
+        return Err("Выберите саму папку проекта, а не ссылку или путь через ссылку".to_owned());
+    }
+    Ok(canonical)
+}
+
+fn reconnect_workspace_in_settings(
+    snapshot: &mut AppSettings,
+    previous: &str,
+    destination: &str,
+) -> Result<PathBuf, String> {
+    if sessions::reconnect_path_has_legacy_collision(previous)
+        || sessions::reconnect_path_has_legacy_collision(destination)
+    {
+        return Err("Выбранный путь неоднозначен для списка проектов".to_owned());
+    }
+    if !sessions::workspace_directory_missing(Path::new(previous)) {
+        return Err("Старая папка доступна или не удалось проверить её отсутствие".to_owned());
+    }
+    let old_key = path_key(previous);
+    let mut matching = snapshot
+        .recent_workspaces
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| path_key(path) == old_key);
+    let (index, _) = matching
+        .next()
+        .filter(|(_, path)| path.as_str() == previous)
+        .ok_or_else(|| "Старая запись больше не совпадает со списком проектов".to_owned())?;
+    if matching.next().is_some()
+        || snapshot
+            .hidden_workspaces
+            .iter()
+            .any(|path| path_key(path) == old_key)
+    {
+        return Err("Старая запись неоднозначна или скрыта".to_owned());
+    }
+    let target = reconnect_destination(destination)?;
+    // Bind the name to the same observation that was checked against the confirmed path.
+    let target_key = sessions::workspace_lexical_path_key(&target);
+    if target_key == old_key
+        || snapshot.workspace_names.contains_key(&target_key)
+        || snapshot
+            .recent_workspaces
+            .iter()
+            .chain(&snapshot.hidden_workspaces)
+            .any(|path| path_key(path) == target_key)
+    {
+        return Err("Для новой папки уже есть отдельная запись в настройках проектов".to_owned());
+    }
+
+    snapshot.recent_workspaces[index] = destination.to_owned();
+    if let Some(name) = snapshot.workspace_names.remove(&old_key) {
+        snapshot.workspace_names.insert(target_key, name);
+    }
+    if snapshot
+        .last_workspace
+        .as_ref()
+        .is_some_and(|path| same_literal_workspace(Path::new(path), Path::new(previous)))
+    {
+        snapshot.last_workspace = Some(destination.to_owned());
+    }
+    Ok(target)
 }
 
 #[tauri::command]
@@ -1345,6 +1677,7 @@ pub fn run() {
             add_workspace,
             rename_workspace,
             remove_workspace,
+            reconnect_workspace,
             save_workspace_selection,
             save_settings_bundle,
             set_session_title_pin,

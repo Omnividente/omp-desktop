@@ -184,6 +184,7 @@ export interface WorkspaceSummary {
   sessionCount: number
   lastActive: number
   pinned: boolean
+  directoryMissing?: boolean
 }
 
 export interface SessionScanWarning {

@@ -43,6 +43,7 @@ interface TerminalWorkspaceProps {
   onShowWorkspace: () => void
   onLaunch: (session?: SessionSummary) => void
   onOpenFolder: () => void
+  onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void
   onReveal: (path: string) => void
@@ -122,6 +123,7 @@ export function TerminalWorkspace({
   onShowWorkspace,
   onLaunch,
   onOpenFolder,
+  onReconnectWorkspace,
   onReadTranscript,
   onReady,
   onReorderTabs,
@@ -371,6 +373,7 @@ export function TerminalWorkspace({
           launching={launching}
           onLaunch={onLaunch}
           onOpenFolder={onOpenFolder}
+          onReconnectWorkspace={onReconnectWorkspace}
           onReadTranscript={onReadTranscript}
           onReveal={onReveal}
           runtime={runtime}
@@ -701,6 +704,7 @@ export function TerminalWorkspace({
               launching={launching}
               onLaunch={onLaunch}
               onOpenFolder={onOpenFolder}
+              onReconnectWorkspace={onReconnectWorkspace}
               onReadTranscript={onReadTranscript}
               onError={onError}
               onReveal={onReveal}

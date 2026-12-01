@@ -494,6 +494,7 @@ pub struct WorkspaceSummary {
     pub session_count: usize,
     pub last_active: u64,
     pub pinned: bool,
+    pub directory_missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

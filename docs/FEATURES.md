@@ -11,6 +11,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Project sidebar with persisted recent workspaces.
 
+- If a remembered project folder is missing after an external move, select the old project and choose its new folder. Review both paths before confirming. Desktop updates its recent-project entry and retains a custom name saved against the exact old path. It may not recover a name saved through a previous link. Choose the directory itself, not a path through a link. Files and saved history are never moved by this action. Existing independently saved project entries are not overwritten.
+
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
 
 - On Home, the separate Read button beside each recent session opens its saved history without launching OMP. Resuming a session remains a separate action.

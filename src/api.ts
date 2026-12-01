@@ -109,6 +109,13 @@ export function renameWorkspace(path: string, name: string): Promise<BootstrapPa
   return invokeBootstrap("rename_workspace", { path, name })
 }
 
+export function reconnectWorkspace(
+  previous: string,
+  destination: string,
+): Promise<BootstrapPayload> {
+  return invokeBootstrap("reconnect_workspace", { previous, destination })
+}
+
 export function removeWorkspace(path: string): Promise<BootstrapPayload> {
   return invokeBootstrap("remove_workspace", { path })
 }

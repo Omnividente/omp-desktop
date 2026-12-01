@@ -331,6 +331,9 @@ export function ProjectRail({
           const renaming = renamingWorkspaceKey === workspace.key
           const busy = workspaceBusyKey === workspace.key
           const recentStatus = workspace.pinned ? t(lang, "projectInRecentList") : null
+          const rowDetail = workspace.directoryMissing
+            ? t(lang, "workspaceFolderMissing")
+            : `${workspace.sessionCount} ${t(lang, "sessShort")}`
           return (
             <div className={`project-item-row${active ? " is-active" : ""}`} key={workspace.key}>
               {renaming ? (
@@ -371,7 +374,7 @@ export function ProjectRail({
               ) : (
                 <button
                   aria-expanded={active && revealed}
-                  aria-label={`${workspace.name}, ${query ? workspace.path : `${workspace.sessionCount} ${t(lang, "sessShort")}`}`}
+                  aria-label={`${workspace.name}, ${query ? workspace.path : rowDetail}`}
                   className={`project-item${active ? " is-active is-expanded" : ""}`}
                   disabled={busy}
                   onClick={() => {
@@ -386,9 +389,7 @@ export function ProjectRail({
                   </span>
                   <span className="project-copy">
                     <strong>{workspace.name}</strong>
-                    <small>
-                      {query ? workspace.path : `${workspace.sessionCount} ${t(lang, "sessShort")}`}
-                    </small>
+                    <small>{query ? workspace.path : rowDetail}</small>
                   </span>
                   <span aria-hidden="true" className="project-expand-marker">
                     <Icon name="chevron" size={13} />

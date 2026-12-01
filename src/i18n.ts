@@ -82,6 +82,16 @@ export const UI_TEXT = {
     projectInRecentList: "В списке недавних проектов",
     startWork: "Начало работы",
     workspaceReady: "Рабочая папка готова",
+    workspaceFolderMissing: "Папка не найдена",
+    workspaceFolderMissingHelp:
+      "Если проект уже перенесён, укажите его новую папку. OMP Desktop не переносит файлы или историю.",
+    workspaceReconnect: "Указать новую папку",
+    workspaceReconnectConfirm:
+      "Старая папка: {previous}\nНовая папка: {destination}\n\nИзменится только запись проекта в OMP Desktop. Файлы, история и другие настройки не перемещаются.",
+    workspaceReconnectRefresh:
+      "Папка проекта изменена. Обновите список, чтобы увидеть новую запись.",
+    workspaceReconnectRunning: "Перед сменой папки закройте запущенные сессии старого проекта.",
+    workspaceFolderMissingError: "Папка проекта не найдена. Проверьте путь проекта.",
     workspaceOverview: "Обзор выбранного проекта",
     workspaceSelectionNotSaved:
       "Не удалось запомнить выбор проекта для следующего запуска. Текущий выбор не изменён.",
@@ -922,6 +932,16 @@ export const UI_TEXT = {
     projectInRecentList: "In recent projects",
     startWork: "Getting started",
     workspaceReady: "Workspace ready",
+    workspaceFolderMissing: "Folder not found",
+    workspaceFolderMissingHelp:
+      "If you already moved this project, select its new folder. OMP Desktop will not move files or history.",
+    workspaceReconnect: "Choose new folder",
+    workspaceReconnectConfirm:
+      "Old folder: {previous}\nNew folder: {destination}\n\nOnly the OMP Desktop project entry will change. Files, history, and other settings will not move.",
+    workspaceReconnectRefresh: "Project folder changed. Refresh the list to see the new entry.",
+    workspaceReconnectRunning:
+      "Close the running sessions for the old project before choosing a new folder.",
+    workspaceFolderMissingError: "Project folder not found. Check the project path.",
     workspaceOverview: "Selected project overview",
     workspaceSelectionNotSaved:
       "Could not remember the project selection for the next launch. The current selection is unchanged.",
@@ -1799,6 +1819,15 @@ export const UI_TEXT = {
     projectInRecentList: "在最近项目中",
     startWork: "开始使用",
     workspaceReady: "工作区已就绪",
+    workspaceFolderMissing: "找不到文件夹",
+    workspaceFolderMissingHelp:
+      "如果项目已移动，请选择新文件夹。OMP Desktop 不会移动文件或历史记录。",
+    workspaceReconnect: "选择新文件夹",
+    workspaceReconnectConfirm:
+      "旧文件夹：{previous}\n新文件夹：{destination}\n\n仅修改 OMP Desktop 中的项目条目，不会移动文件、历史记录或其他设置。",
+    workspaceReconnectRefresh: "项目文件夹已更改。请刷新列表查看新条目。",
+    workspaceReconnectRunning: "选择新文件夹前，请关闭旧项目中正在运行的会话。",
+    workspaceFolderMissingError: "找不到项目文件夹。请检查项目路径。",
     workspaceOverview: "所选项目概览",
     workspaceSelectionNotSaved: "无法记住下次启动时使用的项目选择。当前选择未改变。",
     showInExplorer: "在资源管理器中显示",
