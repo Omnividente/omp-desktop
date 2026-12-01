@@ -265,9 +265,12 @@ mod tests {
             let root =
                 std::env::temp_dir().join(format!("omp-linked-{}-{time}", std::process::id()));
             fs::create_dir(&root).unwrap();
-            #[cfg(unix)]
-            let root = root.canonicalize().unwrap();
-            Self(root)
+            // The test runner can supply an alias or differently cased TEMP path.
+            // Fixtures must use the actual directory spelling, just like Git writes
+            // to its linked-worktree metadata. Windows Git uses ordinary drive paths.
+            Self(crate::sessions::normalize_windows_verbatim_path(
+                root.canonicalize().unwrap(),
+            ))
         }
         fn project(&self) -> PathBuf {
             self.0.join("project")
