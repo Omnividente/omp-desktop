@@ -6599,3 +6599,16 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+.model-context-plan-file,
+.model-context-manual-yaml {
+  overflow-wrap: anywhere;
+}
+
+.model-context-manual-yaml {
+  max-width: 100%;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre;
+  background: var(--panel);
+}

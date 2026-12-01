@@ -6,14 +6,17 @@ use crate::{
     provider_config::{models_path, read_optional},
     run_blocking,
     sessions::replace_existing_file_preserving_access,
-    settings::{resolve_omp, with_settings_transaction, SettingsState},
+    settings::{
+        resolve_omp, with_committed_settings_read, with_settings_transaction, SettingsState,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -23,6 +26,8 @@ const STALE: &str = "Настройки изменились. Подготовь
 const UNSUPPORTED: &str = "Desktop не может безопасно изменить окно этой модели. Нужна одна явно заданная текстовая модель без обнаружения и ручных переопределений.";
 const UNKNOWN: &str = "Результат не подтверждён. Файл изменён или недоступен; Desktop не стал его перезаписывать. Проверьте активный файл моделей.";
 const PREVIEW_LIFETIME: Duration = Duration::from_secs(180);
+const MANUAL_PROFILE_LIFETIME: Duration = Duration::from_secs(600);
+const MANUAL_PROFILE_UNAVAILABLE: &str = "Путь к файлу моделей не подтверждён для Windows. Перечитайте настройки OMP и подготовьте план заново.";
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,10 +40,21 @@ pub(crate) struct ContextRequest {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ContextPreview {
-    ticket: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ticket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manual: Option<ManualContextPlan>,
     selector: String,
     current_window: u64,
     next_window: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManualContextPlan {
+    path: String,
+    #[serde(flatten)]
+    insertion: model_context_patch::ManualInsertion,
 }
 
 #[derive(PartialEq, Eq)]
@@ -71,7 +87,113 @@ struct PreviewSlot {
 }
 
 #[derive(Default)]
-pub(crate) struct ContextPlans(Mutex<PreviewSlot>);
+pub(crate) struct ContextPlans {
+    automatic: Mutex<PreviewSlot>,
+    observed_profile: Mutex<ManualProfileState>,
+}
+
+#[derive(Default)]
+struct ManualProfileState {
+    generation: u64,
+    observation: Option<ManualProfileObservation>,
+}
+
+impl ManualProfileState {
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.observation = None;
+        self.generation
+    }
+
+    fn finish(&mut self, generation: u64, observation: Option<ManualProfileObservation>) {
+        if self.generation == generation {
+            self.observation = observation;
+        }
+    }
+}
+
+struct ManualProfileObservation {
+    reported: PathBuf,
+    canonical: PathBuf,
+    context: [u8; 32],
+    expires: Instant,
+}
+
+fn profile_context(settings: &AppSettings) -> Result<[u8; 32], serde_json::Error> {
+    let env = settings.provider_env.iter().collect::<BTreeMap<_, _>>();
+    let state = serde_json::to_vec(&(&settings.omp_executable, env))?;
+    Ok(Sha256::digest(state).into())
+}
+
+pub(crate) fn begin_windows_manual_observation(app: &AppHandle) -> Option<u64> {
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    let plans = app.try_state::<ContextPlans>()?;
+    let mut profile = plans
+        .observed_profile
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    Some(profile.begin())
+}
+
+pub(crate) fn observe_windows_manual_profile(
+    app: &AppHandle,
+    generation: Option<u64>,
+    settings: &AppSettings,
+    reported: Option<&Path>,
+) {
+    let Some(generation) = generation else {
+        return;
+    };
+    let Some(plans) = app.try_state::<ContextPlans>() else {
+        return;
+    };
+    let picked = reported.and_then(|reported| {
+        omp_bridge::custom_provider_write_scope(app, settings, reported).ok()?;
+        Some(ManualProfileObservation {
+            reported: reported.to_owned(),
+            canonical: fs::canonicalize(reported).ok()?,
+            context: profile_context(settings).ok()?,
+            expires: Instant::now() + MANUAL_PROFILE_LIFETIME,
+        })
+    });
+    let mut profile = plans
+        .observed_profile
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    profile.finish(generation, picked);
+}
+
+fn manual_scope(app: &AppHandle, settings: &AppSettings) -> Result<(FileScope, u64), String> {
+    let plans = app.state::<ContextPlans>();
+    let observed = plans
+        .observed_profile
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let bound = observed
+        .observation
+        .as_ref()
+        .filter(|bound| {
+            bound.expires > Instant::now() && profile_context(settings).ok() == Some(bound.context)
+        })
+        .ok_or(MANUAL_PROFILE_UNAVAILABLE)?;
+    omp_bridge::custom_provider_write_scope(app, settings, &bound.reported)
+        .map_err(|_| MANUAL_PROFILE_UNAVAILABLE)?;
+    let directory = fs::canonicalize(&bound.reported).map_err(|_| MANUAL_PROFILE_UNAVAILABLE)?;
+    if directory != bound.canonical {
+        return Err(MANUAL_PROFILE_UNAVAILABLE.to_owned());
+    }
+    let path = models_path(&directory, true)?;
+    Ok((
+        FileScope {
+            executable: String::new(),
+            directory,
+            path,
+        },
+        observed.generation,
+    ))
+}
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,18 +284,55 @@ fn exact_row<'a>(
     Some(selected)
 }
 
+fn valid_selector(request: &ContextRequest) -> bool {
+    !request.provider.is_empty()
+        && request.provider.len() <= 128
+        && !request.provider.chars().any(char::is_control)
+        && !request.model_id.is_empty()
+        && request.model_id.len() <= 256
+        && !request.model_id.chars().any(char::is_control)
+}
+
+fn prepare_manual(
+    app: &AppHandle,
+    settings: &AppSettings,
+    request: &ContextRequest,
+) -> Result<ContextPreview, String> {
+    if !valid_selector(request) {
+        return Err(UNSUPPORTED.to_owned());
+    }
+    let requested = request.window.ok_or(UNSUPPORTED)?;
+    let (file, generation) = manual_scope(app, settings)?;
+    let original = current_bytes(&file)?;
+    let parsed = std::str::from_utf8(&original).map_err(|_| UNSUPPORTED)?;
+    let change = model_context_patch::plan(
+        parsed,
+        &request.provider,
+        &request.model_id,
+        Edit::DeclaredLower { requested },
+    )
+    .ok_or(UNSUPPORTED)?;
+    let (latest, latest_generation) = manual_scope(app, settings)?;
+    if latest != file || generation != latest_generation || current_bytes(&file)? != original {
+        return Err(STALE.to_owned());
+    }
+    let path = file.path.to_str().ok_or(UNSUPPORTED)?.to_owned();
+    let insertion = change.manual_insertion.ok_or(UNSUPPORTED)?;
+    Ok(ContextPreview {
+        ticket: None,
+        manual: Some(ManualContextPlan { path, insertion }),
+        selector: selector(request),
+        current_window: change.declared_window,
+        next_window: change.expected_window,
+    })
+}
+
 fn prepare(
     app: &AppHandle,
     settings: &AppSettings,
     request: &ContextRequest,
 ) -> Result<Prepared, String> {
-    if request.provider.is_empty()
-        || request.provider.len() > 128
-        || request.provider.chars().any(char::is_control)
-        || request.model_id.is_empty()
-        || request.model_id.len() > 256
-        || request.model_id.chars().any(char::is_control)
-    {
+    if !valid_selector(request) {
         return Err(UNSUPPORTED.to_owned());
     }
     let file = scope(app, settings)?;
@@ -271,27 +430,35 @@ pub(crate) async fn preview_model_context(
     request: ContextRequest,
     app: AppHandle,
 ) -> Result<ContextPreview, AppError> {
-    crate::model_file_access::require_supported().map_err(|error| {
-        AppError::from_internal(
-            "model_context_unsupported_platform",
-            "Редактор окна недоступен",
-            error,
-        )
-    })?;
+    if !cfg!(target_os = "windows") {
+        crate::model_file_access::require_supported().map_err(|error| {
+            AppError::from_internal(
+                "model_context_unsupported_platform",
+                "Редактор окна недоступен",
+                error,
+            )
+        })?;
+    }
     run_blocking(
         "проверки окна контекста OMP",
         "model_context_preview_failed",
         "Изменение окна не подготовлено",
         move || {
             let state = app.state::<SettingsState>();
+            if cfg!(target_os = "windows") {
+                return with_committed_settings_read(&state, |settings| {
+                    prepare_manual(&app, settings, &request)
+                });
+            }
             with_settings_transaction(&app, &state, |transaction| {
                 let plans = app.state::<ContextPlans>();
-                let mut slot = plans.0.lock().unwrap_or_else(|p| p.into_inner());
+                let mut slot = plans.automatic.lock().unwrap_or_else(|p| p.into_inner());
                 slot.pending = None;
                 let prepared = prepare(&app, transaction.candidate(), &request)?;
                 slot.id = slot.id.checked_add(1).ok_or(STALE)?;
                 let preview = ContextPreview {
-                    ticket: slot.id.to_string(),
+                    ticket: Some(slot.id.to_string()),
+                    manual: None,
                     selector: selector(&request),
                     current_window: prepared.guard.before,
                     next_window: prepared.guard.after,
@@ -328,7 +495,7 @@ pub(crate) async fn apply_model_context(ticket: String, app: AppHandle) -> Resul
                 let plans = app.state::<ContextPlans>();
                 let pending =
                     {
-                        let mut slot = plans.0.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut slot = plans.automatic.lock().unwrap_or_else(|p| p.into_inner());
                         let id = ticket.parse::<u64>().map_err(|_| STALE)?;
                         if !slot.pending.as_ref().is_some_and(|pending| {
                             id == pending.id && Instant::now() < pending.expires
@@ -354,6 +521,35 @@ pub(crate) async fn apply_model_context(ticket: String, app: AppHandle) -> Resul
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn manual_observation_is_invalidated_by_a_later_attempt_even_if_it_fails() {
+        let mut state = ManualProfileState::default();
+        let sample = || ManualProfileObservation {
+            reported: PathBuf::from("fixture"),
+            canonical: PathBuf::from("fixture"),
+            context: [0; 32],
+            expires: Instant::now() + MANUAL_PROFILE_LIFETIME,
+        };
+        let first = state.begin();
+        state.finish(first, Some(sample()));
+        assert!(state.observation.is_some());
+        let next = state.begin();
+        assert!(state.observation.is_none());
+        state.finish(first, Some(sample()));
+        assert!(state.observation.is_none());
+        state.finish(next, Some(sample()));
+        assert!(state.observation.is_some());
+    }
+
+    #[test]
+    fn manual_cold_settings_read_refuses_without_initializing() {
+        let state = SettingsState::new_uninitialized();
+        assert!(with_committed_settings_read::<()>(&state, |_| {
+            panic!("there must be no snapshot to use");
+        })
+        .is_err());
+    }
 
     #[test]
     fn rolls_back_only_its_own_unverified_bytes() {

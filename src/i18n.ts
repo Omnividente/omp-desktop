@@ -2,6 +2,11 @@ export type Lang = "ru" | "en" | "zh"
 
 export const UI_TEXT = {
   ru: {
+    modelContextManualHelp:
+      "Desktop проверит точную модель и подготовит вставку в файл моделей, не редактируя его. Это окно контекста в новых сессиях OMP, а не лимит Sub2API.",
+    modelContextManualPosition:
+      "Вставьте блок перед строкой {line}, не меняя отступы. Путь взят из последнего успешного чтения настроек OMP, значения из файла. После смены OMP или профиля перечитайте настройки. Если файл менялся, подготовьте новый план.",
+    modelContextCopyInsertion: "Скопировать блок YAML",
     modelContextLinuxOnly:
       "Редактирование пока доступно только в Linux. Здесь файл моделей не меняется.",
     modelContextTitle: "Окно контекста одной модели",
@@ -860,6 +865,11 @@ export const UI_TEXT = {
     failed: "Ошибок",
   },
   en: {
+    modelContextManualHelp:
+      "Desktop checks the exact model and prepares an insertion for the model file without editing it. This is the context window for new OMP sessions, not a Sub2API limit.",
+    modelContextManualPosition:
+      "Insert before line {line} without changing indentation. The file path is from the last successful OMP settings load; the values are from the file. Reload settings after changing OMP or its profile. If the file changed, prepare a new plan.",
+    modelContextCopyInsertion: "Copy YAML insertion",
     modelContextLinuxOnly:
       "Editing is currently available only on Linux. The models file is not changed here.",
     modelContextTitle: "Context window for one model",
@@ -1714,6 +1724,11 @@ export const UI_TEXT = {
     failed: "Failed",
   },
   zh: {
+    modelContextManualHelp:
+      "Desktop 会检查确切的模型并准备模型文件的插入片段，不会编辑文件。这是新 OMP 会话的上下文窗口，不是 Sub2API 限制。",
+    modelContextManualPosition:
+      "在第 {line} 行之前插入，不要更改缩进。文件路径来自上次成功加载的 OMP 设置，数值来自文件。更改 OMP 或配置后请重新加载设置。如果文件已更改，请重新生成方案。",
+    modelContextCopyInsertion: "复制 YAML 插入片段",
     modelContextLinuxOnly: "目前仅可在 Linux 上编辑。此处不会更改模型文件。",
     modelContextTitle: "单个模型的上下文窗口",
     modelContextHelp:

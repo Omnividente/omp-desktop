@@ -2067,6 +2067,7 @@ export function SettingsPanel({
                       language={language}
                       models={ompConfig.models}
                       supported={runtime.platform === "linux"}
+                      manualOnly={runtime.platform === "windows"}
                       onApplyStart={() => setWritingModelContext(true)}
                       onApplyEnd={() => setWritingModelContext(false)}
                       onApplied={acceptVerifiedContext}

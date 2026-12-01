@@ -1,10 +1,15 @@
 /** @vitest-environment jsdom */
 import { act } from "react"
 import { createRoot } from "react-dom/client"
+import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { expect, it, vi } from "vitest"
 import { ModelContextEditor } from "./ModelContextEditor"
 import { applyModelContext, previewModelContext } from "./api"
 import type { OmpModelInfo } from "./types"
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn().mockResolvedValue(undefined),
+}))
 
 vi.mock("./api", () => ({
   previewModelContext: vi.fn(),
@@ -119,5 +124,69 @@ it("offers no file-edit controls on platforms without permission-preserving repl
     expect(host.querySelector("button, input, select")).toBeNull()
   } finally {
     act(() => root.unmount())
+  }
+})
+
+it("lets Windows copy only the checked insertion and never offers to apply", async () => {
+  vi.clearAllMocks()
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const yaml = '    modelOverrides:\r\n      "same":\r\n        contextWindow: 500000\r\n'
+  const path = "D:\\fixture\\models.yml"
+  const preview = vi.mocked(previewModelContext).mockResolvedValue({
+    manual: { path, beforeLine: 12, yaml },
+    selector: first.selector,
+    currentWindow: 600000,
+    nextWindow: 500000,
+  })
+  const button = (text: string) =>
+    Array.from(host.querySelectorAll("button")).find((element) => element.textContent === text)!
+  const fill = (selector: string, value: string) => {
+    const input = host.querySelector<HTMLInputElement>(selector)!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+  }
+  try {
+    act(() =>
+      root.render(
+        <ModelContextEditor
+          models={[first]}
+          language="en"
+          blocked={false}
+          supported={false}
+          manualOnly
+          onApplyStart={vi.fn()}
+          onApplyEnd={vi.fn()}
+          onApplied={vi.fn()}
+        />,
+      ),
+    )
+    act(() => button("Context window for one model").click())
+    fill("input[type=search]", "same")
+    const select = host.querySelector("select")!
+    act(() => {
+      select.value = first.selector
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    fill('input[inputmode="numeric"]', "500000")
+    await act(async () => button("Preview reduction").click())
+    expect(preview).toHaveBeenCalledExactlyOnceWith(first.provider, first.id, 500000)
+    expect(host.textContent).toContain("Insert before line 12")
+    expect(host.textContent).toContain(path)
+    expect(host.querySelector("pre")?.textContent).toBe(yaml)
+    expect(button("Apply to model")).toBeUndefined()
+    expect(host.textContent).not.toContain("Restore original")
+    expect(writeText).not.toHaveBeenCalled()
+    await act(async () => button("Copy YAML insertion").click())
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(yaml)
+    expect(applyModelContext).not.toHaveBeenCalled()
+    fill('input[inputmode="numeric"]', "490000")
+    expect(host.querySelector("pre")).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    host.remove()
   }
 })

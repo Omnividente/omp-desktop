@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { CopyButton } from "./CopyButton"
 import {
   applyModelContext,
   errorMessage,
@@ -14,6 +15,7 @@ export function ModelContextEditor({
   language,
   blocked,
   supported,
+  manualOnly = false,
   onApplyStart,
   onApplyEnd,
   onApplied,
@@ -22,6 +24,7 @@ export function ModelContextEditor({
   language: Lang
   blocked: boolean
   supported: boolean
+  manualOnly?: boolean
   onApplyStart: () => void
   onApplyEnd: () => void
   onApplied: (model: OmpModelInfo, before: number, after: number) => void
@@ -83,14 +86,15 @@ export function ModelContextEditor({
   }
 
   async function apply() {
-    if (blocked || busy || !preview || !model) return
+    if (blocked || busy || manualOnly || !preview?.ticket || !model) return
+    const ticket = preview.ticket
     const accepted = preview
     setPreview(null)
     setError(null)
     setBusy(true)
     onApplyStart()
     try {
-      const after = await applyModelContext(accepted.ticket)
+      const after = await applyModelContext(ticket)
       onApplied(model, accepted.currentWindow, after)
       setDraft("")
       setConfirmed(after)
@@ -102,7 +106,7 @@ export function ModelContextEditor({
     }
   }
 
-  if (!supported) {
+  if (!supported && !manualOnly) {
     return (
       <section className="settings-section model-context-editor">
         <strong>{t(language, "modelContextTitle")}</strong>
@@ -131,7 +135,9 @@ export function ModelContextEditor({
         {t(language, "modelContextTitle")}
       </button>
       <div id="model-context-controls" hidden={!expanded}>
-        <p className="field-help">{t(language, "modelContextHelp")}</p>
+        <p className="field-help">
+          {t(language, manualOnly ? "modelContextManualHelp" : "modelContextHelp")}
+        </p>
         {blocked && <p className="field-help">{t(language, "modelContextBlocked")}</p>}
         <fieldset disabled={blocked || busy} className="model-context-fields">
           <label className="field">
@@ -202,13 +208,15 @@ export function ModelContextEditor({
                 >
                   {t(language, "modelContextPreview")}
                 </button>
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() => void prepare(null)}
-                >
-                  {t(language, "modelContextRestore")}
-                </button>
+                {!manualOnly && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => void prepare(null)}
+                  >
+                    {t(language, "modelContextRestore")}
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -219,10 +227,34 @@ export function ModelContextEditor({
                 <br />
                 {format(preview.currentWindow)} → {format(preview.nextWindow)}
               </p>
+              {manualOnly && preview.manual && (
+                <>
+                  <p>
+                    {t(language, "modelContextManualPosition").replace(
+                      "{line}",
+                      String(preview.manual.beforeLine),
+                    )}
+                  </p>
+                  <code className="model-context-plan-file">{preview.manual.path}</code>
+                  <pre className="model-context-manual-yaml">
+                    <code>{preview.manual.yaml}</code>
+                  </pre>
+                </>
+              )}
               <div className="model-context-actions">
-                <button className="button primary" type="button" onClick={() => void apply()}>
-                  {t(language, "modelContextApply")}
-                </button>
+                {manualOnly && preview.manual && (
+                  <CopyButton
+                    text={preview.manual.yaml}
+                    label={t(language, "modelContextCopyInsertion")}
+                    lang={language}
+                    onError={setError}
+                  />
+                )}
+                {!manualOnly && preview.ticket && (
+                  <button className="button primary" type="button" onClick={() => void apply()}>
+                    {t(language, "modelContextApply")}
+                  </button>
+                )}
                 <button className="button secondary" type="button" onClick={clear}>
                   {t(language, "cancel")}
                 </button>
