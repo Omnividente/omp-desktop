@@ -63,6 +63,7 @@ import {
   launchPresetIsAvailable,
   projectPresetEvidence,
   ProjectLaunchPresetDialog,
+  savedSessionModelStart,
   settleProjectPresetRequest,
 } from "./ProjectLaunchPresetDialog"
 import {
@@ -3342,6 +3343,15 @@ function App() {
             setActiveTabId(null)
           }}
           onLaunch={(session) => void launchSession(session)}
+          onLaunchWithSavedModel={(session) => {
+            if (!selectedWorkspace) return
+            const selection = savedSessionModelStart(
+              ompConfig?.models ?? [],
+              selectedWorkspace.path,
+              session,
+            )
+            if (selection) void launchSession(undefined, undefined, selection)
+          }}
           onOpenFolder={() => void openFolder()}
           onReadTranscript={readTerminalTranscript}
           onReorderTabs={handleReorderTabs}

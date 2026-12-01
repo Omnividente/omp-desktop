@@ -3762,6 +3762,20 @@ button:disabled {
   gap: 9px;
 }
 
+.hero-saved-model {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.hero-saved-model small {
+  color: var(--chrome-text-soft, #909a93);
+  font-size: 0.6875rem;
+  overflow-wrap: anywhere;
+}
+
 .hero-mark {
   z-index: 1;
   display: flex;
