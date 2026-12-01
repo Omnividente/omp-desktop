@@ -2,6 +2,7 @@ import type { RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
 import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
+import { ProjectWorktrees } from "./ProjectWorktrees"
 import { t, type Lang } from "./i18n"
 import type { RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
 import { formatRelative, formatShortcut } from "./uiUtils"
@@ -118,6 +119,9 @@ export function WorkspaceHome({
               </button>
             )}
           </div>
+          {workspace.pinned && (
+            <ProjectWorktrees key={workspace.path} workspacePath={workspace.path} lang={lang} />
+          )}
         </div>
         <div className="hero-mark" aria-hidden="true">
           <Icon name="logo" size={112} />
