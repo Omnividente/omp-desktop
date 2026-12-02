@@ -5168,6 +5168,29 @@ button:disabled {
   font-weight: 500;
 }
 
+.settings-draft-review {
+  flex-shrink: 0;
+  min-width: 0;
+  padding: 8px 0;
+  color: var(--chrome-text-soft, #8e9891);
+  font-size: 0.75rem;
+}
+
+.settings-draft-review button {
+  min-height: 28px;
+  padding: 4px 8px;
+  font: inherit;
+  text-align: start;
+}
+
+.settings-draft-review ul {
+  max-height: min(78px, 14vh);
+  margin: 8px 0 0;
+  padding-inline-start: 1.5rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
 .settings-actions {
   display: flex;
   justify-content: flex-end;
