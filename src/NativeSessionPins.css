@@ -1,0 +1,25 @@
+.native-session-pins {
+  display: grid;
+  gap: 5px;
+  padding: 0;
+  list-style: none;
+}
+
+.native-session-pins .button {
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+
+.native-session-pins .button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.native-session-pins .button small {
+  margin-left: auto;
+  flex: none;
+  color: var(--muted);
+}

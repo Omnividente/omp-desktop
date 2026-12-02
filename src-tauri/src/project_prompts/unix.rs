@@ -54,7 +54,7 @@ impl Directory {
         })
     }
 
-    pub(super) fn open_template(&self, name: &str) -> io::Result<File> {
+    pub(crate) fn open_regular(&self, name: &str) -> io::Result<File> {
         let before = statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile || before.st_nlink != 1
         {

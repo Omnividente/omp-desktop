@@ -135,7 +135,7 @@ impl Directory {
         )
     }
 
-    pub(super) fn open_template(&self, name: &str) -> io::Result<File> {
+    pub(crate) fn open_regular(&self, name: &str) -> io::Result<File> {
         // The entire ancestor chain is pinned and each step refused redirection.
         // Open the file itself without resolution and check the same handle we read.
         let file = OpenOptions::new()

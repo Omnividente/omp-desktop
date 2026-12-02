@@ -248,6 +248,10 @@ export function deleteSession(path: string, forceSessionLease = false): Promise<
   return invokeBootstrap("delete_session", { path, forceSessionLease })
 }
 
+export function pickNativeSessionPins(): Promise<string[] | null> {
+  return invoke("pick_native_session_pins")
+}
+
 export function readSessionTranscript(path: string): Promise<SessionTranscript> {
   return invoke("read_session_transcript", { path })
 }
