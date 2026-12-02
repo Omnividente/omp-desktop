@@ -6571,3 +6571,69 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   display: block;
   font-weight: normal;
 }
+
+.terminal-buffer-find-trigger {
+  position: absolute;
+  z-index: 5;
+  top: 8px;
+  right: 44px;
+  display: grid;
+  width: 25px;
+  height: 25px;
+  place-items: center;
+  padding: 0;
+  color: var(--chrome-text-soft, #718078);
+  border: 1px solid var(--chrome-border, #303a33);
+  border-radius: 6px;
+  background: var(--chrome-surface, rgba(16, 19, 18, 0.9));
+  cursor: pointer;
+}
+
+.terminal-buffer-find-trigger:hover,
+.terminal-buffer-find-trigger:focus-visible,
+.terminal-buffer-find-trigger[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.terminal-buffer-find:not([hidden]) {
+  position: absolute;
+  z-index: 7;
+  top: 38px;
+  right: 14px;
+  display: grid;
+  gap: 5px;
+  width: min(390px, calc(100% - 28px));
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel-raised);
+  box-shadow: 0 8px 26px #0008;
+}
+
+.terminal-buffer-find-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, auto);
+  align-items: center;
+  gap: 4px;
+}
+
+.terminal-buffer-find-controls > input {
+  width: 100%;
+  min-width: 0;
+}
+
+.terminal-buffer-find-controls > button:nth-of-type(1) svg {
+  rotate: -90deg;
+}
+
+.terminal-buffer-find-controls > button:nth-of-type(2) svg {
+  rotate: 90deg;
+}
+
+.terminal-buffer-find-status {
+  display: grid;
+  gap: 2px;
+  color: var(--text-soft);
+  font-size: 0.75rem;
+}
