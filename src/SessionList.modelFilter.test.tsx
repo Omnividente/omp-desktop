@@ -212,3 +212,19 @@ it("reveals the selected result after clearing a model-only filter in a long lis
   ).toBe("session-0")
   expect(div.querySelector<HTMLElement>(".session-list")!.scrollTop).toBeGreaterThan(0)
 })
+
+it("focuses the real schedule trigger before opening, even after pointer-style click from search", async () => {
+  const render = await mount([session("target", "alpha")])
+  let focusedOnOpen: Element | null = null
+  await render({
+    onOpenSavedSchedules: () => {
+      focusedOnOpen = document.activeElement
+    },
+  })
+  const trigger = div.querySelector<HTMLButtonElement>('button[aria-label="Scheduled prompts"]')!
+  const search = div.querySelector<HTMLInputElement>(".search-box input")!
+  search.focus()
+  expect(document.activeElement).toBe(search)
+  await act(async () => trigger.click())
+  expect(focusedOnOpen).toBe(trigger)
+})

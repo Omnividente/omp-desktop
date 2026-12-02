@@ -99,6 +99,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 ## History and completed answers
 
 - When opening a saved transcript, Desktop can show the count and earliest local due time from a complete, readable OMP 19.4 `/schedule` snapshot. OMP may send those prompts after resume. This is not live or delivery status; an absent notice does not establish an empty queue. Unsent prompt bodies in scheduler snapshots are omitted from service rows, search and transcript copies. Desktop does not change the queue or start OMP to read it.
+- In a project's history, open **Scheduled prompts** to see matching sessions ordered by their earliest saved due time. It uses complete file summaries of up to 4 MiB each, as last read; an omitted session does not prove that its queue is empty. This read-only panel doesn't start OMP, switch tabs, or display unsent text. It omits ambiguous IDs and requires the exact recorded project path.
 
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 

@@ -51,6 +51,7 @@ import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
 import { SessionCopyModal } from "./SessionCopyModal"
+import { ScheduledSessionsModal } from "./ScheduledSessionsModal"
 import { ImportSessionModal } from "./ImportSessionModal"
 import { Icon } from "./Icon"
 import { thinkingOptionsForModel } from "./ModelPicker"
@@ -1585,6 +1586,13 @@ function App() {
     return payload.sessions.filter((session) => session.projectKey === selectedWorkspace.key)
   }, [payload, selectedWorkspace])
 
+  const [scheduleWorkspacePath, setScheduleWorkspacePath] = useState<string | null>(null)
+  const scheduleDialogOpen =
+    scheduleWorkspacePath !== null && scheduleWorkspacePath === selectedWorkspace?.path
+  useEffect(() => {
+    if (scheduleWorkspacePath !== null && !scheduleDialogOpen) setScheduleWorkspacePath(null)
+  }, [scheduleDialogOpen, scheduleWorkspacePath])
+
   const visibleSessions = useMemo(() => {
     const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
     if (!query) return workspaceSessions
@@ -2862,6 +2870,7 @@ function App() {
       if (
         incidentCenterOpen ||
         resourceHealthOpen ||
+        scheduleDialogOpen ||
         settingsOpen ||
         codexOpen ||
         ompFilePickerOpen ||
@@ -2913,6 +2922,7 @@ function App() {
     resourceHealthOpen,
     settingsOpen,
     transcriptSession,
+    scheduleDialogOpen,
   ])
 
   if (settingsRecovery) {
@@ -3088,6 +3098,7 @@ function App() {
             codexOpen ||
             ompFilePickerOpen ||
             copySession !== null ||
+            scheduleDialogOpen ||
             pendingOmpImportPath !== null ||
             transcriptSession !== null
           }
@@ -3142,6 +3153,7 @@ function App() {
             onLaunchSession: (session) => void launchSession(session),
             onLoadTranscript: (session) => void loadTranscript(session),
             onNewSession: () => void launchSession(),
+            onOpenSavedSchedules: () => setScheduleWorkspacePath(selectedWorkspace?.path ?? null),
             onOpenCodex: () => void openCodexImport(),
             onRenameKeyDown: handleRenameKeyDown,
             onRenameValueChange: changeRenameValue,
@@ -3260,6 +3272,16 @@ function App() {
           onSaved={handleSettingsSaved}
           runtime={payload.runtime}
           settings={payload.settings}
+        />
+      )}
+
+      {scheduleDialogOpen && selectedWorkspace && (
+        <ScheduledSessionsModal
+          language={lang}
+          onClose={() => setScheduleWorkspacePath(null)}
+          projectName={selectedWorkspace.name}
+          projectPath={selectedWorkspace.path}
+          sessions={workspaceSessions}
         />
       )}
 

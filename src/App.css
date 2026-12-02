@@ -6571,3 +6571,28 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   display: block;
   font-weight: normal;
 }
+
+.scheduled-sessions-panel .scheduled-sessions-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.scheduled-sessions-scroll ol {
+  margin: 12px 0 0;
+  padding-inline-start: 24px;
+}
+
+.scheduled-sessions-scroll li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--chrome-border);
+}
+
+.scheduled-sessions-scroll li > * {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.scheduled-sessions-scroll li > small {
+  color: var(--muted);
+}
