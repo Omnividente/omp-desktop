@@ -1,4 +1,4 @@
-use super::{unavailable, Entry, MAX_FILE_BYTES};
+use super::{safe_segment, unavailable, Entry, MAX_FILE_BYTES};
 use rustix::fs::{fstat, open, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
 use std::{
     fs::File,
@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path},
 };
 
-pub(super) struct Directory(OwnedFd);
+pub(crate) struct Directory(OwnedFd);
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -15,7 +15,7 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 
 impl Directory {
-    pub(super) fn project(path: &Path) -> io::Result<Self> {
+    pub(crate) fn project(path: &Path) -> io::Result<Self> {
         let mut components = path.components();
         if components.next() != Some(Component::RootDir) {
             return Err(unavailable());
@@ -30,7 +30,7 @@ impl Directory {
         Ok(Self(dir))
     }
 
-    pub(super) fn subdir(&self, name: &str) -> io::Result<Self> {
+    pub(crate) fn subdir(&self, name: &str) -> io::Result<Self> {
         let child = openat(&self.0, name, DIRECTORY, Mode::empty())?;
         if fstat(&child)?.st_dev != fstat(&self.0)?.st_dev {
             return Err(unavailable());
@@ -38,7 +38,13 @@ impl Directory {
         Ok(Self(child))
     }
 
-    pub(super) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<Option<String>>>> {
+    pub(crate) fn same_inode(&self, other: &Self) -> io::Result<bool> {
+        let left = fstat(&self.0)?;
+        let right = fstat(&other.0)?;
+        Ok(left.st_dev == right.st_dev && left.st_ino == right.st_ino)
+    }
+
+    pub(crate) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<Option<String>>>> {
         Ok(Dir::read_from(&self.0)?.map(|entry| {
             let entry = entry?;
             Ok(entry.file_name().to_str().ok().map(str::to_owned))
@@ -55,6 +61,13 @@ impl Directory {
     }
 
     pub(super) fn open_template(&self, name: &str) -> io::Result<File> {
+        self.open_regular(name, MAX_FILE_BYTES)
+    }
+
+    pub(crate) fn open_regular(&self, name: &str, max_bytes: u64) -> io::Result<File> {
+        if !safe_segment(name) {
+            return Err(unavailable());
+        }
         let before = statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile || before.st_nlink != 1
         {
@@ -73,7 +86,7 @@ impl Directory {
             || after.st_ino != before.st_ino
             || after.st_nlink != 1
             || after.st_size < 0
-            || after.st_size as u64 > MAX_FILE_BYTES
+            || after.st_size as u64 > max_bytes
         {
             return Err(unavailable());
         }

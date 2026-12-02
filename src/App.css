@@ -6613,3 +6613,57 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   resize: vertical;
   font-family: var(--font-mono);
 }
+
+.settings-backdrop.recorded-files-backdrop {
+  z-index: 101;
+  background: color-mix(in srgb, var(--chrome-scrim, #0406059e) 65%, transparent);
+  backdrop-filter: none;
+}
+
+.settings-panel.recorded-files-panel {
+  width: min(38rem, 96vw);
+}
+
+.recorded-files-scope {
+  color: var(--muted);
+}
+
+.recorded-files-content {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.recorded-files-content:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.recorded-files-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recorded-files-list li {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.recorded-files-list li code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.recorded-files-list li span {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--muted);
+}

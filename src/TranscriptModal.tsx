@@ -16,6 +16,7 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import { RecordedFileChangesDialog } from "./RecordedFileChangesDialog"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -85,6 +86,34 @@ export function TranscriptModal({
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
+  const [fileChangesRequest, setFileChangesRequest] = useState<{
+    transcript: SessionTranscript
+    selected: SessionSummary
+  } | null>(null)
+  const fileChangesRequestIsCurrent =
+    fileChangesRequest !== null &&
+    fileChangesRequest.transcript === transcript &&
+    fileChangesRequest.selected === transcriptSession &&
+    !transcriptLoading
+  const fileChangesTrigger = useRef<HTMLButtonElement>(null)
+  const restoreFileChangesTrigger = useRef<typeof fileChangesRequest>(null)
+  const closeFileChanges = () => {
+    restoreFileChangesTrigger.current = fileChangesRequest
+    setFileChangesRequest(null)
+  }
+  useLayoutEffect(() => {
+    if (fileChangesRequest && !fileChangesRequestIsCurrent) {
+      // A late result from the previously selected archive must never cover the new reader.
+      setFileChangesRequest(null)
+    }
+    const restore = restoreFileChangesTrigger.current
+    if (!fileChangesRequest && restore) {
+      restoreFileChangesTrigger.current = null
+      if (restore.transcript === transcript && restore.selected === transcriptSession) {
+        fileChangesTrigger.current?.focus({ preventScroll: true })
+      }
+    }
+  }, [fileChangesRequest, fileChangesRequestIsCurrent, transcript, transcriptSession])
   const [sourceMode, setSourceMode] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
   const [latestRequest, setLatestRequest] = useState(0)
@@ -490,8 +519,13 @@ export function TranscriptModal({
     onRefresh()
   }
 
-  return (
-    <div className="settings-backdrop" onMouseDown={onClose} role="presentation">
+  const transcriptDialog = (
+    <div
+      className="settings-backdrop"
+      inert={fileChangesRequestIsCurrent}
+      onMouseDown={onClose}
+      role="presentation"
+    >
       <section
         aria-labelledby="transcript-title"
         aria-modal="true"
@@ -524,6 +558,18 @@ export function TranscriptModal({
             </small>
           </div>
           <div className="transcript-header-actions">
+            {transcript && (
+              <button
+                aria-label={t(lang, "recordedFilesButton")}
+                className="icon-button"
+                onClick={() => setFileChangesRequest({ transcript, selected: transcriptSession })}
+                ref={fileChangesTrigger}
+                title={t(lang, "recordedFilesButton")}
+                type="button"
+              >
+                <Icon name="folder" />
+              </button>
+            )}
             <button
               className="button secondary transcript-reread-button"
               disabled={launching !== null || !runtimeAvailable}
@@ -975,6 +1021,18 @@ export function TranscriptModal({
         )}
       </section>
     </div>
+  )
+  return (
+    <>
+      {transcriptDialog}
+      {fileChangesRequestIsCurrent && (
+        <RecordedFileChangesDialog
+          lang={lang}
+          onClose={closeFileChanges}
+          session={fileChangesRequest.transcript.session}
+        />
+      )}
+    </>
   )
 }
 

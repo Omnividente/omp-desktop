@@ -13,6 +13,7 @@ mod provider_config;
 mod resource_health;
 mod secrets;
 mod session_deletion;
+mod session_file_changes;
 mod session_lease;
 mod sessions;
 mod settings;
@@ -1201,6 +1202,29 @@ async fn read_session_transcript(
 }
 
 #[tauri::command]
+async fn read_recorded_file_changes(
+    request: session_file_changes::RecordedFileChangesRequest,
+    app: AppHandle,
+) -> Result<Option<session_file_changes::RecordedFileChanges>, AppError> {
+    run_blocking(
+        "чтения журнала изменений файлов",
+        "session_file_changes_read_failed",
+        "Журнал изменений файлов недоступен",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            let root = settings::session_root(&app, &snapshot)?;
+            Ok(sessions::with_session_import_guard(|| {
+                session_file_changes::read(&root, &request).ok()
+            }))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTranscript, AppError> {
     run_blocking(
         "чтения завершённых ответов",
@@ -1353,6 +1377,7 @@ pub fn run() {
             import_sessions,
             list_codex_sessions,
             read_session_transcript,
+            read_recorded_file_changes,
             read_session_answers,
             content_links::open_content_link,
             project_prompts::list_project_prompts,

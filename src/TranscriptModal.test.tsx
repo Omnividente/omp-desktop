@@ -4,7 +4,7 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readSessionTranscript, openContentLink } from "./api"
+import { readSessionTranscript, readRecordedFileChanges, openContentLink } from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 }))
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
+  readRecordedFileChanges: vi.fn(),
   openContentLink: vi.fn().mockResolvedValue(undefined),
   errorMessage: (error: unknown) => String(error),
 }))
@@ -1859,4 +1860,76 @@ it("reuses a retained snapshot only after Retry succeeds without displaying it d
   expect(lexer).not.toHaveBeenCalled()
   expect(writeText).not.toHaveBeenCalled()
   expect(openContentLink).not.toHaveBeenCalled()
+})
+
+it("opens only the selected journal without losing the underlying transcript or Escape focus", async () => {
+  vi.mocked(readRecordedFileChanges).mockResolvedValueOnce({
+    files: [{ path: "/tmp/fixture/проверка.txt", changes: 2, lastChangeAt: 1760000000000 }],
+    omittedPaths: 1,
+    skippedRecords: 1,
+  })
+  const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Session files"]')!
+  expect(trigger).toBeTruthy()
+  expect(readRecordedFileChanges).not.toHaveBeenCalled()
+  await act(async () => trigger.click())
+  const panel = container.querySelector<HTMLElement>(".recorded-files-panel")!
+  expect(document.activeElement).toBe(panel)
+  const files = panel.querySelector<HTMLElement>('[aria-label="Recorded files list"]')!
+  expect(files.tabIndex).toBe(0)
+  await act(async () => files.focus())
+  expect(document.activeElement).toBe(files)
+  expect(panel.textContent).toContain("/tmp/fixture/проверка.txt")
+  expect(panel.textContent).toContain("Recorded changes: 2")
+  expect(panel.textContent).toContain("Earlier paths not shown: 1")
+  expect(panel.textContent).toContain("Some records were skipped: 1.")
+  expect(readRecordedFileChanges).toHaveBeenCalledExactlyOnceWith(transcript.session)
+  expect(container.querySelector(".transcript-panel")?.parentElement?.hasAttribute("inert")).toBe(
+    true,
+  )
+  await act(async () =>
+    files.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  )
+  expect(container.querySelector(".recorded-files-panel")).toBeNull()
+  expect(container.querySelector(".transcript-panel")).not.toBeNull()
+  expect(document.activeElement).toBe(trigger)
+  expect(writeText).not.toHaveBeenCalled()
+  expect(openContentLink).not.toHaveBeenCalled()
+})
+
+it("distinguishes an unavailable file journal from an empty one", async () => {
+  vi.mocked(readRecordedFileChanges).mockResolvedValueOnce(null)
+  await click("Session files")
+  const panel = container.querySelector<HTMLElement>(".recorded-files-panel")!
+  expect(panel.textContent).toContain("The journal is unavailable. Files may still have changed.")
+  expect(panel.textContent).not.toContain("No file changes in the journal")
+})
+
+it("discards a late journal result when the reader moves to another snapshot", async () => {
+  let complete!: (value: Awaited<ReturnType<typeof readRecordedFileChanges>>) => void
+  vi.mocked(readRecordedFileChanges).mockReturnValueOnce(
+    new Promise((resolve) => {
+      complete = resolve
+    }),
+  )
+  await click("Session files")
+  expect(container.querySelector(".recorded-files-panel")).not.toBeNull()
+  const other = {
+    ...transcript.session,
+    id: "another-fixture",
+    filePath: `${session.filePath}.other`,
+    title: "Another fixture",
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({ ...transcript, session: other })
+  await click("Open other transcript")
+  expect(container.querySelector(".recorded-files-panel")).toBeNull()
+  expect(container.querySelector("#transcript-title")?.textContent).toBe("Another fixture")
+  await act(async () =>
+    complete({
+      files: [{ path: "/tmp/previous-archive.ts", changes: 1, lastChangeAt: 1760000000000 }],
+      omittedPaths: 0,
+      skippedRecords: 0,
+    }),
+  )
+  expect(container.textContent).not.toContain("previous-archive.ts")
+  expect(container.querySelector(".recorded-files-panel")).toBeNull()
 })

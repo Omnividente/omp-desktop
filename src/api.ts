@@ -8,6 +8,7 @@ import type {
   OmpConfigSnapshot,
   OmpUpdateInfo,
   SessionTranscript,
+  SessionSummary,
   ResourceHealthSnapshot,
   RuntimeInfo,
   SettingsSavePayload,
@@ -250,6 +251,19 @@ export function deleteSession(path: string, forceSessionLease = false): Promise<
 
 export function readSessionTranscript(path: string): Promise<SessionTranscript> {
   return invoke("read_session_transcript", { path })
+}
+
+export interface RecordedFileChanges {
+  files: { path: string; changes: number; lastChangeAt: number }[]
+  omittedPaths: number
+  skippedRecords: number
+}
+
+export function readRecordedFileChanges(
+  session: SessionSummary,
+): Promise<RecordedFileChanges | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("read_recorded_file_changes", { request: { path, id, cwd, createdAt } })
 }
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
