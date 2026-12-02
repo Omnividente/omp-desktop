@@ -202,3 +202,30 @@ it("does not reopen or refresh a project hit at a different occurrence when its 
   expect(state.transcriptError).toContain("matched message is no longer")
   expect(state.transcriptDialogueTarget).toBeNull()
 })
+
+it("retains the selected project scope when refreshing after a new phrase", async () => {
+  const snapshot = transcript("/one.jsonl")
+  const workspace = snapshot.session.cwd
+  const expectedScope = {
+    workspacePath: workspace,
+    sessionId: snapshot.session.id,
+    cwd: snapshot.session.cwd,
+    createdAt: snapshot.session.createdAt,
+  }
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(snapshot)
+  await act(async () => state.loadDialogueMatch(snapshot.session, "first", anchor, workspace))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor, expectedScope)
+  expect(state.transcriptSearchWorkspacePath).toBe(workspace)
+  act(() => state.setSearch("second"))
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...snapshot,
+    session: { ...snapshot.session, createdAt: "replaced" },
+  })
+  await act(async () => state.loadTranscript(snapshot.session))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", undefined, expectedScope)
+  expect(state.transcriptError).toContain("The session changed")
+  expect(state.transcript).toBeNull()
+  act(() => state.closeTranscript())
+  expect(state.transcriptSearchWorkspacePath).toBeNull()
+})

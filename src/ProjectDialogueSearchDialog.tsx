@@ -15,14 +15,21 @@ const SESSION_LIMIT = 20
 interface Props {
   language: Lang
   workspace: WorkspaceSummary
+  workspaces: readonly WorkspaceSummary[]
   sessions: SessionSummary[]
   onClose: () => void
-  onRead: (session: SessionSummary, query: string, anchor: ProjectDialogueAnchor) => void
+  onRead: (
+    workspace: WorkspaceSummary,
+    session: SessionSummary,
+    query: string,
+    anchor: ProjectDialogueAnchor,
+  ) => void
 }
 
 export function ProjectDialogueSearchDialog({
   language,
-  workspace,
+  workspace: currentWorkspace,
+  workspaces,
   sessions,
   onClose,
   onRead,
@@ -34,19 +41,27 @@ export function ProjectDialogueSearchDialog({
   const request = useRef(0)
   const pending = useRef(false)
   const [query, setQuery] = useState("")
+  const [scope, setScope] = useState<WorkspaceSummary | null>(null)
+  const workspace =
+    workspaces.find((item) => item.key === scope?.key && item.path === scope.path) ??
+    currentWorkspace
   const [busy, setBusy] = useState(false)
   const [completed, setCompleted] = useState<{
+    workspace: WorkspaceSummary
     result: ProjectDialogueSearch
     sessions: Map<string, SessionSummary>
   } | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{
+    workspace: WorkspaceSummary
+    message: string
+  } | null>(null)
   const candidates = useMemo(
     () =>
       sessions
-        .filter((session) => session.hasMessages)
+        .filter((session) => session.projectKey === workspace.key && session.hasMessages)
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, SESSION_LIMIT),
-    [sessions],
+    [sessions, workspace.key],
   )
   const modalKey = useModalFocus(panel, onClose)
   useLayoutEffect(() => input.current?.focus({ preventScroll: true }), [])
@@ -57,14 +72,27 @@ export function ProjectDialogueSearchDialog({
     [],
   )
 
-  const result = completed?.result
+  const sameWorkspace = (item: WorkspaceSummary) =>
+    item.key === workspace.key && item.path === workspace.path
+  useLayoutEffect(() => {
+    if (scope && !workspaces.some((item) => item.key === scope.key && item.path === scope.path)) {
+      setScope(null)
+      setCompleted(null)
+      setFailure(null)
+    }
+  }, [scope, workspaces])
+  const result = completed && sameWorkspace(completed.workspace) ? completed.result : null
+  const error = failure && sameWorkspace(failure.workspace) ? failure.message : null
   const hits = (result?.hits ?? []).flatMap((hit) => {
     const expected = completed?.sessions.get(hit.path)
     const session =
       expected &&
       candidates.find(
         (item) =>
-          item.filePath === hit.path && item.id === expected.id && item.cwd === expected.cwd,
+          item.filePath === hit.path &&
+          item.id === expected.id &&
+          item.cwd === expected.cwd &&
+          item.createdAt === expected.createdAt,
       )
     return session ? [{ ...hit, session }] : []
   })
@@ -76,7 +104,7 @@ export function ProjectDialogueSearchDialog({
     pending.current = true
     const operation = ++request.current
     setBusy(true)
-    setError(null)
+    setFailure(null)
     setCompleted(null)
     try {
       const next = await searchProjectDialogue(
@@ -86,12 +114,15 @@ export function ProjectDialogueSearchDialog({
       )
       if (request.current === operation) {
         setCompleted({
+          workspace,
           result: next,
           sessions: new Map(candidates.map((item) => [item.filePath, item])),
         })
       }
     } catch (cause) {
-      if (request.current === operation) setError(errorMessage(cause, language))
+      if (request.current === operation) {
+        setFailure({ workspace, message: errorMessage(cause, language) })
+      }
     } finally {
       pending.current = false
       if (request.current === operation) setBusy(false)
@@ -128,7 +159,30 @@ export function ProjectDialogueSearchDialog({
             <Icon name="close" />
           </button>
         </header>
-        <strong className="project-dialogue-workspace">{workspace.name}</strong>
+        {workspaces.length > 1 ? (
+          <label className="project-dialogue-workspace">
+            <span>{t(language, "projectDialogueWorkspace")}</span>
+            <select
+              disabled={busy}
+              onChange={(event) => {
+                const next = workspaces.find((item) => item.key === event.target.value)
+                if (!next) return
+                setScope(next)
+                setCompleted(null)
+                setFailure(null)
+              }}
+              value={workspace.key}
+            >
+              {workspaces.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.name} ({item.path})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <strong className="project-dialogue-workspace">{workspace.name}</strong>
+        )}
         <p className="field-help" id={scopeId}>
           {t(language, "projectDialogueScope").replace("{count}", String(SESSION_LIMIT))}
         </p>
@@ -145,7 +199,7 @@ export function ProjectDialogueSearchDialog({
             onChange={(event) => {
               setQuery(event.target.value)
               setCompleted(null)
-              setError(null)
+              setFailure(null)
             }}
             onKeyDown={(event) => {
               if (
@@ -191,7 +245,7 @@ export function ProjectDialogueSearchDialog({
                 <button
                   className="project-dialogue-hit"
                   key={path}
-                  onClick={() => onRead(session, normalized, anchor)}
+                  onClick={() => onRead(workspace, session, normalized, anchor)}
                   type="button"
                 >
                   <Icon name="history" size={16} />

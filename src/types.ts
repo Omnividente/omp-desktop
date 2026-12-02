@@ -183,6 +183,13 @@ export interface ProjectDialogueAnchor {
   rowSha256: string
 }
 
+export interface ProjectDialogueReadScope {
+  workspacePath: string
+  sessionId: string
+  cwd: string
+  createdAt: string
+}
+
 export interface ProjectDialogueSearch {
   hits: {
     path: string

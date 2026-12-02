@@ -242,6 +242,26 @@ async function notifyTerminalCompletion(
     // Notifications are optional and must never interfere with terminal cleanup.
   }
 }
+function visibleDialogueSession(
+  payload: BootstrapPayload | null,
+  workspacePath: string,
+  session: SessionSummary,
+): boolean {
+  return Boolean(
+    payload?.workspaces.some(
+      (item) => item.key === session.projectKey && item.path === workspacePath,
+    ) &&
+    payload.sessions.some(
+      (item) =>
+        item.projectKey === session.projectKey &&
+        item.filePath === session.filePath &&
+        item.id === session.id &&
+        item.cwd === session.cwd &&
+        item.createdAt === session.createdAt,
+    ),
+  )
+}
+
 function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null)
   const mountedRef = useRef(false)
@@ -542,6 +562,7 @@ function App() {
     transcriptMode,
     transcriptInitialPosition,
     transcriptInitialSourceMode,
+    transcriptSearchWorkspacePath,
     transcriptDialogueTarget,
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
@@ -557,6 +578,13 @@ function App() {
       setDialogueSearchWorkspaceKey(null)
     }
   }, [dialogueSearchWorkspaceKey, dialogueSearchOpen])
+  const scopedTranscriptVisible =
+    transcriptSearchWorkspacePath === null ||
+    (transcriptSession !== null &&
+      visibleDialogueSession(payload, transcriptSearchWorkspacePath, transcriptSession))
+  useLayoutEffect(() => {
+    if (!scopedTranscriptVisible) closeTranscript()
+  }, [closeTranscript, scopedTranscriptVisible])
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!payload) return
@@ -3289,25 +3317,18 @@ function App() {
           key={selectedWorkspace.key}
           language={lang}
           workspace={selectedWorkspace}
-          sessions={workspaceSessions}
+          workspaces={payload.workspaces}
+          sessions={payload.sessions}
           onClose={() => setDialogueSearchWorkspaceKey(null)}
-          onRead={(session, query, anchor) => {
-            if (
-              !workspaceSessions.some(
-                (item) =>
-                  item.filePath === session.filePath &&
-                  item.id === session.id &&
-                  item.cwd === session.cwd,
-              )
-            )
-              return
+          onRead={(workspace, session, query, anchor) => {
+            if (!visibleDialogueSession(payload, workspace.path, session)) return
             setDialogueSearchWorkspaceKey(null)
-            void loadDialogueMatch(session, query, anchor)
+            void loadDialogueMatch(session, query, anchor, workspace.path)
           }}
         />
       )}
 
-      {transcriptSession && (
+      {transcriptSession && scopedTranscriptVisible && (
         <TranscriptModal
           initialPosition={transcriptInitialPosition}
           initialSourceMode={transcriptInitialSourceMode}
@@ -3324,7 +3345,8 @@ function App() {
           runtimeAvailable={
             payload.runtime.ompAvailable &&
             !installingClientUpdate &&
-            (!transcriptInitialSourceMode || transcript !== null)
+            (!transcriptInitialSourceMode ||
+              (transcript !== null && transcriptSession.projectKey === selectedWorkspace?.key))
           }
           transcript={transcript}
           transcriptError={transcriptError}

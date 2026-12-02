@@ -1358,7 +1358,16 @@ describe("App lifecycle serialization", () => {
     })
     invokeMock.mockImplementation(async (command: string, args: unknown) => {
       if (command === "read_session_transcript") {
-        expect(args).toEqual({ path: session.filePath, dialogueAnchor: anchor })
+        expect(args).toEqual({
+          path: session.filePath,
+          dialogueAnchor: anchor,
+          projectDialogueScope: {
+            workspacePath: session.cwd,
+            sessionId: session.id,
+            cwd: session.cwd,
+            createdAt: session.createdAt,
+          },
+        })
         return {
           session,
           entries: [
@@ -1405,6 +1414,118 @@ describe("App lifecycle serialization", () => {
     expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("checksum")
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
+
+  it.each(["visible", "hide-while-reading", "hide-after-reading"] as const)(
+    "reconciles an explicit other project without changing the current project (%s)",
+    async (scenario) => {
+      const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+      const fixture = workspacePayload("Fixture", "Other", "Hidden")
+      const currentProject = bootstrap.workspaces[0]
+      const session = fixture.sessions[1]
+      const initial: BootstrapPayload = {
+        ...fixture,
+        workspaces: [currentProject, fixture.workspaces[1]],
+        sessions: [bootstrap.sessions[0], session, fixture.sessions[2]],
+        settings: { ...fixture.settings, language: "en" },
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      const pending = deferred<SessionTranscript>()
+      vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
+        hits: [
+          {
+            path: session.filePath,
+            role: "assistant",
+            excerpt: "Fixed checksum after restart",
+            anchor,
+          },
+        ],
+        scannedSessions: 1,
+        partialSessions: 1,
+        skippedSessions: 0,
+      })
+      const result: SessionTranscript = {
+        session,
+        entries: [
+          {
+            id: "fixture-entry",
+            timestamp: "",
+            role: "assistant",
+            text: "Fixed checksum after restart",
+            dialogueText: "Fixed checksum after restart",
+            category: "dialogue",
+          },
+        ],
+        updatedAt: 1,
+        truncated: false,
+        malformedRecords: 0,
+        incompleteLastRecord: false,
+        matchedEntryIndex: 0,
+      }
+      invokeMock.mockImplementation(async (command: string, args: unknown) => {
+        if (command === "read_session_transcript") {
+          expect(args).toEqual({
+            path: session.filePath,
+            dialogueAnchor: anchor,
+            projectDialogueScope: {
+              workspacePath: session.cwd,
+              sessionId: session.id,
+              cwd: session.cwd,
+              createdAt: session.createdAt,
+            },
+          })
+          return scenario === "hide-while-reading" ? pending.promise : result
+        }
+        return undefined
+      })
+      await act(async () => root.render(<App />))
+      const trigger = element(".project-dialogue-trigger")
+      await act(async () => trigger.click())
+      const input = element<HTMLInputElement>(".project-dialogue input")
+      expect(document.activeElement).toBe(input)
+      const select = element<HTMLSelectElement>(".project-dialogue select")
+      expect(select.value).toBe(currentProject.key)
+      expect(Array.from(select.options, (option) => option.value)).toEqual([
+        currentProject.key,
+        fixture.workspaces[1].key,
+      ])
+      await act(async () => {
+        select.value = fixture.workspaces[1].key
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          "checksum",
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      await act(async () => element(".project-dialogue button[type=submit]").click())
+      expect(api.searchProjectDialogue).toHaveBeenCalledExactlyOnceWith(
+        session.cwd,
+        [{ path: session.filePath, sessionId: session.id }],
+        "checksum",
+      )
+      expect(element(".project-dialogue-results").textContent).toContain("Partial: 1")
+      await act(async () => element(".project-dialogue-hit").click())
+      expect(container.querySelector(".project-dialogue")).toBeNull()
+      if (scenario !== "hide-while-reading") {
+        expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("checksum")
+      }
+      expect(element<HTMLButtonElement>(".transcript-reread-button").disabled).toBe(true)
+      if (scenario !== "visible") {
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...initial, workspaces: [currentProject] })
+        await act(async () => element('button[title="Refresh list"]').click())
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        if (scenario === "hide-while-reading") {
+          await act(async () => pending.resolve(result))
+          expect(container.querySelector(".transcript-panel")).toBeNull()
+        }
+      }
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(element(".session-header h2").textContent).toBe(currentProject.name)
+    },
+  )
 
   it("discards a project search result received after the dialog has closed", async () => {
     const pending = deferred<Awaited<ReturnType<typeof api.searchProjectDialogue>>>()
