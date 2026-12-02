@@ -155,6 +155,12 @@ export interface SessionSummary {
   source: string
   hasMessages: boolean
   primaryProviderPinned: boolean
+  savedSchedule?: SavedScheduleSummary
+}
+
+export interface SavedScheduleSummary {
+  count: number
+  earliestDueAt: number
 }
 
 export interface TranscriptEntry {
@@ -175,7 +181,7 @@ export interface SessionTranscript {
   truncated: boolean
   malformedRecords: number
   incompleteLastRecord: boolean
-  savedSchedule?: { count: number; earliestDueAt: number }
+  savedSchedule?: SavedScheduleSummary
 }
 
 export interface WorkspaceSummary {

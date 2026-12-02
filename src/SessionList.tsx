@@ -43,6 +43,7 @@ export interface SessionListProps {
   onCopySession?: (session: SessionSummary) => void
   onLaunchSession: (session: SessionSummary) => void
   onNewSession: () => void
+  onOpenSavedSchedules?: () => void
   onLoadTranscript: (session: SessionSummary) => void
   onStartRename: (session: SessionSummary) => void
   onToggleTitlePin: (session: SessionSummary) => void
@@ -77,6 +78,7 @@ export function SessionList({
   onCopySession,
   onLaunchSession,
   onNewSession,
+  onOpenSavedSchedules,
   onLoadTranscript,
   onStartRename,
   onToggleTitlePin,
@@ -349,6 +351,21 @@ export function SessionList({
           <div className="session-header-actions">
             {selectedWorkspacePath && (
               <>
+                {onOpenSavedSchedules && (
+                  <button
+                    className="icon-button compact"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      onOpenSavedSchedules()
+                    }}
+                    title={t(lang, "sessionScheduleFilter")}
+                    aria-label={t(lang, "sessionScheduleFilter")}
+                    aria-haspopup="dialog"
+                    type="button"
+                  >
+                    <Icon name="clock" size={15} />
+                  </button>
+                )}
                 <button
                   className="icon-button compact"
                   onClick={onOpenCodex}
