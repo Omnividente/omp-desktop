@@ -11,6 +11,14 @@ import { forgetTerminalContinuity } from "./terminalContinuity"
 
 const terminalState = vi.hoisted(() => ({
   selection: "",
+  searchNext: vi.fn(),
+  searchPrevious: vi.fn(),
+  searchClear: vi.fn(),
+  searchDispose: vi.fn(),
+  parsedFind: null as (() => void) | null,
+  mockLineCount: 0,
+  mockWrapGroup: 0,
+  bufferChanged: null as (() => void) | null,
   keyHandler: null as ((event: KeyboardEvent) => boolean) | null,
   binaryHandler: null as ((data: string) => void) | null,
   dataHandler: null as ((data: string) => void) | null,
@@ -58,13 +66,48 @@ vi.mock("@xterm/addon-fit", () => ({
     }
   },
 }))
+vi.mock("@xterm/addon-search", () => ({
+  SearchAddon: class {
+    findNext(query: string, options: unknown) {
+      return terminalState.searchNext(query, options)
+    }
+    findPrevious(query: string, options: unknown) {
+      return terminalState.searchPrevious(query, options)
+    }
+    dispose() {
+      terminalState.searchDispose()
+    }
+    clearDecorations() {
+      terminalState.searchClear()
+    }
+  },
+}))
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }))
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80
     rows = 24
     modes = { bracketedPasteMode: false, mouseTrackingMode: "none" }
-    buffer = { active: { viewportY: 0, baseY: 0, cursorX: 6, cursorY: 0 } }
+    buffer = {
+      active: {
+        viewportY: 0,
+        baseY: 0,
+        cursorX: 6,
+        cursorY: 0,
+        get length() {
+          return terminalState.mockLineCount
+        },
+        getLine(index: number) {
+          return {
+            isWrapped: terminalState.mockWrapGroup > 0 && index % terminalState.mockWrapGroup !== 0,
+          }
+        },
+      },
+      onBufferChange(callback: () => void) {
+        terminalState.bufferChanged = callback
+        return { dispose() {} }
+      },
+    }
     options: Record<string, unknown>
     private readonly input = document.createElement("textarea")
     constructor(options: Record<string, unknown>) {
@@ -89,6 +132,13 @@ vi.mock("@xterm/xterm", () => ({
       terminalState.selectionChanged = callback
       return { dispose() {} }
     }
+    onWriteParsed(callback: () => void) {
+      terminalState.parsedFind = callback
+      return { dispose() {} }
+    }
+    onResize() {
+      return { dispose() {} }
+    }
     onScroll(callback: () => void) {
       terminalState.scrollChanged = callback
       return { dispose() {} }
@@ -108,7 +158,7 @@ vi.mock("@xterm/xterm", () => ({
       return terminalState.selection
     }
     getSelectionPosition() {
-      return terminalState.selectionRange
+      return terminalState.selection ? terminalState.selectionRange : undefined
     }
     clearSelection() {
       terminalState.clear()
@@ -186,6 +236,8 @@ let root: Root
 beforeEach(async () => {
   vi.clearAllMocks()
   terminalState.selection = ""
+  terminalState.mockLineCount = 0
+  terminalState.mockWrapGroup = 0
   terminalState.keyHandler = null
   terminalState.dataHandler = null
   terminalState.selectionRange = { start: { x: 2, y: 0 }, end: { x: 6, y: 0 } }
@@ -1244,3 +1296,142 @@ it.each(["exit listener", "attachment"])(
     expect(stopExit).toHaveBeenCalledTimes(stage === "attachment" ? 1 : 0)
   },
 )
+
+it("searches only in the terminal buffer and returns focus without sending the query", async () => {
+  terminalState.searchNext.mockReturnValueOnce(true)
+  terminalState.searchPrevious.mockReturnValueOnce(false)
+  const key = new KeyboardEvent("keydown", {
+    key: "F",
+    code: "KeyF",
+    ctrlKey: true,
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  })
+  act(() => expect(terminalState.keyHandler?.(key)).toBe(false))
+  const panel = container.querySelector<HTMLElement>(".terminal-buffer-find")!
+  const input = panel.querySelector("input")!
+  expect(panel.hidden).toBe(false)
+  expect(document.activeElement).toBe(input)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      "[exact]",
+    )
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const press = (key: string, shiftKey = false, isComposing = false) => {
+    act(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key,
+          shiftKey,
+          isComposing,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+  }
+  press("Enter", false, true)
+  expect(terminalState.searchNext).not.toHaveBeenCalled()
+  press("Enter")
+  expect(terminalState.searchNext).toHaveBeenCalledWith("[exact]", {
+    caseSensitive: true,
+    regex: false,
+  })
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("Match selected.")
+  press("Enter", true)
+  expect(terminalState.searchPrevious).toHaveBeenCalledWith("[exact]", {
+    caseSensitive: true,
+    regex: false,
+  })
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe(
+    "Not found in the current buffer.",
+  )
+  act(() => terminalState.bufferChanged?.())
+  expect(terminalState.searchDispose).toHaveBeenCalledOnce()
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("")
+  press("Escape")
+  expect(panel.hidden).toBe(true)
+  expect(document.activeElement).toBe(container.querySelector(".mock-terminal-input"))
+  expect(input.value).toBe("")
+  expect(writeTerminal).not.toHaveBeenCalled()
+  expect(writeTerminalBinary).not.toHaveBeenCalled()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("removes search and its xterm selection before terminal focus can accept input", async () => {
+  terminalState.searchNext.mockImplementationOnce(() => {
+    terminalState.selection = "fixture match"
+    return true
+  })
+  const trigger = container.querySelector<HTMLButtonElement>(".terminal-buffer-find-trigger")!
+  const panel = container.querySelector<HTMLElement>(".terminal-buffer-find")!
+  const input = panel.querySelector("input")!
+  act(() => trigger.click())
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      "fixture match",
+    )
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  expect(terminalState.selection).toBe("fixture match")
+  const terminal = container.querySelector<HTMLTextAreaElement>(".mock-terminal-input")!
+  act(() => terminal.focus())
+  expect(document.activeElement).toBe(terminal)
+  expect(panel.hidden).toBe(true)
+  expect(terminalState.selection).toBe("")
+  expect(writeTerminal).not.toHaveBeenCalled()
+
+  terminalState.selection = "user selection before search"
+  act(() => trigger.click())
+  act(() => terminal.focus())
+  expect(panel.hidden).toBe(true)
+  expect(terminalState.selection).toBe("user selection before search")
+})
+
+it("invalidates cached text after redraw and bounds a pathological wrapped line", async () => {
+  terminalState.searchNext.mockReturnValue(true)
+  const trigger = container.querySelector<HTMLButtonElement>(".terminal-buffer-find-trigger")!
+  const panel = container.querySelector<HTMLElement>(".terminal-buffer-find")!
+  const input = panel.querySelector("input")!
+  act(() => trigger.click())
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      "literal",
+    )
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const enter = () =>
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  enter()
+  expect(terminalState.searchNext).toHaveBeenCalledOnce()
+  act(() => terminalState.parsedFind?.())
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("")
+  enter()
+  expect(terminalState.searchDispose).toHaveBeenCalledOnce()
+  terminalState.mockLineCount = 600
+  terminalState.mockWrapGroup = 999
+  enter()
+  expect(terminalState.searchNext).toHaveBeenCalledTimes(2)
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe(
+    "The current buffer is too large to search.",
+  )
+  terminalState.mockLineCount = 5000
+  terminalState.mockWrapGroup = 100
+  enter()
+  expect(terminalState.searchNext).toHaveBeenCalledTimes(2)
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe(
+    "The current buffer is too large to search.",
+  )
+  terminalState.mockLineCount = 12000
+  terminalState.mockWrapGroup = 0
+  enter()
+  expect(terminalState.searchNext).toHaveBeenCalledTimes(3)
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("Match selected.")
+  expect(writeTerminal).not.toHaveBeenCalled()
+})

@@ -257,3 +257,5 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - If the SDK confirmed installation but a relaunch call returning to the app failed, the next explicit retry performs relaunch only, without downloading or installing again; active-terminal confirmation is checked again. State lives in the current native process, not a durable installation journal. On Windows the SDK exits after launching the external installer; that transition alone is not proof of successful installation.
 
 - One codebase and installable packages for Windows and Linux.
+
+Use the magnifier in the Oh My Pi terminal, or **Ctrl+Shift+F** when it has focus, to find literal, case-sensitive text in that tab’s current terminal buffer. Enter selects the next match; Shift+Enter selects the previous one. Escape closes the search and returns to the terminal. The search does not send its query to Oh My Pi or search saved session history. If Oh My Pi switches to its fullscreen screen, its current buffer does not include the normal scrollback. Very large buffers can exceed the search limit, especially when lines wrap.
