@@ -14,6 +14,7 @@ mod resource_health;
 mod secrets;
 mod session_deletion;
 mod session_lease;
+mod session_pins;
 mod sessions;
 mod settings;
 mod startup_workspace;
@@ -1355,6 +1356,7 @@ pub fn run() {
             read_session_transcript,
             read_session_answers,
             content_links::open_content_link,
+            session_pins::pick_native_session_pins,
             project_prompts::list_project_prompts,
             project_prompts::read_project_prompt,
             load_omp_config,

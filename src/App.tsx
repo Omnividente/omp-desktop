@@ -51,6 +51,8 @@ import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
 import { SessionCopyModal } from "./SessionCopyModal"
+import { NativeSessionPinsModal } from "./NativeSessionPinsModal"
+import type { NativePinLocateRequest } from "./SessionList"
 import { ImportSessionModal } from "./ImportSessionModal"
 import { Icon } from "./Icon"
 import { thinkingOptionsForModel } from "./ModelPicker"
@@ -407,6 +409,37 @@ function App() {
   const [importTargetPath, setImportTargetPath] = useState<string | null>(null)
   const [importMode, setImportMode] = useState<ImportMode>("skip")
   const [ompFilePickerOpen, setOmpFilePickerOpen] = useState(false)
+  const [pinWorkspace, setPinWorkspace] = useState<string | null>(null)
+  const [nativePinLocate, setNativePinLocate] = useState<NativePinLocateRequest | null>(null)
+  const pinModalOpen = pinWorkspace !== null && pinWorkspace === selectedWorkspace?.path
+  const validatedNativePinLocate = (() => {
+    const pending = nativePinLocate
+    if (
+      !pending ||
+      !payload ||
+      pending.cwd !== selectedWorkspace?.path ||
+      pending.workspaceRequest !== workspaceSelectionRequestRef.current ||
+      pending.selectionRequest !== sessionSelectionRequestRef.current
+    ) {
+      return null
+    }
+    const matches = payload.sessions.filter((session) => session.id === pending.id)
+    const match = matches[0]
+    return matches.length === 1 &&
+      match.filePath === pending.filePath &&
+      match.cwd === pending.cwd &&
+      match.createdAt === pending.createdAt
+      ? pending
+      : null
+  })()
+  useLayoutEffect(() => {
+    if (nativePinLocate && !validatedNativePinLocate) setNativePinLocate(null)
+  }, [nativePinLocate, validatedNativePinLocate])
+  useLayoutEffect(() => {
+    if (pinWorkspace !== null && pinWorkspace !== selectedWorkspace?.path) {
+      setPinWorkspace(null)
+    }
+  }, [pinWorkspace, selectedWorkspace?.path])
   const copyCloseFocusRef = useRef<{ workspace: number; session: number } | null>(null)
   const [copySession, setCopySession] = useState<{
     session: SessionSummary
@@ -2866,6 +2899,7 @@ function App() {
         codexOpen ||
         ompFilePickerOpen ||
         copySession ||
+        pinModalOpen ||
         pendingOmpImportPath ||
         transcriptSession
       )
@@ -2908,6 +2942,7 @@ function App() {
     ompFilePickerOpen,
     pendingOmpImportPath,
     copySession,
+    pinModalOpen,
     railMode,
     railAutoOpen,
     resourceHealthOpen,
@@ -3088,6 +3123,7 @@ function App() {
             codexOpen ||
             ompFilePickerOpen ||
             copySession !== null ||
+            pinModalOpen ||
             pendingOmpImportPath !== null ||
             transcriptSession !== null
           }
@@ -3143,6 +3179,20 @@ function App() {
             onLoadTranscript: (session) => void loadTranscript(session),
             onNewSession: () => void launchSession(),
             onOpenCodex: () => void openCodexImport(),
+            nativePinLocate: validatedNativePinLocate,
+            onNativePinSettled: (pending, revealed) => {
+              if (validatedNativePinLocate !== pending) return
+              setNativePinLocate(null)
+              if (
+                revealed &&
+                currentWorkspacePathRef.current === pending.cwd &&
+                workspaceSelectionRequestRef.current === pending.workspaceRequest &&
+                sessionSelectionRequestRef.current === pending.selectionRequest
+              ) {
+                setSelectedSessionPath(pending.filePath)
+              }
+            },
+            onOpenNativePins: () => setPinWorkspace(selectedWorkspace?.path ?? null),
             onRenameKeyDown: handleRenameKeyDown,
             onRenameValueChange: changeRenameValue,
             onRevealWorkspace: reveal,
@@ -3260,6 +3310,32 @@ function App() {
           onSaved={handleSettingsSaved}
           runtime={payload.runtime}
           settings={payload.settings}
+        />
+      )}
+
+      {pinModalOpen && selectedWorkspace && (
+        <NativeSessionPinsModal
+          key={selectedWorkspace.path}
+          inventory={payload.sessions}
+          language={lang}
+          workspaceKey={selectedWorkspace.key}
+          workspaceName={selectedWorkspace.name}
+          workspacePath={selectedWorkspace.path}
+          onClose={() => setPinWorkspace(null)}
+          onLocate={(session) => {
+            setPinWorkspace(null)
+            if (session.cwd !== currentWorkspacePathRef.current) return
+            setSearch("")
+            const { id, filePath, cwd, createdAt } = session
+            setNativePinLocate({
+              id,
+              filePath,
+              cwd,
+              createdAt,
+              selectionRequest: ++sessionSelectionRequestRef.current,
+              workspaceRequest: workspaceSelectionRequestRef.current,
+            })
+          }}
         />
       )}
 
