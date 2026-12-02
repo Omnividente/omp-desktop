@@ -36,18 +36,31 @@ function boundaryControl(
 export function useModalFocus(
   panelRef: RefObject<HTMLElement | null>,
   onClose: () => void,
-  { enabled = true, canClose = true }: { enabled?: boolean; canClose?: boolean } = {},
+  {
+    enabled = true,
+    canClose = true,
+    restoreFocus = true,
+  }: {
+    enabled?: boolean
+    canClose?: boolean
+    restoreFocus?: boolean
+  } = {},
 ) {
   useLayoutEffect(() => {
     if (!enabled) return
     const previous = document.activeElement
     panelRef.current?.focus({ preventScroll: true })
     return () => {
-      if (previous instanceof HTMLElement && previous.isConnected && controlAvailable(previous)) {
+      if (
+        restoreFocus &&
+        previous instanceof HTMLElement &&
+        previous.isConnected &&
+        controlAvailable(previous)
+      ) {
         previous.focus({ preventScroll: true })
       }
     }
-  }, [enabled, panelRef])
+  }, [enabled, panelRef, restoreFocus])
 
   useLayoutEffect(() => {
     if (!enabled) return

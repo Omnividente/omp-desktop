@@ -15,11 +15,11 @@ use tauri::{AppHandle, Manager};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-use unix::Directory;
+pub(crate) use unix::Directory;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows::Directory;
+pub(crate) use windows::Directory;
 
 const MAX_SCANNED: usize = 512;
 const MAX_TEMPLATES: usize = 80;
