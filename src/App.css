@@ -872,6 +872,12 @@ button:disabled {
   font-size: 0.625rem;
 }
 
+.session-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
 .session-model-filter {
   display: grid;
   gap: 4px;
@@ -6328,6 +6334,15 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   .hero-mark svg {
     width: 88px;
     height: 88px;
+  }
+}
+
+/* Keep history rows reachable when banners or a short window shrink the rail.
+   Let the rail scroll rather than compressing the nested virtual list to zero. */
+@media (max-height: 760px) {
+  .project-rail:not(.is-compact) {
+    grid-template-rows: auto minmax(48px, 0.45fr) minmax(330px, 1.85fr) auto auto;
+    overflow-y: auto;
   }
 }
 
