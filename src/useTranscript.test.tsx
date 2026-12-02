@@ -2,12 +2,13 @@
 import { act, useLayoutEffect } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { readSessionTranscript } from "./api"
+import { readScopedSessionTranscript, readSessionTranscript } from "./api"
 import { useTranscript, type TranscriptState } from "./useTranscript"
 import type { SessionTranscript } from "./types"
 
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
+  readScopedSessionTranscript: vi.fn(),
   errorMessage: (error: unknown) => String(error),
 }))
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -138,4 +139,118 @@ it("honors a sidebar open of the same path rather than the preceding pending dir
   })
   expect(container.querySelector("h1")?.textContent).toBe("/a.jsonl")
   expect(container.textContent).toContain("Service output")
+})
+
+function branchedSnapshot(path: string): SessionTranscript {
+  return {
+    ...transcript(path),
+    entries: ["shared", "archived", "current"].map((id) => ({
+      id,
+      timestamp: "2026-01-01",
+      role: "user",
+      category: "dialogue",
+      text: id,
+      dialogueText: id,
+    })),
+  }
+}
+
+function savedBranch(full: SessionTranscript): SessionTranscript {
+  return { ...full, entries: full.entries.filter((entry) => entry.id !== "archived") }
+}
+
+it("reads the narrow branch only on demand and never broadens on refresh", async () => {
+  const full = branchedSnapshot("/a.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+  expect(readScopedSessionTranscript).not.toHaveBeenCalled()
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "archived", "current"])
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(savedBranch(full))
+  await act(async () => state.setMode("savedBranch"))
+  expect(readScopedSessionTranscript).toHaveBeenCalledExactlyOnceWith(full.session, "savedBranch")
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "current"])
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(null)
+  await act(async () => state.refreshTranscript())
+  expect(state.transcriptMode).toBe("savedBranch")
+  expect(state.visibleEntries).toEqual([])
+  expect(readSessionTranscript).toHaveBeenCalledTimes(1)
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.setMode("all"))
+  expect(readScopedSessionTranscript).toHaveBeenLastCalledWith(full.session, "ordinary")
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "archived", "current"])
+})
+
+it("aborts a saved-branch result for a replacement at the same path", async () => {
+  const full = branchedSnapshot("/a.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce({
+    ...savedBranch(full),
+    session: { ...full.session, cwd: "/different-project" },
+  })
+  await act(async () => state.setMode("savedBranch"))
+  expect(state.transcript).toBeNull()
+  expect(state.visibleEntries).toEqual([])
+  expect(state.transcriptError).toContain("different session")
+})
+
+it("does not restore ordinary history or runtime actions against a replaced file", async () => {
+  const full = branchedSnapshot("/a.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+  vi.mocked(readScopedSessionTranscript).mockRejectedValueOnce(new Error("Cannot verify identity"))
+  await act(async () => state.setMode("savedBranch"))
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce({
+    ...full,
+    session: { ...full.session, createdAt: "2026-01-02" },
+  })
+  await act(async () => state.setMode("all"))
+  expect(state.transcriptMode).toBe("savedBranch")
+  expect(state.visibleEntries).toEqual([])
+  expect(state.transcriptError).toContain("different session")
+})
+
+it.each([
+  "normal mode",
+  "close",
+  "same path re-open",
+  "different session",
+  "refresh",
+  "explicit branch retry",
+] as const)("does not apply an obsolete branch response after %s", async (supersession) => {
+  const full = branchedSnapshot("/a.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+
+  let resolve!: (value: SessionTranscript) => void
+  vi.mocked(readScopedSessionTranscript).mockReturnValueOnce(
+    new Promise((done) => (resolve = done)),
+  )
+  act(() => state.setMode("savedBranch"))
+  expect(state.transcriptLoading).toBe(true)
+  expect(state.visibleEntries).toEqual([])
+
+  const other = branchedSnapshot("/other.jsonl")
+  if (supersession === "normal mode") {
+    vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(full)
+    await act(async () => state.setMode("all"))
+  } else if (supersession === "close") {
+    act(() => state.closeTranscript())
+  } else if (supersession === "refresh" || supersession === "explicit branch retry") {
+    vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(null)
+    await act(async () => {
+      if (supersession === "refresh") state.refreshTranscript()
+      else state.setMode("savedBranch")
+    })
+  } else {
+    const replacement = supersession === "same path re-open" ? full : other
+    vi.mocked(readSessionTranscript).mockResolvedValueOnce(replacement)
+    await act(async () => state.loadTranscript(replacement.session))
+  }
+
+  const current = state.transcript
+  await act(async () => resolve(savedBranch(full)))
+  expect(state.transcript).toBe(current)
+  expect(state.transcriptLoading).toBe(false)
+  expect(state.transcriptError).toBeNull()
 })

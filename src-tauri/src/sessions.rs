@@ -1116,6 +1116,7 @@ struct TranscriptRegions {
     tail: Vec<u8>,
     truncated: bool,
     tail_reaches_end: bool,
+    stable_full: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1303,6 +1304,26 @@ pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTr
         TRANSCRIPT_PREFIX_BYTES,
         TRANSCRIPT_TAIL_BYTES,
         TranscriptEntryFilter::CompletedAnswers,
+        None,
+    )
+}
+
+pub(crate) fn read_scoped_session_transcript(
+    expected: &crate::models::SavedBranchIdentity,
+    view: crate::models::ScopedTranscriptView,
+    session_root: &Path,
+) -> Result<Option<SessionTranscript>, String> {
+    let transcript = read_session_transcript_with_filter(
+        &expected.file_path,
+        session_root,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        TranscriptEntryFilter::All,
+        Some((expected, view)),
+    )?;
+    Ok(
+        (view == crate::models::ScopedTranscriptView::Ordinary || !transcript.entries.is_empty())
+            .then_some(transcript),
     )
 }
 
@@ -1318,6 +1339,7 @@ fn read_session_transcript_with_limits(
         prefix_limit,
         tail_limit,
         TranscriptEntryFilter::All,
+        None,
     )
 }
 
@@ -1327,12 +1349,36 @@ fn read_session_transcript_with_filter(
     prefix_limit: usize,
     tail_limit: usize,
     entry_filter: TranscriptEntryFilter,
+    scope: Option<(
+        &crate::models::SavedBranchIdentity,
+        crate::models::ScopedTranscriptView,
+    )>,
 ) -> Result<SessionTranscript, String> {
     let path = validated_session_file(path, session_root)?;
     let session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
-    let regions = read_transcript_regions(&path, prefix_limit, tail_limit)?;
+    if scope.is_some_and(|(expected, _)| {
+        expected.file_path != session.file_path
+            || expected.id != session.id
+            || expected.cwd != session.cwd
+            || expected.created_at != session.created_at
+    }) {
+        return Err("Файл больше не соответствует выбранной сессии".to_owned());
+    }
+    let regions =
+        read_transcript_regions_with_proof(&path, prefix_limit, tail_limit, scope.is_some())?;
+    use crate::models::ScopedTranscriptView;
+    if let Some((expected, ScopedTranscriptView::Ordinary)) = scope {
+        if !regions.stable_full
+            || !crate::saved_branch::matches_snapshot_header(&regions.prefix, expected)
+        {
+            return Err("Не удалось подтвердить снимок выбранной сессии".to_owned());
+        }
+    }
+    let project_branch = matches!(scope, Some((_, ScopedTranscriptView::SavedBranch)));
     let mut entries = Vec::new();
+    let mut saved_branch = (project_branch && regions.stable_full)
+        .then(crate::saved_branch::SavedBranchCapture::default);
     let mut line_index = 0_usize;
     let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
         &regions.prefix,
@@ -1340,6 +1386,7 @@ fn read_session_transcript_with_filter(
         &mut line_index,
         &mut entries,
         entry_filter,
+        &mut saved_branch,
     );
     let (tail_malformed, tail_incomplete) = parse_transcript_region(
         &regions.tail,
@@ -1347,8 +1394,39 @@ fn read_session_transcript_with_filter(
         &mut line_index,
         &mut entries,
         entry_filter,
+        &mut saved_branch,
     );
 
+    if project_branch {
+        let ids = saved_branch
+            .filter(|_| {
+                prefix_malformed + tail_malformed == 0 && !prefix_incomplete && !tail_incomplete
+            })
+            .and_then(|branch| branch.finish(&session.id, &session.cwd, &session.created_at));
+        let is_dialogue = |entry: &TranscriptEntry| {
+            entry.category == crate::models::TranscriptEntryCategory::Dialogue
+        };
+        // Linear histories already have a dialogue filter. Only return the verified
+        // narrow projection; discarded continuations never cross the branch IPC.
+        if let Some(ids) = ids.filter(|ids| {
+            entries
+                .iter()
+                .any(|entry| is_dialogue(entry) && !ids.contains(&entry.id))
+        }) {
+            entries.retain_mut(|entry| {
+                if !ids.contains(&entry.id) || !is_dialogue(entry) {
+                    return false;
+                }
+                let Some(dialogue) = entry.dialogue_text.as_ref() else {
+                    return false;
+                };
+                entry.text.clone_from(dialogue);
+                true
+            });
+        } else {
+            entries.clear();
+        }
+    }
     Ok(SessionTranscript {
         session,
         entries,
@@ -1364,6 +1442,15 @@ fn read_transcript_regions(
     prefix_limit: usize,
     tail_limit: usize,
 ) -> Result<TranscriptRegions, String> {
+    read_transcript_regions_with_proof(path, prefix_limit, tail_limit, false)
+}
+
+fn read_transcript_regions_with_proof(
+    path: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+    prove_complete: bool,
+) -> Result<TranscriptRegions, String> {
     if prefix_limit == 0 || tail_limit == 0 {
         return Err("Лимиты чтения транскрипта должны быть больше нуля".to_owned());
     }
@@ -1372,15 +1459,13 @@ fn read_transcript_regions(
         .ok_or_else(|| "Лимит чтения транскрипта слишком велик".to_owned())?;
     let mut file = fs::File::open(path)
         .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
-    let declared_size = file
-        .metadata()
-        .map_err(|error| {
-            format!(
-                "Не удалось прочитать метаданные {}: {error}",
-                path.display()
-            )
-        })?
-        .len();
+    let before = file.metadata().map_err(|error| {
+        format!(
+            "Не удалось прочитать метаданные {}: {error}",
+            path.display()
+        )
+    })?;
+    let declared_size = before.len();
 
     if declared_size <= total_limit as u64 {
         let mut full = Vec::new();
@@ -1389,11 +1474,22 @@ fn read_transcript_regions(
             .read_to_end(&mut full)
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
         if full.len() <= total_limit {
+            let stable_full = prove_complete
+                && before.is_file()
+                && full.len() as u64 == declared_size
+                && before.modified().ok().is_some_and(|modified| {
+                    file.metadata().is_ok_and(|after| {
+                        after.is_file()
+                            && after.len() == declared_size
+                            && after.modified().ok() == Some(modified)
+                    })
+                });
             return Ok(TranscriptRegions {
                 prefix: full,
                 tail: Vec::new(),
                 truncated: false,
                 tail_reaches_end: false,
+                stable_full,
             });
         }
     }
@@ -1449,6 +1545,7 @@ fn read_transcript_regions(
         tail,
         truncated: true,
         tail_reaches_end,
+        stable_full: false,
     })
 }
 
@@ -1469,6 +1566,7 @@ fn parse_transcript_region(
     line_index: &mut usize,
     entries: &mut Vec<TranscriptEntry>,
     entry_filter: TranscriptEntryFilter,
+    saved_branch: &mut Option<crate::saved_branch::SavedBranchCapture>,
 ) -> (usize, bool) {
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
@@ -1498,7 +1596,25 @@ fn parse_transcript_region(
                 }
             }
         }
-        match serde_json::from_slice::<Value>(row) {
+        let decoded = if let Some(graph) = saved_branch {
+            match serde_json::from_slice::<crate::saved_branch::BranchRecord>(row) {
+                Ok(record) => {
+                    if !record.unique_fields
+                        || graph.observe(&record.value, current_index, row).is_none()
+                    {
+                        *saved_branch = None;
+                    }
+                    Ok(record.value)
+                }
+                Err(_) => {
+                    *saved_branch = None;
+                    serde_json::from_slice::<Value>(row)
+                }
+            }
+        } else {
+            serde_json::from_slice::<Value>(row)
+        };
+        match decoded {
             Ok(value) => {
                 if entry_filter.allows(&value) {
                     if let Some(entry) = transcript_entry_from_value(&value, current_index) {
@@ -5172,6 +5288,100 @@ mod tests {
         assert!(read_session_transcript(external.to_string_lossy().as_ref(), &root).is_err());
         fs::remove_file(external).expect("external fixture should be removable");
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn saved_branch_projects_dialogue_only_and_refuses_unproven_session_identity() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-saved-branch-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.jsonl");
+        let body = concat!(
+            r#"{"type":"session","version":3,"id":"session-1","cwd":"/test/project","timestamp":"2026-01-01T00:00:00.000Z"}"#,
+            "\n",
+            r#"{"type":"message","id":"shared","parentId":null,"message":{"role":"user","content":"shared"}}"#,
+            "\n",
+            r#"{"type":"message","id":"archived","parentId":"shared","message":{"role":"assistant","content":"discarded"}}"#,
+            "\n",
+            r#"{"type":"custom","id":"service","parentId":"shared","customType":"fixture","data":{"text":"service data"}}"#,
+            "\n",
+            r#"{"type":"message","id":"current","parentId":"service","message":{"role":"assistant","content":"current"}}"#,
+            "\n",
+        );
+        fs::write(&path, body).unwrap();
+        let normal = read_session_transcript(path.to_str().unwrap(), &root).unwrap();
+        assert!(normal.entries.iter().any(|entry| entry.id == "archived"));
+        let mut expected = crate::models::SavedBranchIdentity {
+            file_path: normal.session.file_path.clone(),
+            id: "session-1".to_owned(),
+            cwd: "/test/project".to_owned(),
+            created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        };
+
+        use crate::models::ScopedTranscriptView;
+        let read = |expected: &crate::models::SavedBranchIdentity| {
+            super::read_scoped_session_transcript(
+                expected,
+                ScopedTranscriptView::SavedBranch,
+                &root,
+            )
+        };
+        let branch = read(&expected).unwrap().unwrap();
+        assert_eq!(
+            branch
+                .entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["shared", "current"]
+        );
+        let answers = read_session_answers(path.to_str().unwrap(), &root).unwrap();
+        assert!(answers.entries.iter().any(|entry| entry.id == "archived"));
+        assert_eq!(fs::read(&path).unwrap(), body.as_bytes());
+
+        expected.cwd = "/different/project".to_owned();
+        assert!(read(&expected).is_err());
+        expected.cwd = "/test/project".to_owned();
+        assert!(super::read_session_transcript_with_filter(
+            &expected.file_path,
+            &root,
+            192,
+            192,
+            super::TranscriptEntryFilter::All,
+            Some((&expected, ScopedTranscriptView::SavedBranch)),
+        )
+        .unwrap()
+        .entries
+        .is_empty());
+
+        fs::write(&path, format!("{body}{{partial")).unwrap();
+        assert!(read(&expected).unwrap().is_none());
+        let ordinary =
+            super::read_scoped_session_transcript(&expected, ScopedTranscriptView::Ordinary, &root)
+                .unwrap()
+                .unwrap();
+        assert!(ordinary.incomplete_last_record);
+        assert!(ordinary.entries.iter().any(|entry| entry.id == "archived"));
+        assert!(!crate::saved_branch::matches_snapshot_header(
+            body.replace("/test/project", "/replacement/project")
+                .as_bytes(),
+            &expected,
+        ));
+        assert!(
+            read_session_transcript(path.to_str().unwrap(), &root)
+                .unwrap()
+                .incomplete_last_record
+        );
+
+        fs::write(&path, body.replace("/test/project", "/replacement/project")).unwrap();
+        assert!(read(&expected).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

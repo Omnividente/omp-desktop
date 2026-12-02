@@ -7,6 +7,7 @@ import type {
   ImportSessionRequest,
   OmpConfigSnapshot,
   OmpUpdateInfo,
+  SessionSummary,
   SessionTranscript,
   ResourceHealthSnapshot,
   RuntimeInfo,
@@ -239,6 +240,16 @@ export function readSessionTranscript(path: string): Promise<SessionTranscript> 
   return invoke("read_session_transcript", { path })
 }
 
+export function readScopedSessionTranscript(
+  { filePath, id, cwd, createdAt }: Pick<SessionSummary, "filePath" | "id" | "cwd" | "createdAt">,
+  view: "savedBranch" | "ordinary",
+): Promise<SessionTranscript | null> {
+  return invoke("read_scoped_session_transcript", {
+    expected: { filePath, id, cwd, createdAt },
+    view,
+  })
+}
+
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
   return invoke("read_session_answers", { path })
 }
@@ -435,6 +446,11 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     en: "Failed to read the transcript",
 
     zh: "读取会话记录失败",
+  },
+  scoped_transcript_read_failed: {
+    ru: "Не удалось подтвердить снимок выбранной сессии. Если повтор не помог, закройте и откройте нужную историю заново.",
+    en: "Could not verify the selected session snapshot. If retrying does not help, close and reopen the correct history.",
+    zh: "无法确认所选会话的快照。如果重试无效，请关闭并重新打开所需记录。",
   },
   omp_config_load_failed: {
     ru: "Не удалось загрузить настройки OMP",
