@@ -257,6 +257,38 @@ export interface RecordedFileChanges {
   files: { path: string; changes: number; lastChangeAt: number }[]
   omittedPaths: number
   skippedRecords: number
+  revision: string
+}
+
+export interface RecordedFileEdits {
+  writes: {
+    at: number
+    preview:
+      | { kind: "inline"; hunks: RecordedEditHunk[]; omittedHunks: number }
+      | { kind: "external" | "unavailable" }
+  }[]
+  omittedWrites: number
+}
+
+export interface RecordedEditHunk {
+  originalLine: number
+  removedLines: number
+  insertedLines: number
+  insertedText: string
+  shortened: boolean
+}
+
+export function readRecordedFileEdits(
+  session: SessionSummary,
+  literalPath: string,
+  expectedRevision: string,
+): Promise<RecordedFileEdits | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("read_recorded_file_edits", {
+    request: { path, id, cwd, createdAt },
+    literalPath,
+    expectedRevision,
+  })
 }
 
 export function readRecordedFileChanges(

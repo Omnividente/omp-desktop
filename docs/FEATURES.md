@@ -259,3 +259,5 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - If the SDK confirmed installation but a relaunch call returning to the app failed, the next explicit retry performs relaunch only, without downloading or installing again; active-terminal confirmation is checked again. State lives in the current native process, not a durable installation journal. On Windows the SDK exits after launching the external installer; that transition alone is not proof of successful installation.
 
 - One codebase and installable packages for Windows and Linux.
+
+In **Session files**, **View edits** shows the text and removed-line counts that Oh My Pi stored inline for the selected path. It reads no project files, original contents or external blobs, does not apply or revert any edit, and is not a current Git diff. If the journal changed after the file list opened, reopen Session files to read the new snapshot.
