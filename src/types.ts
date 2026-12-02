@@ -581,4 +581,5 @@ export interface TerminalTab {
   primaryProviderPinned: boolean
   primaryProviderPinPending: boolean
   preserveFocusOnAttach?: boolean
+  textSizeOverride?: number
 }

@@ -4395,6 +4395,7 @@ button:disabled {
 }
 
 .session-controls select,
+.terminal-tab-text-size,
 .session-model-search,
 .session-model-search-toggle {
   height: 25px;
@@ -4411,6 +4412,7 @@ button:disabled {
 }
 
 .session-controls select:hover:not(:disabled),
+.terminal-tab-text-size:hover:not(:disabled),
 .session-model-search:hover:not(:disabled),
 .session-model-search-toggle:hover:not(:disabled) {
   color: var(--chrome-text, #dce4de);
@@ -4418,6 +4420,7 @@ button:disabled {
 }
 
 .session-controls select:focus-visible,
+.terminal-tab-text-size:focus-visible,
 .session-model-search:focus-visible,
 .session-model-search-toggle:focus-visible {
   border-color: var(--chrome-accent-border, rgba(185, 242, 124, 0.7));
@@ -4425,6 +4428,7 @@ button:disabled {
 }
 
 .session-controls select:disabled,
+.terminal-tab-text-size:disabled,
 .session-model-search:disabled,
 .session-model-search-toggle:disabled {
   cursor: default;

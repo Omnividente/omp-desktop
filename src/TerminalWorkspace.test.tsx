@@ -8,7 +8,9 @@ import type { TerminalTab } from "./types"
 import { reorderTerminalTabs } from "./uiUtils"
 
 vi.mock("./TerminalView", () => ({
-  TerminalView: ({ terminalId }: { terminalId: string }) => <div data-terminal-view={terminalId} />,
+  TerminalView: ({ tab, terminalFontSize }: { tab: TerminalTab; terminalFontSize: number }) => (
+    <div data-terminal-view={tab.id} data-font-size={terminalFontSize} />
+  ),
 }))
 
 ;(
@@ -50,6 +52,8 @@ function Harness({
   activeTabId = "terminal-1",
   focusRequest = null,
   visibleTabs,
+  terminalFontSize = 14,
+  launching = null,
 }: {
   startingTabs?: TerminalTab[]
   closeResult?: Promise<boolean>
@@ -58,6 +62,8 @@ function Harness({
   activeTabId?: string | null
   focusRequest?: { terminalId: string; sequence: number } | null
   visibleTabs?: TerminalTab[]
+  terminalFontSize?: number
+  launching?: string | null
 } = {}) {
   const [tabs, setTabs] = useState(startingTabs)
   return (
@@ -66,8 +72,8 @@ function Harness({
       focusRequest={focusRequest}
       language="en"
       terminalFontFamily="monospace"
-      terminalFontSize={14}
-      launching={null}
+      terminalFontSize={terminalFontSize}
+      launching={launching}
       installingDesktopUpdate={false}
       ompConfig={null}
       runtime={{
@@ -123,6 +129,13 @@ function Harness({
       onSwitch={vi.fn()}
       onTogglePrimaryProviderPin={vi.fn()}
       onToggleTitlePin={vi.fn()}
+      onSetTabTextSize={(id, textSizeOverride) =>
+        setTabs((current) =>
+          current.map((currentTab) =>
+            currentTab.id === id ? { ...currentTab, textSizeOverride } : currentTab,
+          ),
+        )
+      }
     />
   )
 }
@@ -170,6 +183,52 @@ describe("TerminalWorkspace tab drag and drop", () => {
 
     act(() => dispatchDrag(tabs()[2]!, tabs()[0]!))
     expect(labels()).toEqual(["First", "Second", "Third"])
+  })
+})
+
+describe("TerminalWorkspace temporary text size", () => {
+  it("uses the current default until overridden, isolates open tabs, and suspends the control while a launch is pending", () => {
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const render = (activeTabId: string, terminalFontSize = 14, launching: string | null = null) =>
+      act(() => root.render(<Harness {...{ activeTabId, terminalFontSize, launching }} />))
+    const select = () =>
+      container.querySelector<HTMLSelectElement>('select[aria-label="Text size in this tab"]')!
+    const change = (value: string) => {
+      const field = select()
+      field.value = value
+      act(() => field.dispatchEvent(new Event("change", { bubbles: true })))
+    }
+    const size = (id: string) =>
+      container
+        .querySelector(`[data-terminal-view="terminal-${id}"]`)
+        ?.getAttribute("data-font-size")
+
+    try {
+      render("terminal-1")
+      expect(select().selectedOptions[0]?.textContent).toBe("Default: 14 px")
+      change("24")
+      expect([size("1"), size("2")]).toEqual(["24", "14"])
+      const firstTerminal = container.querySelector('[data-terminal-view="terminal-1"]')
+      render("terminal-2", 16)
+      expect(select().value).toBe("")
+      expect([size("1"), size("2")]).toEqual(["24", "16"])
+      change("8")
+      render("terminal-1", 16)
+      expect(select().value).toBe("24")
+      expect(container.querySelector('[data-terminal-view="terminal-1"]')).toBe(firstTerminal)
+      change("")
+      expect([size("1"), size("2")]).toEqual(["16", "8"])
+      render("terminal-1", 16, "new")
+      expect(select().disabled).toBe(true)
+      render("terminal-3", 16)
+      expect([select().disabled, select().value, size("3")]).toEqual([false, "", "16"])
+      expect(size("2")).toBe("8")
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
   })
 })
 
