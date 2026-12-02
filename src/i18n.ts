@@ -54,6 +54,13 @@ export const UI_TEXT = {
     agentPassportStructured: "structured",
 
     terminalTabPickerTitle: "Найти открытую вкладку",
+    terminalTabWorkingLabelTitle: "Имя вкладки",
+    terminalTabWorkingLabelInput: "Рабочее имя",
+    terminalTabWorkingLabelHelp:
+      "Имя видно только в открытой вкладке и её поиске. Название сохранённой сессии не меняется.",
+    terminalTabWorkingLabelAutomatic: "Автоматическое имя: {title}",
+    terminalTabWorkingLabelReset: "Вернуть автоматическое имя",
+    terminalTabWorkingLabelInvalid: "Введите от 1 до 80 символов без управляющих знаков.",
     terminalTabPickerSearch: "Поиск по заголовку или пути проекта",
     terminalTabPickerCount: "Вкладки: {count} из {total}",
     terminalTabPickerEmpty: "Подходящих открытых вкладок нет",
@@ -894,6 +901,13 @@ export const UI_TEXT = {
     agentPassportStructured: "structured",
 
     terminalTabPickerTitle: "Find an open tab",
+    terminalTabWorkingLabelTitle: "Name this tab",
+    terminalTabWorkingLabelInput: "Working name",
+    terminalTabWorkingLabelHelp:
+      "Only this open tab and tab search use this name. The saved session title stays unchanged.",
+    terminalTabWorkingLabelAutomatic: "Automatic name: {title}",
+    terminalTabWorkingLabelReset: "Use automatic name",
+    terminalTabWorkingLabelInvalid: "Enter 1 to 80 characters without control characters.",
     terminalTabPickerSearch: "Search by title or project path",
     terminalTabPickerCount: "Tabs: {count} of {total}",
     terminalTabPickerEmpty: "No matching open tabs",
@@ -1771,6 +1785,13 @@ export const UI_TEXT = {
     agentPassportBlocking: "blocking",
     agentPassportStructured: "structured",
     terminalTabPickerTitle: "查找打开的标签页",
+    terminalTabWorkingLabelTitle: "命名此标签页",
+    terminalTabWorkingLabelInput: "工作名称",
+    terminalTabWorkingLabelHelp:
+      "此名称仅用于当前打开的标签页及标签页搜索，不会更改已保存的会话标题。",
+    terminalTabWorkingLabelAutomatic: "自动名称：{title}",
+    terminalTabWorkingLabelReset: "使用自动名称",
+    terminalTabWorkingLabelInvalid: "请输入 1 至 80 个字符，不要使用控制字符。",
     terminalTabPickerSearch: "按标题或项目路径搜索",
     terminalTabPickerCount: "标签页：{count}/{total}",
     terminalTabPickerEmpty: "没有匹配的已打开标签页",

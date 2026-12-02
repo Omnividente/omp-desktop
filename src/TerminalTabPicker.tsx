@@ -3,6 +3,7 @@ import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { TerminalTab } from "./types"
+import { terminalTabLabel } from "./uiUtils"
 import { useModalFocus } from "./useModalFocus"
 
 interface TerminalTabPickerProps {
@@ -35,7 +36,7 @@ export function TerminalTabPicker({
   const results = tabs.filter(
     (tab) =>
       (processState === "all" || tab.status === processState) &&
-      [tab.label, tab.cwd].some((value) =>
+      [tab.workingLabel ?? "", tab.label, tab.cwd].some((value) =>
         value.normalize("NFC").toLocaleLowerCase(language).includes(normalizedQuery),
       ),
   )
@@ -137,7 +138,8 @@ export function TerminalTabPicker({
               >
                 <Icon name={tab.id === activeTabId ? "check" : "terminal"} size={16} />
                 <span>
-                  <strong>{tab.label}</strong>
+                  <strong>{terminalTabLabel(tab)}</strong>
+                  {tab.workingLabel && tab.workingLabel !== tab.label && <small>{tab.label}</small>}
                   <small>{tab.cwd}</small>
                   <small>
                     {t(

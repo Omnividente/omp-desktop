@@ -9,7 +9,9 @@ import {
   isSuccessfulTerminalTab,
   mergeSessionIntoPayload,
   normalizedPath,
+  parseTerminalWorkingLabel,
   replaceTerminalAfterRestart,
+  terminalTabLabel,
   sessionAncestorIds,
   sessionGroupExpansionIds,
   tabMatchesSession,
@@ -214,6 +216,30 @@ describe("mergeSessionIntoPayload", () => {
       "session-handoff",
       session.id,
     ])
+  })
+})
+
+describe("working terminal labels", () => {
+  it("accepts non-ASCII names by code point and rejects invalid input without truncation", () => {
+    expect(parseTerminalWorkingLabel("  карта  ")).toBe("карта")
+    expect(parseTerminalWorkingLabel("🧭".repeat(80))).toBe("🧭".repeat(80))
+    expect(parseTerminalWorkingLabel("🧭".repeat(81))).toBeNull()
+    expect(parseTerminalWorkingLabel("abc\0def")).toBeNull()
+    expect(parseTerminalWorkingLabel("left\u202eright")).toBeNull()
+    expect(parseTerminalWorkingLabel("  ")).toBeNull()
+    expect(parseTerminalWorkingLabel("\u200b")).toBeNull()
+  })
+
+  it("keeps a working label on a replacement tab but leaves the saved title intact", () => {
+    const tab = terminalTab({ id: "original", label: "Saved title", workingLabel: "Investigate" })
+    const next = replaceTerminalAfterRestart(
+      tab,
+      "original",
+      { terminalId: "replacement", cwd: tab.cwd, processId: 7 },
+      true,
+    )
+    expect([next.label, terminalTabLabel(next)]).toEqual(["Saved title", "Investigate"])
+    expect(terminalTabLabel({ ...next, workingLabel: undefined })).toBe("Saved title")
   })
 })
 

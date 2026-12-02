@@ -50,6 +50,7 @@ function Harness({
   activeTabId = "terminal-1",
   focusRequest = null,
   visibleTabs,
+  onSetTabWorkingLabel,
 }: {
   startingTabs?: TerminalTab[]
   closeResult?: Promise<boolean>
@@ -58,6 +59,7 @@ function Harness({
   activeTabId?: string | null
   focusRequest?: { terminalId: string; sequence: number } | null
   visibleTabs?: TerminalTab[]
+  onSetTabWorkingLabel?: (terminalId: string, value: string | null) => void
 } = {}) {
   const [tabs, setTabs] = useState(startingTabs)
   return (
@@ -123,6 +125,7 @@ function Harness({
       onSwitch={vi.fn()}
       onTogglePrimaryProviderPin={vi.fn()}
       onToggleTitlePin={vi.fn()}
+      onSetTabWorkingLabel={onSetTabWorkingLabel}
     />
   )
 }
@@ -171,6 +174,30 @@ describe("TerminalWorkspace tab drag and drop", () => {
     act(() => dispatchDrag(tabs()[2]!, tabs()[0]!))
     expect(labels()).toEqual(["First", "Second", "Third"])
   })
+})
+
+it("revokes the working-name editor when its original tab ceases to be active", () => {
+  const box = document.createElement("div")
+  document.body.appendChild(box)
+  const root = createRoot(box)
+  const save = vi.fn()
+  const render = (activeTabId: string) =>
+    act(() => root.render(<Harness activeTabId={activeTabId} onSetTabWorkingLabel={save} />))
+  try {
+    render("terminal-1")
+    act(() => box.querySelector<HTMLButtonElement>(".terminal-tab-label-trigger")!.click())
+    const original = box.querySelector<HTMLFormElement>(".terminal-tab-label-form")!
+    expect(original.isConnected).toBe(true)
+    render("terminal-2")
+    expect(box.querySelector(".terminal-tab-label-dialog")).toBeNull()
+    act(() => original.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+    expect(save).not.toHaveBeenCalled()
+    render("terminal-1")
+    expect(box.querySelector(".terminal-tab-label-dialog")).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    box.remove()
+  }
 })
 
 describe("TerminalWorkspace keyboard tab reorder", () => {

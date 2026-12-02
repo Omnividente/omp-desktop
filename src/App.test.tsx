@@ -5393,6 +5393,79 @@ describe("App lifecycle serialization", () => {
     expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledTimes(1)
   })
 
+  it("names one open terminal and searches by either name without editing the saved title", async () => {
+    await mountAndResume()
+    const original = element(".terminal-tab-label").textContent
+    const trigger = element<HTMLButtonElement>(".terminal-tab-label-trigger")
+    const field = () => element<HTMLInputElement>(".terminal-tab-label-dialog input")
+    const edit = async (input: HTMLInputElement, value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    }
+    await act(async () => trigger.click())
+    expect(document.activeElement).toBe(field())
+    await edit(field(), "x".repeat(81))
+    expect(field().value).toHaveLength(81)
+    expect(field().getAttribute("aria-invalid")).toBe("true")
+    expect(element<HTMLButtonElement>(".terminal-tab-label-dialog [type=submit]").disabled).toBe(
+      true,
+    )
+
+    await edit(field(), "  Заметки по миграции  ")
+    await act(async () => element(".terminal-tab-label-dialog [type=submit]").click())
+    expect(document.activeElement).toBe(trigger)
+    expect(element(".terminal-tab-label").textContent).toBe("Заметки по миграции")
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+
+    vi.mocked(api.startTerminal).mockResolvedValue({ ...started, terminalId: "terminal-2" })
+    await act(async () => element(".new-tab-button").click())
+    expect(element(".terminal-tab.is-active .terminal-tab-label").textContent).not.toBe(
+      "Заметки по миграции",
+    )
+    await act(async () => element(".terminal-tab-picker-trigger").click())
+    const query = element<HTMLInputElement>(".terminal-tab-picker input")
+    await edit(query, "МИГРАЦИИ")
+    let result = element(".terminal-tab-picker-result")
+    expect(container.querySelectorAll(".terminal-tab-picker-result")).toHaveLength(1)
+    expect(result.textContent).toContain(original)
+    await edit(query, original ?? "")
+    result = element(".terminal-tab-picker-result")
+    expect(container.querySelectorAll(".terminal-tab-picker-result")).toHaveLength(1)
+    expect(result.textContent).toContain("Заметки по миграции")
+    await act(async () => result.click())
+
+    await act(async () => trigger.click())
+    await edit(field(), "Unapplied")
+    await act(async () =>
+      field().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(element(".terminal-tab.is-active .terminal-tab-label").textContent).toBe(
+      "Заметки по миграции",
+    )
+    await act(async () => trigger.click())
+    const reset = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".terminal-tab-label-buttons button"),
+    ).find((button) => button.textContent?.includes("автоматическое"))
+    expect(reset).toBeDefined()
+    await act(async () => reset?.click())
+    expect(element(".terminal-tab.is-active .terminal-tab-label").textContent).toBe(original)
+    expect(api.startTerminal).toHaveBeenCalledTimes(2)
+    expect(invokeMock.mock.calls.some(([command]) => command === "set_session_title_pin")).toBe(
+      false,
+    )
+  })
+
   it("explicitly focuses a tab picked from search even when it is already active", async () => {
     await mountAndResume()
     const terminal = (id: string) => element<HTMLElement>(`[data-terminal-id="${id}"]`)
