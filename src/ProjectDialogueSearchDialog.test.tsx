@@ -54,6 +54,7 @@ it("does not display a hit under a session that replaced the submitted identity"
     <ProjectDialogueSearchDialog
       language="en"
       workspace={workspace}
+      workspaces={[workspace]}
       sessions={[value]}
       onClose={onClose}
       onRead={onRead}

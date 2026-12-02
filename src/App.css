@@ -4115,7 +4115,8 @@ button:disabled {
 
 .terminal-tab-picker input,
 .terminal-tab-picker select,
-.project-dialogue input {
+.project-dialogue input,
+.project-dialogue select {
   width: 100%;
   flex-shrink: 0;
   padding: 10px;
@@ -4127,6 +4128,17 @@ button:disabled {
 
 .project-dialogue-workspace {
   overflow-wrap: anywhere;
+}
+
+label.project-dialogue-workspace {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.project-dialogue select {
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .project-dialogue-form {
@@ -4187,6 +4199,7 @@ button:disabled {
 
 .terminal-tab-picker-trigger:focus-visible,
 .project-dialogue input:focus-visible,
+.project-dialogue select:focus-visible,
 .project-dialogue-hit:focus-visible,
 .terminal-tab-picker input:focus-visible,
 .terminal-tab-picker select:focus-visible,

@@ -18,6 +18,7 @@ export interface TranscriptState {
   transcriptSearch: string
   transcriptMode: TranscriptMode
   transcriptInitialSourceMode: boolean
+  transcriptSearchWorkspacePath: string | null
   transcriptDialogueTarget: ProjectDialogueTarget | null
   transcriptInitialPosition: "start" | "end"
   visibleEntries: SessionTranscript["entries"]
@@ -26,6 +27,7 @@ export interface TranscriptState {
     session: SessionSummary,
     query: string,
     anchor: ProjectDialogueAnchor,
+    workspacePath?: string,
   ) => Promise<void>
   loadTranscriptPath: (path: string) => Promise<void>
   closeTranscript: () => void
@@ -46,6 +48,10 @@ export function useTranscript(language: Lang): TranscriptState {
   const [transcriptMode, setTranscriptMode] = useState<TranscriptMode>("all")
   const [transcriptInitialSourceMode, setTranscriptInitialSourceMode] = useState(false)
   const scopedDialogueSession = useRef<SessionSummary | null>(null)
+  const scopedWorkspacePath = useRef<string | null>(null)
+  const [transcriptSearchWorkspacePath, setTranscriptSearchWorkspacePath] = useState<string | null>(
+    null,
+  )
   const scopedDialogueMatch = useRef<{ query: string; anchor: ProjectDialogueAnchor } | null>(null)
   const [transcriptInitialPosition, setTranscriptInitialPosition] = useState<"start" | "end">(
     "start",
@@ -62,7 +68,7 @@ export function useTranscript(language: Lang): TranscriptState {
     async (
       path: string,
       session?: SessionSummary,
-      dialogueMatch?: { query: string; anchor: ProjectDialogueAnchor },
+      dialogueMatch?: { query: string; anchor: ProjectDialogueAnchor; workspacePath?: string },
     ) => {
       const initialDialogueQuery = dialogueMatch?.query
       setTranscriptDialogueTarget(null)
@@ -71,6 +77,8 @@ export function useTranscript(language: Lang): TranscriptState {
         scopedDialogueMatch.current = dialogueMatch ?? null
         scopedDialogueSession.current =
           initialDialogueQuery !== undefined ? (session ?? null) : null
+        scopedWorkspacePath.current = dialogueMatch?.workspacePath ?? null
+        setTranscriptSearchWorkspacePath(scopedWorkspacePath.current)
         setTranscriptInitialSourceMode(initialDialogueQuery !== undefined)
       }
       if (initialDialogueQuery !== undefined || !session || sessionPathRef.current !== path) {
@@ -84,10 +92,20 @@ export function useTranscript(language: Lang): TranscriptState {
       setTranscriptError(null)
       setTranscriptLoading(true)
       const target = scopedDialogueMatch.current
+      const expectedSession = scopedDialogueSession.current
       try {
-        const next = target
-          ? await readSessionTranscript(path, target.anchor)
-          : await readSessionTranscript(path)
+        const workspacePath = scopedWorkspacePath.current
+        const next =
+          workspacePath && expectedSession
+            ? await readSessionTranscript(path, target?.anchor, {
+                workspacePath,
+                sessionId: expectedSession.id,
+                cwd: expectedSession.cwd,
+                createdAt: expectedSession.createdAt,
+              })
+            : target
+              ? await readSessionTranscript(path, target.anchor)
+              : await readSessionTranscript(path)
         if (requestRef.current === requestId) {
           const expected = scopedDialogueSession.current
           if (
@@ -95,6 +113,7 @@ export function useTranscript(language: Lang): TranscriptState {
             (next.session.id !== expected.id ||
               next.session.projectKey !== expected.projectKey ||
               next.session.cwd !== expected.cwd ||
+              next.session.createdAt !== expected.createdAt ||
               next.session.filePath !== expected.filePath)
           ) {
             setTranscriptError(t(language, "projectDialogueChanged"))
@@ -136,8 +155,12 @@ export function useTranscript(language: Lang): TranscriptState {
   )
 
   const loadDialogueMatch = useCallback(
-    (session: SessionSummary, query: string, anchor: ProjectDialogueAnchor) =>
-      load(session.filePath, session, { query, anchor }),
+    (
+      session: SessionSummary,
+      query: string,
+      anchor: ProjectDialogueAnchor,
+      workspacePath?: string,
+    ) => load(session.filePath, session, { query, anchor, workspacePath }),
     [load],
   )
 
@@ -147,6 +170,8 @@ export function useTranscript(language: Lang): TranscriptState {
     requestRef.current += 1
     sessionPathRef.current = null
     scopedDialogueSession.current = null
+    scopedWorkspacePath.current = null
+    setTranscriptSearchWorkspacePath(null)
     scopedDialogueMatch.current = null
     setTranscriptDialogueTarget(null)
     setTranscriptInitialSourceMode(false)
@@ -187,6 +212,7 @@ export function useTranscript(language: Lang): TranscriptState {
     transcriptMode,
     transcriptInitialPosition,
     transcriptInitialSourceMode,
+    transcriptSearchWorkspacePath,
     transcriptDialogueTarget,
     visibleEntries,
     loadTranscript,

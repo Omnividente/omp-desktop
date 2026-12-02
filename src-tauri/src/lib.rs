@@ -1171,10 +1171,26 @@ async fn list_codex_sessions() -> Result<Vec<CodexSessionSummary>, AppError> {
     .await
 }
 
+fn check_dialogue_workspace_visible(settings: &AppSettings, path: &str) -> Result<(), String> {
+    if path.len() > 16_384 || !Path::new(path).is_absolute() {
+        return Err("Некорректная область поиска по проекту".to_owned());
+    }
+    let key = path_key(path);
+    if settings
+        .hidden_workspaces
+        .iter()
+        .any(|hidden| path_key(hidden) == key)
+    {
+        return Err("Выбранный проект больше не виден".to_owned());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn read_session_transcript(
     path: String,
     dialogue_anchor: Option<models::ProjectDialogueAnchor>,
+    project_dialogue_scope: Option<models::ProjectDialogueReadScope>,
     app: AppHandle,
 ) -> Result<SessionTranscript, AppError> {
     run_blocking(
@@ -1185,7 +1201,20 @@ async fn read_session_transcript(
             let settings = app.state::<SettingsState>();
             let snapshot = settings_snapshot(&app, &settings)?;
             let root = settings::session_root(&app, &snapshot)?;
-            let mut transcript = if let Some(anchor) = dialogue_anchor.as_ref() {
+            let mut transcript = if let Some(scope) = &project_dialogue_scope {
+                check_dialogue_workspace_visible(&snapshot, &scope.workspace_path)?;
+                let transcript = sessions::read_scoped_project_dialogue(
+                    &path,
+                    &root,
+                    scope,
+                    dialogue_anchor.as_ref(),
+                )?;
+                check_dialogue_workspace_visible(
+                    &settings_snapshot(&app, &settings)?,
+                    &scope.workspace_path,
+                )?;
+                transcript
+            } else if let Some(anchor) = dialogue_anchor.as_ref() {
                 sessions::read_session_transcript_at_match(&path, &root, anchor)?
             } else {
                 sessions::read_session_transcript(&path, &root)?
@@ -1218,8 +1247,15 @@ async fn search_project_dialogue(
         move || {
             let settings = app.state::<SettingsState>();
             let snapshot = settings_snapshot(&app, &settings)?;
+            check_dialogue_workspace_visible(&snapshot, &workspace_path)?;
             let root = settings::session_root(&app, &snapshot)?;
-            sessions::search_project_dialogue(&workspace_path, &candidates, &query, &root)
+            let result =
+                sessions::search_project_dialogue(&workspace_path, &candidates, &query, &root)?;
+            check_dialogue_workspace_visible(
+                &settings_snapshot(&app, &settings)?,
+                &workspace_path,
+            )?;
+            Ok(result)
         },
     )
     .await

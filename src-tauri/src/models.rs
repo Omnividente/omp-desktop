@@ -884,6 +884,15 @@ pub struct ProjectDialogueCandidate {
     pub session_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueReadScope {
+    pub workspace_path: String,
+    pub session_id: String,
+    pub cwd: String,
+    pub created_at: String,
+}
+
 // Relative to the file, not the bounded read window. String avoids JSON's
 // numeric precision loss on large byte offsets. Never interpreted as a path.
 #[derive(Debug, Clone, Deserialize, Serialize)]
