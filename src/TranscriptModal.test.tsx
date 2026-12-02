@@ -1216,6 +1216,99 @@ it("jumps to an unmounted user message after search and keeps subsequent manual 
   expect(currentOccurrence()).not.toBeNull()
 })
 
+async function openTimings() {
+  const panel = container.querySelector<HTMLElement>(".transcript-timings")!
+  expect(panel).not.toBeNull()
+  const control = panel.querySelector<HTMLButtonElement>(".transcript-timings-toggle")!
+  expect(control.getAttribute("aria-expanded")).toBe("false")
+  expect(panel.querySelector("table")).toBeNull()
+  const region = document.getElementById(control.getAttribute("aria-controls")!)!
+  expect(region.hidden).toBe(true)
+  await act(async () => control.click())
+  await flushFrames()
+  expect(control.getAttribute("aria-expanded")).toBe("true")
+  expect(region.hidden).toBe(false)
+  return panel
+}
+
+it("ranks recorded answer timing, then jumps to the exact virtual transcript row", async () => {
+  const entries = transcript.entries.map((entry, index) =>
+    index === 40
+      ? { ...entry, answerTiming: { requestMs: 530, firstTokenMs: 420 } }
+      : index === 153
+        ? { ...entry, answerTiming: { requestMs: 760, firstTokenMs: 75 } }
+        : entry,
+  )
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries })
+  await click("Reread file")
+  await searchFor("needle")
+  const reads = vi.mocked(readSessionTranscript).mock.calls.length
+  const panel = await openTimings()
+  const rows = [...panel.querySelectorAll("tbody tr")].map((row) => row.textContent)
+  expect(rows).toEqual(["Message 15375 ms760 ms", "Message 40420 ms530 ms"])
+  const jump = panel.querySelector<HTMLButtonElement>("tbody button")!
+  act(() => jump.focus())
+  await click("Message 153")
+  expect(readingRow().dataset.virtualIndex).toBe("153")
+  expect(document.activeElement).toBe(readingRow())
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })
+  act(() => readingRow().dispatchEvent(tab))
+  expect(tab.defaultPrevented).toBe(false)
+  expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("")
+  expect(readSessionTranscript).toHaveBeenCalledTimes(reads)
+})
+
+it("keeps only one inspector open so the answer area remains available", async () => {
+  const entries = transcript.entries.map((entry, index) =>
+    index === 0 ? { ...entry, answerTiming: { requestMs: 530 } } : entry,
+  )
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries })
+  await click("Reread file")
+  const details = container.querySelector<HTMLDetailsElement>("details.session-details")!
+  await act(async () => details.querySelector("summary")!.click())
+  expect(details.open).toBe(true)
+  const timing = await openTimings()
+  expect(details.open).toBe(false)
+  expect(timing.querySelector("table")).not.toBeNull()
+  await act(async () => {
+    details.open = true
+    details.dispatchEvent(new Event("toggle"))
+  })
+  expect(timing.querySelector("table")).toBeNull()
+})
+
+it("bounds the timing list, does not invent a first-token reading or jump to an ambiguous ID", async () => {
+  const entries = transcript.entries.map((entry, index) => {
+    if (index >= 28) return entry
+    const id = index === 27 || index === 25 ? "duplicate-measurement" : entry.id
+    return {
+      ...entry,
+      id,
+      answerTiming: {
+        requestMs: index + 1,
+        firstTokenMs: index === 27 ? 40 : index === 26 ? 27 : undefined,
+      },
+    }
+  })
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries,
+    truncated: true,
+  })
+  await click("Reread file")
+  const panel = await openTimings()
+  expect(panel.querySelectorAll("tbody tr")).toHaveLength(20)
+  expect(panel.textContent).toContain("Only the 20 longest recorded requests")
+  expect(panel.querySelectorAll("tbody tr")[0]?.textContent).toBe("Message 27Not recorded28 ms")
+  expect(panel.querySelectorAll("tbody tr")[0]?.querySelector("button")).toBeNull()
+  expect(panel.querySelectorAll("tbody tr")[1]?.textContent).toBe("Message 2627 ms27 ms")
+  expect(container.textContent).toContain("the middle is omitted")
+
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(transcript)
+  await click("Reread file")
+  expect(container.querySelector(".transcript-timings")).toBeNull()
+})
+
 it("disables the user-message outline when there are no loaded user entries", () => {
   const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
   expect(select.disabled).toBe(true)

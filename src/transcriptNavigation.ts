@@ -6,7 +6,7 @@ export const TRANSCRIPT_OUTLINE_LIMIT = 100
 const PREVIEW_SCAN_LIMIT = 512
 const PREVIEW_LENGTH = 80
 
-function preview(text: string) {
+export function transcriptEntryPreview(text: string) {
   let prefix = text.slice(0, PREVIEW_SCAN_LIMIT)
   // Do not split a surrogate pair at the scan boundary.
   if (/[\uD800-\uDBFF]$/u.test(prefix)) prefix = prefix.slice(0, -1)
@@ -23,7 +23,10 @@ export function transcriptUserMessages(entries: readonly TranscriptEntry[]) {
   for (const entry of entries) {
     if (entry.role.trim().toLocaleLowerCase("en-US") !== "user") continue
     if (messages.length === TRANSCRIPT_OUTLINE_LIMIT) return { messages, limited: true }
-    messages.push({ id: entry.id, preview: preview(entry.dialogueText ?? entry.text) })
+    messages.push({
+      id: entry.id,
+      preview: transcriptEntryPreview(entry.dialogueText ?? entry.text),
+    })
   }
   return { messages, limited: false }
 }

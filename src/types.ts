@@ -157,6 +157,11 @@ export interface SessionSummary {
   primaryProviderPinned: boolean
 }
 
+export interface TranscriptAnswerTiming {
+  requestMs: number
+  firstTokenMs?: number
+}
+
 export interface TranscriptEntry {
   id: string
   timestamp: string
@@ -166,6 +171,7 @@ export interface TranscriptEntry {
   category: "dialogue" | "service"
   kind?: string
   model?: string
+  answerTiming?: TranscriptAnswerTiming
 }
 
 export interface SessionTranscript {
