@@ -74,7 +74,8 @@ function canFocusTerminal(explicitlyRequested = false): boolean {
   // Delayed recovery/attachment must not send typing from a modal to the PTY.
   return (
     !document.querySelector('.terminal-tab-picker, [aria-modal="true"]') &&
-    (explicitlyRequested || !document.activeElement?.closest(".terminal-meta"))
+    (explicitlyRequested ||
+      !document.activeElement?.closest(".terminal-meta, .terminal-previous-tab"))
   )
 }
 
@@ -759,14 +760,13 @@ export function TerminalView({
         onReadyRef.current(tab.id)
       }
       if (fitFrame !== null) window.cancelAnimationFrame(fitFrame)
-      // Closing a modal before this frame must not revive its suppressed focus.
-      const focusBlockedByModal =
-        document.querySelector('.terminal-tab-picker, [aria-modal="true"]') !== null
+      // A frame must not revive passive focus suppressed by a dialog or toolbar action.
+      const focusBlockedAtScheduling = !canFocusTerminal()
       fitFrame = window.requestAnimationFrame(() => {
         fitFrame = null
         fit()
         if (
-          !focusBlockedByModal &&
+          !focusBlockedAtScheduling &&
           activeRef.current &&
           !tab.preserveFocusOnAttach &&
           canFocusTerminal()
@@ -834,15 +834,15 @@ export function TerminalView({
       if (platform === "linux") fitRef.current?.()
       return
     }
-    const explicitlyRequested = focusRequestSequence !== lastFocusRequestRef.current
+    const explicitlyRequested =
+      focusRequestSequence > 0 && focusRequestSequence !== lastFocusRequestRef.current
     lastFocusRequestRef.current = focusRequestSequence
-    // Consume requests received in a modal, even if it closes before the frame.
-    const focusBlockedByModal =
-      document.querySelector('.terminal-tab-picker, [aria-modal="true"]') !== null
+    // Consume a blocked request rather than focusing after a modal closes.
+    const focusBlockedAtScheduling = !canFocusTerminal(explicitlyRequested)
     const frame = window.requestAnimationFrame(() => {
       fitRef.current?.()
       if (
-        !focusBlockedByModal &&
+        !focusBlockedAtScheduling &&
         (explicitlyRequested || !initialAttachment || !tab.preserveFocusOnAttach) &&
         canFocusTerminal(explicitlyRequested)
       ) {

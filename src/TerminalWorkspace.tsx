@@ -148,6 +148,22 @@ export function TerminalWorkspace({
     if (strip && header) revealTabHeader(strip, header)
   }, [tabs])
 
+  // Track committed visits, never infer them from the tab strip's visual order.
+  // The workspace overview does not count as a visit.
+  const [tabVisits, setTabVisits] = useState<readonly string[]>([])
+  const tabsById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs])
+  const activeVisit = activeTabId && tabsById.has(activeTabId) ? activeTabId : null
+  const previousVisit = tabVisits.find((id) => id !== activeVisit && tabsById.has(id))
+  const previousTab = previousVisit ? tabsById.get(previousVisit) : undefined
+  useLayoutEffect(() => {
+    setTabVisits((current) => {
+      if ((!activeVisit || current[0] === activeVisit) && current.every((id) => tabsById.has(id)))
+        return current
+      const remaining = current.filter((id) => id !== activeVisit && tabsById.has(id))
+      return activeVisit ? [activeVisit, ...remaining] : remaining
+    })
+  }, [activeVisit, tabsById])
+
   const [tabPickerOpen, setTabPickerOpen] = useState(false)
   const successfulTabCount = tabs.filter(isSuccessfulTerminalTab).length
   const cleanupButtonRef = useRef<HTMLButtonElement>(null)
@@ -590,17 +606,44 @@ export function TerminalWorkspace({
               <Icon name="chevron" size={14} />
             </button>
           </div>
-          <button
-            aria-expanded={tabPickerOpen}
-            aria-haspopup="dialog"
-            aria-label={t(language, "terminalTabPickerTitle")}
-            className="terminal-tab-picker-trigger"
-            onClick={() => setTabPickerOpen(true)}
-            title={t(language, "terminalTabPickerTitle")}
-            type="button"
-          >
-            <Icon name="search" size={15} />
-          </button>
+          <div className="terminal-tab-tools">
+            {tabs.length > 1 && (
+              <button
+                aria-label={t(language, "terminalPreviousTab")}
+                className="terminal-previous-tab"
+                disabled={!previousTab || launching !== null || installingDesktopUpdate}
+                onClick={(event) => {
+                  if (!previousTab) return
+                  // Some WebViews do not focus buttons on pointer activation.
+                  // Keep subsequent Enter/Space on this toggle, not in the PTY.
+                  event.currentTarget.focus({ preventScroll: true })
+                  onFocusTab(previousTab.id)
+                }}
+                title={
+                  previousTab
+                    ? t(language, "terminalPreviousTabTarget").replace(
+                        "{title}",
+                        () => previousTab.label,
+                      )
+                    : t(language, "terminalPreviousTab")
+                }
+                type="button"
+              >
+                <Icon name="history" size={15} />
+              </button>
+            )}
+            <button
+              aria-expanded={tabPickerOpen}
+              aria-haspopup="dialog"
+              aria-label={t(language, "terminalTabPickerTitle")}
+              className="terminal-tab-picker-trigger"
+              onClick={() => setTabPickerOpen(true)}
+              title={t(language, "terminalTabPickerTitle")}
+              type="button"
+            >
+              <Icon name="search" size={15} />
+            </button>
+          </div>
           <div className="terminal-meta">
             {onCloseSuccessfulTabs && (
               <button

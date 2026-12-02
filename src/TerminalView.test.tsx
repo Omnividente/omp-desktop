@@ -689,6 +689,58 @@ it("does not take focus from open tab search during attachment, activation or de
   }
 })
 
+it("keeps the previous-tab control focused through passive reactivation and delayed attachment", async () => {
+  const attachment = await vi.mocked(attachTerminal).mock.results[0].value
+  let finishAttachment!: (value: typeof attachment) => void
+  vi.mocked(attachTerminal).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishAttachment = resolve
+    }),
+  )
+  const frames: FrameRequestCallback[] = []
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback))
+  const previous = document.createElement("button")
+  previous.className = "terminal-previous-tab"
+  document.body.appendChild(previous)
+  const pending = { ...tab, id: "previous-tab-pending" }
+  const render = (active: boolean, sequence: number) =>
+    root.render(
+      <TerminalView
+        tab={pending}
+        active={active}
+        focusRequestSequence={sequence}
+        language="en"
+        terminalFontFamily="monospace"
+        terminalFontSize={14}
+        platform="linux"
+        onExit={() => undefined}
+        onError={() => undefined}
+        onReady={() => undefined}
+      />,
+    )
+  const flush = async () => act(async () => frames.splice(0).forEach((frame) => frame(0)))
+  try {
+    await act(async () => render(true, 1))
+    await flush()
+    await act(async () => render(false, 0))
+    previous.focus()
+    terminalState.focus.mockClear()
+    await act(async () => render(true, 0))
+    await flush()
+    expect(document.activeElement).toBe(previous)
+    expect(terminalState.focus).not.toHaveBeenCalled()
+    await act(async () => finishAttachment(attachment))
+    await flush()
+    expect(document.activeElement).toBe(previous)
+    expect(terminalState.focus).not.toHaveBeenCalled()
+    await act(async () => render(true, 3))
+    await flush()
+    expect(document.activeElement).toBe(container.querySelector(".mock-terminal-input"))
+  } finally {
+    previous.remove()
+  }
+})
+
 it.each(["linux", "windows"] as const)(
   "does not take modal input focus when a delayed %s attachment finishes",
   async (platform) => {
