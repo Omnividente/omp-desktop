@@ -11,10 +11,12 @@ mod operational_config;
 mod project_prompts;
 mod provider_config;
 mod resource_health;
+mod saved_session_artifacts;
 mod secrets;
 mod session_deletion;
 mod session_file_changes;
 mod session_lease;
+mod session_side_questions;
 mod sessions;
 mod settings;
 mod startup_workspace;
@@ -1203,7 +1205,7 @@ async fn read_session_transcript(
 
 #[tauri::command]
 async fn read_recorded_file_changes(
-    request: session_file_changes::RecordedFileChangesRequest,
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
     app: AppHandle,
 ) -> Result<Option<session_file_changes::RecordedFileChanges>, AppError> {
     run_blocking(
@@ -1218,6 +1220,29 @@ async fn read_recorded_file_changes(
             let root = settings::session_root(&app, &snapshot)?;
             Ok(sessions::with_session_import_guard(|| {
                 session_file_changes::read(&root, &request).ok()
+            }))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_saved_side_questions(
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
+    app: AppHandle,
+) -> Result<Option<session_side_questions::SavedSideQuestions>, AppError> {
+    run_blocking(
+        "чтения дополнительных вопросов",
+        "session_side_questions_read_failed",
+        "Сохранённые дополнительные вопросы недоступны",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            let root = settings::session_root(&app, &snapshot)?;
+            Ok(sessions::with_session_import_guard(|| {
+                session_side_questions::read(&root, &request).ok()
             }))
         },
     )
@@ -1378,6 +1403,7 @@ pub fn run() {
             list_codex_sessions,
             read_session_transcript,
             read_recorded_file_changes,
+            read_saved_side_questions,
             read_session_answers,
             content_links::open_content_link,
             project_prompts::list_project_prompts,

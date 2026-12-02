@@ -4,7 +4,12 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readSessionTranscript, readRecordedFileChanges, openContentLink } from "./api"
+import {
+  readSessionTranscript,
+  readRecordedFileChanges,
+  readSavedSideQuestions,
+  openContentLink,
+} from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -17,6 +22,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
   readRecordedFileChanges: vi.fn(),
+  readSavedSideQuestions: vi.fn(),
   openContentLink: vi.fn().mockResolvedValue(undefined),
   errorMessage: (error: unknown) => String(error),
 }))
@@ -1932,4 +1938,79 @@ it("discards a late journal result when the reader moves to another snapshot", a
   )
   expect(container.textContent).not.toContain("previous-archive.ts")
   expect(container.querySelector(".recorded-files-panel")).toBeNull()
+})
+
+it("reads side answers separately and restores the correct trigger on Escape", async () => {
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const first = {
+    question: "First side question",
+    answer: "<img src=lost onerror=synthetic> Literal answer",
+    status: "complete" as const,
+    updatedAt: 1760000000000,
+    textShortened: false,
+  }
+  vi.mocked(readSavedSideQuestions).mockResolvedValueOnce({
+    topics: [
+      {
+        id: "topic-1",
+        first,
+        followUps: [
+          {
+            ...first,
+            question: "A follow-up",
+            answer: "Saved fragment",
+            status: "running",
+            textShortened: true,
+          },
+        ],
+        omittedFollowUps: 7,
+      },
+    ],
+    omittedTopics: 2,
+    skippedTopics: 1,
+  })
+  const trigger = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Side questions (/btw)"]',
+  )!
+  await act(async () => trigger.click())
+  const panel = container.querySelector<HTMLElement>(".saved-side-questions-panel")!
+  expect(document.activeElement).toBe(panel)
+  expect(container.querySelector(".transcript-panel")?.closest("[inert]")).not.toBeNull()
+  expect(readSavedSideQuestions).toHaveBeenLastCalledWith(transcript.session)
+  const topic = panel.querySelector(".side-question-topic")!
+  const heading = topic.querySelector<HTMLButtonElement>(".side-question-toggle")!
+  expect(heading.getAttribute("aria-expanded")).toBe("false")
+  expect(heading.textContent).toContain("First side question")
+  expect(heading.textContent).toContain("Follow-ups: 8")
+  await act(async () => heading.click())
+  expect(heading.getAttribute("aria-expanded")).toBe("true")
+  expect(topic.querySelector("img")).toBeNull()
+  expect(topic.textContent).toContain("<img src=lost onerror=synthetic> Literal answer")
+  expect(topic.textContent).toContain("Saved before completion")
+  expect(topic.textContent).toContain("Only part of the text is shown.")
+  expect(panel.textContent).toContain("Records not read: 1.")
+  expect(panel.textContent).toContain("Earlier topics not shown: 2.")
+  await act(async () => {
+    heading.focus()
+    heading.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  })
+  expect(container.querySelector(".saved-side-questions-panel")).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
+
+it("distinguishes no readable side history from a saved empty directory", async () => {
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  vi.mocked(readSavedSideQuestions)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ topics: [], omittedTopics: 0, skippedTopics: 0 })
+  await click("Side questions (/btw)")
+  const panel = () => container.querySelector<HTMLElement>(".saved-side-questions-panel")!
+  expect(panel().textContent).toContain("Saved history is missing or unavailable.")
+  await act(async () =>
+    panel().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  )
+  await click("Side questions (/btw)")
+  expect(panel().textContent).toContain("No questions in the saved history.")
 })
