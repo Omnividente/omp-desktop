@@ -4,7 +4,12 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readSessionTranscript, readRecordedFileChanges, openContentLink } from "./api"
+import {
+  readSessionTranscript,
+  readRecordedFileChanges,
+  readRecordedFileEdits,
+  openContentLink,
+} from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -17,6 +22,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
   readRecordedFileChanges: vi.fn(),
+  readRecordedFileEdits: vi.fn(),
   openContentLink: vi.fn().mockResolvedValue(undefined),
   errorMessage: (error: unknown) => String(error),
 }))
@@ -1867,6 +1873,7 @@ it("opens only the selected journal without losing the underlying transcript or 
     files: [{ path: "/tmp/fixture/проверка.txt", changes: 2, lastChangeAt: 1760000000000 }],
     omittedPaths: 1,
     skippedRecords: 1,
+    revision: "a".repeat(64),
   })
   const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Session files"]')!
   expect(trigger).toBeTruthy()
@@ -1928,8 +1935,112 @@ it("discards a late journal result when the reader moves to another snapshot", a
       files: [{ path: "/tmp/previous-archive.ts", changes: 1, lastChangeAt: 1760000000000 }],
       omittedPaths: 0,
       skippedRecords: 0,
+      revision: "a".repeat(64),
     }),
   )
   expect(container.textContent).not.toContain("previous-archive.ts")
   expect(container.querySelector(".recorded-files-panel")).toBeNull()
+})
+
+it("loads recorded edits only on explicit selection and ignores the prior path's late text", async () => {
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const revision = "f".repeat(64)
+  const firstPath = "/tmp/private-a"
+  const secondPath = "/tmp/private-b"
+  vi.mocked(readRecordedFileChanges).mockResolvedValueOnce({
+    files: [firstPath, secondPath].map((path) => ({
+      path,
+      changes: 1,
+      lastChangeAt: 1760000000000,
+    })),
+    omittedPaths: 0,
+    skippedRecords: 0,
+    revision,
+  })
+  let resolveFirst!: (
+    result: NonNullable<Awaited<ReturnType<typeof readRecordedFileEdits>>>,
+  ) => void
+  vi.mocked(readRecordedFileEdits)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFirst = resolve
+      }),
+    )
+    .mockResolvedValueOnce(null)
+  await click("Session files")
+  expect(readRecordedFileEdits).not.toHaveBeenCalled()
+  await click("View edits: " + firstPath)
+  expect(readRecordedFileEdits).toHaveBeenLastCalledWith(transcript.session, firstPath, revision)
+  await click("View edits: " + secondPath)
+  expect(readRecordedFileEdits).toHaveBeenLastCalledWith(transcript.session, secondPath, revision)
+  await act(async () =>
+    resolveFirst({
+      omittedWrites: 0,
+      writes: [
+        {
+          at: 1760000000000,
+          preview: {
+            kind: "inline",
+            omittedHunks: 0,
+            hunks: [
+              {
+                originalLine: 1,
+                removedLines: 0,
+                insertedLines: 1,
+                insertedText: "<img src=never-loaded> Not from selected path",
+                shortened: false,
+              },
+            ],
+          },
+        },
+      ],
+    }),
+  )
+  const panel = container.querySelector(".recorded-files-panel")!
+  expect(panel.textContent).toContain("Edits unavailable")
+  expect(panel.textContent).not.toContain("Not from selected path")
+  expect(panel.querySelector(".recorded-edits-preview img")).toBeNull()
+})
+
+it("shows inline edit text literally and distinguishes separately stored payloads", async () => {
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const path = "/tmp/literal-edit"
+  vi.mocked(readRecordedFileChanges).mockResolvedValueOnce({
+    files: [{ path, changes: 2, lastChangeAt: 1760000000000 }],
+    omittedPaths: 0,
+    skippedRecords: 0,
+    revision: "a".repeat(64),
+  })
+  vi.mocked(readRecordedFileEdits).mockResolvedValueOnce({
+    omittedWrites: 0,
+    writes: [
+      {
+        at: 1760000000000,
+        preview: {
+          kind: "inline",
+          omittedHunks: 0,
+          hunks: [
+            {
+              originalLine: 3,
+              removedLines: 1,
+              insertedLines: 1,
+              insertedText: "<img src=never-loaded> saved text",
+              shortened: false,
+            },
+          ],
+        },
+      },
+      { at: 1750000000000, preview: { kind: "external" } },
+    ],
+  })
+  await click("Session files")
+  await click("View edits: " + path)
+  const preview = container.querySelector(".recorded-edits-preview")!
+  expect(preview.textContent).toContain("Position before edit: 3")
+  expect(preview.textContent).toContain("lines removed: 1")
+  expect(preview.querySelector("pre")?.textContent).toBe("<img src=never-loaded> saved text")
+  expect(preview.querySelector("img")).toBeNull()
+  expect(preview.textContent).toContain("The text is stored separately")
 })
