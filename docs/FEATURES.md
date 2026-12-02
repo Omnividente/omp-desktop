@@ -259,3 +259,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - If the SDK confirmed installation but a relaunch call returning to the app failed, the next explicit retry performs relaunch only, without downloading or installing again; active-terminal confirmation is checked again. State lives in the current native process, not a durable installation journal. On Windows the SDK exits after launching the external installer; that transition alone is not proof of successful installation.
 
 - One codebase and installable packages for Windows and Linux.
+
+### Saved side questions
+
+In the saved transcript, open **Side questions (/btw)** to read the questions, answers and follow-ups that Oh My Pi saved separately from the main dialogue. Desktop never starts or resumes OMP, sends a request, or opens nested agents’ histories for this view. The window shows saved text and saved status, not a live inference indicator. Long text and omitted entries are marked; a missing or blocked archive is not an empty saved history. Attachments, on-disk display title sidecars, and internal errors are not displayed.

@@ -1,3 +1,6 @@
+use crate::saved_session_artifacts::{
+    exact_header, native_stem, SavedArtifactSessionRequest, MAX_PARENT_ENTRIES,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path};
 
@@ -88,116 +91,13 @@ fn summarize(bytes: &[u8]) -> Option<RecordedFileChanges> {
     })
 }
 
-const MAX_HEADER_BYTES: u64 = 16 * 1024;
-const MAX_PARENT_ENTRIES: usize = 20_000;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RecordedFileChangesRequest {
-    path: String,
-    id: String,
-    cwd: String,
-    created_at: String,
-}
-
-#[derive(Deserialize)]
-struct Header<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
-    #[serde(borrow)]
-    id: std::borrow::Cow<'a, str>,
-    #[serde(borrow)]
-    cwd: std::borrow::Cow<'a, str>,
-    #[serde(borrow)]
-    timestamp: std::borrow::Cow<'a, str>,
-}
-
 fn unavailable() -> std::io::Error {
     std::io::Error::other("Saved OMP file-change journal is unavailable")
 }
 
-fn native_stem<'a>(name: &'a str, id: &str, timestamp: &str) -> Option<&'a str> {
-    if id.len() != 36
-        || !id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-    {
-        return None;
-    }
-    let stem = name.strip_suffix(".jsonl")?;
-    let (time, suffix) = stem.split_once('_')?;
-    if suffix != id
-        || time.len() != 24
-        || !time.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 | 13 | 16 | 19 => b == b'-',
-            10 => b == b'T',
-            23 => b == b'Z',
-            _ => b.is_ascii_digit(),
-        })
-    {
-        return None;
-    }
-    if time != timestamp.replace([':', '.'], "-") {
-        return None;
-    }
-    Some(stem)
-}
-
-fn exact_header(
-    session: &mut std::fs::File,
-    request: &RecordedFileChangesRequest,
-) -> std::io::Result<()> {
-    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-    session.seek(SeekFrom::Start(0))?;
-    let mut reader = BufReader::new(session.take(MAX_HEADER_BYTES));
-    let mut line = Vec::new();
-    reader.read_until(b'\n', &mut line)?;
-    if !line.ends_with(b"\n") {
-        return Err(unavailable());
-    }
-    if line.len() == 256 {
-        let title: serde_json::Value = serde_json::from_slice(&line).map_err(|_| unavailable())?;
-        if title.get("type").and_then(serde_json::Value::as_str) == Some("title") {
-            if title.get("v").and_then(serde_json::Value::as_u64) != Some(1)
-                || !title.get("title").is_some_and(serde_json::Value::is_string)
-                || !title
-                    .get("updatedAt")
-                    .is_some_and(serde_json::Value::is_string)
-                || !title
-                    .get("pad")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|pad| pad.bytes().all(|byte| byte == b' '))
-                || title
-                    .get("source")
-                    .is_some_and(|source| !matches!(source.as_str(), Some("auto" | "user")))
-            {
-                return Err(unavailable());
-            }
-            line.clear();
-            reader.read_until(b'\n', &mut line)?;
-        }
-    }
-    if !line.ends_with(b"\n") {
-        return Err(unavailable());
-    }
-    let header: Header<'_> = serde_json::from_slice(&line).map_err(|_| unavailable())?;
-    if header.kind != "session"
-        || header.id != request.id
-        || header.cwd != request.cwd
-        || header.timestamp != request.created_at
-    {
-        return Err(unavailable());
-    }
-    Ok(())
-}
-
 pub(crate) fn read(
     root: &Path,
-    request: &RecordedFileChangesRequest,
+    request: &SavedArtifactSessionRequest,
 ) -> std::io::Result<RecordedFileChanges> {
     use crate::{project_prompts::Directory, sessions::normalize_windows_verbatim_path};
     use std::{io::Read, path::Component};
@@ -363,7 +263,7 @@ mod tests {
     struct Fixture {
         root: std::path::PathBuf,
         journal: std::path::PathBuf,
-        request: RecordedFileChangesRequest,
+        request: SavedArtifactSessionRequest,
     }
 
     impl Fixture {
@@ -400,7 +300,7 @@ mod tests {
             Self {
                 root,
                 journal,
-                request: RecordedFileChangesRequest {
+                request: SavedArtifactSessionRequest {
                     path: log.to_str().unwrap().to_owned(),
                     id: id.to_owned(),
                     cwd,

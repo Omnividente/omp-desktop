@@ -253,6 +253,32 @@ export function readSessionTranscript(path: string): Promise<SessionTranscript> 
   return invoke("read_session_transcript", { path })
 }
 
+export interface SavedSideTurn {
+  question: string
+  answer: string
+  status: "running" | "complete" | "cancelled" | "error" | "interrupted"
+  updatedAt: number
+  textShortened: boolean
+}
+
+export interface SavedSideQuestions {
+  topics: {
+    id: string
+    first: SavedSideTurn
+    followUps: SavedSideTurn[]
+    omittedFollowUps: number
+  }[]
+  skippedTopics: number
+  omittedTopics: number
+}
+
+export function readSavedSideQuestions(
+  session: SessionSummary,
+): Promise<SavedSideQuestions | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("read_saved_side_questions", { request: { path, id, cwd, createdAt } })
+}
+
 export interface RecordedFileChanges {
   files: { path: string; changes: number; lastChangeAt: number }[]
   omittedPaths: number
