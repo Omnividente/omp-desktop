@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { SessionDetails } from "./SessionDetails"
-import type { SessionSummary } from "./types"
+import type { SessionSummary, SessionTranscript, TranscriptEntry } from "./types"
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn().mockResolvedValue(undefined),
@@ -230,3 +230,107 @@ it.each(["resolve", "reject"] as const)(
     expect(writeText).toHaveBeenCalledExactlyOnceWith(session.filePath)
   },
 )
+
+it("shows only structured model events and explains configured versus recorded thinking", () => {
+  const make = (extra: Partial<TranscriptEntry>): TranscriptEntry => ({
+    id: "fixture-event",
+    timestamp: "2026-12-02T09:06:26.041Z",
+    role: "system",
+    text: "not the source of model metadata",
+    dialogueText: null,
+    category: "service",
+    ...extra,
+  })
+  const transcript: SessionTranscript = {
+    session,
+    updatedAt: 1,
+    truncated: true,
+    malformedRecords: 0,
+    incompleteLastRecord: false,
+    entries: [
+      make({ kind: "model_change", model: "fixture/ignore-custom" }),
+      make({
+        model: "fixture/first",
+        recordedModelEvent: { type: "model", role: "default", fallback: null },
+      }),
+      make({
+        model: "fixture/next",
+        recordedModelEvent: { type: "model", role: "smol", fallback: "request-error" },
+      }),
+      make({ recordedModelEvent: { type: "thinking", effective: "medium", configured: "auto" } }),
+      make({
+        model: "fixture/primary",
+        recordedModelEvent: { type: "model", role: null, fallback: null },
+      }),
+    ],
+  }
+  act(() =>
+    root.render(
+      <SessionDetails session={session} transcript={transcript} lang="en" onError={onError} />,
+    ),
+  )
+  act(() => container.querySelector("summary")!.click())
+  const toggle = [...container.querySelectorAll("button")].find(
+    (item) => item.textContent === "Models and thinking",
+  )!
+  expect(toggle.getAttribute("aria-pressed")).toBe("false")
+  expect(container.querySelector(".session-model-history")).toBeNull()
+  act(() => toggle.click())
+  const panel = container.querySelector(".session-model-history")!
+  expect(toggle.getAttribute("aria-pressed")).toBe("true")
+  expect(panel.querySelectorAll("li")).toHaveLength(4)
+  expect(panel.textContent).not.toContain("fixture/ignore-custom")
+  expect(panel.textContent).toContain("Role: Default: fixture/first")
+  expect(panel.textContent).toContain("Role: smol: fixture/next")
+  expect(panel.textContent).toContain("Fallback model · Request error")
+  expect(panel.textContent).toContain("Recorded level: medium")
+  expect(panel.textContent).toContain("Recorded setting: auto")
+  const restored = Array.from(panel.querySelectorAll("li")).find((item) =>
+    item.textContent?.includes("fixture/primary"),
+  )
+  expect(restored?.textContent).toContain("Model: fixture/primary")
+  expect(restored?.textContent).not.toContain("Role:")
+  expect(restored?.textContent).not.toContain("Fallback model")
+  expect(panel.textContent).toContain("may come from different branches")
+  expect(panel.textContent).not.toContain("not the source of model metadata")
+  act(() => toggle.click())
+  expect(container.querySelector(".session-model-history")).toBeNull()
+  expect(values()).toContain(session.filePath)
+})
+
+it("limits model history to the last 100 recognized records in file order", () => {
+  const events: TranscriptEntry[] = Array.from({ length: 102 }, (_, i) => ({
+    id: String(i),
+    timestamp: `2026-12-02T09:00:00.${String(102 - i).padStart(3, "0")}Z`,
+    role: "system",
+    text: "",
+    dialogueText: null,
+    category: "service",
+    model: `fixture/model-${i}`,
+    recordedModelEvent: { type: "model", role: "default", fallback: null },
+  }))
+  const transcript: SessionTranscript = {
+    session,
+    updatedAt: 1,
+    truncated: false,
+    malformedRecords: 0,
+    incompleteLastRecord: false,
+    entries: events,
+  }
+  act(() =>
+    root.render(
+      <SessionDetails session={session} transcript={transcript} lang="en" onError={onError} />,
+    ),
+  )
+  act(() => container.querySelector("summary")!.click())
+  const toggle = [...container.querySelectorAll("button")].find(
+    (item) => item.textContent === "Models and thinking",
+  )!
+  act(() => toggle.click())
+  const panel = container.querySelector(".session-model-history")!
+  const list = [...panel.querySelectorAll("li")]
+  expect(list).toHaveLength(100)
+  expect(list[0].textContent).toContain("fixture/model-2")
+  expect(list.at(-1)?.textContent).toContain("fixture/model-101")
+  expect(panel.textContent).toContain("Showing only the last 100 events")
+})

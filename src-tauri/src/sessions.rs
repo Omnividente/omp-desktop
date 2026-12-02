@@ -2,8 +2,9 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
-        TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        ImportMode, ImportSessionRequest, RecordedModelEvent, RecordedModelFallback,
+        SessionScanWarning, SessionSummary, SessionTranscript, TranscriptEntry,
+        TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -1593,6 +1594,67 @@ fn has_dialogue_content(content: Option<&Value>) -> bool {
     })
 }
 
+fn recorded_model_label(value: Option<&Value>, max_bytes: usize) -> Option<&str> {
+    let label = value?.as_str()?;
+    if label.is_empty()
+        || label.len() > max_bytes
+        || label.trim() != label
+        || label.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    Some(label)
+}
+
+fn recorded_model_event(value: &Value, event_type: &str) -> Option<RecordedModelEvent> {
+    match event_type {
+        "model_change" => {
+            recorded_model_label(value.get("model"), 256)?;
+            let role = match value.get("role") {
+                None => "default",
+                role => recorded_model_label(role, 48)?,
+            };
+            let fallback = if value
+                .get("resolvedModelIsFallback")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                Some(
+                    match value
+                        .get("fallback")
+                        .and_then(|fallback| fallback.get("trigger"))
+                        .and_then(Value::as_str)
+                    {
+                        Some("request-error") => RecordedModelFallback::RequestError,
+                        Some("agent-loop") => RecordedModelFallback::AgentLoop,
+                        Some("usage-preflight") => RecordedModelFallback::UsagePreflight,
+                        Some("missing-credential") => RecordedModelFallback::MissingCredential,
+                        _ => RecordedModelFallback::Unspecified,
+                    },
+                )
+            } else {
+                None
+            };
+            // These are runtime transition markers, not model roles; mirror
+            // Oh My Pi's modelRoleOf without inferring which model is now active.
+            let role =
+                (!matches!(role, "fallback" | "prewalk" | "temporary")).then(|| role.to_owned());
+            Some(RecordedModelEvent::Model { role, fallback })
+        }
+        "thinking_level_change" => {
+            let effective = recorded_model_label(value.get("thinkingLevel"), 48).map(str::to_owned);
+            let configured = recorded_model_label(value.get("configured"), 48).map(str::to_owned);
+            (effective.is_some() || configured.is_some()).then_some(RecordedModelEvent::Thinking {
+                effective,
+                configured,
+            })
+        }
+        _ => None,
+    }
+}
+
 fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<TranscriptEntry> {
     let event_type = value.get("type").and_then(Value::as_str)?;
     let id = value
@@ -1643,6 +1705,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text,
                 category,
                 kind: Some(event_type.to_owned()),
+                recorded_model_event: None,
                 model: message
                     .get("model")
                     .and_then(Value::as_str)
@@ -1665,6 +1728,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(event_type.to_owned()),
+                recorded_model_event: recorded_model_event(value, event_type),
                 model: Some(model),
             })
         }
@@ -1681,6 +1745,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(event_type.to_owned()),
+                recorded_model_event: recorded_model_event(value, event_type),
                 model: None,
             })
         }
@@ -1721,6 +1786,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(custom_type.to_owned()),
+                recorded_model_event: None,
                 model: None,
             })
         }
@@ -4095,6 +4161,70 @@ mod tests {
                 names.replace(self.0.take());
             });
         }
+    }
+
+    #[test]
+    fn recognized_model_history_uses_exact_recorded_types_and_structured_fallback() {
+        let parse = |value| {
+            serde_json::to_value(super::transcript_entry_from_value(&value, 1).unwrap()).unwrap()
+        };
+        let row = parse(serde_json::json!({
+            "type":"model_change", "timestamp":"2026-12-02T09:06:26.041Z",
+            "model":"fixture/alternate", "role":"smol", "resolvedModelIsFallback":true,
+            "fallback":{"from":"fixture/default","trigger":"request-error","reason":"PRIVATE_FIXTURE"}
+        }));
+        assert_eq!(
+            row["recordedModelEvent"],
+            serde_json::json!({
+                "type":"model","role":"smol","fallback":"request-error"
+            })
+        );
+        assert!(!row.to_string().contains("PRIVATE_FIXTURE"));
+        let row = parse(serde_json::json!({
+            "type":"model_change","model":"fixture/default","resolvedModelIsFallback":false
+        }));
+        assert_eq!(
+            row["recordedModelEvent"],
+            serde_json::json!({
+                "type":"model","role":"default","fallback":null
+            })
+        );
+        for marker in ["fallback", "prewalk", "temporary"] {
+            let row = parse(serde_json::json!({
+                "type":"model_change","model":"fixture/primary", "role":marker,
+                "resolvedModelIsFallback":false
+            }));
+            assert_eq!(
+                row["recordedModelEvent"],
+                serde_json::json!({
+                    "type":"model","role":null,"fallback":null
+                })
+            );
+        }
+        let row = parse(serde_json::json!({
+            "type":"thinking_level_change","thinkingLevel":"medium","configured":"auto"
+        }));
+        assert_eq!(
+            row["recordedModelEvent"],
+            serde_json::json!({
+                "type":"thinking","effective":"medium","configured":"auto"
+            })
+        );
+        let row = parse(serde_json::json!({
+            "type":"thinking_level_change","thinkingLevel":"low","configured":null
+        }));
+        assert_eq!(
+            row["recordedModelEvent"]["configured"],
+            serde_json::Value::Null
+        );
+        let row = parse(serde_json::json!({
+            "type":"custom","customType":"model_change","data":{"model":"fixture/spoof"}
+        }));
+        assert!(row.get("recordedModelEvent").is_none());
+        let row = parse(serde_json::json!({
+            "type":"model_change","model":"fixture/\u{202e}unsafe"
+        }));
+        assert!(row.get("recordedModelEvent").is_none());
     }
 
     #[test]

@@ -556,6 +556,7 @@ export function TranscriptModal({
           <SessionDetails
             key={transcript.session.filePath}
             session={transcript.session}
+            transcript={transcript}
             lang={lang}
             onError={onError}
           />
