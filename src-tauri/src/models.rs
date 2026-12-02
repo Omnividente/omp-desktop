@@ -852,6 +852,14 @@ pub enum TranscriptEntryCategory {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TranscriptAnswerTiming {
+    pub request_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
     pub id: String,
     pub timestamp: String,
@@ -862,6 +870,8 @@ pub struct TranscriptEntry {
     pub kind: Option<String>,
 
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_timing: Option<TranscriptAnswerTiming>,
 }
 
 #[derive(Debug, Clone, Serialize)]

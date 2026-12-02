@@ -3268,6 +3268,57 @@ button:disabled {
   user-select: text;
 }
 
+.transcript-timings-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.transcript-timings-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.transcript-timings .session-details-content {
+  max-height: min(140px, 20vh);
+}
+
+.transcript-timings table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.transcript-timings th,
+.transcript-timings td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.transcript-timings td:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+}
+
+.transcript-timings td:first-child {
+  overflow-wrap: anywhere;
+}
+
+.transcript-timings td button {
+  height: auto;
+  min-height: 28px;
+  text-align: left;
+  white-space: normal;
+}
+
 .transcript-reread-button {
   height: 32px;
   padding: 0 10px;
@@ -3486,6 +3537,11 @@ button:disabled {
   border: 1px solid var(--chrome-border, #29302b);
   border-radius: 10px;
   background: var(--chrome-surface, #111412);
+}
+
+.transcript-entry[tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .transcript-entry[data-role="user"] {

@@ -16,6 +16,7 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import { TranscriptAnswerTimings } from "./TranscriptAnswerTimings"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -47,6 +48,7 @@ interface ReadingPosition {
   mode: TranscriptModalProps["transcriptMode"]
   sourceMode: boolean
   snapshotToken?: object
+  focusFrom?: HTMLButtonElement
 }
 
 // UI-only, process-local LRU: never retain transcript contents or write session files.
@@ -84,17 +86,20 @@ export function TranscriptModal({
   const scrollRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const sessionDetailsRef = useRef<HTMLDetailsElement>(null)
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
   const [sourceMode, setSourceMode] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
   const [latestRequest, setLatestRequest] = useState(0)
   // A small identity token invalidates pending jumps without retaining old content.
   const transcriptToken = useMemo(() => ({ path: transcript?.session.filePath }), [transcript])
+  const [timingsToken, setTimingsToken] = useState<object | null>(null)
   const [messageSelection, setMessageSelection] = useState({ path: "", entryId: "" })
   const [messageRequest, setMessageRequest] = useState<{
     path: string
     entryId: string
     token: object
+    focusFrom?: HTMLButtonElement
   } | null>(null)
   const consumedMessageRequest = useRef<typeof messageRequest>(null)
   const [menu, setMenu] = useState<{
@@ -317,12 +322,18 @@ export function TranscriptModal({
       return
     const index = visibleEntries.findIndex((entry) => entry.id === messageRequest.entryId)
     if (index < 0) return
+    if (
+      messageRequest.focusFrom &&
+      visibleEntries.some((entry, other) => other !== index && entry.id === messageRequest.entryId)
+    )
+      return
     pendingLatestRef.current = false
     followLatestRef.current = false
     pendingMatchRef.current = null
     pendingRestoreRef.current = {
       entryId: messageRequest.entryId,
       snapshotToken: transcriptToken,
+      focusFrom: messageRequest.focusFrom,
       index,
       offset: 0,
       mode: transcriptMode,
@@ -413,6 +424,10 @@ export function TranscriptModal({
     if (scroll.scrollTop !== next) {
       scroll.scrollTop = next
       scroll.dispatchEvent(new Event("scroll"))
+    }
+    if (saved.focusFrom && document.activeElement === saved.focusFrom && anchorIndex >= 0) {
+      row.focus({ preventScroll: true })
+      saved.focusFrom = undefined
     }
     // Keep the anchor through measurement/layout updates, not just the first
     // estimated scroll. A new layout cancels this settlement window.
@@ -555,6 +570,8 @@ export function TranscriptModal({
         {transcript && (
           <SessionDetails
             key={transcript.session.filePath}
+            detailsRef={sessionDetailsRef}
+            onExpand={() => setTimingsToken(null)}
             session={transcript.session}
             lang={lang}
             onError={onError}
@@ -583,6 +600,31 @@ export function TranscriptModal({
             <span>{t(lang, "transcriptIncompleteLastRecord")}</span>
           </div>
         )}
+
+        {transcript?.session.filePath === transcriptSession.filePath &&
+          !transcriptLoading &&
+          !transcriptError && (
+            <TranscriptAnswerTimings
+              key={`timings:${transcriptSession.filePath}`}
+              entries={visibleEntries}
+              lang={lang}
+              expanded={timingsToken === transcriptToken}
+              onExpandedChange={(expanded) => {
+                // Leave room for the reader when inspecting timing or session metadata.
+                if (expanded && sessionDetailsRef.current) sessionDetailsRef.current.open = false
+                setTimingsToken(expanded ? transcriptToken : null)
+              }}
+              onJump={(entryId, focusFrom) => {
+                onClearSearch()
+                setMessageRequest({
+                  path: transcriptSession.filePath,
+                  entryId,
+                  token: transcriptToken,
+                  focusFrom,
+                })
+              }}
+            />
+          )}
 
         {transcript && transcript.entries.length > 0 && (
           <div className="transcript-toolbar">
@@ -865,10 +907,22 @@ export function TranscriptModal({
                 return (
                   <article
                     key={entry.id}
+                    aria-label={entry.answerTiming ? t(lang, "transcriptTimingAnswer") : undefined}
                     className="transcript-entry"
                     data-category={entry.category}
                     data-role={entry.role}
                     data-virtual-index={vi.index}
+                    tabIndex={entry.answerTiming ? -1 : undefined}
+                    onKeyDown={
+                      entry.answerTiming
+                        ? (event) => {
+                            // A jump can focus this article outside the Tab order.
+                            // Continue natively to its own controls, not the modal boundary.
+                            if (event.key === "Tab" && event.target === event.currentTarget)
+                              event.stopPropagation()
+                          }
+                        : undefined
+                    }
                     ref={measureElement}
                     style={{
                       position: "absolute",
