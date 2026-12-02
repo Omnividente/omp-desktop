@@ -86,6 +86,8 @@ export function TranscriptModal({
   const searchRef = useRef<HTMLInputElement>(null)
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
   const [sourceMode, setSourceMode] = useState(false)
+  const [wrapCode, setWrapCode] = useState(false)
+  const wrappingCode = wrapCode && !sourceMode
   const [matchCase, setMatchCase] = useState(false)
   const [latestRequest, setLatestRequest] = useState(0)
   // A small identity token invalidates pending jumps without retaining old content.
@@ -115,8 +117,8 @@ export function TranscriptModal({
   )
 
   const virtualLayoutKey = useMemo(
-    () => ({ lang, transcript, transcriptMode, sourceMode }),
-    [lang, transcript, transcriptMode, sourceMode],
+    () => ({ lang, transcript, transcriptMode, sourceMode, wrappingCode }),
+    [lang, transcript, transcriptMode, sourceMode, wrappingCode],
   )
   const { measureElement, virtualItems, totalHeight, scrollToIndex } = useVirtualList(
     visibleEntries,
@@ -298,7 +300,9 @@ export function TranscriptModal({
       index: (currentIndex + direction + search.count) % search.count,
     })
   }
-  const pendingMatchRef = useRef<{ index: number; entryIndex: number } | null>(null)
+  const pendingMatchRef = useRef<{ index: number; entryIndex: number; fragment?: number } | null>(
+    null,
+  )
   useLayoutEffect(() => {
     pendingMatchRef.current =
       currentMatch ??
@@ -350,7 +354,8 @@ export function TranscriptModal({
       return
     }
     const scroll = scrollRef.current
-    const mark = scroll?.querySelector<HTMLElement>(`mark[data-match-index="${pending.index}"]`)
+    const marks = scroll?.querySelectorAll<HTMLElement>(`mark[data-match-index="${pending.index}"]`)
+    const mark = marks?.[pending.fragment ?? 0] ?? marks?.[0]
     if (!scroll || !mark) return
     const frame = window.requestAnimationFrame(() => {
       const bounds = scroll.getBoundingClientRect()
@@ -455,12 +460,13 @@ export function TranscriptModal({
     void writeText(menu.text).catch((error) => onError(errorMessage(error, lang)))
     dismissMenu(true)
   }
-  const preservePosition = () => {
+  const preservePosition = (includeSearch = false) => {
     followLatestRef.current = false
     rememberPosition()
-    pendingRestoreRef.current = transcriptSearch
-      ? null
-      : (readingPositions.get(transcriptSession.filePath) ?? null)
+    pendingRestoreRef.current =
+      transcriptSearch && !includeSearch
+        ? null
+        : (readingPositions.get(transcriptSession.filePath) ?? null)
   }
   const clearSearch = () => {
     onClearSearch()
@@ -484,6 +490,37 @@ export function TranscriptModal({
     if (sourceMode === nextSourceMode) return
     preservePosition()
     setSourceMode(nextSourceMode)
+  }
+  const toggleCodeWrap = () => {
+    const scroll = scrollRef.current
+    const viewport = scroll?.getBoundingClientRect()
+    const visibleFragment =
+      viewport && scroll && currentMatch
+        ? Array.from(
+            scroll.querySelectorAll<HTMLElement>(`mark[data-match-index="${currentMatch.index}"]`),
+          ).findIndex((fragment) => {
+            const bounds = fragment.getBoundingClientRect()
+            return bounds.bottom > viewport.top && bounds.top < viewport.bottom
+          })
+        : -1
+    pendingLatestRef.current = false
+    if (
+      currentMatch &&
+      (visibleFragment >= 0 || pendingMatchRef.current?.index === currentMatch.index)
+    ) {
+      // Keep the search target if the reader was looking at it, even when a
+      // single source line now wraps across more than one screen.
+      followLatestRef.current = false
+      pendingRestoreRef.current = null
+      pendingMatchRef.current = {
+        ...currentMatch,
+        fragment: visibleFragment >= 0 ? visibleFragment : pendingMatchRef.current?.fragment,
+      }
+    } else {
+      pendingMatchRef.current = null
+      preservePosition(true)
+    }
+    setWrapCode((current) => !current)
   }
   const refresh = () => {
     preservePosition()
@@ -708,6 +745,16 @@ export function TranscriptModal({
                 {t(lang, "transcriptSource")}
               </button>
             </div>
+            {!sourceMode && (
+              <button
+                aria-pressed={wrapCode}
+                className={`button secondary transcript-code-wrap${wrapCode ? " is-active" : ""}`}
+                onClick={toggleCodeWrap}
+                type="button"
+              >
+                {t(lang, "transcriptWrapCode")}
+              </button>
+            )}
             <select
               aria-label={t(lang, "transcriptSelectUserMessage")}
               title={t(lang, "transcriptSelectUserMessage")}
@@ -779,7 +826,7 @@ export function TranscriptModal({
         )}
 
         <div
-          className="transcript-scroll"
+          className={`transcript-scroll${wrappingCode ? " is-code-wrapped" : ""}`}
           ref={scrollRef}
           tabIndex={0}
           role="region"
