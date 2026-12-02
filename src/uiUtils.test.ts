@@ -226,6 +226,7 @@ describe("replaceTerminalAfterRestart", () => {
       exitCode: 1,
       success: false,
       switching: true,
+      textSizeOverride: 26,
       primaryProviderPinPending: true,
     })
 
@@ -244,6 +245,7 @@ describe("replaceTerminalAfterRestart", () => {
       exitCode: null,
       success: null,
       switching: false,
+      textSizeOverride: 26,
       switchRecovery: null,
       primaryProviderPinned: true,
       primaryProviderPinPending: false,

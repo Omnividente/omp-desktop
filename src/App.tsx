@@ -2733,6 +2733,20 @@ function App() {
     [renameValue, renamingSessionPath, updateSessionTitlePin],
   )
 
+  const setTabTextSize = useCallback((tabId: string, textSizeOverride: number | undefined) => {
+    if (launchingRef.current) return
+    setTabs((current) =>
+      current.map((tab) =>
+        tab.id === tabId &&
+        !tab.switching &&
+        !tab.primaryProviderPinPending &&
+        tab.textSizeOverride !== textSizeOverride
+          ? { ...tab, textSizeOverride }
+          : tab,
+      ),
+    )
+  }, [])
+
   const toggleTabTitlePin = useCallback(
     (tab: TerminalTab) => {
       if (!payload) return
@@ -3199,6 +3213,7 @@ function App() {
             void togglePrimaryProviderPin(terminalId, pinned)
           }
           onToggleTitlePin={toggleTabTitlePin}
+          onSetTabTextSize={setTabTextSize}
           runtime={payload.runtime}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
           selectedSession={selectedSession}

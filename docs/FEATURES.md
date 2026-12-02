@@ -125,6 +125,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Terminals and rendering
 
+- The terminal toolbar can set a different text size in each open tab (8–32 px). The Default option follows Settings; a tab override is not saved and does not change other tabs or restart Oh My Pi.
+
 - Multiple concurrent terminal tabs.
 
 - Alt+Shift+Left/Right on a header reorders its tab. Open-tab search matches title/path and explicitly focuses the selected terminal. Close successfully exited tabs selects only exit-success tabs without a model switch or input recovery. Running/failed/unknown tabs remain. Closed terminal output is discarded, including utility output not stored in JSONL; saved session history is retained.

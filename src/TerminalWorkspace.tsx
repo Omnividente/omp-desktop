@@ -50,6 +50,7 @@ interface TerminalWorkspaceProps {
   onSwitch: (terminalId: string, model: string, thinking: string | null) => void
   onTogglePrimaryProviderPin: (terminalId: string, pinned: boolean) => void
   onToggleTitlePin: (tab: TerminalTab) => void
+  onSetTabTextSize?: (tabId: string, size: number | undefined) => void
 }
 
 function revealTabHeader(strip: HTMLDivElement, header: HTMLElement) {
@@ -130,6 +131,7 @@ export function TerminalWorkspace({
   onSwitch,
   onTogglePrimaryProviderPin,
   onToggleTitlePin,
+  onSetTabTextSize,
 }: TerminalWorkspaceProps) {
   const [reorderAnnouncement, setReorderAnnouncement] = useState("")
   const keyboardReorderFocusRef = useRef<HTMLButtonElement | null>(null)
@@ -656,6 +658,36 @@ export function TerminalWorkspace({
                 {t(language, "transcriptRead")}
               </button>
             )}
+            {activeTab && onSetTabTextSize && (
+              <select
+                aria-label={t(language, "terminalTabTextSize")}
+                className="terminal-tab-text-size"
+                disabled={
+                  launching !== null || activeTab.switching || activeTab.primaryProviderPinPending
+                }
+                key={activeTab.id}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  const size = Number(value)
+                  if (value !== "" && (!Number.isInteger(size) || size < 8 || size > 32)) return
+                  onSetTabTextSize(activeTab.id, value === "" ? undefined : size)
+                }}
+                title={t(language, "terminalTabTextSize")}
+                value={activeTab.textSizeOverride ?? ""}
+              >
+                <option value="">
+                  {t(language, "terminalTabTextDefault").replace(
+                    "{size}",
+                    String(terminalFontSize),
+                  )}
+                </option>
+                {Array.from({ length: 25 }, (_, index) => index + 8).map((size) => (
+                  <option key={size} value={size}>
+                    {size} px
+                  </option>
+                ))}
+              </select>
+            )}
             {activeTab?.processId && <span>PID {activeTab.processId}</span>}
           </div>
         </div>
@@ -685,7 +717,7 @@ export function TerminalWorkspace({
                   language={language}
                   platform={runtime.platform}
                   terminalFontFamily={terminalFontFamily}
-                  terminalFontSize={terminalFontSize}
+                  terminalFontSize={tab.textSizeOverride ?? terminalFontSize}
                   onError={onError}
                   onExit={onExit}
                   onReady={onReady}
