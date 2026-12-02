@@ -1493,6 +1493,19 @@ button:disabled {
   overscroll-behavior: contain;
 }
 
+.support-environment-report {
+  min-width: 0;
+  margin-bottom: 12px;
+}
+
+.support-environment-report pre {
+  padding: 8px 10px;
+  color: var(--text);
+  border: 1px solid var(--chrome-border, #282e2a);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .settings-secret-warning {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

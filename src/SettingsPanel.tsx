@@ -26,6 +26,7 @@ import { localeTag } from "./uiUtils"
 import { AgentDefinitionPassport } from "./AgentDefinitionPassport"
 import { ModelPicker } from "./ModelPicker"
 import { useModalFocus } from "./useModalFocus"
+import { SupportEnvironmentReport } from "./SupportEnvironmentReport"
 import type {
   AppSettings,
   BootstrapPayload,
@@ -147,6 +148,7 @@ function ompProbeFailureMessage(value: unknown, language: Lang): string {
 }
 
 interface SettingsPanelProps {
+  appVersion?: string
   settings: AppSettings
   runtime: RuntimeInfo
   initialOmpConfig: OmpConfigSnapshot | null
@@ -399,6 +401,7 @@ function accountReasonLabel(language: Lang, reason: string): string {
 }
 
 export function SettingsPanel({
+  appVersion,
   settings,
   runtime,
   initialOmpConfig,
@@ -1534,6 +1537,28 @@ export function SettingsPanel({
                 </button>
               )}
             </div>
+
+            {activeSection === "general" && (
+              <SupportEnvironmentReport
+                facts={{
+                  desktopVersion: appVersion,
+                  platform: runtime.platform,
+                  arch: runtime.arch,
+                  ompAvailable: runtime.ompAvailable,
+                  ompVersion: runtime.ompVersion,
+                  prereleases: settings.desktopUpdatePrereleases,
+                  configState: loadingConfig
+                    ? "loading"
+                    : configError
+                      ? "failed"
+                      : ompConfig
+                        ? "ready"
+                        : "unknown",
+                }}
+                language={language}
+                onError={onError}
+              />
+            )}
 
             {configError && ompConfig && !loadingConfig && (
               <div className="settings-secret-warning" role="alert">

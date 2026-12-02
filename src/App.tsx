@@ -3235,6 +3235,7 @@ function App() {
 
       {settingsOpenedAt !== null && (
         <SettingsPanel
+          appVersion={appVersion}
           initialOmpConfig={
             ompConfig &&
             ompConfigBaselineRef.current?.runtime.ompAvailable === payload.runtime.ompAvailable &&
