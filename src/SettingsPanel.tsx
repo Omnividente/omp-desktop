@@ -12,6 +12,7 @@ import {
 } from "./api"
 import { Icon } from "./Icon"
 import { KeyboardShortcuts } from "./KeyboardShortcuts"
+import { SettingsJump, type SettingDestination, type SettingsSection } from "./SettingsJump"
 import {
   resolveLang,
   roleDescription,
@@ -212,8 +213,6 @@ function reconcileProviderList(
     )
     .sort()
 }
-
-type SettingsSection = "general" | "behavior" | "operations" | "models" | "providers"
 
 type OperationalDraft = { value: string; reset: boolean }
 const OPERATION_CATEGORIES = ["agent", "context", "retry", "tools", "terminal", "tasks"] as const
@@ -492,6 +491,7 @@ export function SettingsPanel({
   const [newKeyValue, setNewKeyValue] = useState("")
   const [addedKeyName, setAddedKeyName] = useState("OPENAI_API_KEY")
   const [activeSection, setActiveSection] = useState<SettingsSection>("general")
+  const [settingDestination, setSettingDestination] = useState<SettingDestination | null>(null)
   const [operationDrafts, setOperationDrafts] = useState<Record<string, OperationalDraft>>({})
   const [operationSearch, setOperationSearch] = useState("")
   const [operationCategory, setOperationCategory] = useState("all")
@@ -1072,6 +1072,22 @@ export function SettingsPanel({
   // a sibling, so its events never reach this hidden/inert section's handler.
   const handleModalKeyDown = useModalFocus(panelRef, requestDismiss)
   useLayoutEffect(() => {
+    if (!settingDestination) return
+    const scroller = panelRef.current?.querySelector<HTMLElement>(".settings-scroll")
+    const target = scroller?.querySelector<HTMLElement>(`#${settingDestination.id}`)
+    if (scroller) {
+      const focus = target && !target.matches(":disabled") ? target : scroller
+      focus.focus({ preventScroll: true })
+      if (target) {
+        scroller.scrollTop +=
+          target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 14
+      } else {
+        scroller.scrollTop = 0
+      }
+    }
+    setSettingDestination(null)
+  }, [settingDestination])
+  useLayoutEffect(() => {
     if (discardOpen) return
     const trigger = dismissTriggerRef.current
     dismissTriggerRef.current = null
@@ -1338,6 +1354,15 @@ export function SettingsPanel({
             <Icon name="close" />
           </button>
         </header>
+
+        <SettingsJump
+          language={language}
+          onChoose={(destination) => {
+            setOpenRole(null)
+            setActiveSection(destination.section)
+            setSettingDestination(destination)
+          }}
+        />
 
         <div className="settings-body">
           <nav
@@ -1832,6 +1857,7 @@ export function SettingsPanel({
                   <div className="settings-operation-filters">
                     <input
                       aria-label={t(language, "operationsSearch")}
+                      id="settings-operation-search"
                       onChange={(event) => setOperationSearch(event.target.value)}
                       placeholder={t(language, "operationsSearch")}
                       type="search"
@@ -1987,7 +2013,13 @@ export function SettingsPanel({
                   <section className="settings-section settings-models-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "primaryModelRoles")}</span>
+                        <h3
+                          className="eyebrow settings-jump-heading"
+                          id="settings-model-roles-label"
+                          tabIndex={0}
+                        >
+                          {t(language, "primaryModelRoles")}
+                        </h3>
                         <p>{t(language, "modelRolesHelp")}</p>
                       </div>
                       {ompConfig && (
@@ -2418,7 +2450,13 @@ export function SettingsPanel({
                   <section className="settings-section settings-accounts-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "connectedAccounts")}</span>
+                        <h3
+                          className="eyebrow settings-jump-heading"
+                          id="settings-accounts-label"
+                          tabIndex={0}
+                        >
+                          {t(language, "connectedAccounts")}
+                        </h3>
                         <p>{t(language, "connectedAccountsHelp")}</p>
                       </div>
                       {ompConfig && (

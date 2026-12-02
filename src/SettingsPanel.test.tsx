@@ -341,6 +341,86 @@ describe("SettingsPanel Save state", () => {
     expect(document.activeElement).toBe(tab)
   })
 
+  function searchSetting(value: string) {
+    const field = container.querySelector<HTMLInputElement>('.settings-jump [role="searchbox"]')!
+    field.focus()
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    return field
+  }
+
+  it("jumps between exact controls and preserves the unsaved draft without saving", async () => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    editExecutableDraft()
+    const field = searchSetting("terminal SIZE")
+    const press = (key: string) =>
+      act(() =>
+        field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
+      )
+    expect(container.querySelector(".settings-jump-results")?.textContent).toContain(
+      "Terminal font size",
+    )
+    press("Enter")
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-behavior")
+    expect(document.activeElement?.id).toBe("terminal-font-size")
+    expect(field.value).toBe("")
+    searchSetting("TERMINAL font family")
+    press("Enter")
+    expect(document.activeElement?.id).toBe("terminal-font-family")
+    searchSetting("prerelease")
+    act(() => container.querySelector<HTMLButtonElement>(".settings-jump-results button")!.click())
+    expect(document.activeElement?.id).toBe("desktop-update-prereleases")
+    expect(container.querySelector<HTMLInputElement>("#omp-executable")!.value).toBe(
+      "synthetic-unsubmitted-runtime.exe",
+    )
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["primary roles", "settings-panel-models", "settings-model-roles-label"],
+    ["accounts and limits", "settings-panel-providers", "settings-accounts-label"],
+  ])("lets Tab continue within the dialog after jumping to %s", async (query, panel, anchor) => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    const field = searchSetting(query)
+    expect(container.querySelectorAll(".settings-jump-results button")).toHaveLength(1)
+    act(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe(panel)
+    const heading = container.querySelector<HTMLElement>(`#${anchor}`)!
+    expect(document.activeElement).toBe(heading)
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })
+    act(() => heading.dispatchEvent(tab))
+    expect(tab.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(heading)
+  })
+
+  it("keeps local search on Escape, handles IME, and does not search draft values", async () => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    editExecutableDraft()
+    const field = searchSetting("synthetic-unsubmitted-runtime.exe")
+    expect(container.querySelector(".settings-jump-empty")?.textContent).toContain("No matches")
+    const escaping = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => field.dispatchEvent(escaping))
+    expect(escaping.defaultPrevented).toBe(true)
+    expect(field.value).toBe("")
+    expect(document.activeElement).toBe(field)
+    expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    searchSetting("reasoning")
+    act(() =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      ),
+    )
+    expect(document.activeElement).toBe(field)
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-general")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
   it("preserves an unsaved draft across keyboard category changes without handling editor arrows", async () => {
     await renderRuntime(runtime, { ...settings, language: "en" })
     const input = editExecutableDraft()

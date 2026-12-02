@@ -166,6 +166,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Opening the model picker focuses search immediately. `Enter` in search selects the highlighted model; arrow keys enter the options. Background settings updates retain the active model by selector instead of resetting keyboard navigation. Model selection, `Escape`, and Done return focus to the trigger. Moving to another control is respected, and supported thinking modifiers are preserved.
 
+- **Find a setting** searches common field and section names; choose a result to go there without saving or discarding edits. It does not search saved values or the runtime settings schema.
+
 - Settings → General includes a keyboard shortcut reference with each action's scope; it does not rebind OMP keys.
 
 - Deleting a session from its focused action returns focus to the list, even when it becomes empty, without stealing focus from another control the user chose. Codex import disables Select all for empty lists, during loading and during an import.
