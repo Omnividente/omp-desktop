@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { confirm, open } from "@tauri-apps/plugin-dialog"
 import {
   bootstrap,
@@ -43,6 +43,36 @@ import type {
   OmpOperationalSetting,
   RuntimeInfo,
 } from "./types"
+
+function SettingsDraftReview({
+  language,
+  fields,
+}: {
+  language: Lang
+  fields: readonly Parameters<typeof t>[1][]
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const listId = useId()
+  const label = t(language, "settingsDraftReview")
+  return (
+    <div className="settings-draft-review">
+      <button
+        type="button"
+        className="button secondary"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        {label}
+      </button>
+      <ul id={listId} aria-label={label} hidden={!expanded} tabIndex={0}>
+        {fields.map((field) => (
+          <li key={field}>{t(language, field)}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 function SettingsDiscardConfirmation({
   language,
@@ -964,17 +994,21 @@ export function SettingsPanel({
     customProviderId.trim() !== "" &&
     customProviderUrl.trim() !== "" &&
     customProviderKey.trim() !== ""
-  const { hasChanges, providerEnvChanged, ompConfigChanged } = useMemo(() => {
-    const generalChanged =
-      (executable.trim() ? executable : null) !== settings.ompExecutable ||
-      (sessionRoot.trim() ? sessionRoot : null) !== settings.sessionRoot ||
-      language !== settings.language ||
-      desktopTheme !== (settings.desktopTheme ?? "dark") ||
-      desktopUpdatePrereleases !== settings.desktopUpdatePrereleases ||
-      appFontFamily !== settings.appFontFamily ||
-      appFontSize !== settings.appFontSize ||
-      terminalFontFamily !== settings.terminalFontFamily ||
-      Number(terminalFontSize) !== settings.terminalFontSize
+  const { hasChanges, generalDraftFields, providerEnvChanged, ompConfigChanged } = useMemo(() => {
+    const generalComparisons = [
+      ["executableLabel", (executable.trim() ? executable : null) !== settings.ompExecutable],
+      ["sessionRootLabel", (sessionRoot.trim() ? sessionRoot : null) !== settings.sessionRoot],
+      ["language", language !== settings.language],
+      ["desktopTheme", desktopTheme !== (settings.desktopTheme ?? "dark")],
+      ["desktopUpdatePrereleases", desktopUpdatePrereleases !== settings.desktopUpdatePrereleases],
+      ["appFontFamily", appFontFamily !== settings.appFontFamily],
+      ["appFontSize", appFontSize !== settings.appFontSize],
+      ["terminalFontFamily", terminalFontFamily !== settings.terminalFontFamily],
+      ["terminalFontSize", Number(terminalFontSize) !== settings.terminalFontSize],
+    ] as const satisfies readonly (readonly [Parameters<typeof t>[1], boolean])[]
+    const generalDraftFields = generalComparisons
+      .filter(([, changed]) => changed)
+      .map(([field]) => field)
 
     const initialProviderEnvKeys = settings.providerEnvKeys
     const currentProviderEnvKeys = Object.keys(providerEnv)
@@ -1014,8 +1048,9 @@ export function SettingsPanel({
     }
 
     return {
+      generalDraftFields,
       hasChanges:
-        generalChanged ||
+        generalDraftFields.length > 0 ||
         providerEnvChanged ||
         ompConfigChanged ||
         removedCustomProviders.length > 0 ||
@@ -1052,11 +1087,19 @@ export function SettingsPanel({
   ])
 
   // Save eligibility does not include a provider-key entry until Add is pressed.
-  // Protect that meaningful input too, without changing the save payload or button.
-  const hasUnsavedDraft =
-    hasChanges ||
-    newKeyValue.trim() !== "" ||
-    (newKeyName.trim() !== "" && newKeyName.trim() !== addedKeyName)
+  // Protect and report that meaningful input without changing the save payload or button.
+  const unaddedKeyDraft =
+    newKeyValue.trim() !== "" || (newKeyName.trim() !== "" && newKeyName.trim() !== addedKeyName)
+  const hasUnsavedDraft = hasChanges || unaddedKeyDraft
+  const draftReview: Parameters<typeof t>[1][] = [...generalDraftFields]
+  if (ompConfigChanged) draftReview.push("settingsDraftRuntime")
+  if (providerEnvChanged) draftReview.push("providerKeys")
+  if (removedCustomProviders.length > 0) draftReview.push("settingsDraftProviderRemoval")
+  if (customProviderStarted)
+    draftReview.push(
+      customProviderReady ? "customProviderTitle" : "settingsDraftProviderIncomplete",
+    )
+  if (unaddedKeyDraft) draftReview.push("settingsDraftUnaddedKey")
   const requestDismiss = () => {
     // An in-flight write is not cancelled by closing. Never queue a close for its ACK.
     if (saving || discardOpen) return
@@ -2915,6 +2958,7 @@ export function SettingsPanel({
               : ""}
         </div>
 
+        {hasUnsavedDraft && <SettingsDraftReview language={language} fields={draftReview} />}
         <footer className="settings-actions">
           <button className="button secondary" onClick={onClose} type="button">
             {t(language, "cancel")}

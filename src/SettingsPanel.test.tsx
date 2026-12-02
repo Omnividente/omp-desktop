@@ -953,6 +953,61 @@ describe("SettingsPanel configuration generations", () => {
     container.remove()
   })
 
+  it("reviews changed Desktop fields across tabs without exposing their values or saving", async () => {
+    await renderPanel(runtime, settings, false, ompConfig)
+    const review = () => container.querySelector<HTMLDivElement>(".settings-draft-review")
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    expect(review()).toBeNull()
+    expect(save.disabled).toBe(true)
+    changeField("#omp-executable", "/synthetic/private-executable-value")
+    changeField("#desktop-theme-select", "light")
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-behavior")!.click())
+    changeField("#terminal-font-size", "20")
+    const toggle = review()!.querySelector("button")!
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(review()!.querySelector("ul")!.hidden).toBe(true)
+    act(() => toggle.click())
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(review()!.querySelector("ul")!.hidden).toBe(false)
+    const labels = () => [...review()!.querySelectorAll("li")].map((item) => item.textContent)
+    expect(labels()).toEqual([
+      t("ru", "executableLabel"),
+      t("ru", "desktopTheme"),
+      t("ru", "terminalFontSize"),
+    ])
+    expect(review()?.textContent).not.toContain("private-executable-value")
+    changeField("#terminal-font-size", "14")
+    expect(labels()).toEqual([t("ru", "executableLabel"), t("ru", "desktopTheme")])
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-general")!.click())
+    changeField("#omp-executable", "")
+    changeField("#desktop-theme-select", "dark")
+    expect(review()).toBeNull()
+    expect(save.disabled).toBe(true)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it("shows unadded and staged key states separately without rendering secret fields", async () => {
+    await renderPanel(runtime, settings, false, ompConfig)
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
+    const name = "SYNTHETIC_PRIVATE_KEY_NAME"
+    const value = "synthetic-secret-draft-never-display"
+    changeField(".provider-add-row input:first-child", name)
+    changeField(".provider-add-row input[type=password]", value)
+    const review = container.querySelector<HTMLDivElement>(".settings-draft-review")!
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    expect(save.disabled).toBe(true)
+    expect(review.textContent).toContain(t("ru", "settingsDraftUnaddedKey"))
+    expect(review.outerHTML).not.toContain(name)
+    expect(review.outerHTML).not.toContain(value)
+    act(() => container.querySelector<HTMLButtonElement>(".provider-add-row button")!.click())
+    expect(save.disabled).toBe(false)
+    expect(review.textContent).toContain(t("ru", "providerKeys"))
+    expect(review.textContent).not.toContain(t("ru", "settingsDraftUnaddedKey"))
+    expect(review.outerHTML).not.toContain(name)
+    expect(review.outerHTML).not.toContain(value)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
   it.each([" ", "\u00a0"])(
     "keeps literal saved paths clean and preserves them during an unrelated save (%j)",
     async (suffix) => {
