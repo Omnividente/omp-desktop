@@ -53,6 +53,8 @@ export const UI_TEXT = {
     agentPassportBlocking: "blocking",
     agentPassportStructured: "structured",
 
+    terminalPreviousTab: "Предыдущая вкладка терминала",
+    terminalPreviousTabTarget: "Вернуться к вкладке «{title}»",
     terminalTabPickerTitle: "Найти открытую вкладку",
     terminalTabPickerSearch: "Поиск по заголовку или пути проекта",
     terminalTabPickerCount: "Вкладки: {count} из {total}",
@@ -893,6 +895,8 @@ export const UI_TEXT = {
     agentPassportBlocking: "blocking",
     agentPassportStructured: "structured",
 
+    terminalPreviousTab: "Previous terminal tab",
+    terminalPreviousTabTarget: "Return to tab “{title}”",
     terminalTabPickerTitle: "Find an open tab",
     terminalTabPickerSearch: "Search by title or project path",
     terminalTabPickerCount: "Tabs: {count} of {total}",
@@ -1770,6 +1774,8 @@ export const UI_TEXT = {
     agentPassportOutput: "output（形状，而非 schema 校验）",
     agentPassportBlocking: "blocking",
     agentPassportStructured: "structured",
+    terminalPreviousTab: "上一个终端标签页",
+    terminalPreviousTabTarget: "返回标签页“{title}”",
     terminalTabPickerTitle: "查找打开的标签页",
     terminalTabPickerSearch: "按标题或项目路径搜索",
     terminalTabPickerCount: "标签页：{count}/{total}",

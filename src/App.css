@@ -4040,7 +4040,7 @@ button:disabled {
 
 .terminal-tabs {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 35px auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   min-width: 0;
   border-bottom: 1px solid var(--chrome-border, #252b27);
   background: var(--chrome-surface-raised, #141714);
@@ -4082,7 +4082,13 @@ button:disabled {
   overflow-y: hidden;
 }
 
+.terminal-tab-tools {
+  display: flex;
+}
+
+.terminal-previous-tab,
 .terminal-tab-picker-trigger {
+  width: 35px;
   display: grid;
   place-items: center;
   color: var(--chrome-text-soft, #707973);
@@ -4090,6 +4096,12 @@ button:disabled {
   cursor: pointer;
 }
 
+.terminal-previous-tab:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.terminal-previous-tab:not(:disabled):hover,
 .terminal-tab-picker-trigger:hover {
   color: var(--accent);
   background: var(--chrome-hover-surface, #242925);
@@ -6312,7 +6324,7 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   }
 
   .terminal-tabs {
-    grid-template-columns: auto minmax(0, 1fr) 35px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-rows: minmax(39px, auto) auto;
   }
 
