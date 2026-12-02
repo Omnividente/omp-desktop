@@ -4040,7 +4040,7 @@ button:disabled {
 
 .terminal-tabs {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 35px auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   min-width: 0;
   border-bottom: 1px solid var(--chrome-border, #252b27);
   background: var(--chrome-surface-raised, #141714);
@@ -4082,6 +4082,17 @@ button:disabled {
   overflow-y: hidden;
 }
 
+.terminal-tab-tools {
+  display: flex;
+  align-items: stretch;
+}
+
+.terminal-tab-tools > button {
+  width: 35px;
+  padding: 0;
+}
+
+.terminal-tab-label-trigger,
 .terminal-tab-picker-trigger {
   display: grid;
   place-items: center;
@@ -4090,6 +4101,7 @@ button:disabled {
   cursor: pointer;
 }
 
+.terminal-tab-label-trigger:hover:not(:disabled),
 .terminal-tab-picker-trigger:hover {
   color: var(--accent);
   background: var(--chrome-hover-surface, #242925);
@@ -4164,6 +4176,7 @@ button:disabled {
   color: var(--chrome-text-soft, #7c857f);
 }
 
+.terminal-tab-label-trigger:focus-visible,
 .terminal-tab-picker-trigger:focus-visible,
 .terminal-tab-picker input:focus-visible,
 .terminal-tab-picker select:focus-visible,
@@ -6312,7 +6325,7 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   }
 
   .terminal-tabs {
-    grid-template-columns: auto minmax(0, 1fr) 35px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-rows: minmax(39px, auto) auto;
   }
 
@@ -6570,4 +6583,25 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
 .model-comparison thead span {
   display: block;
   font-weight: normal;
+}
+
+.terminal-tab-label-trigger:disabled {
+  cursor: default;
+}
+
+.terminal-tab-label-form {
+  display: grid;
+  gap: 8px;
+}
+
+.terminal-tab-label-original {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.terminal-tab-label-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
