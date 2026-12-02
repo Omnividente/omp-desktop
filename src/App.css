@@ -3301,6 +3301,12 @@ button:disabled {
   margin-bottom: 12px;
 }
 
+.transcript-code-wrap.is-active {
+  color: var(--chrome-text, #dce7d6);
+  border-color: var(--chrome-accent-border, rgba(185, 242, 124, 0.7));
+  background: var(--chrome-accent-wash, rgba(185, 242, 124, 0.09));
+}
+
 .transcript-copy-action {
   flex: 1 1 100%;
   display: flex;
