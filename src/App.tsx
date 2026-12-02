@@ -544,6 +544,7 @@ function App() {
     loadTranscriptPath,
     closeTranscript,
     setSearch: setTranscriptSearch,
+    refreshTranscript,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
@@ -3272,7 +3273,7 @@ function App() {
           onClose={closeTranscript}
           onError={showError}
           onModeChange={setTranscriptMode}
-          onRefresh={() => void loadTranscript(transcriptSession)}
+          onRefresh={refreshTranscript}
           onReread={() => void openAndRereadSession(transcriptSession)}
           onSearchChange={setTranscriptSearch}
           runtimeAvailable={payload.runtime.ompAvailable && !installingClientUpdate}

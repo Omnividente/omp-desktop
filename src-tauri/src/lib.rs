@@ -10,6 +10,7 @@ mod omp_command;
 mod operational_config;
 mod provider_config;
 mod resource_health;
+mod saved_branch;
 mod secrets;
 mod session_deletion;
 mod session_lease;
@@ -25,8 +26,8 @@ pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
-    SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning,
+    SavedBranchIdentity, ScopedTranscriptView, SessionTranscript, SettingsPatch,
+    SettingsSavePayload, SettingsSaveRequest, SettingsUpdate, StartupWorkspaceWarning,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -1200,6 +1201,39 @@ async fn read_session_transcript(
 }
 
 #[tauri::command]
+async fn read_scoped_session_transcript(
+    expected: SavedBranchIdentity,
+    view: ScopedTranscriptView,
+    app: AppHandle,
+) -> Result<Option<SessionTranscript>, AppError> {
+    run_blocking(
+        "чтения сохранённой ветки",
+        "scoped_transcript_read_failed",
+        "Не удалось подтвердить транскрипт выбранной сессии",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings
+                .committed_snapshot()
+                .ok_or_else(|| "Настройки не инициализированы".to_owned())?;
+            let root = settings::session_root(&app, &snapshot)?;
+            let mut result = sessions::read_scoped_session_transcript(&expected, view, &root)?;
+            if let Some(transcript) = result.as_mut() {
+                sessions::apply_session_title_pin(
+                    &mut transcript.session,
+                    &snapshot.session_title_pins,
+                );
+                sessions::apply_session_primary_provider_pin(
+                    &mut transcript.session,
+                    &snapshot.primary_provider_pins,
+                );
+            }
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTranscript, AppError> {
     run_blocking(
         "чтения завершённых ответов",
@@ -1352,6 +1386,7 @@ pub fn run() {
             import_sessions,
             list_codex_sessions,
             read_session_transcript,
+            read_scoped_session_transcript,
             read_session_answers,
             content_links::open_content_link,
             load_omp_config,
