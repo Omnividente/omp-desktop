@@ -157,6 +157,13 @@ export interface SessionSummary {
   primaryProviderPinned: boolean
 }
 
+export type RecordedModelFallback =
+  "request-error" | "agent-loop" | "usage-preflight" | "missing-credential" | "unspecified"
+
+export type RecordedModelEvent =
+  | { type: "model"; role: string | null; fallback: RecordedModelFallback | null }
+  | { type: "thinking"; effective: string | null; configured: string | null }
+
 export interface TranscriptEntry {
   id: string
   timestamp: string
@@ -166,6 +173,7 @@ export interface TranscriptEntry {
   category: "dialogue" | "service"
   kind?: string
   model?: string
+  recordedModelEvent?: RecordedModelEvent
 }
 
 export interface SessionTranscript {
