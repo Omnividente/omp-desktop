@@ -32,12 +32,44 @@ function presetThinkingLevels(model: OmpModelInfo | undefined): string[] {
   return [...available]
 }
 
+const maxPresets = 8
+
+export function sameProjectLaunchPreset(
+  a: WorkspaceLaunchPreset,
+  b: WorkspaceLaunchPreset,
+): boolean {
+  return (
+    a.name === b.name &&
+    a.model.selector === b.model.selector &&
+    a.model.thinkingLevel === b.model.thinkingLevel
+  )
+}
+
+export function visibleProjectLaunchPresets(
+  presets: WorkspaceLaunchPreset[],
+): WorkspaceLaunchPreset[] {
+  return presets.filter(
+    (preset) =>
+      preset.name && presets.filter((candidate) => candidate.name === preset.name).length === 1,
+  )
+}
+
+function distinctPresetModels(models: OmpModelInfo[]): OmpModelInfo[] {
+  const selectorCounts = new Map<string, number>()
+  for (const model of models) {
+    selectorCounts.set(model.selector, (selectorCounts.get(model.selector) ?? 0) + 1)
+  }
+  return models.filter(
+    (model) => selectorCounts.get(model.selector) === 1 && usablePresetModel(model),
+  )
+}
+
 export function launchPresetIsAvailable(
   models: OmpModelInfo[],
   selection: StartupModelSelection,
 ): boolean {
-  const selected = models.find(
-    (model) => model.selector === selection.selector && usablePresetModel(model),
+  const selected = distinctPresetModels(models).find(
+    (model) => model.selector === selection.selector,
   )
   return Boolean(
     selected &&
@@ -100,29 +132,41 @@ interface Props {
   language: Lang
   workspaceName: string
   models: OmpModelInfo[]
-  saved: WorkspaceLaunchPreset | null
+  presets: WorkspaceLaunchPreset[]
+  initialPreset: WorkspaceLaunchPreset | null
   onClose: () => void
-  onSave: (preset: WorkspaceLaunchPreset | null) => Promise<boolean>
+  onSave: (
+    previous: WorkspaceLaunchPreset | null,
+    preset: WorkspaceLaunchPreset | null,
+  ) => Promise<boolean>
 }
 
 export function ProjectLaunchPresetDialog({
   language,
   workspaceName,
   models,
-  saved,
+  presets,
+  initialPreset,
   onClose,
   onSave,
 }: Props) {
   const panelRef = useRef<HTMLElement>(null)
   const titleId = useId()
-  const [name, setName] = useState(saved?.name ?? "")
-  const [selector, setSelector] = useState(saved?.model.selector ?? "")
-  const [thinking, setThinking] = useState(saved?.model.thinkingLevel ?? "")
+  const [saved, setSaved] = useState(initialPreset)
+  const [name, setName] = useState(initialPreset?.name ?? "")
+  const [selector, setSelector] = useState(initialPreset?.model.selector ?? "")
+  const [thinking, setThinking] = useState(initialPreset?.model.thinkingLevel ?? "")
   const [busy, setBusy] = useState(false)
-  const choices = useMemo(() => models.filter(usablePresetModel), [models])
+  const choices = useMemo(() => distinctPresetModels(models), [models])
   const levels = presetThinkingLevels(choices.find((model) => model.selector === selector))
   const effectiveName = name.trim()
+  const duplicate = presets.some(
+    (preset) => preset.name === effectiveName && preset.name !== saved?.name,
+  )
+  const atLimit = !saved && presets.length >= maxPresets
   const canSave =
+    !duplicate &&
+    !atLimit &&
     Boolean(effectiveName) &&
     [...effectiveName].length <= 48 &&
     !/\p{Cc}/u.test(effectiveName) &&
@@ -136,7 +180,7 @@ export function ProjectLaunchPresetDialog({
     if (busy) return
     setBusy(true)
     try {
-      if (await onSave(preset)) onClose()
+      if (await onSave(saved, preset)) onClose()
     } finally {
       setBusy(false)
     }
@@ -171,6 +215,32 @@ export function ProjectLaunchPresetDialog({
               })
           }}
         >
+          {presets.length > 0 && (
+            <label>
+              <span>{t(language, "projectLaunchPresetEdit")}</span>
+              <select
+                disabled={busy}
+                onChange={(event) => {
+                  const picked =
+                    presets.find((preset) => preset.name === event.target.value) ?? null
+                  setSaved(picked)
+                  setName(picked?.name ?? "")
+                  setSelector(picked?.model.selector ?? "")
+                  setThinking(picked?.model.thinkingLevel ?? "")
+                }}
+                value={saved?.name ?? ""}
+              >
+                <option value="" disabled={presets.length >= maxPresets}>
+                  {t(language, "projectLaunchPresetAdd")}
+                </option>
+                {presets.map((preset) => (
+                  <option key={preset.name} value={preset.name}>
+                    {preset.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
             <span>{t(language, "projectLaunchPresetName")}</span>
             <input disabled={busy} onChange={(event) => setName(event.target.value)} value={name} />
@@ -221,6 +291,11 @@ export function ProjectLaunchPresetDialog({
           {saved && !launchPresetIsAvailable(models, saved.model) && (
             <p className="field-help" role="status">
               {t(language, "projectLaunchPresetUnavailable")}
+            </p>
+          )}
+          {(duplicate || atLimit) && (
+            <p className="field-help" role="status">
+              {t(language, duplicate ? "projectLaunchPresetDuplicate" : "projectLaunchPresetLimit")}
             </p>
           )}
           <footer>

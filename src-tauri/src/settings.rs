@@ -665,18 +665,39 @@ fn recover_settings_fields(original: &[u8]) -> AppSettings {
             .take(MAX_RECOVERED_SETTINGS_ITEMS)
             .collect();
     }
-    if let Some(values) = recover_top_level_json_field::<
-        BTreeMap<String, crate::models::WorkspaceLaunchPreset>,
-    >(&text, "workspaceLaunchPresets")
-    {
+    if let Some(values) = recover_top_level_json_field::<BTreeMap<String, serde_json::Value>>(
+        &text,
+        "workspaceLaunchPresets",
+    ) {
         recovered.workspace_launch_presets = values
             .into_iter()
-            .filter(|(path, preset)| {
-                !path.trim().is_empty()
-                    && !preset.name.trim().is_empty()
-                    && preset.name.chars().count() <= 48
-                    && !preset.name.chars().any(char::is_control)
-                    && preset.model.validate().is_ok()
+            .filter_map(|(path, raw)| {
+                if path.trim().is_empty() {
+                    return None;
+                }
+                let items = match raw {
+                    serde_json::Value::Array(items) => items,
+                    other => vec![other],
+                };
+                let valid: Vec<_> = items
+                    .into_iter()
+                    .filter_map(|value| {
+                        serde_json::from_value::<crate::models::WorkspaceLaunchPreset>(value).ok()
+                    })
+                    .filter_map(|mut preset| preset.normalize().is_ok().then_some(preset))
+                    .collect();
+                let mut counts = HashMap::new();
+                for preset in &valid {
+                    *counts.entry(preset.name.clone()).or_insert(0_u32) += 1;
+                }
+                // Restoring old settings must never pick a winner among ambiguous named models.
+                let presets: Vec<_> = valid
+                    .into_iter()
+                    .filter(|preset| counts.get(&preset.name) == Some(&1))
+                    .take(crate::models::MAX_WORKSPACE_LAUNCH_PRESETS)
+                    .collect();
+                (!presets.is_empty())
+                    .then_some((path, crate::models::WorkspaceLaunchPresetList(presets)))
             })
             .take(MAX_RECOVERED_SETTINGS_ITEMS)
             .collect();
@@ -1266,6 +1287,30 @@ mod tests {
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn project_launch_presets_recovery_keeps_valid_entries_from_other_projects() {
+        let input = br#"{"language":"ru",
+          "workspaceLaunchPresets":{
+            "/legacy":{"name":"Old","model":{"selector":"fixture/old","thinkingLevel":null}},
+            "/new":[
+              {"name":"broken"},
+              {"name":"Good","model":{"selector":"fixture/good","thinkingLevel":null}},
+              {"name":"Review","model":{"selector":"fixture/first","thinkingLevel":null}},
+              {"name":" Review ","model":{"selector":"other/second","thinkingLevel":null}}
+            ],
+            "/bad":true
+          }, "broken": "#;
+        let recovered = super::recover_settings_fields(input);
+        assert_eq!(recovered.language, "ru");
+        assert_eq!(recovered.workspace_launch_presets.len(), 2);
+        assert_eq!(
+            recovered.workspace_launch_presets["/legacy"].0[0].name,
+            "Old"
+        );
+        assert_eq!(recovered.workspace_launch_presets["/new"].0.len(), 1);
+        assert_eq!(recovered.workspace_launch_presets["/new"].0[0].name, "Good");
+    }
 
     fn resolution(executable: &str) -> OmpResolution {
         OmpResolution {
