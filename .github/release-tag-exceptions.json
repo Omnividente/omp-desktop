@@ -24,5 +24,15 @@
     "kind": "opt-in-prerelease",
     "releaseId": 445156302,
     "reason": "Documented opt-in feedback release, not an automatic stable promotion candidate. See the v0.9.13 release notes; remove or replace this exception when its release state changes."
+  },
+  {
+    "tag": "v0.9.14",
+    "kind": "superseded-candidate",
+    "reason": "The immutable v0.9.14 prerelease is superseded by published stable v0.9.16, which includes v0.9.15 built on v0.9.14; retain the historical tag and assets."
+  },
+  {
+    "tag": "v0.9.15",
+    "kind": "superseded-candidate",
+    "reason": "The immutable v0.9.15 prerelease is included in published stable v0.9.16; retain the historical tag and assets without promoting this candidate."
   }
 ]
