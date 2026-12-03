@@ -177,6 +177,13 @@ export interface SessionTranscript {
   incompleteLastRecord: boolean
 }
 
+export interface ProjectInstructionFile {
+  name: string
+  preview:
+    | { status: "ready"; text: string }
+    | { status: "missing" | "unavailable" | "too_large" | "not_utf8" }
+}
+
 export interface WorkspaceSummary {
   key: string
   path: string

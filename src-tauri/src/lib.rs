@@ -8,6 +8,7 @@ mod models;
 mod omp_bridge;
 mod omp_command;
 mod operational_config;
+mod project_instructions;
 mod provider_config;
 mod resource_health;
 mod secrets;
@@ -741,6 +742,56 @@ fn select_startup_workspace_in_settings(
     Ok(())
 }
 
+fn registered_instruction_root(
+    settings: &AppSettings,
+    path: &str,
+    key: &str,
+) -> Result<PathBuf, String> {
+    let candidate = Path::new(path);
+    if !candidate.is_absolute()
+        || !settings.recent_workspaces.iter().any(|entry| entry == path)
+        || settings
+            .hidden_workspaces
+            .iter()
+            .any(|entry| path_key(entry) == key)
+        || path_key(path) != key
+    {
+        return Err("Папка не добавлена в список проектов".to_owned());
+    }
+    candidate
+        .canonicalize()
+        .map_err(|_| "Папка проекта недоступна".to_owned())
+}
+
+#[tauri::command]
+async fn read_project_instructions(
+    path: String,
+    workspace_key: String,
+    app: AppHandle,
+) -> Result<Vec<project_instructions::ProjectInstructionFile>, AppError> {
+    run_blocking(
+        "просмотра инструкций проекта",
+        "project_instructions_unavailable",
+        "Не удалось открыть инструкции проекта",
+        move || {
+            let state = app.state::<SettingsState>();
+            let snapshot = || {
+                state
+                    .committed_snapshot()
+                    .ok_or_else(|| "Настройки не инициализированы".to_owned())
+            };
+            let root = registered_instruction_root(&snapshot()?, &path, &workspace_key)?;
+            let preview = project_instructions::read_project_instructions(&root)
+                .map_err(|_| "Папка проекта недоступна".to_owned())?;
+            if registered_instruction_root(&snapshot()?, &path, &workspace_key)? != root {
+                return Err("Папка проекта изменилась".to_owned());
+            }
+            Ok(preview)
+        },
+    )
+    .await
+}
+
 #[tauri::command]
 async fn save_workspace_selection(path: Option<String>, app: AppHandle) -> Result<(), AppError> {
     run_blocking(
@@ -1353,6 +1404,7 @@ pub fn run() {
             list_codex_sessions,
             read_session_transcript,
             read_session_answers,
+            read_project_instructions,
             content_links::open_content_link,
             load_omp_config,
             refresh_omp_config,

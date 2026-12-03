@@ -7,6 +7,7 @@ import type {
   ImportSessionRequest,
   OmpConfigSnapshot,
   OmpUpdateInfo,
+  ProjectInstructionFile,
   SessionTranscript,
   ResourceHealthSnapshot,
   RuntimeInfo,
@@ -673,4 +674,8 @@ function parseBackendError(error: unknown): BackendError {
     }
   }
   return { message: raw || undefined }
+}
+
+export function readProjectInstructions(path: string, workspaceKey: string) {
+  return invoke<ProjectInstructionFile[]>("read_project_instructions", { path, workspaceKey })
 }
