@@ -15,7 +15,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - On Home, the separate Read button beside each recent session opens its saved history without launching OMP. Resuming a session remains a separate action.
 
-- On a project’s Home, **Recent history in other projects** lists up to eight already discovered sessions from other visible projects. Opening one reads its saved history without switching projects or starting OMP. The list does not search message contents.
+- On a project’s Home, **Recent history in other projects** lists up to eight already discovered sessions from other visible projects. Opening one reads its saved history without switching projects or starting OMP. Type part of a session title to find an older entry in the existing snapshot. Only the eight most recent matching entries are shown. Message contents are not searched.
 
 - Home distinguishes the latest session from an explicitly selected resume target. Recent-session launch actions are disabled when OMP is unavailable or another launch is pending; the independent Read action remains available.
 

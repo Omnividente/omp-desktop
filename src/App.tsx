@@ -77,7 +77,6 @@ import {
   type RuntimeHealthStatus,
 } from "./runtimeIncidents"
 import { OtherProjectHistory } from "./OtherProjectHistory"
-import { recentOtherProjectHistory } from "./otherProjectHistoryModel"
 import { ResourceHealthPanel } from "./ResourceHealthPanel"
 import { SettingsPanel } from "./SettingsPanel"
 import { SettingsRecoveryScreen } from "./SettingsRecoveryScreen"
@@ -1594,14 +1593,6 @@ function App() {
     if (!payload || !selectedWorkspace) return []
     return payload.sessions.filter((session) => session.projectKey === selectedWorkspace.key)
   }, [payload, selectedWorkspace])
-
-  const otherProjectRows = useMemo(
-    () =>
-      payload && selectedWorkspace
-        ? recentOtherProjectHistory(payload.sessions, payload.workspaces, selectedWorkspace.key)
-        : [],
-    [payload, selectedWorkspace],
-  )
 
   const visibleSessions = useMemo(() => {
     const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
@@ -3224,11 +3215,16 @@ function App() {
           tabs={tabs}
           workspaceSessions={workspaceSessions}
           otherProjectHistory={
-            <OtherProjectHistory
-              lang={lang}
-              rows={otherProjectRows}
-              onRead={(session) => void loadTranscript(session, true)}
-            />
+            selectedWorkspace && (
+              <OtherProjectHistory
+                key={selectedWorkspace.key}
+                lang={lang}
+                onRead={(session) => void loadTranscript(session, true)}
+                projectKey={selectedWorkspace.key}
+                sessions={payload.sessions}
+                workspaces={payload.workspaces}
+              />
+            )
           }
         />
       </div>

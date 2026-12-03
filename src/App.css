@@ -3947,6 +3947,10 @@ button:disabled {
   font-size: 0.75rem;
 }
 
+.other-project-title-search {
+  margin-bottom: 8px;
+}
+
 .other-project-history-list {
   display: grid;
   gap: 7px;
