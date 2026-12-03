@@ -107,6 +107,11 @@ impl Directory {
         Ok(dir)
     }
 
+    pub(crate) fn same_directory(&self, other: &Self) -> io::Result<bool> {
+        // Both pathnames are volume GUID paths kept in place by the live handles.
+        Ok(self.0.path == other.0.path)
+    }
+
     pub(crate) fn subdir(&self, name: &str) -> io::Result<Self> {
         Self::open_dir(self.0.path.join(name), Some(Arc::clone(&self.0)))
     }

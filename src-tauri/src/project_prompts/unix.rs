@@ -30,6 +30,12 @@ impl Directory {
         Ok(Self(dir))
     }
 
+    pub(crate) fn same_directory(&self, other: &Self) -> io::Result<bool> {
+        let a = fstat(&self.0)?;
+        let b = fstat(&other.0)?;
+        Ok((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
+    }
+
     pub(crate) fn subdir(&self, name: &str) -> io::Result<Self> {
         let child = openat(&self.0, name, DIRECTORY, Mode::empty())?;
         if fstat(&child)?.st_dev != fstat(&self.0)?.st_dev {

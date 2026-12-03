@@ -109,6 +109,35 @@ export function confirmProjectWorktreePath(
   })
 }
 
+export type WorktreeAddOutcome =
+  "added" | "alreadyAdded" | "limitReached" | "busy" | "savedNeedsRefresh" | "removed"
+
+export interface WorktreeRegistration {
+  workspace: BootstrapPayload["workspaces"][number]
+  recentWorkspaces: string[]
+  hiddenWorkspaces: string[]
+}
+
+export type WorktreeAddResult =
+  { kind: "limitReached" } | { kind: "added" | "alreadyAdded"; registration: WorktreeRegistration }
+
+export function readProjectWorktreeRegistration(
+  path: string,
+): Promise<WorktreeRegistration | null> {
+  return invoke("read_project_worktree_registration", { path })
+}
+
+export function addProjectWorktree(
+  workspacePath: string,
+  row: LinkedGitWorktree,
+): Promise<WorktreeAddResult> {
+  return invoke("add_project_worktree", {
+    workspacePath,
+    worktreeId: row.id,
+    path: row.path,
+  })
+}
+
 export function resolveStartupWorkspace(
   requestedPath: string,
   action: "retry" | "continue",
