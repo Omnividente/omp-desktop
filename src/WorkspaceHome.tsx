@@ -1,6 +1,7 @@
 import type { RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
+import { ProjectFileJournalSearch } from "./ProjectFileJournalSearch"
 import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
 import { t, type Lang } from "./i18n"
 import type { RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
@@ -10,6 +11,7 @@ interface WorkspaceHomeProps {
   primaryActionRef: RefObject<HTMLButtonElement | null>
   workspace: WorkspaceSummary | null
   sessions: SessionSummary[]
+  fileJournalSessions?: readonly SessionSummary[]
   selectedSession: SessionSummary | null
   runtime: RuntimeInfo
   launching: string | null
@@ -25,6 +27,7 @@ export function WorkspaceHome({
   primaryActionRef,
   workspace,
   sessions,
+  fileJournalSessions,
   selectedSession,
   runtime,
   launching,
@@ -201,6 +204,16 @@ export function WorkspaceHome({
           </div>
         )}
       </section>
+      {fileJournalSessions && (
+        <ProjectFileJournalSearch
+          key={workspace.key}
+          lang={lang}
+          platform={runtime.platform}
+          projectKey={workspace.key}
+          sessions={fileJournalSessions}
+          workspacePath={workspace.path}
+        />
+      )}
       {workspace.pinned && (
         <ProjectPromptTemplates
           key={workspace.path}

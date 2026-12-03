@@ -2,6 +2,19 @@ export type Lang = "ru" | "en" | "zh"
 
 export const UI_TEXT = {
   ru: {
+    projectFileJournalTitle: "Где меняли файл",
+    projectFileJournalInput: "Имя файла или путь от папки проекта",
+    projectFileJournalHelp:
+      "Ищет точное имя или путь в журналах до восьми недавних сессий проекта. Для файла в корне можно указать ./имя. Регистр важен.",
+    projectFileJournalSearch: "Найти",
+    projectFileJournalInvalid: "Введите имя или путь от папки проекта без «..».",
+    projectFileJournalLoading: "Читаю журналы…",
+    projectFileJournalBusy: "Предыдущий поиск ещё завершается. Повторите чуть позже.",
+    projectFileJournalSummary:
+      "Проверено сессий: {checked}. Журнал недоступен: {unavailable}; прочитан частично: {partial}.",
+    projectFileJournalMoreSessions: "Более старые сессии не проверялись.",
+    projectFileJournalMoreMatches: "Показаны первые 24 совпадения. Уточните путь.",
+    projectFileJournalNoMatches: "В проверенных записях совпадений нет.",
     projectPromptsTitle: "Шаблоны проекта",
     projectPromptsBrowse: "Посмотреть шаблоны",
     projectPromptsScope:
@@ -865,6 +878,19 @@ export const UI_TEXT = {
     failed: "Ошибок",
   },
   en: {
+    projectFileJournalTitle: "Where was a file changed?",
+    projectFileJournalInput: "Filename or path from the project folder",
+    projectFileJournalHelp:
+      "Matches the exact name or path in up to eight recent project journals. Use ./name for a file at the project root. Case matters.",
+    projectFileJournalSearch: "Find",
+    projectFileJournalInvalid: "Enter a filename or a path from the project folder without “..”.",
+    projectFileJournalLoading: "Reading journals…",
+    projectFileJournalBusy: "The previous search is still finishing. Try again shortly.",
+    projectFileJournalSummary:
+      "Sessions checked: {checked}. Journals unavailable: {unavailable}; partial: {partial}.",
+    projectFileJournalMoreSessions: "Older sessions were not checked.",
+    projectFileJournalMoreMatches: "Showing the first 24 matches. Use a more specific path.",
+    projectFileJournalNoMatches: "No matches in the records checked.",
     projectPromptsTitle: "Project templates",
     projectPromptsBrowse: "Browse templates",
     projectPromptsScope:
@@ -1724,6 +1750,19 @@ export const UI_TEXT = {
     failed: "Failed",
   },
   zh: {
+    projectFileJournalTitle: "在哪些会话中修改了文件？",
+    projectFileJournalInput: "文件名或相对于项目文件夹的路径",
+    projectFileJournalHelp:
+      "在最近八个项目会话的日志中匹配名称或路径。项目根目录中的文件可写为 ./文件名。区分大小写。",
+    projectFileJournalSearch: "查找",
+    projectFileJournalInvalid: "请输入文件名或不含“..”的项目相对路径。",
+    projectFileJournalLoading: "正在读取日志…",
+    projectFileJournalBusy: "上一次搜索尚未结束，请稍后重试。",
+    projectFileJournalSummary:
+      "已检查 {checked} 个会话。{unavailable} 个日志不可用，{partial} 个日志不完整。",
+    projectFileJournalMoreSessions: "未检查较早的会话。",
+    projectFileJournalMoreMatches: "仅显示前 24 条结果，请输入更具体的路径。",
+    projectFileJournalNoMatches: "已检查的记录中没有匹配项。",
     projectPromptsTitle: "项目模板",
     projectPromptsBrowse: "查看模板",
     projectPromptsScope: "仅显示 .omp/prompts 中 Markdown 文件的源文本。不展开参数，也不启动 OMP。",
