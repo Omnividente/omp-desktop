@@ -4748,11 +4748,20 @@ describe("App lifecycle serialization", () => {
 
   it("reads a visible other project's exact saved session without selecting it or starting OMP", async () => {
     const payload = workspacePayload("Fixture", "Other", "Hidden")
-    const other = payload.sessions[1]
+    const other = { ...payload.sessions[1], title: "Archived synthetic review" }
+    const newer = Array.from({ length: 8 }, (_, index) => ({
+      ...other,
+      id: `new-${index}`,
+      filePath: `C:/fixture/sessions/new-${index}.jsonl`,
+      title: `Newer session ${index}`,
+      updatedAt: 20 - index,
+    }))
+    const hidden = { ...payload.sessions[2], title: other.title }
     vi.mocked(api.bootstrap).mockResolvedValue({
       ...payload,
       settings: { ...payload.settings, lastWorkspace: payload.workspaces[0].path },
       workspaces: payload.workspaces.slice(0, 2),
+      sessions: [payload.sessions[0], ...newer, hidden, other],
     })
     await act(async () => root.render(<App />))
     expect(container.querySelector(".topbar-context")?.textContent).toContain("Fixture")
@@ -4765,7 +4774,32 @@ describe("App lifecycle serialization", () => {
     section.open = true
     expect(section.textContent).toContain("C:/fixture/Other")
     expect(section.textContent).not.toContain("C:/fixture/Hidden")
-    const read = section.querySelector("button")!
+    expect(section.textContent).not.toContain(other.title)
+    const input = section.querySelector("input")!
+    function type(value: string) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    }
+    input.focus()
+    type("missing title")
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(0)
+    expect(section.querySelector('[role="status"]')?.textContent).toBeTruthy()
+    act(() =>
+      section.querySelector<HTMLButtonElement>(".other-project-title-search button")!.click(),
+    )
+    expect(document.activeElement).toBe(input)
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(8)
+    type("  archived SYNTHETIC ")
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(1)
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([])
+    const read = section.querySelector<HTMLButtonElement>(".recent-resume")!
     expect(read.textContent).toContain(other.title)
     const loaded: SessionTranscript = {
       session: other,

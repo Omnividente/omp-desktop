@@ -5,6 +5,10 @@ export const UI_TEXT = {
     otherProjectHistory: "Недавняя история других проектов",
     otherProjectHistoryHelp:
       "До восьми сессий из видимых проектов. Открывается только история, текущий проект не меняется.",
+    otherProjectHistorySearch: "Искать по названию сессии",
+    otherProjectHistoryNoMatches: "В найденной истории других проектов совпадений нет.",
+    otherProjectHistoryMoreMatches:
+      "Показаны первые восемь совпадений. Уточните название, чтобы найти остальные.",
     otherProjectHistoryChanged:
       "Не удалось подтвердить выбранную сессию. Обновите список проектов и попробуйте снова.",
     modelPassportInputRate: "Входной токен",
@@ -850,6 +854,10 @@ export const UI_TEXT = {
     otherProjectHistory: "Recent history in other projects",
     otherProjectHistoryHelp:
       "Up to eight sessions from visible projects. Reading does not switch the current project.",
+    otherProjectHistorySearch: "Search by session title",
+    otherProjectHistoryNoMatches: "No matching titles in the discovered history of other projects.",
+    otherProjectHistoryMoreMatches:
+      "Showing the first eight matches. Refine the title to find others.",
     otherProjectHistoryChanged:
       "Could not verify the selected session. Refresh the project list and try again.",
     modelPassportInputRate: "Input",
@@ -1690,6 +1698,9 @@ export const UI_TEXT = {
   zh: {
     otherProjectHistory: "其他项目的最近历史",
     otherProjectHistoryHelp: "最多显示可见项目的八个会话。阅读历史不会切换当前项目。",
+    otherProjectHistorySearch: "按会话标题搜索",
+    otherProjectHistoryNoMatches: "其他项目中已发现的历史没有匹配的标题。",
+    otherProjectHistoryMoreMatches: "仅显示前八条匹配结果。请缩小搜索范围以查找其他结果。",
     otherProjectHistoryChanged: "无法验证所选会话。请刷新项目列表并重试。",
     modelComparisonTitle: "比较元数据",
     modelComparisonSelected: "已选择",
