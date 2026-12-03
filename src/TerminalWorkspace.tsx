@@ -32,6 +32,7 @@ interface TerminalWorkspaceProps {
   selectedWorkspace: WorkspaceSummary | null
   tabs: TerminalTab[]
   workspaceSessions: SessionSummary[]
+  fileJournalSessions?: readonly SessionSummary[]
   onReorderTabs?: (draggedId: string, targetId: string) => void
   onDiscardSwitchRecovery: (terminalId: string) => void
   onCloseTab: (terminalId: string) => void
@@ -112,6 +113,7 @@ export function TerminalWorkspace({
   selectedWorkspace,
   tabs,
   workspaceSessions,
+  fileJournalSessions,
   onDiscardSwitchRecovery,
   onCloseTab,
   onCloseSuccessfulTabs,
@@ -375,6 +377,7 @@ export function TerminalWorkspace({
           onReveal={onReveal}
           runtime={runtime}
           selectedSession={selectedSession}
+          fileJournalSessions={fileJournalSessions}
           sessions={homeSessions}
           workspace={selectedWorkspace}
         />
@@ -706,6 +709,7 @@ export function TerminalWorkspace({
               onReveal={onReveal}
               runtime={runtime}
               selectedSession={selectedSession}
+              fileJournalSessions={fileJournalSessions}
               sessions={homeSessions}
               workspace={selectedWorkspace}
             />

@@ -24,6 +24,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Project paths retain their exact spelling, including valid leading or trailing whitespace; display-name normalization does not change directory identity. Empty or whitespace-only paths are rejected.
 
 
+- In a project overview, **Where was a file changed?** matches the exact filename or project-relative path in up to eight already discovered native session journals. Some journals or rows can be missing. It reads recorded paths, counts and dates, not the file contents, and never starts a session.
+
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.

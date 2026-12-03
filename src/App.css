@@ -6667,3 +6667,18 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   gap: 4px 12px;
   color: var(--muted);
 }
+
+.project-file-journal-heading {
+  margin: 0;
+}
+
+.project-file-journal form {
+  align-items: center;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.project-file-journal .recorded-files-list li {
+  overflow-wrap: anywhere;
+}

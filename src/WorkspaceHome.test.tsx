@@ -168,3 +168,111 @@ it.each(["en", "ru"] as const)(
     }
   },
 )
+
+it("searches existing file journals only on submit, exposes the path and drops old scope results", async () => {
+  const api = await import("./api")
+  const journal = vi.spyOn(api, "readRecordedFileChanges")
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  function native(n: number) {
+    const id = "345678ab-ff02-7000-aabb-" + String(n).padStart(12, "0")
+    const row = { ...session(id), createdAt: "2026-10-01T00:00:00.000Z" }
+    return {
+      ...row,
+      filePath: "/synthetic/" + row.createdAt.replaceAll(/[:.]/g, "-") + "_" + id + ".jsonl",
+    }
+  }
+  const alpha = native(1)
+  const old = native(2)
+  const other = { ...session("another-project"), projectKey: "/other", cwd: "/other" }
+  journal.mockResolvedValueOnce(null).mockResolvedValueOnce({
+    files: [{ path: "/synthetic/src/a.ts", changes: 2, lastChangeAt: 123 }],
+    omittedPaths: 1,
+    skippedRecords: 0,
+  })
+  const props = {
+    primaryActionRef: { current: null },
+    workspace: {
+      key: "/synthetic",
+      path: "/synthetic",
+      name: "Synthetic",
+      sessionCount: 2,
+      lastActive: 1,
+      pinned: false,
+    },
+    sessions: [alpha],
+    fileJournalSessions: [alpha, old, other],
+    selectedSession: null,
+    runtime: {
+      platform: "linux",
+      arch: "x64",
+      language: "en",
+      ompAvailable: false,
+      ompExecutable: "fixture",
+      ompVersion: null,
+      sessionRoot: "/synthetic",
+    },
+    launching: null,
+    lang: "en" as const,
+    onLaunch: vi.fn(),
+    onError: vi.fn(),
+    onReadTranscript: vi.fn(),
+    onReveal: vi.fn(),
+    onOpenFolder: vi.fn(),
+  }
+  try {
+    act(() => root.render(<WorkspaceHome {...props} />))
+    const panel = container.querySelector<HTMLElement>(".project-file-journal")!
+    const toggle = panel.querySelector<HTMLButtonElement>("h2 button")!
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    act(() => toggle.click())
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    const input = panel.querySelector("input")!
+    const submit = panel.querySelector("form")!
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    type("../a.ts")
+    act(() => submit.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+    expect(input.getAttribute("aria-invalid")).toBe("true")
+    expect(journal).not.toHaveBeenCalled()
+    type("a.ts")
+    act(() => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))
+      submit.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))
+    })
+    expect(journal).not.toHaveBeenCalled()
+    act(() => input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })))
+    await act(async () =>
+      submit.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    )
+    expect(journal.mock.calls).toEqual([[alpha], [old]])
+    const results = panel.querySelector(".recorded-files-list")!
+    expect(results.textContent).toContain(old.title)
+    expect(results.textContent).toContain("src/a.ts")
+    expect(results.textContent).not.toContain(alpha.title)
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain(
+      "unavailable: 1; partial: 1",
+    )
+    expect(props.onLaunch).not.toHaveBeenCalled()
+    expect(props.onReadTranscript).not.toHaveBeenCalled()
+    expect(props.onReveal).not.toHaveBeenCalled()
+    const changed = { ...old, filePath: "/synthetic/replaced.jsonl" }
+    act(() => root.render(<WorkspaceHome {...props} fileJournalSessions={[alpha, changed]} />))
+    expect(panel.querySelector(".recorded-files-list")).toBeNull()
+    act(() => root.render(<WorkspaceHome {...props} />))
+    expect(panel.querySelector(".recorded-files-list")).toBeNull()
+    expect(input.value).toBe("a.ts")
+    expect(journal).toHaveBeenCalledTimes(2)
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    journal.mockRestore()
+  }
+})
