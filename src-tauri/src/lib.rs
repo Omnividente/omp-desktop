@@ -26,7 +26,7 @@ use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
     SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning, WorkspaceLaunchPresetUpdate,
+    StartupWorkspaceWarning, WorkspaceLaunchPresetUpdate, MAX_WORKSPACE_LAUNCH_PRESETS,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -400,48 +400,134 @@ mod single_instance_tests {
     }
 
     #[test]
-    fn project_launch_preset_persists_without_overwriting_other_projects() {
+    fn project_launch_presets_keep_legacy_model_and_reject_stale_changes() {
         let fixture = WorkspaceFixture::new();
         let alpha = fixture.path("alpha");
         let bravo = fixture.path("bravo");
         fs::create_dir(&alpha).unwrap();
         fs::create_dir(&bravo).unwrap();
-        let mut settings = AppSettings::default();
-        for (path, selector) in [(&alpha, "fixture/alpha"), (&bravo, "fixture/bravo")] {
-            let update = serde_json::from_value(serde_json::json!({
-                "workspacePath": path,
-                "preset": {"name": " Test ", "model": {"selector": selector, "thinkingLevel": "auto"}}
-            }))
-            .unwrap();
-            super::apply_workspace_launch_preset(&mut settings, update).unwrap();
-        }
-        let serialized = serde_json::to_vec(&settings).unwrap();
-        let mut restored: AppSettings = serde_json::from_slice(&serialized).unwrap();
         let alpha_key = workspace_path_key(&alpha).unwrap();
         let bravo_key = workspace_path_key(&bravo).unwrap();
-        assert_eq!(restored.workspace_launch_presets[&alpha_key].name, "Test");
-        assert_eq!(
-            restored.workspace_launch_presets[&bravo_key].model.selector,
-            "fixture/bravo"
-        );
-        let bad_update = serde_json::from_value(serde_json::json!({
-            "workspacePath": alpha,
-            "preset": {"name": "Bad", "model": {"selector": "fixture/*", "thinkingLevel": "high"}}
-        }))
+        let preset = |name: &str, selector: &str| serde_json::json!({"name": name, "model": {"selector": selector, "thinkingLevel": "auto"}});
+        let original = preset("Legacy", "fixture/original");
+        let old_json = serde_json::json!({"workspaceLaunchPresets": {
+            (&alpha_key): &original
+        }});
+        let mut settings: AppSettings = serde_json::from_value(old_json).unwrap();
+        let update =
+            |path: &str, key: &str, previous: serde_json::Value, preset: serde_json::Value| {
+                serde_json::from_value(serde_json::json!({
+                    "workspacePath": path,
+                    "workspaceKey": key,
+                    "previous": previous,
+                    "preset": preset
+                }))
+                .unwrap()
+            };
+        let none = serde_json::Value::Null;
+        let new = preset("Review", "fixture/review");
+        let renamed = preset("Code review", "fixture/review");
+        super::apply_workspace_launch_preset(
+            &mut settings,
+            update(&alpha, &alpha_key, none.clone(), new.clone()),
+        )
         .unwrap();
-        assert!(super::apply_workspace_launch_preset(&mut restored, bad_update).is_err());
+        super::apply_workspace_launch_preset(
+            &mut settings,
+            update(&bravo, &bravo_key, none.clone(), new.clone()),
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        let mut restored: AppSettings = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored.workspace_launch_presets[&alpha_key].0.len(), 2);
+        for rejected in [
+            update(
+                &alpha,
+                &alpha_key,
+                none.clone(),
+                preset(" Review ", "fixture/other"),
+            ),
+            update(
+                &alpha,
+                &alpha_key,
+                none.clone(),
+                preset("Unsafe", "fixture/*"),
+            ),
+            update(&alpha, &alpha_key, new.clone(), original.clone()),
+            update(&alpha, &alpha_key, none.clone(), none.clone()),
+            update(&bravo, &alpha_key, new.clone(), none.clone()),
+        ] {
+            assert!(super::apply_workspace_launch_preset(&mut restored, rejected).is_err());
+            assert_eq!(serde_json::to_vec(&restored).unwrap(), bytes);
+        }
+        super::apply_workspace_launch_preset(
+            &mut restored,
+            update(&alpha, &alpha_key, new.clone(), renamed.clone()),
+        )
+        .unwrap();
+        assert!(super::apply_workspace_launch_preset(
+            &mut restored,
+            update(&alpha, &alpha_key, new, none.clone()),
+        )
+        .is_err());
         assert_eq!(
-            restored.workspace_launch_presets[&alpha_key].model.selector,
-            "fixture/alpha"
+            restored.workspace_launch_presets[&alpha_key].0[0].name,
+            "Legacy"
         );
-        let remove =
-            serde_json::from_value(serde_json::json!({"workspacePath": alpha, "preset": null}))
-                .unwrap();
-        super::apply_workspace_launch_preset(&mut restored, remove).unwrap();
-        assert!(!restored.workspace_launch_presets.contains_key(&alpha_key));
-        assert!(restored.workspace_launch_presets.contains_key(&bravo_key));
-        remove_workspace_from_settings(&mut restored, bravo_key);
-        assert!(restored.workspace_launch_presets.is_empty());
+        assert_eq!(
+            restored.workspace_launch_presets[&alpha_key].0[1].name,
+            "Code review"
+        );
+        super::apply_workspace_launch_preset(
+            &mut restored,
+            update(&alpha, &alpha_key, renamed, none.clone()),
+        )
+        .unwrap();
+        assert_eq!(restored.workspace_launch_presets[&alpha_key].0.len(), 1);
+        assert_eq!(
+            restored.workspace_launch_presets[&bravo_key].0[0].name,
+            "Review"
+        );
+        for slot in 1..crate::models::MAX_WORKSPACE_LAUNCH_PRESETS {
+            super::apply_workspace_launch_preset(
+                &mut restored,
+                update(
+                    &alpha,
+                    &alpha_key,
+                    none.clone(),
+                    preset(&format!("Slot {slot}"), "fixture/example"),
+                ),
+            )
+            .unwrap();
+        }
+        assert!(super::apply_workspace_launch_preset(
+            &mut restored,
+            update(
+                &alpha,
+                &alpha_key,
+                none,
+                preset("Over limit", "fixture/example")
+            ),
+        )
+        .is_err());
+        remove_workspace_from_settings(&mut restored, bravo_key.clone());
+        assert!(!restored.workspace_launch_presets.contains_key(&bravo_key));
+        assert!(super::apply_workspace_launch_preset(
+            &mut restored,
+            update(
+                &bravo,
+                &bravo_key,
+                serde_json::Value::Null,
+                preset("Hidden", "fixture/example")
+            ),
+        )
+        .is_err());
+        assert!(!restored.workspace_launch_presets.contains_key(&bravo_key));
+
+        assert_eq!(
+            restored.workspace_launch_presets[&alpha_key].0.len(),
+            crate::models::MAX_WORKSPACE_LAUNCH_PRESETS
+        );
     }
 
     fn assert_whitespace_workspace_is_distinct(name: &str) {
@@ -924,19 +1010,69 @@ fn apply_workspace_launch_preset(
     update: WorkspaceLaunchPresetUpdate,
 ) -> Result<(), String> {
     let key = workspace_path_key(&update.workspace_path)?;
+    if key != update.workspace_key {
+        return Err("Папка проекта изменилась".to_owned());
+    }
+    if snapshot
+        .hidden_workspaces
+        .iter()
+        .any(|hidden| hidden == &key || path_key(hidden) == key)
+    {
+        return Err("Проект скрыт. Откройте его заново, чтобы изменить пресеты".to_owned());
+    }
+    let mut list = snapshot
+        .workspace_launch_presets
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    let position = update
+        .previous
+        .as_ref()
+        .map(|previous| {
+            let mut matching = list
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| *item == previous);
+            let first = matching.next().map(|(index, _)| index);
+            match (first, matching.next()) {
+                (Some(index), None) => Ok(index),
+                _ => Err("Пресет изменился. Откройте настройки пресетов заново".to_owned()),
+            }
+        })
+        .transpose()?;
+
     if let Some(mut preset) = update.preset {
-        sessions::canonical_project_path(&update.workspace_path)?;
-        preset.name = preset.name.trim().to_owned();
-        if preset.name.is_empty()
-            || preset.name.chars().count() > 48
-            || preset.name.chars().any(char::is_control)
-        {
-            return Err("Введите название пресета длиной от 1 до 48 символов".to_owned());
+        let project = sessions::canonical_project_path(&update.workspace_path)?;
+        if path_key(&project.to_string_lossy()) != key {
+            return Err("Папка проекта изменилась".to_owned());
         }
-        preset.model.validate()?;
-        snapshot.workspace_launch_presets.insert(key, preset);
+        preset.normalize()?;
+        if list
+            .0
+            .iter()
+            .enumerate()
+            .any(|(index, item)| Some(index) != position && item.name == preset.name)
+        {
+            return Err("Пресет с таким названием уже есть".to_owned());
+        }
+        if let Some(index) = position {
+            list.0[index] = preset;
+        } else {
+            if list.0.len() >= MAX_WORKSPACE_LAUNCH_PRESETS {
+                return Err("В проекте можно сохранить не больше 8 пресетов".to_owned());
+            }
+            list.0.push(preset);
+        }
+    } else if let Some(index) = position {
+        list.0.remove(index);
     } else {
+        return Err("Выберите пресет, который нужно удалить".to_owned());
+    }
+    if list.0.is_empty() {
         snapshot.workspace_launch_presets.remove(&key);
+    } else {
+        snapshot.workspace_launch_presets.insert(key, list);
     }
     Ok(())
 }

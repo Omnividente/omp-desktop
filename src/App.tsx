@@ -63,6 +63,8 @@ import {
   launchPresetIsAvailable,
   projectPresetEvidence,
   ProjectLaunchPresetDialog,
+  sameProjectLaunchPreset,
+  visibleProjectLaunchPresets,
   settleProjectPresetRequest,
 } from "./ProjectLaunchPresetDialog"
 import {
@@ -474,7 +476,20 @@ function App() {
   const [railAutoOpen, setRailAutoOpen] = useState(false)
   const [railModeSaving, setRailModeSaving] = useState(false)
 
-  const [presetEditorWorkspace, setPresetEditorWorkspace] = useState<WorkspaceSummary | null>(null)
+  const [presetEditor, setPresetEditorWorkspace] = useState<WorkspaceSummary | null>(null)
+  const presetEditorWorkspace =
+    presetEditor &&
+    selectedWorkspace?.key === presetEditor.key &&
+    selectedWorkspace.path === presetEditor.path
+      ? presetEditor
+      : null
+  useEffect(() => {
+    if (presetEditor && !presetEditorWorkspace) setPresetEditorWorkspace(null)
+  }, [presetEditor, presetEditorWorkspace])
+  const [selectedPreset, setSelectedPreset] = useState<{
+    workspaceKey: string
+    preset: WorkspaceLaunchPreset
+  } | null>(null)
   const [ompConfig, setOmpConfig] = useState<OmpConfigSnapshot | null>(null)
   const [ompConfigError, setOmpConfigError] = useState<string | null>(null)
   const [ompConfigLoading, setOmpConfigLoading] = useState(false)
@@ -2065,15 +2080,39 @@ function App() {
   )
 
   const saveProjectPreset = useCallback(
-    async (workspace: WorkspaceSummary, preset: WorkspaceLaunchPreset | null) => {
+    async (
+      workspace: WorkspaceSummary,
+      previous: WorkspaceLaunchPreset | null,
+      preset: WorkspaceLaunchPreset | null,
+    ) => {
+      if (currentWorkspacePathRef.current !== workspace.path) return false
+      const selectionRequest = workspaceSelectionRequestRef.current
       const revision = ++payloadRevisionRef.current
       try {
         const result = await saveSettingsBundle({
-          update: { workspaceLaunchPreset: { workspacePath: workspace.path, preset } },
+          update: {
+            workspaceLaunchPreset: {
+              workspacePath: workspace.path,
+              workspaceKey: workspace.key,
+              previous,
+              preset,
+            },
+          },
           ompConfig: null,
         })
         if (revision === payloadRevisionRef.current) applyPayload(result.bootstrap)
         else void refresh()
+        if (
+          preset &&
+          mountedRef.current &&
+          currentWorkspacePathRef.current === workspace.path &&
+          workspaceSelectionRequestRef.current === selectionRequest &&
+          result.bootstrap.workspaces.some(
+            (candidate) => candidate.key === workspace.key && candidate.path === workspace.path,
+          )
+        ) {
+          setSelectedPreset({ workspaceKey: workspace.key, preset })
+        }
         return true
       } catch (error) {
         showError(errorMessage(error, lang))
@@ -3060,9 +3099,21 @@ function App() {
     )
   }
 
-  const savedProjectPreset = selectedWorkspace
-    ? payload.settings.workspaceLaunchPresets?.[selectedWorkspace.key]
-    : null
+  const storedProjectPresets = selectedWorkspace
+    ? (payload.settings.workspaceLaunchPresets?.[selectedWorkspace.key] ?? [])
+    : []
+  const projectPresets = visibleProjectLaunchPresets(storedProjectPresets)
+  const hasAmbiguousPresets = projectPresets.length !== storedProjectPresets.length
+  const heldPreset =
+    selectedPreset?.workspaceKey === selectedWorkspace?.key ? selectedPreset?.preset : undefined
+  const savedProjectPreset = heldPreset
+    ? projectPresets.find((preset) => sameProjectLaunchPreset(preset, heldPreset))
+    : projectPresets.length === 1
+      ? projectPresets[0]
+      : undefined
+  const showPresetChooser =
+    projectPresets.length > 1 ||
+    (Boolean(heldPreset) && !savedProjectPreset && projectPresets.length > 0)
   const canLaunchPreset = savedProjectPreset
     ? launchPresetIsAvailable(ompConfig?.models ?? [], savedProjectPreset.model)
     : false
@@ -3257,6 +3308,27 @@ function App() {
             onNewSession: () => void launchSession(),
             projectPresetActions: selectedWorkspace && (
               <div className="project-preset-actions">
+                {showPresetChooser && (
+                  <select
+                    aria-label={t(lang, "projectLaunchPresetChoose")}
+                    onChange={(event) => {
+                      const preset = projectPresets.find(
+                        (candidate) => candidate.name === event.target.value,
+                      )
+                      setSelectedPreset(
+                        preset ? { workspaceKey: selectedWorkspace.key, preset } : null,
+                      )
+                    }}
+                    value={savedProjectPreset?.name ?? ""}
+                  >
+                    <option value="">{t(lang, "projectLaunchPresetChoose")}</option>
+                    {projectPresets.map((preset) => (
+                      <option key={preset.name} value={preset.name}>
+                        {preset.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {savedProjectPreset && (
                   <button
                     className="button secondary"
@@ -3280,15 +3352,25 @@ function App() {
                       "{name}",
                       () => savedProjectPreset.name,
                     )}
+                    {" · "}
+                    {savedProjectPreset.model.selector}
                   </button>
                 )}
                 <button
                   className="button secondary"
-                  onClick={() => setPresetEditorWorkspace(selectedWorkspace)}
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true })
+                    setPresetEditorWorkspace(selectedWorkspace)
+                  }}
                   type="button"
                 >
                   {t(lang, "projectLaunchPreset")}
                 </button>
+                {hasAmbiguousPresets && (
+                  <span className="field-help" role="status">
+                    {t(lang, "projectLaunchPresetAmbiguous")}
+                  </span>
+                )}
                 {savedProjectPreset && ompConfig && !canLaunchPreset && (
                   <span className="field-help" role="status">
                     {t(lang, "projectLaunchPresetUnavailable")}
@@ -3391,9 +3473,15 @@ function App() {
         <ProjectLaunchPresetDialog
           language={lang}
           models={ompConfig?.models ?? []}
-          onClose={() => setPresetEditorWorkspace(null)}
-          onSave={(preset) => saveProjectPreset(presetEditorWorkspace, preset)}
-          saved={payload.settings.workspaceLaunchPresets?.[presetEditorWorkspace.key] ?? null}
+          key={presetEditorWorkspace.key}
+          onClose={() =>
+            setPresetEditorWorkspace((current) =>
+              current === presetEditorWorkspace ? null : current,
+            )
+          }
+          onSave={(previous, preset) => saveProjectPreset(presetEditorWorkspace, previous, preset)}
+          presets={projectPresets}
+          initialPreset={savedProjectPreset ?? projectPresets[0] ?? null}
           workspaceName={presetEditorWorkspace.name}
         />
       )}

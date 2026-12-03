@@ -4919,6 +4919,14 @@ button:disabled {
   font-size: 0.75rem;
 }
 
+.project-preset-actions > select {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  min-inline-size: 0;
+  inline-size: min(12rem, 100%);
+}
+
 .settings-panel.project-preset-dialog {
   width: min(30rem, 96vw);
   height: auto;

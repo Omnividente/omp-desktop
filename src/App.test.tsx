@@ -2457,7 +2457,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.saveSettingsBundle).mockResolvedValue({
       bootstrap: {
         ...bootstrap,
-        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: preset } },
+        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
       },
       ompConfig: null,
     })
@@ -2476,7 +2476,14 @@ describe("App lifecycle serialization", () => {
     })
     await act(async () => editor.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
-      update: { workspaceLaunchPreset: { workspacePath: bootstrap.workspaces[0].path, preset } },
+      update: {
+        workspaceLaunchPreset: {
+          workspacePath: bootstrap.workspaces[0].path,
+          workspaceKey: bootstrap.workspaces[0].key,
+          previous: null,
+          preset,
+        },
+      },
       ompConfig: null,
     })
     expect(api.startTerminal).not.toHaveBeenCalled()
@@ -2551,7 +2558,7 @@ describe("App lifecycle serialization", () => {
       }
       vi.mocked(api.bootstrap).mockResolvedValue({
         ...bootstrap,
-        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: preset } },
+        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
       })
       const launch = deferred<TerminalStarted>()
       vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
@@ -2611,16 +2618,148 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("adds a second project preset and chooses the exact provider without auto-start", async () => {
+    const first = { name: "Review", model: { selector: "provider/Initial", thinkingLevel: "auto" } }
+    const second = { name: "Build", model: { selector: "other/Initial", thinkingLevel: null } }
+    const scenario = config("Initial")
+    scenario.models.push({
+      ...scenario.models[0],
+      provider: "other",
+      selector: second.model.selector,
+    })
+    vi.mocked(api.loadOmpConfig).mockResolvedValue(scenario)
+    const snapshot = (presets: (typeof first | typeof second)[]) => ({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: presets } },
+    })
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([first]))
+    vi.mocked(api.saveSettingsBundle).mockResolvedValue({
+      bootstrap: snapshot([first, second]),
+      ompConfig: null,
+    })
+    await act(async () => root.render(<App />))
+    const actions = element<HTMLElement>(".project-preset-actions")
+    const edit = Array.from(actions.querySelectorAll("button")).find(
+      (button) => button.textContent === t("ru", "projectLaunchPreset"),
+    )!
+    await act(async () => edit.click())
+    const dialog = element<HTMLElement>(".project-preset-dialog")
+    const [existing, model] = dialog.querySelectorAll<HTMLSelectElement>("select")
+    const change = (select: HTMLSelectElement, value: string) => {
+      select.value = value
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    }
+    await act(async () => change(existing, ""))
+    const input = dialog.querySelector<HTMLInputElement>("input")!
+    expect(input.value).toBe("")
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const name = (value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+    act(() => {
+      name(" Review ")
+      change(model, second.model.selector)
+    })
+    expect(submit.disabled).toBe(true)
+    act(() => name(second.name))
+    expect(submit.disabled).toBe(false)
+    await act(async () => submit.click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
+      update: {
+        workspaceLaunchPreset: {
+          workspacePath: bootstrap.workspaces[0].path,
+          workspaceKey: bootstrap.workspaces[0].key,
+          previous: null,
+          preset: second,
+        },
+      },
+      ompConfig: null,
+    })
+    const chooser = element<HTMLSelectElement>(".project-preset-actions select")
+    expect(Array.from(chooser.options, (option) => option.value)).toEqual([
+      "",
+      first.name,
+      second.name,
+    ])
+    await act(async () => change(chooser, first.name))
+    await act(async () => change(chooser, second.name))
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => element<HTMLButtonElement>(".project-preset-actions button").click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      started.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+      second.model,
+    )
+  })
+
+  it("requires a fresh selection when a preset changes under the same name", async () => {
+    const review = { name: "Review", model: { selector: "provider/Initial", thinkingLevel: null } }
+    const build = { name: "Build", model: { selector: "other/Initial", thinkingLevel: null } }
+    const snapshot = (presets: (typeof review)[]) => ({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: presets } },
+    })
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([review, build]))
+    await act(async () => root.render(<App />))
+    const chooser = () => element<HTMLSelectElement>(".project-preset-actions select")
+    act(() => {
+      chooser().value = review.name
+      chooser().dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+      review.model.selector,
+    )
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([{ ...review, model: build.model }, build]))
+    await act(async () => element<HTMLButtonElement>(`[title="${t("ru", "refresh")}"]`).click())
+    expect(chooser().value).toBe("")
+    expect(
+      container.querySelector(".project-preset-actions")?.querySelectorAll("button"),
+    ).toHaveLength(1)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("does not offer either persisted preset when two names collide", async () => {
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      settings: {
+        ...bootstrap.settings,
+        workspaceLaunchPresets: {
+          project: [
+            { name: "Same", model: { selector: "provider/Initial", thinkingLevel: null } },
+            { name: "Same", model: { selector: "other/Initial", thinkingLevel: null } },
+          ],
+        },
+      },
+    })
+    await act(async () => root.render(<App />))
+    expect(container.querySelector(".project-preset-actions select")).toBeNull()
+    expect(
+      container.querySelector(".project-preset-actions")?.querySelectorAll("button"),
+    ).toHaveLength(1)
+    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+      t("ru", "projectLaunchPresetAmbiguous"),
+    )
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
   it("keeps a missing preset explicit and allows ordinary launch unchanged", async () => {
     vi.mocked(api.bootstrap).mockResolvedValue({
       ...bootstrap,
       settings: {
         ...bootstrap.settings,
         workspaceLaunchPresets: {
-          project: {
-            name: "Missing",
-            model: { selector: "provider/missing", thinkingLevel: "medium" },
-          },
+          project: [
+            {
+              name: "Missing",
+              model: { selector: "provider/missing", thinkingLevel: "medium" },
+            },
+          ],
         },
       },
     })

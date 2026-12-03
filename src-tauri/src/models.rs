@@ -179,10 +179,47 @@ pub struct WorkspaceLaunchPreset {
     pub model: crate::terminal::StartupModelSelection,
 }
 
+pub const MAX_WORKSPACE_LAUNCH_PRESETS: usize = 8;
+
+impl WorkspaceLaunchPreset {
+    pub(crate) fn normalize(&mut self) -> Result<(), String> {
+        self.name = self.name.trim().to_owned();
+        if self.name.is_empty()
+            || self.name.chars().count() > 48
+            || self.name.chars().any(char::is_control)
+        {
+            return Err("Введите название пресета длиной от 1 до 48 символов".to_owned());
+        }
+        self.model.validate()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+#[serde(transparent)]
+pub struct WorkspaceLaunchPresetList(pub Vec<WorkspaceLaunchPreset>);
+
+impl<'de> Deserialize<'de> for WorkspaceLaunchPresetList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            List(Vec<WorkspaceLaunchPreset>),
+            Single(WorkspaceLaunchPreset),
+        }
+
+        Ok(Self(match Stored::deserialize(deserializer)? {
+            Stored::List(items) => items,
+            Stored::Single(item) => vec![item],
+        }))
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceLaunchPresetUpdate {
     pub workspace_path: String,
+    pub workspace_key: String,
+    pub previous: Option<WorkspaceLaunchPreset>,
     pub preset: Option<WorkspaceLaunchPreset>,
 }
 
@@ -200,7 +237,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub workspace_names: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub workspace_launch_presets: BTreeMap<String, WorkspaceLaunchPreset>,
+    pub workspace_launch_presets: BTreeMap<String, WorkspaceLaunchPresetList>,
     #[serde(default)]
     pub hidden_workspaces: Vec<String>,
     #[serde(default)]

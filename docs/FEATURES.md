@@ -24,7 +24,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Project paths retain their exact spelling, including valid leading or trailing whitespace; display-name normalization does not change directory identity. Empty or whitespace-only paths are rejected.
 
 
-- A project can keep one named launch preset with an available chat model and optional reasoning setting. In the Sessions panel, choose **Launch preset** to add or change it, then use the named launch button. **New session** still uses normal OMP defaults; reopening history is unchanged. Launching a preset sends no message and does not edit global OMP configuration.
+- A project can keep up to eight named launch presets, each with a chat model and optional reasoning setting. In the Sessions panel, open **Launch preset** to add, edit or remove a preset; when there are several, choose one before clicking its named launch button. Desktop does not substitute a model absent from its loaded catalog. OMP resolves the selected model at launch. **New session** still uses normal OMP defaults; reopening history is unchanged. Launching a preset sends no message and does not edit global OMP configuration.
 
 ## Discovery and metadata
 

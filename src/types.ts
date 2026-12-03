@@ -60,7 +60,7 @@ export interface AppSettings {
   recentWorkspaces: string[]
   lastWorkspace: string | null
   workspaceNames: Record<string, string>
-  workspaceLaunchPresets?: Record<string, WorkspaceLaunchPreset>
+  workspaceLaunchPresets?: Record<string, WorkspaceLaunchPreset[]>
   hiddenWorkspaces: string[]
   sessionTitlePins: Record<string, string>
   primaryProviderPins: string[]
@@ -257,7 +257,12 @@ export interface SettingsUpdate {
   sessionRoot?: string | null
   language?: Lang | null
   railMode?: RailMode | null
-  workspaceLaunchPreset?: { workspacePath: string; preset: WorkspaceLaunchPreset | null }
+  workspaceLaunchPreset?: {
+    workspacePath: string
+    workspaceKey: string
+    previous: WorkspaceLaunchPreset | null
+    preset: WorkspaceLaunchPreset | null
+  }
   providerEnv?: Record<string, string> | null
 }
 
