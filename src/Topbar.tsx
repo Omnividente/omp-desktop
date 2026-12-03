@@ -23,6 +23,8 @@ interface TopbarProps {
   updateInfo: OmpUpdateInfo | null
   onOpenIncidentCenter: () => void
   onOpenResourceHealth: () => void
+  navigationAvailable: boolean
+  onOpenNavigation: () => void
   onOpenSettings: () => void
   onRefresh: () => void
   onUpdate: () => void
@@ -47,6 +49,8 @@ export function Topbar({
   updateInfo,
   onOpenIncidentCenter,
   onOpenResourceHealth,
+  navigationAvailable,
+  onOpenNavigation,
   onOpenSettings,
   onRefresh,
   onUpdate,
@@ -165,6 +169,22 @@ export function Topbar({
           type="button"
         >
           <Icon name="refresh" />
+        </button>
+        <button
+          aria-haspopup="dialog"
+          aria-label={t(language, "navigationTitle")}
+          aria-keyshortcuts="Control+Shift+P Meta+Shift+P"
+          className="icon-button desktop-navigation-trigger"
+          aria-disabled={!navigationAvailable}
+          onClick={(event) => {
+            if (!navigationAvailable) return
+            event.currentTarget.focus({ preventScroll: true })
+            onOpenNavigation()
+          }}
+          title={`${t(language, "navigationTitle")} (Ctrl/⌘+Shift+P)`}
+          type="button"
+        >
+          <Icon name="command" />
         </button>
         <button
           className="icon-button"

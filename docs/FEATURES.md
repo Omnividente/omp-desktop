@@ -10,6 +10,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 ## Projects and session selection
 
 - Project sidebar with persisted recent workspaces.
+- The **Quick navigation** button searches built-in screens: project overview, open-tab search, settings, resource details and runtime incidents. Use Ctrl/Cmd+Shift+P outside text fields and the terminal, then use Up/Down and Enter. It does not launch a new terminal or send input.
 
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
 

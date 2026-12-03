@@ -6571,3 +6571,17 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   display: block;
   font-weight: normal;
 }
+
+.desktop-navigation-result {
+  cursor: pointer;
+}
+
+.desktop-navigation-result[aria-selected="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.desktop-navigation-trigger[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
