@@ -57,6 +57,7 @@ import { thinkingOptionsForModel } from "./ModelPicker"
 import { catalogModelForSelector } from "./modelPassportMetadata"
 import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
+import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectRail } from "./ProjectRail"
 import {
   applyRuntimeEventToTab,
@@ -258,11 +259,24 @@ function App() {
   const proxyProvidersRef = useRef<readonly string[]>([])
   proxyProvidersRef.current = payload?.settings.proxyProviders ?? []
   const [appVersion, setAppVersion] = useState(packageMetadata.version)
+  const [instructionsTarget, setInstructionsTarget] = useState<{
+    key: string
+    path: string
+  } | null>(null)
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string | null>(null)
   const selectedWorkspace = useMemo(() => {
     if (!payload || !selectedWorkspaceKey) return null
     return payload.workspaces.find((workspace) => workspace.key === selectedWorkspaceKey) ?? null
   }, [payload, selectedWorkspaceKey])
+  const showInstructions = Boolean(
+    instructionsTarget &&
+    selectedWorkspace?.pinned &&
+    selectedWorkspace.key === instructionsTarget.key &&
+    selectedWorkspace.path === instructionsTarget.path,
+  )
+  useEffect(() => {
+    if (instructionsTarget && !showInstructions) setInstructionsTarget(null)
+  }, [instructionsTarget, showInstructions])
 
   const selectedWorkspacePath = payload ? (selectedWorkspace?.path ?? null) : undefined
   const currentWorkspacePathRef = useRef(selectedWorkspacePath)
@@ -2867,7 +2881,8 @@ function App() {
         ompFilePickerOpen ||
         copySession ||
         pendingOmpImportPath ||
-        transcriptSession
+        transcriptSession ||
+        showInstructions
       )
         return
       const target = event.target as HTMLElement | null
@@ -2913,6 +2928,7 @@ function App() {
     resourceHealthOpen,
     settingsOpen,
     transcriptSession,
+    showInstructions,
   ])
 
   if (settingsRecovery) {
@@ -3089,7 +3105,8 @@ function App() {
             ompFilePickerOpen ||
             copySession !== null ||
             pendingOmpImportPath !== null ||
-            transcriptSession !== null
+            transcriptSession !== null ||
+            showInstructions
           }
           autoOpen={railAutoOpen}
           dropActive={projectDropActive}
@@ -3115,6 +3132,13 @@ function App() {
           onWorkspaceRenameKeyDown={handleWorkspaceRenameKeyDown}
           sessionList={{
             canLaunch: payload.runtime.ompAvailable && !installingClientUpdate,
+            onShowProjectInstructions: selectedWorkspace?.pinned
+              ? () =>
+                  setInstructionsTarget({
+                    key: selectedWorkspace.key,
+                    path: selectedWorkspace.path,
+                  })
+              : undefined,
             allSessions: workspaceSessions,
             deletingSessionId,
             lang,
@@ -3260,6 +3284,15 @@ function App() {
           onSaved={handleSettingsSaved}
           runtime={payload.runtime}
           settings={payload.settings}
+        />
+      )}
+
+      {showInstructions && instructionsTarget && (
+        <ProjectInstructionsModal
+          language={lang}
+          path={instructionsTarget.path}
+          workspaceKey={instructionsTarget.key}
+          onClose={() => setInstructionsTarget(null)}
         />
       )}
 

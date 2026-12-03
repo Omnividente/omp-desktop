@@ -43,6 +43,7 @@ export interface SessionListProps {
   onCopySession?: (session: SessionSummary) => void
   onLaunchSession: (session: SessionSummary) => void
   onNewSession: () => void
+  onShowProjectInstructions?: () => void
   onLoadTranscript: (session: SessionSummary) => void
   onStartRename: (session: SessionSummary) => void
   onToggleTitlePin: (session: SessionSummary) => void
@@ -77,6 +78,7 @@ export function SessionList({
   onCopySession,
   onLaunchSession,
   onNewSession,
+  onShowProjectInstructions,
   onLoadTranscript,
   onStartRename,
   onToggleTitlePin,
@@ -347,6 +349,20 @@ export function SessionList({
             <h2>{selectedWorkspaceName ?? t(lang, "noProject")}</h2>
           </div>
           <div className="session-header-actions">
+            {onShowProjectInstructions && (
+              <button
+                aria-label={t(lang, "projectInstructions")}
+                className="icon-button compact project-instructions-button"
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true })
+                  onShowProjectInstructions()
+                }}
+                title={t(lang, "projectInstructions")}
+                type="button"
+              >
+                <Icon name="document" size={15} />
+              </button>
+            )}
             {selectedWorkspacePath && (
               <>
                 <button
