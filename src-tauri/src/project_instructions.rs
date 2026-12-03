@@ -285,17 +285,17 @@ impl Directory {
         if segments.next() != Some(Component::RootDir) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let mut dir = Self::directory(format!(r"\\?\{}:\", char::from(drive)).into(), None)?;
+        let mut dir = Self::open_node(format!(r"\\?\{}:\", char::from(drive)).into(), None)?;
         for part in segments {
             let Component::Normal(name) = part else {
                 return Err(io::ErrorKind::InvalidInput.into());
             };
-            dir = Self::directory(dir.0.path.join(name), Some(dir.0))?;
+            dir = Self::open_node(dir.0.path.join(name), Some(dir.0))?;
         }
         Ok(dir)
     }
 
-    fn directory(
+    fn open_node(
         path: std::path::PathBuf,
         parent: Option<std::sync::Arc<WindowsDirectory>>,
     ) -> io::Result<Self> {
@@ -335,7 +335,7 @@ impl Directory {
     }
 
     fn open_dir(&self, name: &str) -> io::Result<Self> {
-        Self::directory(self.0.path.join(name), Some(std::sync::Arc::clone(&self.0)))
+        Self::open_node(self.0.path.join(name), Some(std::sync::Arc::clone(&self.0)))
     }
 
     fn open_file(&self, name: &str) -> io::Result<File> {
