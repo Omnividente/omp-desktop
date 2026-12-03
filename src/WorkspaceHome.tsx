@@ -1,3 +1,4 @@
+import type { AddWorktree } from "./ProjectWorktrees"
 import type { RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
@@ -19,6 +20,7 @@ interface WorkspaceHomeProps {
   onReadTranscript: (path: string) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
+  onAddWorktree?: AddWorktree
   onOpenFolder: () => void
 }
 
@@ -34,6 +36,7 @@ export function WorkspaceHome({
   onReadTranscript,
   onError,
   onReveal,
+  onAddWorktree,
   onOpenFolder,
 }: WorkspaceHomeProps) {
   if (!workspace) {
@@ -120,7 +123,12 @@ export function WorkspaceHome({
             )}
           </div>
           {workspace.pinned && (
-            <ProjectWorktrees key={workspace.path} workspacePath={workspace.path} lang={lang} />
+            <ProjectWorktrees
+              key={workspace.path}
+              workspacePath={workspace.path}
+              lang={lang}
+              onAdd={onAddWorktree}
+            />
           )}
         </div>
         <div className="hero-mark" aria-hidden="true">

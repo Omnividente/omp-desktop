@@ -565,6 +565,82 @@ describe("App lifecycle serialization", () => {
   let container: HTMLDivElement
   let previousDocumentLanguage: string | null
 
+  it.each(["navigation", "newer-cache", "removed"] as const)(
+    "reconciles an explicit worktree add without launching or undoing newer navigation (%s)",
+    async (mode) => {
+      const initial = workspacePayload("Alpha", "Beta")
+      initial.workspaces = initial.workspaces.map((workspace) => ({ ...workspace, pinned: true }))
+      const source = initial.workspaces[0].path
+      const worktree = { id: "linked", path: "C:/fixture/linked worktree", branch: "review" }
+      const added = {
+        ...initial.workspaces[0],
+        key: "linked worktree",
+        name: "Linked worktree",
+        path: worktree.path,
+      }
+      const registration = {
+        workspace: added,
+        recentWorkspaces: [worktree.path, source, initial.workspaces[1].path],
+        hiddenWorkspaces: [] as string[],
+      }
+      const add = deferred<api.WorktreeAddResult>()
+      const ordinary = invokeMock.getMockImplementation()
+      invokeMock.mockImplementation((command, args) => {
+        if (command === "list_project_worktrees")
+          return Promise.resolve({ rows: [worktree], partial: false })
+        if (command === "add_project_worktree") return add.promise
+        if (command === "read_project_worktree_registration")
+          return Promise.resolve(mode === "removed" ? null : registration)
+        return ordinary?.(command, args)
+      })
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".project-worktrees > button").click())
+      await act(async () => element(".project-worktree-add").click())
+      expect(invokeMock).toHaveBeenCalledWith(
+        "add_project_worktree",
+        {
+          workspacePath: source,
+          worktreeId: worktree.id,
+          path: worktree.path,
+        },
+        undefined,
+      )
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      await act(async () => element('button.project-item[aria-label^="Beta,"]').click())
+      await act(async () => element(".project-worktrees > button").click())
+      await act(async () => element(".project-worktree-add").click())
+      expect(container.querySelector(".project-worktrees [role=status]")?.textContent).toContain(
+        "предыдущего добавления",
+      )
+      expect(
+        invokeMock.mock.calls.filter(([name]) => name === "add_project_worktree"),
+      ).toHaveLength(1)
+      if (mode !== "navigation") {
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...initial,
+          workspaces: initial.workspaces.map((item) =>
+            item.key === "beta" ? { ...item, name: "Beta newer" } : item,
+          ),
+        })
+        await act(async () => element('button[title="Обновить список"]').click())
+      }
+      const initialLoads = vi.mocked(api.bootstrap).mock.calls.length
+      await act(async () => add.resolve({ kind: "added", registration }))
+      expect(api.bootstrap).toHaveBeenCalledTimes(initialLoads)
+      expect(
+        invokeMock.mock.calls.filter(([name]) => name === "read_project_worktree_registration"),
+      ).toHaveLength(mode === "navigation" ? 0 : 1)
+      expect(element("button.project-item.is-active").textContent).toContain(
+        mode === "navigation" ? "Beta" : "Beta newer",
+      )
+      expect(
+        Boolean(container.querySelector('button.project-item[aria-label^="Linked worktree,"]')),
+      ).toBe(mode !== "removed")
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
   function element<T extends HTMLElement = HTMLButtonElement>(selector: string): T {
     const found = container.querySelector<T>(selector) ?? document.body.querySelector<T>(selector)
     expect(found, selector).not.toBeNull()

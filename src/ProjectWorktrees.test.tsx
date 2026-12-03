@@ -7,8 +7,9 @@ import {
   confirmProjectWorktreePath,
   listProjectWorktrees,
   type ProjectWorktreeCatalog,
+  type WorktreeAddOutcome,
 } from "./api"
-import { ProjectWorktrees } from "./ProjectWorktrees"
+import { ProjectWorktrees, type AddWorktree } from "./ProjectWorktrees"
 
 vi.mock("./api", () => ({ listProjectWorktrees: vi.fn(), confirmProjectWorktreePath: vi.fn() }))
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }))
@@ -17,11 +18,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const project = "/isolated/source"
 const candidate = { id: "linked", path: "/isolated/новая ветка", branch: "review" }
 
-function mount() {
+function mount(onAdd?: AddWorktree) {
   const container = document.body.appendChild(document.createElement("div"))
   const root = createRoot(container)
   const render = (path: string) =>
-    act(() => root.render(<ProjectWorktrees key={path} workspacePath={path} lang="en" />))
+    act(() =>
+      root.render(<ProjectWorktrees key={path} workspacePath={path} lang="en" onAdd={onAdd} />),
+    )
   const button = (text: string) => {
     const found = Array.from(container.querySelectorAll("button")).find(
       (el) => el.textContent === text || el.getAttribute("aria-label") === text,
@@ -109,6 +112,60 @@ it("does not copy when a pending confirmation resolves after a project switch", 
     await view.click("Copy path: review, /isolated/новая ветка")
     view.render("/isolated/new project")
     await act(async () => complete(candidate.path))
+    expect(writeText).not.toHaveBeenCalled()
+  } finally {
+    view.cleanup()
+  }
+})
+
+it("adds only the chosen exact worktree on explicit action and keeps copy separate", async () => {
+  let complete: (value: WorktreeAddOutcome) => void = () => {}
+  const add = vi.fn<AddWorktree>(() => new Promise((resolve) => (complete = resolve)))
+  vi.mocked(listProjectWorktrees).mockResolvedValue({ rows: [candidate], partial: false })
+  const view = mount(add)
+  try {
+    view.render(project)
+    await view.click("Git worktrees")
+    expect(add).not.toHaveBeenCalled()
+    const label = "Add to projects: review, /isolated/новая ветка"
+    const row = view.button(label)
+    row.focus()
+    await view.click(label)
+    await view.click(label)
+    await view.click("Copy path: review, /isolated/новая ветка")
+    expect(add).toHaveBeenCalledExactlyOnceWith(project, candidate)
+    expect(row.getAttribute("aria-disabled")).toBe("true")
+    expect(confirmProjectWorktreePath).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+    await act(async () => complete("added"))
+    expect(view.container.textContent).toContain("The open project stayed the same")
+    expect(document.activeElement).toBe(row)
+    expect(row.getAttribute("aria-disabled")).toBe("false")
+  } finally {
+    view.cleanup()
+  }
+})
+
+it("distinguishes an existing project, a full list, and a failed add", async () => {
+  const add = vi
+    .fn<AddWorktree>()
+    .mockResolvedValueOnce("alreadyAdded")
+    .mockResolvedValueOnce("limitReached")
+    .mockRejectedValueOnce(new Error("worktree moved"))
+  vi.mocked(listProjectWorktrees).mockResolvedValue({ rows: [candidate], partial: false })
+  const view = mount(add)
+  try {
+    view.render(project)
+    await view.click("Git worktrees")
+    const label = "Add to projects: review, /isolated/новая ветка"
+    for (const text of [
+      "already in your projects",
+      "Remove one before adding",
+      "Could not add the worktree",
+    ]) {
+      await view.click(label)
+      expect(view.container.querySelector('[role="status"]')?.textContent).toContain(text)
+    }
     expect(writeText).not.toHaveBeenCalled()
   } finally {
     view.cleanup()

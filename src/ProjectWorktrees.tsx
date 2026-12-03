@@ -5,20 +5,38 @@ import {
   listProjectWorktrees,
   type LinkedGitWorktree,
   type ProjectWorktreeCatalog,
+  type WorktreeAddOutcome,
 } from "./api"
 import { t, type Lang } from "./i18n"
 
 type State =
   | { kind: "closed" | "loading" | "unavailable" }
-  | { kind: "ready"; catalog: ProjectWorktreeCatalog; result: "idle" | "failed" | "copied" }
+  | {
+      kind: "ready"
+      catalog: ProjectWorktreeCatalog
+      result: "idle" | "failed" | "copied" | "addFailed" | WorktreeAddOutcome
+    }
 
-export function ProjectWorktrees({ workspacePath, lang }: { workspacePath: string; lang: Lang }) {
+export type AddWorktree = (
+  workspacePath: string,
+  row: LinkedGitWorktree,
+) => Promise<WorktreeAddOutcome>
+
+export function ProjectWorktrees({
+  workspacePath,
+  lang,
+  onAdd,
+}: {
+  workspacePath: string
+  lang: Lang
+  onAdd?: AddWorktree
+}) {
   const panelId = useId()
   const toggleButton = useRef<HTMLButtonElement>(null)
   const request = useRef(0)
-  const copying = useRef(false)
+  const operation = useRef(false)
   const [state, setState] = useState<State>({ kind: "closed" })
-  const [copyingId, setCopyingId] = useState<string | null>(null)
+  const [pending, setPending] = useState<"copy" | "add" | null>(null)
 
   useLayoutEffect(
     () => () => {
@@ -39,30 +57,40 @@ export function ProjectWorktrees({ workspacePath, lang }: { workspacePath: strin
   }
 
   function close() {
-    if (copying.current) return
+    if (operation.current) return
     ++request.current
     setState({ kind: "closed" })
     toggleButton.current?.focus()
   }
 
-  async function copy(row: LinkedGitWorktree, catalog: ProjectWorktreeCatalog) {
-    if (copying.current) return
-    copying.current = true
+  async function run(
+    kind: "copy" | "add",
+    row: LinkedGitWorktree,
+    catalog: ProjectWorktreeCatalog,
+  ) {
+    if (operation.current || (kind === "add" && !onAdd)) return
+    operation.current = true
     const current = ++request.current
-    setCopyingId(row.id)
+    setPending(kind)
     setState({ kind: "ready", catalog, result: "idle" })
     try {
+      if (kind === "add" && onAdd) {
+        const result = await onAdd(workspacePath, row)
+        if (current === request.current) setState({ kind: "ready", catalog, result })
+        return
+      }
       const confirmed = await confirmProjectWorktreePath(workspacePath, row)
       if (current !== request.current) return
       if (confirmed !== row.path) throw new Error("Unconfirmed worktree path")
       await writeText(confirmed)
       if (current === request.current) setState({ kind: "ready", catalog, result: "copied" })
     } catch {
-      if (current === request.current) setState({ kind: "ready", catalog, result: "failed" })
+      if (current === request.current)
+        setState({ kind: "ready", catalog, result: kind === "add" ? "addFailed" : "failed" })
     } finally {
       if (current === request.current) {
-        copying.current = false
-        setCopyingId(null)
+        operation.current = false
+        setPending(null)
       }
     }
   }
@@ -71,7 +99,7 @@ export function ProjectWorktrees({ workspacePath, lang }: { workspacePath: strin
     <div
       className="project-worktrees"
       onKeyDown={(event) => {
-        if (event.key === "Escape" && state.kind !== "closed" && !copying.current) {
+        if (event.key === "Escape" && state.kind !== "closed") {
           event.stopPropagation()
           close()
         }
@@ -83,7 +111,7 @@ export function ProjectWorktrees({ workspacePath, lang }: { workspacePath: strin
         className="button secondary"
         aria-expanded={state.kind !== "closed"}
         aria-controls={panelId}
-        aria-disabled={copyingId !== null}
+        aria-disabled={pending !== null}
         onClick={() => (state.kind === "closed" ? void load() : close())}
       >
         {t(lang, "projectWorktreesTitle")}
@@ -104,21 +132,53 @@ export function ProjectWorktrees({ workspacePath, lang }: { workspacePath: strin
               <p role="status">{t(lang, "projectWorktreesCopyError")}</p>
             )}
             {state.result === "copied" && <p role="status">{t(lang, "clipboardCopied")}</p>}
-            {copyingId !== null && <p role="status">{t(lang, "copying")}</p>}
+            {state.result === "addFailed" && (
+              <p role="status">{t(lang, "projectWorktreesAddError")}</p>
+            )}
+            {state.result === "added" && <p role="status">{t(lang, "projectWorktreesAdded")}</p>}
+            {state.result === "alreadyAdded" && (
+              <p role="status">{t(lang, "projectWorktreesAlreadyAdded")}</p>
+            )}
+            {state.result === "busy" && <p role="status">{t(lang, "projectWorktreesBusy")}</p>}
+            {state.result === "removed" && (
+              <p role="status">{t(lang, "projectWorktreesRemoved")}</p>
+            )}
+            {state.result === "savedNeedsRefresh" && (
+              <p role="status">{t(lang, "projectWorktreesRefresh")}</p>
+            )}
+            {state.result === "limitReached" && (
+              <p role="status">{t(lang, "projectWorktreesLimit")}</p>
+            )}
+            {pending !== null && (
+              <p role="status">
+                {t(lang, pending === "add" ? "projectWorktreesAdding" : "copying")}
+              </p>
+            )}
             <ul className="project-worktree-list">
               {state.catalog.rows.map((row) => (
-                <li key={row.id}>
+                <li key={row.id} className={onAdd ? "project-worktree-actions" : undefined}>
                   <button
                     className="button secondary project-worktree-row"
-                    aria-disabled={copyingId !== null}
+                    aria-disabled={pending !== null}
                     aria-label={`${t(lang, "projectWorktreesCopy")}: ${row.branch ?? t(lang, "projectWorktreesDetached")}, ${row.path}`}
-                    onClick={() => void copy(row, state.catalog)}
+                    onClick={() => void run("copy", row, state.catalog)}
                     type="button"
                   >
                     <strong>{row.branch ?? t(lang, "projectWorktreesDetached")}</strong>
                     <span>{t(lang, "projectWorktreesCopy")}</span>
                     <span>{row.path}</span>
                   </button>
+                  {onAdd && (
+                    <button
+                      type="button"
+                      className="button secondary project-worktree-add"
+                      aria-disabled={pending !== null}
+                      aria-label={`${t(lang, "projectWorktreesAdd")}: ${row.branch ?? t(lang, "projectWorktreesDetached")}, ${row.path}`}
+                      onClick={() => void run("add", row, state.catalog)}
+                    >
+                      {t(lang, "projectWorktreesAdd")}
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>

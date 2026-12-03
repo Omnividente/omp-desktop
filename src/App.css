@@ -6640,3 +6640,24 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
 .project-worktree-row span {
   color: var(--muted);
 }
+
+.project-worktree-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px;
+}
+
+.project-worktree-add {
+  white-space: normal;
+  max-width: 9rem;
+}
+
+@media (max-width: 760px) {
+  .project-worktree-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .project-worktree-add {
+    justify-self: start;
+  }
+}
