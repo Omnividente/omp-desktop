@@ -9,6 +9,15 @@ import { TerminalView } from "./TerminalView"
 import type { PtyOutputEvent, PtyExitEvent, TerminalTab } from "./types"
 import { forgetTerminalContinuity } from "./terminalContinuity"
 
+type MockBuffer = {
+  viewportY: number
+  baseY: number
+  cursorY: number
+  length: number
+  type: "normal" | "alternate"
+}
+type MockMarker = { line: number; isDisposed: boolean; dispose: () => void }
+
 const terminalState = vi.hoisted(() => ({
   selection: "",
   keyHandler: null as ((event: KeyboardEvent) => boolean) | null,
@@ -26,12 +35,17 @@ const terminalState = vi.hoisted(() => ({
   writeCallbacks: [] as Array<() => void>,
   written: [] as string[],
   scrollToBottom: vi.fn(),
+  scrollToLine: vi.fn(),
+  markJumpAppliedImmediately: false,
+  registerMarker: vi.fn(),
+  bufferChanged: null as ((buffer: MockBuffer) => void) | null,
+  marker: null as MockMarker | null,
   fitThrows: false,
   instance: null as {
     cols: number
     rows: number
     options: Record<string, unknown>
-    buffer: { active: { viewportY: number; baseY: number } }
+    buffer: { active: MockBuffer }
   } | null,
 }))
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
@@ -64,7 +78,50 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80
     rows = 24
     modes = { bracketedPasteMode: false, mouseTrackingMode: "none" }
-    buffer = { active: { viewportY: 0, baseY: 0, cursorX: 6, cursorY: 0 } }
+    buffer = {
+      active: {
+        viewportY: 0,
+        baseY: 0,
+        cursorX: 6,
+        cursorY: 0,
+        length: 24,
+        type: "normal",
+      } as MockBuffer & { cursorX: number },
+      onBufferChange(callback: (buffer: MockBuffer) => void) {
+        terminalState.bufferChanged = callback
+        return {
+          dispose() {
+            terminalState.bufferChanged = null
+          },
+        }
+      },
+    }
+    registerMarker(offset: number) {
+      terminalState.registerMarker(offset)
+      const listeners: Array<() => void> = []
+      const marker = {
+        line: this.buffer.active.baseY + this.buffer.active.cursorY + offset,
+        isDisposed: false,
+        dispose() {
+          if (marker.isDisposed) return
+          marker.isDisposed = true
+          marker.line = -1
+          for (const listener of listeners) listener()
+        },
+        onDispose(listener: () => void) {
+          listeners.push(listener)
+        },
+      }
+      terminalState.marker = marker
+      return marker
+    }
+    scrollToLine(line: number) {
+      terminalState.scrollToLine(line)
+      terminalState.markJumpAppliedImmediately = this.options.smoothScrollDuration === 0
+      if (!terminalState.markJumpAppliedImmediately) return
+      this.buffer.active.viewportY = Math.min(line, this.buffer.active.baseY)
+      terminalState.scrollChanged?.()
+    }
     options: Record<string, unknown>
     private readonly input = document.createElement("textarea")
     constructor(options: Record<string, unknown>) {
@@ -192,6 +249,8 @@ beforeEach(async () => {
   terminalState.fitThrows = false
   terminalState.instance = null
   terminalState.scrollChanged = null
+  terminalState.bufferChanged = null
+  terminalState.marker = null
   terminalState.outputListener = null
   terminalState.writeCallbacks = []
   terminalState.written = []
@@ -1244,3 +1303,150 @@ it.each(["exit listener", "attachment"])(
     expect(stopExit).toHaveBeenCalledTimes(stage === "attachment" ? 1 : 0)
   },
 )
+
+function buttonNamed(label: string) {
+  return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+}
+
+it("marks the visible scrollback and jumps without focusing or writing to the terminal", () => {
+  const b = terminalState.instance!.buffer.active
+  Object.assign(b, { viewportY: 20, baseY: 72, cursorY: 8, length: 96 })
+  const pin = buttonNamed("Mark the top visible line")
+  pin.focus()
+  act(() => pin.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })))
+  act(() => pin.click())
+  expect(terminalState.registerMarker).toHaveBeenCalledWith(-60)
+  expect(document.activeElement).toBe(pin)
+  Object.assign(b, { viewportY: 80, baseY: 80, length: 104 })
+  terminalState.marker!.line = 19
+  const jump = buttonNamed("Jump to mark")
+  jump.focus()
+  act(() => jump.click())
+  expect(terminalState.scrollToLine).toHaveBeenCalledWith(19)
+  expect(b.viewportY).toBe(19)
+  expect(document.activeElement).toBe(jump)
+  expect(terminalState.focus).not.toHaveBeenCalled()
+  expect(writeTerminal).not.toHaveBeenCalled()
+  expect(writeTerminalBinary).not.toHaveBeenCalled()
+})
+
+it("replaces a mark and refuses a jump after its line leaves the buffer", () => {
+  act(() => buttonNamed("Mark the top visible line").click())
+  const original = terminalState.marker!
+  act(() => buttonNamed("Mark the top visible line").click())
+  expect(original.isDisposed).toBe(true)
+  act(() => terminalState.marker!.dispose())
+  const jump = buttonNamed("Jump to mark")
+  expect(jump.getAttribute("aria-disabled")).toBe("true")
+  expect(jump.title).toBe("The mark is no longer available")
+  act(() => jump.click())
+  expect(terminalState.scrollToLine).not.toHaveBeenCalled()
+})
+
+it("invalidates the old mark on full-screen buffer changes and rejects marking there", () => {
+  act(() => buttonNamed("Mark the top visible line").click())
+  const b = terminalState.instance!.buffer.active
+  const marker = terminalState.marker!
+  const jump = buttonNamed("Jump to mark")
+  jump.focus()
+  act(() => {
+    b.type = "alternate"
+    terminalState.bufferChanged?.(b)
+  })
+  expect(marker.isDisposed).toBe(true)
+  const pin = buttonNamed("Mark the top visible line")
+  expect(pin.getAttribute("aria-disabled")).toBe("true")
+  act(() => pin.click())
+  expect(terminalState.registerMarker).toHaveBeenCalledTimes(1)
+  expect(jump.getAttribute("aria-disabled")).toBe("true")
+  expect(document.activeElement).toBe(jump)
+  act(() => {
+    b.type = "normal"
+    terminalState.bufferChanged?.(b)
+  })
+  expect(pin.getAttribute("aria-disabled")).toBe("false")
+  expect(jump.getAttribute("aria-disabled")).toBe("true")
+  expect(document.activeElement).toBe(jump)
+})
+
+it("cannot use an old mark after the output generation changes", () => {
+  act(() => buttonNamed("Mark the top visible line").click())
+  const marker = terminalState.marker!
+  act(() =>
+    terminalState.outputListener?.({
+      payload: { terminalId: tab.id, generation: 2, seq: 1, data: btoa("new output\r\n") },
+    }),
+  )
+  expect(marker.isDisposed).toBe(true)
+  act(() => buttonNamed("Jump to mark").click())
+  expect(terminalState.scrollToLine).not.toHaveBeenCalled()
+})
+
+it("waits for the initial replay and never gives toolbar focus to the delayed attachment", async () => {
+  const attachment = await vi.mocked(attachTerminal).mock.results[0].value
+  await act(async () => root.render(null))
+  const frames = new Map<number, FrameRequestCallback>()
+  let sequence = 0
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++sequence, callback)
+    return sequence
+  })
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id))
+  let resolve!: (value: typeof attachment) => void
+  vi.mocked(attachTerminal).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done
+    }),
+  )
+  await renderMotionTerminal("linux")
+  const pin = buttonNamed("Mark the top visible line")
+  pin.focus()
+  act(() => pin.click())
+  expect(pin.getAttribute("aria-disabled")).toBe("true")
+  expect(terminalState.registerMarker).not.toHaveBeenCalled()
+  await act(async () =>
+    resolve({
+      ...attachment,
+      data: btoa("saved output\r\n"),
+      firstSeq: 1,
+      lastSeq: 1,
+      nextSeq: 2,
+    }),
+  )
+  act(() => {
+    for (const [id, frame] of [...frames]) {
+      frames.delete(id)
+      frame(performance.now())
+    }
+    pin.click()
+  })
+  expect(document.activeElement).toBe(pin)
+  expect(terminalState.focus).not.toHaveBeenCalled()
+  expect(pin.getAttribute("aria-disabled")).toBe("true")
+  expect(terminalState.registerMarker).not.toHaveBeenCalled()
+  act(() => terminalState.writeCallbacks.shift()?.())
+  expect(pin.getAttribute("aria-disabled")).toBe("false")
+  act(() => pin.click())
+  expect(terminalState.registerMarker).toHaveBeenCalledOnce()
+  expect(writeTerminal).not.toHaveBeenCalled()
+})
+
+it("commits an output mark jump immediately under Windows smooth-scroll settings", async () => {
+  mockMotion(false)
+  await renderMotionTerminal()
+  const instance = terminalState.instance!
+  Object.assign(instance.buffer.active, { viewportY: 3, baseY: 24, cursorY: 12, length: 48 })
+  act(() => buttonNamed("Mark the top visible line").click())
+  instance.buffer.active.viewportY = 24
+  expect(instance.options.smoothScrollDuration).toBe(90)
+  act(() => buttonNamed("Jump to mark").click())
+  expect(terminalState.markJumpAppliedImmediately).toBe(true)
+  expect(instance.options.smoothScrollDuration).toBe(90)
+  expect(instance.buffer.active.viewportY).toBe(3)
+  await act(async () =>
+    terminalState.outputListener?.({
+      payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next row\r\n") },
+    }),
+  )
+  expect(instance.buffer.active.viewportY).toBe(3)
+})

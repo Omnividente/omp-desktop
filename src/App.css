@@ -4810,6 +4810,33 @@ button:disabled {
   opacity: 1;
 }
 
+/* Local scroll controls leave the terminal grid unchanged. */
+.terminal-output-mark {
+  position: absolute;
+  z-index: 5;
+  top: 8px;
+  right: 46px;
+  display: flex;
+  gap: 4px;
+}
+
+.terminal-output-mark > .terminal-input-help-trigger {
+  position: static;
+}
+
+.terminal-output-mark > [aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.terminal-output-mark-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .terminal-input-help {
   position: absolute;
   z-index: 6;
