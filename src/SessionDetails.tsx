@@ -1,3 +1,4 @@
+import type { Ref } from "react"
 import type { SessionSummary } from "./types"
 import { t, type Lang } from "./i18n"
 import { CopyButton } from "./CopyButton"
@@ -7,10 +8,12 @@ export function SessionDetails({
   session,
   lang,
   onError,
+  detailsRef,
 }: {
   session: SessionSummary
   lang: Lang
   onError: (message: string) => void
+  detailsRef?: Ref<HTMLDetailsElement>
 }) {
   const fields = [
     [t(lang, "sessionDetailsId"), session.id],
@@ -22,7 +25,7 @@ export function SessionDetails({
   ]
 
   return (
-    <details className="session-details">
+    <details className="session-details" ref={detailsRef}>
       <summary>{t(lang, "sessionDetails")}</summary>
       <div className="session-details-content" tabIndex={0}>
         <p>{t(lang, "sessionDetailsHelp")}</p>

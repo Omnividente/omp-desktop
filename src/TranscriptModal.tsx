@@ -16,6 +16,7 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import { HistoryReadReport } from "./HistoryReadReport"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -84,6 +85,7 @@ export function TranscriptModal({
   const scrollRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const sessionDetailsRef = useRef<HTMLDetailsElement>(null)
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
   const [sourceMode, setSourceMode] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
@@ -556,6 +558,34 @@ export function TranscriptModal({
           <SessionDetails
             key={transcript.session.filePath}
             session={transcript.session}
+            detailsRef={sessionDetailsRef}
+            lang={lang}
+            onError={onError}
+          />
+        )}
+        {!transcriptLoading && transcript?.session.filePath === transcriptSession.filePath && (
+          <HistoryReadReport
+            key={`loaded:${transcriptSession.filePath}`}
+            onExpand={() => {
+              // The share preview doesn't need raw fields and should not fight
+              // their expanded panel for vertical space in a small window.
+              if (sessionDetailsRef.current) sessionDetailsRef.current.open = false
+            }}
+            facts={{
+              kind: "loaded",
+              entries: transcript.entries.length,
+              malformedRecords: transcript.malformedRecords,
+              sizeLimited: transcript.truncated,
+              incompleteLastRecord: transcript.incompleteLastRecord,
+            }}
+            lang={lang}
+            onError={onError}
+          />
+        )}
+        {!transcriptLoading && !transcript && transcriptError && (
+          <HistoryReadReport
+            key={`failed:${transcriptSession.filePath}`}
+            facts={{ kind: "failed" }}
             lang={lang}
             onError={onError}
           />
