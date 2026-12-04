@@ -31,8 +31,10 @@ interface TranscriptModalProps {
   transcriptSearch: string
   transcriptMode: "dialogue" | "all"
   initialPosition?: "start" | "end"
+  initialBookmarkEntryId?: string | null
   launching: string | null
   runtimeAvailable: boolean
+  bookmarkReader?: boolean
   visibleEntries: Array<SessionTranscript["entries"][number]>
   onClose: () => void
   onRefresh: () => void
@@ -75,8 +77,10 @@ export function TranscriptModal({
   transcriptSearch,
   transcriptMode,
   initialPosition = "start",
+  initialBookmarkEntryId,
   launching,
   runtimeAvailable,
+  bookmarkReader,
   visibleEntries,
   onClose,
   onRefresh,
@@ -107,6 +111,7 @@ export function TranscriptModal({
     entryId: string
   } | null>(null)
   const consumedMessageRequest = useRef<typeof messageRequest>(null)
+  const consumedInitialBookmark = useRef<object | null>(null)
   const savedBookmark = transcript
     ? bookmarks.find((bookmark) => bookmark.path === transcript.session.filePath)
     : undefined
@@ -353,23 +358,37 @@ export function TranscriptModal({
       (!transcriptSearch && !pendingRestoreRef.current ? { index: -1, entryIndex: 0 } : null)
   }, [currentMatch, navigation, transcriptSearch, transcriptMode, transcript])
   useLayoutEffect(() => {
-    if (!messageRequest || consumedMessageRequest.current === messageRequest) return
-    consumedMessageRequest.current = messageRequest
     if (
-      messageRequest.path !== transcriptSession.filePath ||
-      messageRequest.token !== transcriptToken ||
       transcript?.session.filePath !== transcriptSession.filePath ||
       transcriptLoading ||
       transcriptError
     )
       return
-    const index = visibleEntries.findIndex((entry) => entry.id === messageRequest.entryId)
+    const initialRequest =
+      initialBookmarkEntryId && consumedInitialBookmark.current !== transcriptToken
+    const manualRequest = messageRequest && consumedMessageRequest.current !== messageRequest
+    if (!initialRequest && !manualRequest) return
+    if (initialRequest) {
+      consumedInitialBookmark.current = transcriptToken
+    } else {
+      consumedMessageRequest.current = messageRequest
+      if (
+        messageRequest?.path !== transcriptSession.filePath ||
+        messageRequest.token !== transcriptToken
+      )
+        return
+    }
+    const entryId = initialRequest ? initialBookmarkEntryId : messageRequest?.entryId
+    if (!entryId) return
+    const index = visibleEntries.findIndex(
+      (entry) => entry.id === entryId && (!initialRequest || entry.bookmarkable),
+    )
     if (index < 0) return
     pendingLatestRef.current = false
     followLatestRef.current = false
     pendingMatchRef.current = null
     pendingRestoreRef.current = {
-      entryId: messageRequest.entryId,
+      entryId,
       snapshotToken: transcriptToken,
       index,
       offset: 0,
@@ -377,6 +396,7 @@ export function TranscriptModal({
       sourceMode,
     }
   }, [
+    initialBookmarkEntryId,
     messageRequest,
     transcriptToken,
     transcriptSession.filePath,
@@ -572,15 +592,17 @@ export function TranscriptModal({
             </small>
           </div>
           <div className="transcript-header-actions">
-            <button
-              className="button secondary transcript-reread-button"
-              disabled={launching !== null || !runtimeAvailable}
-              onClick={onReread}
-              type="button"
-            >
-              <Icon name="terminal" size={14} />
-              {t(lang, "transcriptOpenAndReread")}
-            </button>
+            {!bookmarkReader && (
+              <button
+                className="button secondary transcript-reread-button"
+                disabled={launching !== null || !runtimeAvailable}
+                onClick={onReread}
+                type="button"
+              >
+                <Icon name="terminal" size={14} />
+                {t(lang, "transcriptOpenAndReread")}
+              </button>
+            )}
             <button
               className={`icon-button${transcriptLoading ? " is-spinning" : ""}`}
               disabled={transcriptLoading}

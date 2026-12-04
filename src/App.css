@@ -6585,3 +6585,29 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   display: block;
   font-weight: normal;
 }
+
+.project-bookmark-disclosure {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.project-bookmark-disclosure > .muted-count {
+  margin-inline-start: auto;
+}
+
+.project-bookmarks > .recent-list[hidden] {
+  display: none;
+}
+
+.project-bookmarks > .recent-list {
+  list-style: none;
+  padding: 0;
+  margin-block: 8px 0;
+  max-block-size: 19rem;
+  overflow: auto;
+}
+
+.project-bookmarks .recent-resume {
+  width: 100%;
+  text-align: start;
+}

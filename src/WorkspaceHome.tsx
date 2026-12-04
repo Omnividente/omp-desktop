@@ -1,6 +1,7 @@
 import type { RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
+import { ProjectTranscriptBookmarks, type OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
 import { t, type Lang } from "./i18n"
 import type { RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
 import { formatRelative, formatShortcut } from "./uiUtils"
@@ -14,6 +15,9 @@ interface WorkspaceHomeProps {
   launching: string | null
   lang: Lang
   onLaunch: (session?: SessionSummary) => void
+  bookmarkSessions?: SessionSummary[]
+  transcriptReaderOpen?: boolean
+  onOpenBookmark?: OpenProjectBookmark
   onReadTranscript: (path: string) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
@@ -29,6 +33,9 @@ export function WorkspaceHome({
   launching,
   lang,
   onLaunch,
+  bookmarkSessions,
+  transcriptReaderOpen = false,
+  onOpenBookmark,
   onReadTranscript,
   onError,
   onReveal,
@@ -145,6 +152,16 @@ export function WorkspaceHome({
           </small>
         </article>
       </section>
+
+      {onOpenBookmark && bookmarkSessions && (
+        <ProjectTranscriptBookmarks
+          key={workspace.path}
+          language={lang}
+          sessions={bookmarkSessions}
+          readerOpen={transcriptReaderOpen}
+          onOpen={onOpenBookmark}
+        />
+      )}
 
       <section className="recent-card">
         <div className="card-heading">

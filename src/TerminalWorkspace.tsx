@@ -15,6 +15,7 @@ import type {
   WorkspaceSummary,
 } from "./types"
 import { WorkspaceHome } from "./WorkspaceHome"
+import type { OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
 import { buildSessionTree, isSuccessfulTerminalTab, latestSessionInTree } from "./uiUtils"
 
 interface TerminalWorkspaceProps {
@@ -43,6 +44,9 @@ interface TerminalWorkspaceProps {
   onShowWorkspace: () => void
   onLaunch: (session?: SessionSummary) => void
   onOpenFolder: () => void
+  bookmarkSessions?: SessionSummary[]
+  onOpenBookmark?: OpenProjectBookmark
+  transcriptReaderOpen?: boolean
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void
   onReveal: (path: string) => void
@@ -122,6 +126,9 @@ export function TerminalWorkspace({
   onShowWorkspace,
   onLaunch,
   onOpenFolder,
+  bookmarkSessions,
+  onOpenBookmark,
+  transcriptReaderOpen,
   onReadTranscript,
   onReady,
   onReorderTabs,
@@ -372,6 +379,9 @@ export function TerminalWorkspace({
           onLaunch={onLaunch}
           onOpenFolder={onOpenFolder}
           onReadTranscript={onReadTranscript}
+          onOpenBookmark={onOpenBookmark}
+          transcriptReaderOpen={transcriptReaderOpen}
+          bookmarkSessions={bookmarkSessions}
           onReveal={onReveal}
           runtime={runtime}
           selectedSession={selectedSession}
@@ -702,6 +712,9 @@ export function TerminalWorkspace({
               onLaunch={onLaunch}
               onOpenFolder={onOpenFolder}
               onReadTranscript={onReadTranscript}
+              onOpenBookmark={onOpenBookmark}
+              transcriptReaderOpen={transcriptReaderOpen}
+              bookmarkSessions={bookmarkSessions}
               onError={onError}
               onReveal={onReveal}
               runtime={runtime}

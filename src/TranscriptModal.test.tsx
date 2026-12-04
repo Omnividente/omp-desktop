@@ -62,6 +62,19 @@ function Harness({
   return (
     <>
       <button onClick={() => void state.loadTranscript(session)}>Open transcript</button>
+      <button
+        onClick={() =>
+          void state.loadTranscriptBookmark(session, {
+            path: session.filePath,
+            sessionId: session.id,
+            createdAt: session.createdAt,
+            cwd: session.cwd,
+            entryId: "entry-85",
+          })
+        }
+      >
+        Open project bookmark
+      </button>
       <button onClick={() => void state.loadTranscriptPath(session.filePath)}>
         Read current transcript
       </button>
@@ -77,12 +90,14 @@ function Harness({
           lang={lang}
           {...state}
           initialPosition={state.transcriptInitialPosition}
+          initialBookmarkEntryId={state.transcriptBookmarkEntryId}
+          bookmarkReader={state.transcriptBookmarkReader}
           transcriptSession={state.transcriptSession}
           launching={null}
           runtimeAvailable
           visibleEntries={hideSearchedEntries && state.transcriptSearch ? [] : state.visibleEntries}
           onClose={state.closeTranscript}
-          onRefresh={() => void state.loadTranscript(session)}
+          onRefresh={() => void state.refreshTranscript()}
           onReread={() => undefined}
           onError={() => undefined}
           onSearchChange={state.setSearch}
@@ -1975,4 +1990,20 @@ it("does not jump to a replaced or partially loaded same-path transcript", async
   await click("Open transcript")
   expect(gotoButton().disabled).toBe(true)
   expect(container.textContent).toContain("different version of this session")
+})
+
+it("jumps to the verified bookmark and does not offer a terminal launch from that reader", async () => {
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: transcript.entries.map((entry, index) =>
+      index === 85 ? { ...entry, bookmarkable: true } : entry,
+    ),
+  })
+  await click("Open project bookmark")
+  expect(readingRow().dataset.virtualIndex).toBe("85")
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  await scrollTo(0)
+  expect(readingRow().dataset.virtualIndex).toBe("0")
+  await click("Open transcript")
+  expect(container.querySelector(".transcript-reread-button")).not.toBeNull()
 })
