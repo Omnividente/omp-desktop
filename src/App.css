@@ -6661,3 +6661,25 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
     justify-self: start;
   }
 }
+
+.project-checkout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 8px;
+}
+
+.project-checkout-result {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-checkout button[aria-disabled="true"] {
+  cursor: wait;
+}

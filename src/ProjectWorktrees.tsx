@@ -8,6 +8,7 @@ import {
   type WorktreeAddOutcome,
 } from "./api"
 import { t, type Lang } from "./i18n"
+import { ProjectCheckout } from "./ProjectCheckout"
 
 type State =
   | { kind: "closed" | "loading" | "unavailable" }
@@ -117,6 +118,9 @@ export function ProjectWorktrees({
         {t(lang, "projectWorktreesTitle")}
       </button>
       <div id={panelId} hidden={state.kind === "closed"}>
+        {state.kind !== "closed" && (
+          <ProjectCheckout key={workspacePath} workspacePath={workspacePath} lang={lang} />
+        )}
         {state.kind === "loading" && <p role="status">{t(lang, "projectWorktreesLoading")}</p>}
         {state.kind === "unavailable" && (
           <p role="status">{t(lang, "projectWorktreesUnavailable")}</p>

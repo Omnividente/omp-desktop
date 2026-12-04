@@ -6,12 +6,18 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import {
   confirmProjectWorktreePath,
   listProjectWorktrees,
+  readProjectGitCheckout,
+  type ProjectGitCheckout,
   type ProjectWorktreeCatalog,
   type WorktreeAddOutcome,
 } from "./api"
 import { ProjectWorktrees, type AddWorktree } from "./ProjectWorktrees"
 
-vi.mock("./api", () => ({ listProjectWorktrees: vi.fn(), confirmProjectWorktreePath: vi.fn() }))
+vi.mock("./api", () => ({
+  listProjectWorktrees: vi.fn(),
+  confirmProjectWorktreePath: vi.fn(),
+  readProjectGitCheckout: vi.fn(),
+}))
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }))
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -167,6 +173,57 @@ it("distinguishes an existing project, a full list, and a failed add", async () 
       expect(view.container.querySelector('[role="status"]')?.textContent).toContain(text)
     }
     expect(writeText).not.toHaveBeenCalled()
+  } finally {
+    view.cleanup()
+  }
+})
+
+it("checks the selected folder only on disclosure and can refresh from branch to detached", async () => {
+  vi.mocked(listProjectWorktrees).mockRejectedValue(new Error("not a main folder"))
+  vi.mocked(readProjectGitCheckout)
+    .mockResolvedValueOnce({ kind: "branch", name: "доработка/ui/fix" })
+    .mockResolvedValueOnce({ kind: "detached", short: "deadbeef1234" })
+  const view = mount()
+  try {
+    view.render(project)
+    expect(readProjectGitCheckout).not.toHaveBeenCalled()
+    await view.click("Git worktrees")
+    expect(readProjectGitCheckout).toHaveBeenCalledExactlyOnceWith(project)
+    expect(view.container.querySelector(".project-checkout code")?.textContent).toBe(
+      "доработка/ui/fix",
+    )
+    const refresh = view.button("Check branch again")
+    refresh.focus()
+    await view.click("Check branch again")
+    expect(view.container.querySelector(".project-checkout code")?.textContent).toBe("deadbeef1234")
+    expect(document.activeElement).toBe(refresh)
+    expect(listProjectWorktrees).toHaveBeenCalledTimes(1)
+    expect(confirmProjectWorktreePath).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+  } finally {
+    view.cleanup()
+  }
+})
+
+it("omits stale branch snapshots after the project changes, even when the new lookup is unavailable", async () => {
+  let finish: (value: ProjectGitCheckout) => void = () => {}
+  vi.mocked(listProjectWorktrees).mockResolvedValue({ rows: [], partial: false })
+  vi.mocked(readProjectGitCheckout)
+    .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    .mockRejectedValueOnce(new Error("SHOULD NOT DISCLOSE PATH"))
+  const view = mount()
+  try {
+    view.render(project)
+    await view.click("Git worktrees")
+    expect(view.button("Check branch again").getAttribute("aria-disabled")).toBe("true")
+    view.render("/isolated/new project")
+    await view.click("Git worktrees")
+    await act(async () => finish({ kind: "branch", name: "old-project" }))
+    expect(view.container.querySelector(".project-checkout")?.textContent).toContain(
+      "Branch unavailable for this folder",
+    )
+    expect(view.container.textContent).not.toContain("old-project")
+    expect(view.container.textContent).not.toContain("SHOULD NOT DISCLOSE PATH")
   } finally {
     view.cleanup()
   }

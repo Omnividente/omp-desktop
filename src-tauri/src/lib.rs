@@ -1360,6 +1360,7 @@ pub fn run() {
             content_links::open_content_link,
             project_prompts::list_project_prompts,
             project_worktrees::list_project_worktrees,
+            project_worktrees::read_project_git_checkout,
             project_worktrees::confirm_project_worktree_path,
             project_worktrees::add_project_worktree,
             project_worktrees::read_project_worktree_registration,

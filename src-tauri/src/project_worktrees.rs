@@ -421,6 +421,139 @@ impl LinkPins {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum GitCheckout {
+    Branch { name: String },
+    Detached { short: String },
+}
+
+fn parse_checkout(head: &str) -> io::Result<GitCheckout> {
+    if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+        // This is a conservative display subset of git-check-ref-format.
+        // Never echo raw HEAD contents or ambiguous directional text.
+        if name.len() <= 1024
+            && name != "@"
+            && !name.starts_with('-')
+            && !name.ends_with('.')
+            && !name.contains("..")
+            && !name.contains("@{")
+            && !name.chars().any(|c| {
+                c.is_control()
+                    || c.is_whitespace()
+                    || matches!(
+                        c,
+                        '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '\u{061c}' | '\u{200e}'
+                            | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                    )
+            })
+            && name.split('/').all(|segment| {
+                !segment.is_empty() && !segment.starts_with('.') && !segment.ends_with(".lock")
+            })
+        {
+            return Ok(GitCheckout::Branch {
+                name: name.to_owned(),
+            });
+        }
+    } else if matches!(head.len(), 40 | 64)
+        && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && head.bytes().any(|byte| byte != b'0')
+    {
+        return Ok(GitCheckout::Detached {
+            short: head[..12].to_ascii_lowercase(),
+        });
+    }
+    Err(unavailable())
+}
+
+fn selected_checkout(
+    project: &Path,
+    allow_linked_home: impl Fn(&Path) -> bool,
+) -> io::Result<GitCheckout> {
+    let selected = Directory::project(project)?;
+    if let Ok(admin) = selected.subdir(".git") {
+        // No guessed ancestor repo, bare repo, explicit Git environment or git executable.
+        // Only standard local metadata in the added checkout.
+        admin.subdir("objects")?;
+        admin.subdir("refs")?;
+        let head = Marker::open(&admin, "HEAD")?;
+        let observed = Directory::project(project)?;
+        let observed_git = observed.subdir(".git")?;
+        if !selected.same_directory(&observed)?
+            || !admin.same_directory(&observed_git)?
+            || !head.matches(&Marker::open(&observed_git, "HEAD")?)?
+        {
+            return Err(unavailable());
+        }
+        return parse_checkout(&head.value);
+    }
+
+    // Only linked worktrees of another already-added checkout. Reject submodules
+    // and arbitrary, network, or unregistered gitdir pointers before opening them.
+    let marker = Marker::open(&selected, ".git")?;
+    let reference = marker
+        .value
+        .strip_prefix("gitdir: ")
+        .ok_or_else(unavailable)?;
+    let admin = resolve_reference(project, reference)?;
+    let id = admin
+        .file_name()
+        .and_then(|part| part.to_str())
+        .filter(|id| safe_segment(id))
+        .ok_or_else(unavailable)?;
+    let root = admin
+        .parent()
+        .filter(|parent| parent.file_name().and_then(|name| name.to_str()) == Some("worktrees"))
+        .and_then(Path::parent)
+        .filter(|parent| parent.file_name().and_then(|name| name.to_str()) == Some(".git"))
+        .and_then(Path::parent)
+        .filter(|root| *root != project && allow_linked_home(root))
+        .ok_or_else(unavailable)?;
+    let path = project.to_str().ok_or_else(unavailable)?;
+    let pins = LinkPins::open(root, id, path)?;
+    if !selected.same_directory(&pins.target)? || !marker.matches(&pins.markers[2])? {
+        return Err(unavailable());
+    }
+    pins.verify(root, id, path)?;
+    if !allow_linked_home(root) {
+        return Err(unavailable());
+    }
+    parse_checkout(&pins.markers[3].value)
+}
+
+#[tauri::command]
+pub(crate) async fn read_project_git_checkout(
+    workspace_path: String,
+    app: AppHandle,
+) -> Result<GitCheckout, AppError> {
+    run_blocking(
+        "проверки текущей ветки Git",
+        "project_checkout_failed",
+        "Не удалось определить ветку Git в текущей папке",
+        move || {
+            let state = app.state::<SettingsState>();
+            let allowed = |path: &Path| {
+                path.to_str().is_some_and(|path| {
+                    state
+                        .committed_snapshot()
+                        .is_some_and(|settings| allowed_project(&settings, path))
+                })
+            };
+            let project = Path::new(&workspace_path);
+            let failure = || "Текущая ветка Git недоступна".to_owned();
+            if !allowed(project) {
+                return Err(failure());
+            }
+            let checkout = selected_checkout(project, allowed).map_err(|_| failure())?;
+            if !allowed(project) {
+                return Err(failure());
+            }
+            Ok(checkout)
+        },
+    )
+    .await
+}
+
 fn prepare_add(
     settings: &mut AppSettings,
     workspace_path: &str,
@@ -564,6 +697,83 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn selected_checkout_reads_branch_and_detached_without_writing() {
+        let fixture = Fixture::new();
+        let project = fixture.project();
+        let admin = project.join(".git");
+        fs::create_dir_all(admin.join("objects")).unwrap();
+        fs::create_dir(admin.join("refs")).unwrap();
+        let files = admin.join("HEAD");
+        let text = "ref: refs/heads/проверка/UI\n";
+        fs::write(&files, text).unwrap();
+        assert_eq!(
+            selected_checkout(&project, |_| false).unwrap(),
+            GitCheckout::Branch {
+                name: "проверка/UI".to_owned()
+            }
+        );
+        assert_eq!(fs::read_to_string(&files).unwrap(), text);
+        let text = "0123456789abcdef0123456789abcdef01234567\r\n";
+        fs::write(&files, text).unwrap();
+        assert_eq!(
+            selected_checkout(&project, |_| false).unwrap(),
+            GitCheckout::Detached {
+                short: "0123456789ab".to_owned()
+            }
+        );
+        assert_eq!(fs::read_to_string(&files).unwrap(), text);
+        let nested = project.join("src");
+        fs::create_dir(&nested).unwrap();
+        assert!(selected_checkout(&nested, |_| true).is_err());
+    }
+
+    #[test]
+    fn selected_checkout_requires_a_still_registered_bidirectional_link() {
+        for relative in [true, false] {
+            let fixture = Fixture::new();
+            fixture.init(relative);
+            let project = fixture.project();
+            let target = fixture.target();
+            assert!(selected_checkout(&target, |_| false).is_err());
+            assert!(selected_checkout(&target, |root| root != project).is_err());
+            assert_eq!(
+                selected_checkout(&target, |root| root == project).unwrap(),
+                GitCheckout::Branch {
+                    name: "fix/UI".to_owned()
+                }
+            );
+            let allowed = |root: &Path| root == project;
+            let lost = std::cell::Cell::new(false);
+            let read = selected_checkout(&target, |root| allowed(root) && !lost.replace(true));
+            assert!(read.is_err());
+            assert_eq!(
+                fs::read_to_string(fixture.admin().join("HEAD")).unwrap(),
+                "ref: refs/heads/fix/UI\n"
+            );
+            fs::write(fixture.admin().join("gitdir"), "different/.git\n").unwrap();
+            assert!(selected_checkout(&target, allowed).is_err());
+        }
+    }
+
+    #[test]
+    fn refuses_unsupported_or_misleading_head_forms() {
+        for head in [
+            "ref: refs/tags/not-a-branch",
+            "ref: refs/heads/",
+            "ref: refs/heads/fix//thing",
+            "ref: refs/heads/../elsewhere",
+            "ref: refs/heads/cat.lock/test",
+            "ref: refs/heads/left\u{202e}right",
+            "ref: refs/heads/ref@{1}",
+            "ref: refs/heads/deceptive other",
+            "ref: refs/heads/trailing.",
+            "0000000000000000000000000000000000000000",
+        ] {
+            assert!(parse_checkout(head).is_err(), "unexpected display {head:?}");
         }
     }
 

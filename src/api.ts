@@ -83,6 +83,13 @@ export function readProjectPrompt(workspacePath: string, relativePath: string): 
   return invoke("read_project_prompt", { workspacePath, relativePath })
 }
 
+export type ProjectGitCheckout =
+  { kind: "branch"; name: string } | { kind: "detached"; short: string }
+
+export function readProjectGitCheckout(workspacePath: string): Promise<ProjectGitCheckout> {
+  return invoke("read_project_git_checkout", { workspacePath })
+}
+
 export interface LinkedGitWorktree {
   id: string
   path: string

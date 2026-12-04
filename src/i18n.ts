@@ -3,6 +3,11 @@ export type Lang = "ru" | "en" | "zh"
 export const UI_TEXT = {
   ru: {
     projectWorktreesTitle: "Рабочие копии Git",
+    projectCheckoutTitle: "Текущая ветка Git",
+    projectCheckoutLoading: "Проверяю ветку…",
+    projectCheckoutUnavailable: "Ветка недоступна для этой папки",
+    projectCheckoutDetached: "Без ветки",
+    projectCheckoutRefresh: "Проверить заново",
     projectWorktreesLoading: "Читаю список…",
     projectWorktreesUnavailable:
       "Список недоступен. Откройте основную папку Git-репозитория или выберите папку вручную.",
@@ -877,6 +882,11 @@ export const UI_TEXT = {
   },
   en: {
     projectWorktreesTitle: "Git worktrees",
+    projectCheckoutTitle: "Current Git branch",
+    projectCheckoutLoading: "Checking the branch…",
+    projectCheckoutUnavailable: "Branch unavailable for this folder",
+    projectCheckoutDetached: "Detached",
+    projectCheckoutRefresh: "Check branch again",
     projectWorktreesLoading: "Reading worktrees…",
     projectWorktreesUnavailable:
       "Worktrees are unavailable. Open the main Git checkout or choose a folder manually.",
@@ -1746,6 +1756,11 @@ export const UI_TEXT = {
   },
   zh: {
     projectWorktreesTitle: "Git 工作树",
+    projectCheckoutTitle: "当前 Git 分支",
+    projectCheckoutLoading: "正在检查分支…",
+    projectCheckoutUnavailable: "此目录的分支不可用",
+    projectCheckoutDetached: "分离头指针",
+    projectCheckoutRefresh: "重新检查分支",
     projectWorktreesLoading: "正在读取工作树…",
     projectWorktreesUnavailable: "无法查看工作树。请打开 Git 仓库的主工作树，或手动选择文件夹。",
     projectWorktreesEmpty: "没有关联工作树。",
