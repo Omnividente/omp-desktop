@@ -65,6 +65,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Settings reuses the loaded OMP snapshot for up to 10 minutes for the same runtime; simultaneous main-window and Settings loads share one request. Expiry, a runtime change, or a save without a returned snapshot triggers a new read; explicit refresh remains available. Saves submit only changed roles, while untouched assignments are preserved from the fresh OMP configuration rather than the window's older snapshot. An empty selector clears only the specified role assignment.
 
+- Settings → OMP operation → Terminal and output exposes the installed OMP’s confirmation controls for clearing a draft, stopping a response, and exiting. Only controls provided by that OMP version appear; verify changed behavior in a new OMP session.
 - Settings → Models separates primary roles (`default`, `smol`, `slow`, `plan`), fallback chains and auxiliary roles. All 15 current builtin OMP roles and custom names from `modelRoles`, `cycleOrder` and `modelTags` are shown, even if unassigned. Model kinds are preserved: sessions select chat models, while image/tts/stt and other kinds remain available for corresponding roles. The CLI does not expose web-search capability, so OMP determines final compatibility for `web`.
 
 
