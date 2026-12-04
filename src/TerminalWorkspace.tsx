@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { CompletedAnswers } from "./CompletedAnswers"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -6,6 +6,7 @@ import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import { SessionControls } from "./SessionControls"
 import { TerminalView } from "./TerminalView"
 import { TerminalTabPicker } from "./TerminalTabPicker"
+import type { TerminalOutputReader } from "./terminalOutputSearch"
 import type {
   OmpConfigSnapshot,
   PtyExitEvent,
@@ -149,6 +150,11 @@ export function TerminalWorkspace({
   }, [tabs])
 
   const [tabPickerOpen, setTabPickerOpen] = useState(false)
+  const outputReaders = useRef(new Map<string, TerminalOutputReader>())
+  const registerOutputReader = useCallback((id: string, reader: TerminalOutputReader | null) => {
+    if (reader) outputReaders.current.set(id, reader)
+    else outputReaders.current.delete(id)
+  }, [])
   const successfulTabCount = tabs.filter(isSuccessfulTerminalTab).length
   const cleanupButtonRef = useRef<HTMLButtonElement>(null)
   const cleanupFocusRef = useRef(false)
@@ -689,6 +695,7 @@ export function TerminalWorkspace({
                   onError={onError}
                   onExit={onExit}
                   onReady={onReady}
+                  registerOutputReader={registerOutputReader}
                   tab={tab}
                 />
               </div>
@@ -722,6 +729,9 @@ export function TerminalWorkspace({
             onFocusTerminal(terminalId)
           }}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
+          readTerminalOutput={(id, needle, locale) =>
+            outputReaders.current.get(id)?.(needle, locale) ?? "unavailable"
+          }
           tabs={tabs}
         />
       )}

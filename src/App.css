@@ -4130,6 +4130,11 @@ button:disabled {
   flex-shrink: 0;
 }
 
+.terminal-output-check {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
 .terminal-tab-picker-results {
   min-height: 0;
   overflow-y: auto;
