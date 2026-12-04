@@ -172,6 +172,39 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+pub(crate) fn sanitize_workspace_groups(
+    values: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    values
+        .into_iter()
+        .filter_map(
+            |(key, group)| match crate::normalize_workspace_group(Some(&group)) {
+                Ok(Some(group)) if !key.trim().is_empty() => Some((key, group)),
+                _ => None,
+            },
+        )
+        .take(crate::MAX_WORKSPACE_GROUP_ASSIGNMENTS)
+        .collect()
+}
+
+fn deserialize_stored_workspace_groups<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(entries) = value.as_object() else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(sanitize_workspace_groups(
+        entries
+            .iter()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect(),
+    ))
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -185,6 +218,8 @@ pub struct AppSettings {
     pub last_workspace: Option<String>,
     #[serde(default)]
     pub workspace_names: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "deserialize_stored_workspace_groups")]
+    pub workspace_groups: BTreeMap<String, String>,
     #[serde(default)]
     pub hidden_workspaces: Vec<String>,
     #[serde(default)]
@@ -228,6 +263,7 @@ impl Default for AppSettings {
             recent_workspaces: Vec::new(),
             last_workspace: None,
             workspace_names: BTreeMap::new(),
+            workspace_groups: BTreeMap::new(),
             hidden_workspaces: Vec::new(),
             session_title_pins: BTreeMap::new(),
             primary_provider_pins: BTreeSet::new(),
@@ -257,6 +293,7 @@ impl fmt::Debug for AppSettings {
             .field("recent_workspaces", &self.recent_workspaces)
             .field("last_workspace", &self.last_workspace)
             .field("workspace_name_count", &self.workspace_names.len())
+            .field("workspace_group_count", &self.workspace_groups.len())
             .field("hidden_workspace_count", &self.hidden_workspaces.len())
             .field("session_title_pin_count", &self.session_title_pins.len())
             .field(

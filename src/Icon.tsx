@@ -25,6 +25,7 @@ export type IconName =
   | "search"
   | "settings"
   | "spark"
+  | "tag"
   | "terminal"
 
 interface IconProps extends SVGProps<SVGSVGElement> {
@@ -73,6 +74,7 @@ const paths: Record<Exclude<IconName, "logo">, string[]> = {
     "m5 3 .5 1.5L7 5l-1.5.5L5 7l-.5-1.5L3 5l1.5-.5Z",
     "m19 17 .5 1.5L21 19l-1.5.5L19 21l-.5-1.5L17 19l1.5-.5Z",
   ],
+  tag: ["M20 13.5 13.5 20a2 2 0 0 1-2.8 0L3 12.3V4h8.3l8.7 6.7a2 2 0 0 1 0 2.8Z", "M7.5 8.5h.01"],
   terminal: ["m4 7 5 5-5 5", "M12 17h8"],
   trash: ["M4 7h16", "M9 7V4h6v3", "M6 7l1 14h10l1-14", "M10 11v6", "M14 11v6"],
 }

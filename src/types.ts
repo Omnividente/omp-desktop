@@ -50,6 +50,7 @@ export interface AppSettings {
   recentWorkspaces: string[]
   lastWorkspace: string | null
   workspaceNames: Record<string, string>
+  workspaceGroups?: Record<string, string>
   hiddenWorkspaces: string[]
   sessionTitlePins: Record<string, string>
   primaryProviderPins: string[]
