@@ -3224,7 +3224,8 @@ button:disabled {
   flex: none;
 }
 
-.session-details {
+.session-details,
+.history-read-report {
   min-width: 0;
   margin-bottom: 12px;
   border: 1px solid var(--line);
@@ -3237,13 +3238,38 @@ button:disabled {
   cursor: pointer;
 }
 
+.history-read-report-trigger {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.history-read-report-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.history-read-report-trigger[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
 .session-details-content {
   max-height: 180px;
   padding: 0 10px 10px;
   overflow: auto;
 }
 
-.session-details-content p {
+.session-details-content p,
+.history-read-report-content p {
   margin: 0 0 10px;
   color: var(--muted);
 }
@@ -3263,6 +3289,37 @@ button:disabled {
 .session-details-content dd {
   margin: 2px 0 0;
   font-family: "Cascadia Mono", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The preview floats beside the dialogue instead of taking away its height. */
+.history-read-report {
+  position: relative;
+  flex: none;
+}
+
+.history-read-report-content {
+  position: absolute;
+  z-index: 8;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  width: min(390px, 100%);
+  max-height: min(225px, 34vh);
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel-raised);
+  box-shadow: 0 8px 24px #0006;
+}
+
+.history-read-report-preview {
+  margin: 0 0 10px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;

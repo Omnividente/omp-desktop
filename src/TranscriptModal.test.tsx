@@ -1860,3 +1860,151 @@ it("reuses a retained snapshot only after Retry succeeds without displaying it d
   expect(writeText).not.toHaveBeenCalled()
   expect(openContentLink).not.toHaveBeenCalled()
 })
+
+async function openHistoryReadReport() {
+  const panel = container.querySelector<HTMLElement>(".history-read-report")!
+  expect(panel).not.toBeNull()
+  const trigger = panel.querySelector<HTMLButtonElement>(".history-read-report-trigger")!
+  expect(trigger.getAttribute("aria-expanded")).toBe("false")
+  expect(panel.querySelector(".history-read-report-content button")).toBeNull()
+  expect(document.getElementById(trigger.getAttribute("aria-controls")!)?.hidden).toBe(true)
+  trigger.focus()
+  await act(async () => trigger.click())
+  expect(document.activeElement).toBe(trigger)
+  expect(trigger.getAttribute("aria-expanded")).toBe("true")
+  expect(document.getElementById(trigger.getAttribute("aria-controls")!)?.hidden).toBe(false)
+  return panel
+}
+
+it("previews and copies only safe loaded-history facts, not raw fields or filtered dialogue", async () => {
+  const marker = "PRIVATE_NOT_FOR_REPORT"
+  const entry = {
+    id: marker,
+    role: marker,
+    timestamp: marker,
+    text: marker,
+    dialogueText: marker,
+    category: "dialogue" as const,
+    model: marker,
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    session: {
+      ...session,
+      projectKey: marker,
+      title: marker,
+      id: marker,
+      cwd: marker,
+      model: marker,
+    },
+    entries: [entry, { ...entry, category: "service", id: marker + "-service" }],
+    malformedRecords: 2,
+    truncated: true,
+    incompleteLastRecord: true,
+  })
+  await click("Open transcript")
+  await searchFor(marker + "-search")
+  const panel = await openHistoryReadReport()
+  const preview = panel.querySelector("pre")!.textContent!
+  expect(preview).toContain("Entries in snapshot: 2")
+  expect(preview).toContain("Malformed records skipped: 2")
+  expect(preview).toContain("Read size limit reached: Yes")
+  expect(preview).toContain("Incomplete or unreadable ending detected: Yes")
+  expect(preview).not.toContain(marker)
+  expect(preview).not.toContain(session.filePath)
+  expect(writeText).not.toHaveBeenCalled()
+  await click("Copy history read report")
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(preview)
+})
+
+it("copies a history failure without the error text or invented loaded counts", async () => {
+  const marker = "PRIVATE_FAILURE_CONTEXT_0123"
+  vi.mocked(readSessionTranscript).mockRejectedValueOnce(new Error(marker))
+  await click("Open transcript")
+  expect(container.textContent).toContain(marker)
+  const panel = await openHistoryReadReport()
+  const preview = panel.querySelector("pre")!.textContent!
+  expect(preview).toContain("Could not read the file")
+  expect(preview).not.toContain(marker)
+  expect(preview).not.toContain("Entries in snapshot")
+  expect(writeText).not.toHaveBeenCalled()
+  await click("Copy history read report")
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(preview)
+})
+
+it("withdraws the previous copy control while a refresh is pending and resets the preview", async () => {
+  const panel = await openHistoryReadReport()
+  expect(panel.querySelector("button")).not.toBeNull()
+  let resolve!: (value: SessionTranscript) => void
+  vi.mocked(readSessionTranscript).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done
+    }),
+  )
+  await click("Open transcript")
+  expect(container.querySelector(".history-read-report")).toBeNull()
+  await act(async () =>
+    resolve({ ...transcript, entries: [], truncated: false, malformedRecords: 0 }),
+  )
+  const refreshed = await openHistoryReadReport()
+  expect(refreshed.querySelector("pre")!.textContent).toContain("Entries in snapshot: 0")
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("closes only the share preview on Escape and returns keyboard focus to its button", async () => {
+  const panel = await openHistoryReadReport()
+  const copy = panel.querySelector<HTMLButtonElement>(".history-read-report-content button")!
+  copy.focus()
+  act(() => copy.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })))
+  expect(panel.querySelector(".history-read-report-content button")).toBeNull()
+  expect(document.activeElement).toBe(panel.querySelector(".history-read-report-trigger"))
+  expect(container.querySelector(".transcript-panel")).not.toBeNull()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("dismisses the preview when focus moves on without stealing focus", async () => {
+  const panel = await openHistoryReadReport()
+  const copy = panel.querySelector<HTMLButtonElement>(".history-read-report-content button")!
+  const search = container.querySelector<HTMLInputElement>("input[type=search]")!
+  act(() => copy.focus())
+  expect(panel.querySelector(".history-read-report-content button")).not.toBeNull()
+  act(() => search.focus())
+  expect(panel.querySelector(".history-read-report-content button")).toBeNull()
+  expect(document.activeElement).toBe(search)
+})
+
+it("dismisses the preview on outside pointer without changing the open transcript", async () => {
+  const panel = await openHistoryReadReport()
+  const search = container.querySelector<HTMLInputElement>("input[type=search]")!
+  act(() => search.dispatchEvent(new Event("pointerdown", { bubbles: true })))
+  expect(panel.querySelector(".history-read-report-content button")).toBeNull()
+  expect(container.querySelector(".transcript-panel")).not.toBeNull()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("does not dismiss a selectable preview when blur has no outside focus target", async () => {
+  const panel = await openHistoryReadReport()
+  const trigger = panel.querySelector<HTMLButtonElement>(".history-read-report-trigger")!
+  const preview = panel.querySelector<HTMLElement>("pre")!
+  act(() => {
+    trigger.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }))
+    preview.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+  })
+  expect(panel.querySelector(".history-read-report-content button")).not.toBeNull()
+  expect(trigger.getAttribute("aria-expanded")).toBe("true")
+})
+
+it("focuses the share button before hiding previously focused raw details", async () => {
+  const details = container.querySelector<HTMLDetailsElement>(".session-details")!
+  act(() => details.querySelector("summary")!.click())
+  expect(details.open).toBe(true)
+  const rawCopy = details.querySelector<HTMLButtonElement>("button")!
+  act(() => rawCopy.focus())
+  expect(document.activeElement).toBe(rawCopy)
+  const trigger = container.querySelector<HTMLButtonElement>(".history-read-report-trigger")!
+  await act(async () => trigger.click())
+  expect(details.open).toBe(false)
+  expect(document.activeElement).toBe(trigger)
+  expect(trigger.getAttribute("aria-expanded")).toBe("true")
+  expect(writeText).not.toHaveBeenCalled()
+})
