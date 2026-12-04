@@ -178,7 +178,7 @@ pub fn path_key(path: &str) -> String {
     lexical_path_key(&normalized.to_string_lossy())
 }
 
-fn lexical_path_key(path: &str) -> String {
+pub(crate) fn lexical_path_key(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     let normalized = normalized.trim_end_matches('/');
     if cfg!(windows) {
