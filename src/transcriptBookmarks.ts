@@ -1,6 +1,6 @@
-import type { SessionSummary } from "./types"
+import type { SessionSummary, WorkspaceSummary } from "./types"
 
-interface TranscriptBookmark {
+export interface TranscriptBookmark {
   path: string
   sessionId: string
   createdAt: string
@@ -100,5 +100,46 @@ export function bookmarkMatchesSession(
     bookmark.cwd === session.cwd &&
     bookmark.sessionId === session.id &&
     bookmark.createdAt === session.createdAt
+  )
+}
+
+export function projectTranscriptBookmarks(
+  bookmarks: TranscriptBookmark[],
+  sessions: SessionSummary[],
+): { bookmark: TranscriptBookmark; session: SessionSummary }[] {
+  const sessionsByPath = new Map<string, SessionSummary | null>()
+  for (const session of sessions) {
+    sessionsByPath.set(session.filePath, sessionsByPath.has(session.filePath) ? null : session)
+  }
+  const bookmarkCounts = new Map<string, number>()
+  for (const bookmark of bookmarks) {
+    bookmarkCounts.set(bookmark.path, (bookmarkCounts.get(bookmark.path) ?? 0) + 1)
+  }
+  return bookmarks
+    .slice()
+    .reverse()
+    .flatMap((bookmark) => {
+      const session = sessionsByPath.get(bookmark.path)
+      return session &&
+        bookmarkCounts.get(bookmark.path) === 1 &&
+        bookmarkMatchesSession(bookmark, session)
+        ? [{ bookmark, session }]
+        : []
+    })
+}
+
+export function projectBookmarkCandidates(
+  sessions: SessionSummary[],
+  workspace: Pick<WorkspaceSummary, "key" | "path">,
+): SessionSummary[] {
+  const occurrence = new Map<string, number>()
+  for (const session of sessions) {
+    occurrence.set(session.filePath, (occurrence.get(session.filePath) ?? 0) + 1)
+  }
+  return sessions.filter(
+    (session) =>
+      session.projectKey === workspace.key &&
+      session.cwd === workspace.path &&
+      occurrence.get(session.filePath) === 1,
   )
 }
