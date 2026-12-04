@@ -4,12 +4,21 @@ import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { TerminalTab } from "./types"
 import { useModalFocus } from "./useModalFocus"
+import {
+  searchOpenTerminalOutput,
+  terminalOutputNeedle,
+  TERMINAL_OUTPUT_QUERY_LIMIT,
+  TERMINAL_OUTPUT_ROW_LIMIT,
+  TERMINAL_OUTPUT_TAB_LIMIT,
+  type TerminalOutputMatch,
+} from "./terminalOutputSearch"
 
 interface TerminalTabPickerProps {
   tabs: TerminalTab[]
   activeTabId: string | null
   language: Lang
   runtimeStatusByTerminal: Record<string, RuntimeHealthStatus>
+  readTerminalOutput?: (id: string, needle: string, language: string) => TerminalOutputMatch
   onClose: () => void
   onSelect: (terminalId: string) => void
 }
@@ -19,6 +28,7 @@ export function TerminalTabPicker({
   activeTabId,
   language,
   runtimeStatusByTerminal,
+  readTerminalOutput,
   onClose,
   onSelect,
 }: TerminalTabPickerProps) {
@@ -27,18 +37,60 @@ export function TerminalTabPicker({
   const panelRef = useRef<HTMLElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState("")
+  const outputHelpId = useId()
+  const [searchMode, setSearchMode] = useState<"tab" | "output">("tab")
+  const [outputResult, setOutputResult] = useState<
+    (ReturnType<typeof searchOpenTerminalOutput> & { scope: string }) | null
+  >(null)
+  const [outputChanged, setOutputChanged] = useState(false)
+  const resultEnterRef = useRef<string | null>(null)
   const [processState, setProcessState] = useState<"all" | TerminalTab["status"]>("all")
   const onKeyDown = useModalFocus(panelRef, onClose)
   useLayoutEffect(() => inputRef.current?.focus({ preventScroll: true }), [])
 
+  const outputMode = searchMode === "output"
+  const scopedTabs = tabs.filter((tab) => processState === "all" || tab.status === processState)
+  const outputScope = JSON.stringify([activeTabId, language, scopedTabs.map((tab) => tab.id)])
+  const currentOutputResult = outputResult?.scope === outputScope ? outputResult : null
+  const needle = outputMode ? terminalOutputNeedle(query, language) : ""
   const normalizedQuery = query.trim().normalize("NFC").toLocaleLowerCase(language)
-  const results = tabs.filter(
-    (tab) =>
-      (processState === "all" || tab.status === processState) &&
-      [tab.label, tab.cwd].some((value) =>
-        value.normalize("NFC").toLocaleLowerCase(language).includes(normalizedQuery),
+  const results = outputMode
+    ? scopedTabs.filter((tab) => currentOutputResult?.matches.has(tab.id))
+    : scopedTabs.filter((tab) =>
+        [tab.label, tab.cwd].some((value) =>
+          value.normalize("NFC").toLocaleLowerCase(language).includes(normalizedQuery),
+        ),
+      )
+
+  const clearOutput = () => {
+    setOutputResult(null)
+    setOutputChanged(false)
+    resultEnterRef.current = null
+  }
+  const checkOutput = () => {
+    if (!needle || !readTerminalOutput) return
+    setOutputChanged(false)
+    setOutputResult({
+      ...searchOpenTerminalOutput(
+        scopedTabs.map((tab) => tab.id),
+        activeTabId,
+        needle,
+        language,
+        readTerminalOutput,
       ),
-  )
+      scope: outputScope,
+    })
+  }
+  const chooseResult = (id: string) => {
+    resultEnterRef.current = null
+    if (outputMode && readTerminalOutput?.(id, needle, language) !== "match") {
+      clearOutput()
+      setOutputChanged(true)
+      inputRef.current?.focus({ preventScroll: true })
+      return
+    }
+    onSelect(id)
+  }
 
   return (
     <div
@@ -71,12 +123,49 @@ export function TerminalTabPicker({
             <Icon name="close" />
           </button>
         </header>
+        {readTerminalOutput && (
+          <label className="terminal-tab-picker-state">
+            <span>{t(language, "terminalTabPickerSearchIn")}</span>
+            <select
+              value={searchMode}
+              onChange={(event) => {
+                setSearchMode(event.target.value === "output" ? "output" : "tab")
+                setQuery("")
+                clearOutput()
+              }}
+            >
+              <option value="tab">{t(language, "terminalTabPickerNames")}</option>
+              <option value="output">{t(language, "terminalTabPickerOutput")}</option>
+            </select>
+          </label>
+        )}
         <input
           aria-controls={resultsId}
-          aria-label={t(language, "terminalTabPickerSearch")}
-          onChange={(event) => setQuery(event.target.value)}
+          aria-describedby={outputMode ? outputHelpId : undefined}
+          aria-label={t(
+            language,
+            outputMode ? "terminalTabPickerOutputQuery" : "terminalTabPickerSearch",
+          )}
+          maxLength={outputMode ? TERMINAL_OUTPUT_QUERY_LIMIT : undefined}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            clearOutput()
+          }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return
+            if (outputMode) {
+              if (
+                event.key === "Enter" &&
+                !event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.shiftKey
+              ) {
+                event.preventDefault()
+                if (!event.repeat) checkOutput()
+              }
+              return
+            }
             // Enter is unambiguous only after the search has narrowed to one tab.
             if (
               event.key === "Enter" &&
@@ -90,17 +179,21 @@ export function TerminalTabPicker({
               onSelect(results[0].id)
             }
           }}
-          placeholder={t(language, "terminalTabPickerSearch")}
+          placeholder={t(
+            language,
+            outputMode ? "terminalTabPickerOutputQuery" : "terminalTabPickerSearch",
+          )}
           ref={inputRef}
           type="search"
           value={query}
         />
-        <label className="terminal-tab-picker-state">
+        <label className="terminal-tab-picker-state terminal-tab-picker-process">
           <span>{t(language, "terminalTabPickerState")}</span>
           <select
-            onChange={(event) =>
+            onChange={(event) => {
               setProcessState(event.target.value as "all" | TerminalTab["status"])
-            }
+              clearOutput()
+            }}
             value={processState}
           >
             <option value="all">{t(language, "terminalTabPickerStateAll")}</option>
@@ -108,13 +201,46 @@ export function TerminalTabPicker({
             <option value="exited">{t(language, "terminalTabPickerStateExited")}</option>
           </select>
         </label>
-        <p aria-live="polite" className="field-help">
-          {t(language, "terminalTabPickerCount")
-            .replace("{count}", String(results.length))
-            .replace("{total}", String(tabs.length))}
-        </p>
+        {outputMode ? (
+          <>
+            <p className="field-help" id={outputHelpId}>
+              {t(language, "terminalTabPickerOutputHelp")
+                .replace("{rows}", String(TERMINAL_OUTPUT_ROW_LIMIT))
+                .replace("{tabs}", String(TERMINAL_OUTPUT_TAB_LIMIT))}
+            </p>
+            <button
+              className="button secondary terminal-output-check"
+              disabled={!needle}
+              onClick={checkOutput}
+              onKeyDown={(event) => {
+                if (event.repeat && (event.key === "Enter" || event.key === " "))
+                  event.preventDefault()
+              }}
+              type="button"
+            >
+              {t(language, "terminalTabPickerOutputCheck")}
+            </button>
+            <p className="field-help" role="status">
+              {outputChanged
+                ? t(language, "terminalTabPickerOutputChanged")
+                : currentOutputResult
+                  ? t(language, "terminalTabPickerOutputStatus")
+                      .replace("{count}", String(results.length))
+                      .replace("{checked}", String(currentOutputResult.checked))
+                      .replace("{unavailable}", String(currentOutputResult.unavailable))
+                      .replace("{omitted}", String(currentOutputResult.omitted))
+                  : outputResult && t(language, "terminalTabPickerOutputChanged")}
+            </p>
+          </>
+        ) : (
+          <p aria-live="polite" className="field-help">
+            {t(language, "terminalTabPickerCount")
+              .replace("{count}", String(results.length))
+              .replace("{total}", String(tabs.length))}
+          </p>
+        )}
         <div className="terminal-tab-picker-results" id={resultsId}>
-          {results.length === 0 && <p>{t(language, "terminalTabPickerEmpty")}</p>}
+          {!outputMode && results.length === 0 && <p>{t(language, "terminalTabPickerEmpty")}</p>}
           {results.map((tab) => {
             const runtimeStatus = runtimeStatusByTerminal[tab.id] ?? "normal"
             const sessionStatus =
@@ -132,7 +258,36 @@ export function TerminalTabPicker({
                 aria-current={tab.id === activeTabId ? "true" : undefined}
                 className="terminal-tab-picker-result"
                 key={tab.id}
-                onClick={() => onSelect(tab.id)}
+                onClick={() => chooseResult(tab.id)}
+                onBlur={() => {
+                  if (resultEnterRef.current === tab.id) resultEnterRef.current = null
+                }}
+                onKeyDown={(event) => {
+                  if (
+                    !outputMode ||
+                    event.key !== "Enter" ||
+                    event.nativeEvent.isComposing ||
+                    event.keyCode === 229
+                  )
+                    return
+                  // Hand focus to the terminal only after release; held Enter must not reach it.
+                  event.preventDefault()
+                  if (
+                    !event.repeat &&
+                    !event.altKey &&
+                    !event.ctrlKey &&
+                    !event.metaKey &&
+                    !event.shiftKey
+                  ) {
+                    resultEnterRef.current = tab.id
+                  }
+                }}
+                onKeyUp={(event) => {
+                  if (!outputMode || event.key !== "Enter" || resultEnterRef.current !== tab.id)
+                    return
+                  event.preventDefault()
+                  chooseResult(tab.id)
+                }}
                 type="button"
               >
                 <Icon name={tab.id === activeTabId ? "check" : "terminal"} size={16} />

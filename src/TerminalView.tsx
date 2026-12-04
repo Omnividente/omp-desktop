@@ -38,6 +38,7 @@ import { t, type Lang } from "./i18n"
 import { CONTENT_URL_PATTERN, isContentLink, isFileContentLink } from "./contentLinks"
 import { terminalShortcutInput } from "./terminalShortcuts"
 import { WEBGL_SIMPLE_COLOR_ATTRIBUTE } from "./terminalWebglCells"
+import { findTerminalOutputRow, type TerminalOutputReader } from "./terminalOutputSearch"
 
 // The xterm addon adds its own global flag when scanning wrapped lines.
 const TERMINAL_URL_PATTERN = new RegExp(CONTENT_URL_PATTERN.source, "i")
@@ -53,6 +54,7 @@ interface TerminalViewProps {
   onExit: (event: PtyExitEvent) => void
   onError: (message: string) => void
   onReady: (terminalId: string) => void
+  registerOutputReader?: (terminalId: string, reader: TerminalOutputReader | null) => void
 }
 
 interface SelectionReplyAction {
@@ -89,6 +91,7 @@ export function TerminalView({
   onExit,
   onError,
   onReady,
+  registerOutputReader,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [inputSelectionArmed, setInputSelectionArmed] = useState(false)
@@ -564,6 +567,11 @@ export function TerminalView({
     )
     let deferredOutput: PtyOutputEvent[] = []
     let outputReady = false
+    registerOutputReader?.(tab.id, (needle, locale) =>
+      !disposed && outputReady && pendingWrites === 0 && !outputBatcher.hasBufferedOutput()
+        ? findTerminalOutputRow(terminal.buffer.active, terminal.cols, needle, locale)
+        : "unavailable",
+    )
     let exitHandled = false
     let deferredExit: PtyExitEvent | null = null
 
@@ -789,6 +797,7 @@ export function TerminalView({
 
     return () => {
       disposed = true
+      registerOutputReader?.(tab.id, null)
       fitRef.current = null
       jumpToBottomRef.current = null
       void detachTerminal(tab.id, attachmentId).catch(() => undefined)
@@ -816,7 +825,7 @@ export function TerminalView({
       disposeMotion()
       terminal.dispose()
     }
-  }, [platform, tab.id, tab.kind, tab.preserveFocusOnAttach])
+  }, [platform, registerOutputReader, tab.id, tab.kind, tab.preserveFocusOnAttach])
 
   useEffect(() => {
     const terminal = terminalRef.current

@@ -9,6 +9,7 @@ export interface TerminalOutputScheduler {
 
 export interface TerminalOutputBatcher {
   enqueue: (output: Uint8Array) => void
+  hasBufferedOutput: () => boolean
   flush: () => void
   dispose: () => void
 }
@@ -92,5 +93,5 @@ export function createTerminalOutputBatcher(
     length = 0
   }
 
-  return { enqueue, flush, dispose }
+  return { enqueue, flush, dispose, hasBufferedOutput: () => length !== 0 }
 }

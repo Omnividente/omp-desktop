@@ -8,6 +8,7 @@ import { attachTerminal, resizeTerminal, writeTerminal, writeTerminalBinary } fr
 import { TerminalView } from "./TerminalView"
 import type { PtyOutputEvent, PtyExitEvent, TerminalTab } from "./types"
 import { forgetTerminalContinuity } from "./terminalContinuity"
+import type { TerminalOutputReader } from "./terminalOutputSearch"
 
 const terminalState = vi.hoisted(() => ({
   selection: "",
@@ -25,6 +26,7 @@ const terminalState = vi.hoisted(() => ({
   outputListener: null as ((event: { payload: PtyOutputEvent }) => void) | null,
   writeCallbacks: [] as Array<() => void>,
   written: [] as string[],
+  searchRows: [] as string[],
   scrollToBottom: vi.fn(),
   fitThrows: false,
   instance: null as {
@@ -64,7 +66,18 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80
     rows = 24
     modes = { bracketedPasteMode: false, mouseTrackingMode: "none" }
-    buffer = { active: { viewportY: 0, baseY: 0, cursorX: 6, cursorY: 0 } }
+    buffer = {
+      active: {
+        viewportY: 0,
+        baseY: 0,
+        cursorX: 6,
+        cursorY: 0,
+        get length() {
+          return terminalState.searchRows.length
+        },
+        getLine: (index: number) => ({ translateToString: () => terminalState.searchRows[index] }),
+      },
+    }
     options: Record<string, unknown>
     private readonly input = document.createElement("textarea")
     constructor(options: Record<string, unknown>) {
@@ -195,6 +208,7 @@ beforeEach(async () => {
   terminalState.outputListener = null
   terminalState.writeCallbacks = []
   terminalState.written = []
+  terminalState.searchRows = []
   forgetTerminalContinuity(tab.id)
   vi.stubGlobal(
     "ResizeObserver",
@@ -915,6 +929,49 @@ it("replays a new display and de-duplicates live events received while attachmen
   expect(terminalState.written.join("")).toBe(
     "old retained output\r\nduring attach\r\nafter snapshot\r\n",
   )
+})
+
+it("reports buffered terminal text as unavailable until the attachment replay is parsed", async () => {
+  const snapshot = await vi.mocked(attachTerminal).mock.results[0].value
+  await act(async () => root.render(null))
+  vi.mocked(attachTerminal).mockResolvedValueOnce({
+    ...snapshot,
+    data: btoa("snapshot marker"),
+    generation: 1,
+    firstSeq: 1,
+    lastSeq: 1,
+    nextSeq: 2,
+  })
+  const register = vi.fn<(id: string, reader: TerminalOutputReader | null) => void>()
+  await act(async () =>
+    root.render(
+      <TerminalView
+        active={false}
+        focusRequestSequence={0}
+        language="en"
+        platform="windows"
+        terminalFontFamily="monospace"
+        terminalFontSize={14}
+        onError={vi.fn()}
+        onExit={vi.fn()}
+        onReady={vi.fn()}
+        registerOutputReader={register}
+        tab={tab}
+      />,
+    ),
+  )
+  const read = register.mock.lastCall?.[1]
+  expect(terminalState.writeCallbacks).toHaveLength(1)
+  expect(read?.("snapshot marker", "en")).toBe("unavailable")
+  act(() => {
+    terminalState.searchRows = ["snapshot marker"]
+    terminalState.writeCallbacks.shift()?.()
+  })
+  expect(read?.("snapshot marker", "en")).toBe("match")
+  expect(writeTerminal).not.toHaveBeenCalled()
+  await act(async () => root.render(null))
+  expect(register).toHaveBeenLastCalledWith(tab.id, null)
+  expect(read?.("snapshot marker", "en")).toBe("unavailable")
 })
 
 async function renderMotionTerminal(platform = "windows") {

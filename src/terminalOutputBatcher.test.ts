@@ -47,7 +47,9 @@ describe("terminal output batching", () => {
 
     expect(writes).toHaveLength(1)
     expect(Array.from(writes[0])).toEqual([1, 2])
+    expect(batcher.hasBufferedOutput()).toBe(true)
     runNext()
+    expect(batcher.hasBufferedOutput()).toBe(false)
     expect(writes).toHaveLength(2)
     expect(Array.from(writes[1])).toEqual([3, 4])
   })
