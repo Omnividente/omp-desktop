@@ -109,6 +109,14 @@ export function renameWorkspace(path: string, name: string): Promise<BootstrapPa
   return invokeBootstrap("rename_workspace", { path, name })
 }
 
+export function setWorkspaceGroup(
+  path: string,
+  expectedKey: string,
+  group: string | null,
+): Promise<string | null> {
+  return invokeBootstrap("set_workspace_group", { path, expectedKey, group })
+}
+
 export function removeWorkspace(path: string): Promise<BootstrapPayload> {
   return invokeBootstrap("remove_workspace", { path })
 }
@@ -342,6 +350,11 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     en: "Failed to rename the project",
 
     zh: "重命名项目失败",
+  },
+  workspace_group_failed: {
+    ru: "Не удалось изменить группу проекта",
+    en: "Failed to change the project group",
+    zh: "无法更改项目分组",
   },
   workspace_remove_failed: {
     ru: "Не удалось удалить проект из списка",

@@ -9,6 +9,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Projects and session selection
 
+- Assign an optional group to an added project in the Projects rail to filter the list without switching projects or opening sessions.
 - Project sidebar with persisted recent workspaces.
 
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.

@@ -36,6 +36,7 @@ import {
   saveSettingsBundle,
   saveWorkspaceSelection,
   setSessionTitlePin,
+  setWorkspaceGroup,
   setTerminalPrimaryProviderPin,
   sendSwitchInputRecovery,
   sessionLeaseConflictDetails,
@@ -3109,6 +3110,23 @@ function App() {
           workspaceBusyKey={workspaceBusyKey}
           workspaceNameValue={workspaceNameValue}
           onRemoveWorkspace={(workspace) => void removeWorkspace(workspace)}
+          workspaceGroups={payload.settings.workspaceGroups}
+          onSetWorkspaceGroup={async (workspace, group) => {
+            const savedGroup = await setWorkspaceGroup(workspace.path, workspace.key, group)
+            setPayload((current) => {
+              if (
+                !current?.workspaces.some(
+                  (entry) =>
+                    entry.key === workspace.key && entry.path === workspace.path && entry.pinned,
+                )
+              )
+                return current
+              const workspaceGroups = { ...current.settings.workspaceGroups }
+              if (savedGroup === null) delete workspaceGroups[workspace.path]
+              else workspaceGroups[workspace.path] = savedGroup
+              return { ...current, settings: { ...current.settings, workspaceGroups } }
+            })
+          }}
           onStartWorkspaceRename={startWorkspaceRename}
           onSubmitWorkspaceRename={(workspace) => void submitWorkspaceRename(workspace)}
           onWorkspaceNameChange={changeWorkspaceName}

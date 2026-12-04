@@ -180,9 +180,10 @@ fn handle_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
 #[cfg(test)]
 mod single_instance_tests {
     use super::{
-        add_workspace_to_settings, normalize_workspace_name, remove_workspace_from_settings,
-        rename_workspace_in_settings, resolve_launch_workspace,
-        select_startup_workspace_in_settings, startup_workspace, workspace_path_key, AppSettings,
+        add_workspace_to_settings, normalize_workspace_group, normalize_workspace_name,
+        remove_workspace_from_settings, rename_workspace_in_settings, resolve_launch_workspace,
+        select_startup_workspace_in_settings, set_workspace_group_in_settings, startup_workspace,
+        workspace_path_key, AppSettings, MAX_WORKSPACE_GROUP_ASSIGNMENTS,
     };
     use crate::{sessions::path_key, startup_workspace::StartupWorkspaceIntent};
     use std::{
@@ -397,6 +398,96 @@ mod single_instance_tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn workspace_group_validation_rejects_bad_names_without_truncating() {
+        assert_eq!(
+            normalize_workspace_group(Some("  Рабочие  "))
+                .unwrap()
+                .as_deref(),
+            Some("Рабочие")
+        );
+        assert_eq!(normalize_workspace_group(None).unwrap(), None);
+        assert_eq!(normalize_workspace_group(Some("  ")).unwrap(), None);
+        assert!(normalize_workspace_group(Some("Studio\nTest")).is_err());
+        assert!(normalize_workspace_group(Some(&"🗂".repeat(40))).is_ok());
+        assert!(normalize_workspace_group(Some(&"🗂".repeat(41))).is_err());
+    }
+
+    #[test]
+    fn workspace_group_only_mutates_the_exact_added_project_path() {
+        let fixture = WorkspaceFixture::new();
+        let first = fixture.path("work");
+        let second = fixture.path("other-work");
+        let second_key = path_key(&second);
+        let mut settings = AppSettings {
+            recent_workspaces: vec![first.clone(), second.clone()],
+            last_workspace: Some(first.clone()),
+            ..AppSettings::default()
+        };
+        set_workspace_group_in_settings(&mut settings, &first, Some("One".into())).unwrap();
+        set_workspace_group_in_settings(&mut settings, &second, Some("Two".into())).unwrap();
+
+        let persisted = serde_json::to_string(&settings).unwrap();
+        let mut settings: AppSettings = serde_json::from_str(&persisted).unwrap();
+        assert_eq!(settings.workspace_groups[&first], "One");
+        assert_eq!(settings.workspace_groups[&second], "Two");
+        assert_eq!(settings.recent_workspaces, [first.clone(), second.clone()]);
+        assert_eq!(settings.last_workspace.as_deref(), Some(first.as_str()));
+
+        remove_workspace_from_settings(&mut settings, second_key.clone());
+        assert!(
+            set_workspace_group_in_settings(&mut settings, &second, Some("Back".into())).is_err()
+        );
+        assert!(!settings.workspace_groups.contains_key(&second));
+        set_workspace_group_in_settings(&mut settings, &first, None).unwrap();
+        assert!(settings.workspace_groups.is_empty());
+    }
+
+    #[test]
+    fn stored_workspace_groups_ignore_invalid_entries_without_affecting_other_settings() {
+        let value = serde_json::json!({
+            "language": "en",
+            "workspaceGroups": {"a": " Kept ", "b": false, "c": "line\nfeed", " ": "No"}
+        });
+        let settings: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.language, "en");
+        assert_eq!(settings.workspace_groups.len(), 1);
+        assert_eq!(settings.workspace_groups["a"], "Kept");
+
+        let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
+        assert_eq!(legacy.language, "zh");
+        assert!(legacy.workspace_groups.is_empty());
+    }
+
+    #[test]
+    fn workspace_group_cap_still_allows_replacement_and_removal() {
+        let mut settings = AppSettings {
+            recent_workspaces: (0..MAX_WORKSPACE_GROUP_ASSIGNMENTS)
+                .map(|index| format!("key-{index}"))
+                .chain(std::iter::once("extra".to_owned()))
+                .collect(),
+            ..AppSettings::default()
+        };
+        for index in 0..MAX_WORKSPACE_GROUP_ASSIGNMENTS {
+            set_workspace_group_in_settings(
+                &mut settings,
+                &format!("key-{index}"),
+                Some("One".into()),
+            )
+            .unwrap();
+        }
+        assert!(
+            set_workspace_group_in_settings(&mut settings, "extra", Some("Two".into())).is_err()
+        );
+        set_workspace_group_in_settings(&mut settings, "key-0", Some("Two".into())).unwrap();
+        set_workspace_group_in_settings(&mut settings, "key-0", None).unwrap();
+        set_workspace_group_in_settings(&mut settings, "extra", Some("Three".into())).unwrap();
+        assert_eq!(
+            settings.workspace_groups.len(),
+            MAX_WORKSPACE_GROUP_ASSIGNMENTS
+        );
     }
 
     fn assert_whitespace_workspace_is_distinct(name: &str) {
@@ -833,6 +924,87 @@ async fn rename_workspace(
     .await
 }
 
+const MAX_WORKSPACE_GROUP_ASSIGNMENTS: usize = 256;
+
+fn normalize_workspace_group(group: Option<&str>) -> Result<Option<String>, String> {
+    let Some(group) = group else {
+        return Ok(None);
+    };
+    let group = group.trim();
+    if group.is_empty() {
+        return Ok(None);
+    }
+    if group.chars().count() > 40
+        || group
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(
+            "Название группы должно содержать не более 40 символов без переносов".to_owned(),
+        );
+    }
+    Ok(Some(group.to_owned()))
+}
+
+fn set_workspace_group_in_settings(
+    settings: &mut AppSettings,
+    path: &str,
+    group: Option<String>,
+) -> Result<(), String> {
+    let key = path_key(path);
+    if !settings.recent_workspaces.iter().any(|entry| entry == path)
+        || settings
+            .hidden_workspaces
+            .iter()
+            .any(|hidden| path_key(hidden) == key)
+    {
+        return Err("Проект больше не находится в списке добавленных".to_owned());
+    }
+    if let Some(group) = group {
+        if settings.workspace_groups.len() >= MAX_WORKSPACE_GROUP_ASSIGNMENTS
+            && !settings.workspace_groups.contains_key(path)
+        {
+            return Err("Достигнут предел проектов с группами".to_owned());
+        }
+        settings.workspace_groups.insert(path.to_owned(), group);
+    } else {
+        settings.workspace_groups.remove(path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_workspace_group(
+    path: String,
+    expected_key: String,
+    group: Option<String>,
+    app: AppHandle,
+) -> Result<Option<String>, AppError> {
+    run_blocking(
+        "смены группы проекта",
+        "workspace_group_failed",
+        "Не удалось изменить группу проекта",
+        move || {
+            let group = normalize_workspace_group(group.as_deref())?;
+            let state = app.state::<SettingsState>();
+            with_settings_transaction(&app, &state, |transaction| {
+                let canonical = crate::sessions::canonical_project_path(&path)?;
+                if path_key(&canonical.to_string_lossy()) != expected_key {
+                    return Err("Папка проекта изменилась".to_owned());
+                }
+                let candidate = transaction.candidate_mut();
+                set_workspace_group_in_settings(candidate, &path, group.clone())?;
+                if crate::sessions::canonical_project_path(&path)? != canonical {
+                    return Err("Папка проекта изменилась".to_owned());
+                }
+                save_settings(&app, candidate)?;
+                Ok(group)
+            })
+        },
+    )
+    .await
+}
+
 #[tauri::command]
 async fn remove_workspace(path: String, app: AppHandle) -> Result<BootstrapPayload, AppError> {
     run_blocking(
@@ -856,9 +1028,14 @@ fn rename_workspace_in_settings(snapshot: &mut AppSettings, key: String, name: S
 }
 
 fn remove_workspace_from_settings(snapshot: &mut AppSettings, key: String) {
-    snapshot
-        .recent_workspaces
-        .retain(|existing| path_key(existing) != key);
+    let groups = &mut snapshot.workspace_groups;
+    snapshot.recent_workspaces.retain(|existing| {
+        if path_key(existing) != key {
+            return true;
+        }
+        groups.remove(existing);
+        false
+    });
     snapshot.workspace_names.remove(&key);
     if snapshot
         .last_workspace
@@ -1344,6 +1521,7 @@ pub fn run() {
             open_settings_folder,
             add_workspace,
             rename_workspace,
+            set_workspace_group,
             remove_workspace,
             save_workspace_selection,
             save_settings_bundle,
