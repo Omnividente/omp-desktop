@@ -26,7 +26,8 @@ use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
     SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning, WorkspaceLaunchPresetUpdate, MAX_WORKSPACE_LAUNCH_PRESETS,
+    StartupWorkspaceWarning, WorkspaceLaunchPresetCopy, WorkspaceLaunchPresetUpdate,
+    MAX_WORKSPACE_LAUNCH_PRESETS,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -528,6 +529,153 @@ mod single_instance_tests {
             restored.workspace_launch_presets[&alpha_key].0.len(),
             crate::models::MAX_WORKSPACE_LAUNCH_PRESETS
         );
+    }
+
+    #[test]
+    fn copies_presets_only_from_exact_source_to_added_destination_without_overwriting() {
+        let fixture = WorkspaceFixture::new();
+        let source = fixture.path("source");
+        let target = fixture.path("target");
+        let not_added = fixture.path("not added");
+        for project in [&source, &target, &not_added] {
+            fs::create_dir(project).unwrap();
+        }
+        let source_key = workspace_path_key(&source).unwrap();
+        let target_key = workspace_path_key(&target).unwrap();
+        let not_added_key = workspace_path_key(&not_added).unwrap();
+        let preset: crate::models::WorkspaceLaunchPreset = serde_json::from_value(
+            serde_json::json!({"name":"Review","model":{"selector":"fixture/review","thinkingLevel":"auto"}}),
+        )
+        .unwrap();
+        let valid = super::WorkspaceLaunchPresetCopy {
+            source_path: source.clone(),
+            source_key: source_key.clone(),
+            destination_path: target.clone(),
+            destination_key: target_key.clone(),
+            preset: preset.clone(),
+        };
+        let mut settings = AppSettings {
+            recent_workspaces: vec![source.clone(), target.clone()],
+            last_workspace: Some(source.clone()),
+            ..AppSettings::default()
+        };
+        settings.workspace_launch_presets.insert(
+            source_key.clone(),
+            crate::models::WorkspaceLaunchPresetList(vec![preset.clone()]),
+        );
+        let before = settings.clone();
+        let expect_refusal = |mut snapshot: AppSettings, request| {
+            let bytes = serde_json::to_value(&snapshot).unwrap();
+            assert!(
+                super::copy_workspace_launch_preset_in_settings(&mut snapshot, &request).is_err()
+            );
+            assert_eq!(serde_json::to_value(&snapshot).unwrap(), bytes);
+        };
+        expect_refusal(
+            before.clone(),
+            super::WorkspaceLaunchPresetCopy {
+                destination_path: source.clone(),
+                destination_key: source_key.clone(),
+                ..valid.clone()
+            },
+        );
+        expect_refusal(
+            before.clone(),
+            super::WorkspaceLaunchPresetCopy {
+                destination_path: not_added,
+                destination_key: not_added_key,
+                ..valid.clone()
+            },
+        );
+        expect_refusal(
+            before.clone(),
+            super::WorkspaceLaunchPresetCopy {
+                destination_key: source_key.clone(),
+                ..valid.clone()
+            },
+        );
+        let mut duplicate_registration = before.clone();
+        duplicate_registration
+            .recent_workspaces
+            .push(target.clone());
+        expect_refusal(duplicate_registration, valid.clone());
+        #[cfg(unix)]
+        {
+            let alias = fixture.path("alias");
+            std::os::unix::fs::symlink(&target, &alias).unwrap();
+            let mut attempted_alias = before.clone();
+            attempted_alias.recent_workspaces.push(alias.clone());
+            expect_refusal(
+                attempted_alias,
+                super::WorkspaceLaunchPresetCopy {
+                    destination_key: crate::sessions::lexical_path_key(&alias),
+                    destination_path: alias,
+                    ..valid.clone()
+                },
+            );
+            let literal_backslash = fixture.path(r"path\with-backslash");
+            fs::create_dir(&literal_backslash).unwrap();
+            let mut unrepresentable = before.clone();
+            unrepresentable
+                .recent_workspaces
+                .push(literal_backslash.clone());
+            expect_refusal(
+                unrepresentable,
+                super::WorkspaceLaunchPresetCopy {
+                    destination_key: crate::sessions::lexical_path_key(&literal_backslash),
+                    destination_path: literal_backslash,
+                    ..valid.clone()
+                },
+            );
+        }
+        let mut stale = before.clone();
+        stale
+            .workspace_launch_presets
+            .get_mut(&source_key)
+            .unwrap()
+            .0[0]
+            .model
+            .thinking_level = None;
+        expect_refusal(stale, valid.clone());
+        let mut ambiguous = before.clone();
+        ambiguous
+            .workspace_launch_presets
+            .get_mut(&source_key)
+            .unwrap()
+            .0
+            .push(preset.clone());
+        expect_refusal(ambiguous, valid.clone());
+        let mut hidden = before.clone();
+        hidden.hidden_workspaces.push(target_key.clone());
+        expect_refusal(hidden, valid.clone());
+        let mut full = before.clone();
+        let slots = (0..crate::models::MAX_WORKSPACE_LAUNCH_PRESETS)
+            .map(|i| {
+                let mut slot = preset.clone();
+                slot.name = format!("Slot {i}");
+                slot
+            })
+            .collect();
+        full.workspace_launch_presets.insert(
+            target_key.clone(),
+            crate::models::WorkspaceLaunchPresetList(slots),
+        );
+        expect_refusal(full, valid.clone());
+
+        super::copy_workspace_launch_preset_in_settings(&mut settings, &valid).unwrap();
+        assert_eq!(
+            settings.workspace_launch_presets[&target_key].0,
+            vec![preset]
+        );
+        settings.workspace_launch_presets.remove(&target_key);
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+        super::copy_workspace_launch_preset_in_settings(&mut settings, &valid).unwrap();
+        expect_refusal(settings, valid.clone());
+        fs::remove_dir(&target).unwrap();
+        expect_refusal(before, valid);
     }
 
     fn assert_whitespace_workspace_is_distinct(name: &str) {
@@ -1077,6 +1225,120 @@ fn apply_workspace_launch_preset(
     Ok(())
 }
 
+const PRESET_COPY_PROJECT_CHANGED: &str =
+    "[workspace_preset_copy_project_changed] Выберите другой добавленный проект";
+
+fn preset_copy_recorded_key(path: &str) -> Result<String, String> {
+    let path = sessions::normalize_windows_verbatim_path(PathBuf::from(path));
+    let path_text = path
+        .to_str()
+        .ok_or_else(|| PRESET_COPY_PROJECT_CHANGED.to_owned())?;
+    if !path.is_absolute() || (cfg!(unix) && path_text.contains('\\')) {
+        return Err(PRESET_COPY_PROJECT_CHANGED.to_owned());
+    }
+    Ok(sessions::lexical_path_key(path_text))
+}
+
+fn strict_preset_copy_project(path: &str, expected_key: &str) -> Result<(), String> {
+    let requested = sessions::normalize_windows_verbatim_path(PathBuf::from(path));
+    let canonical = sessions::canonical_project_path(path)
+        .map_err(|_| PRESET_COPY_PROJECT_CHANGED.to_owned())?;
+    if canonical != requested || preset_copy_recorded_key(path)? != expected_key {
+        return Err(PRESET_COPY_PROJECT_CHANGED.to_owned());
+    }
+    Ok(())
+}
+
+fn unique_added_preset_copy_project(settings: &AppSettings, path: &str, key: &str) -> bool {
+    let mut matching = settings
+        .recent_workspaces
+        .iter()
+        .filter(|recorded| preset_copy_recorded_key(recorded).as_deref() == Ok(key));
+    matching.next().is_some_and(|recorded| recorded == path)
+        && matching.next().is_none()
+        && !settings
+            .hidden_workspaces
+            .iter()
+            .any(|hidden| preset_copy_recorded_key(hidden).as_deref() == Ok(key) || hidden == key)
+}
+
+fn copy_workspace_launch_preset_in_settings(
+    settings: &mut AppSettings,
+    request: &WorkspaceLaunchPresetCopy,
+) -> Result<models::WorkspaceLaunchPreset, String> {
+    let source_key = &request.source_key;
+    let destination_key = &request.destination_key;
+    if source_key == destination_key
+        || !unique_added_preset_copy_project(settings, &request.source_path, source_key)
+        || !unique_added_preset_copy_project(settings, &request.destination_path, destination_key)
+    {
+        return Err(PRESET_COPY_PROJECT_CHANGED.to_owned());
+    }
+    let mut matching = settings
+        .workspace_launch_presets
+        .get(source_key)
+        .into_iter()
+        .flat_map(|list| &list.0)
+        .filter(|item| item.name == request.preset.name);
+    if matching.next() != Some(&request.preset) || matching.next().is_some() {
+        return Err("[workspace_preset_copy_stale] Исходный пресет изменился".to_owned());
+    }
+    let mut copied = request.preset.clone();
+    copied.normalize().map_err(|_| {
+        "[workspace_preset_copy_stale] Исходный пресет больше не подходит".to_owned()
+    })?;
+    if let Some(list) = settings.workspace_launch_presets.get(destination_key) {
+        if list.0.iter().any(|item| item.name == copied.name) {
+            return Err(
+                "[workspace_preset_copy_duplicate] Пресет с таким названием уже есть".to_owned(),
+            );
+        }
+        if list.0.len() >= MAX_WORKSPACE_LAUNCH_PRESETS {
+            return Err("[workspace_preset_copy_full] В проекте уже восемь пресетов".to_owned());
+        }
+    }
+    strict_preset_copy_project(&request.source_path, source_key)?;
+    strict_preset_copy_project(&request.destination_path, destination_key)?;
+    // A copy is only an insertion. Reuse normal validation and the destination's
+    // canonical path, unique name and count checks; never overwrite a preset.
+    apply_workspace_launch_preset(
+        settings,
+        WorkspaceLaunchPresetUpdate {
+            workspace_path: request.destination_path.clone(),
+            workspace_key: destination_key.clone(),
+            previous: None,
+            preset: Some(copied.clone()),
+        },
+    )
+    .map_err(|_| PRESET_COPY_PROJECT_CHANGED.to_owned())?;
+    Ok(copied)
+}
+
+#[tauri::command]
+async fn copy_workspace_launch_preset(
+    request: WorkspaceLaunchPresetCopy,
+    app: AppHandle,
+) -> Result<models::WorkspaceLaunchPreset, AppError> {
+    run_blocking(
+        "копирования пресета запуска",
+        "workspace_preset_copy_failed",
+        "Не удалось скопировать пресет запуска",
+        move || {
+            let state = app.state::<SettingsState>();
+            with_settings_transaction(&app, &state, |transaction| {
+                let candidate = transaction.candidate_mut();
+                let copied = copy_workspace_launch_preset_in_settings(candidate, &request)?;
+                strict_preset_copy_project(&request.source_path, &request.source_key)?;
+                strict_preset_copy_project(&request.destination_path, &request.destination_key)?;
+                // Do not bootstrap or scan session history for a settings-only copy.
+                save_settings(&app, candidate)?;
+                Ok(copied)
+            })
+        },
+    )
+    .await
+}
+
 fn apply_settings_update(snapshot: &mut AppSettings, update: &SettingsUpdate) {
     if let SettingsPatch::Set(value) = &update.omp_executable {
         snapshot.omp_executable = normalize_optional_path(value.clone());
@@ -1554,6 +1816,7 @@ pub fn run() {
             remove_workspace,
             save_workspace_selection,
             save_settings_bundle,
+            copy_workspace_launch_preset,
             set_session_title_pin,
             delete_session,
             import_sessions,
