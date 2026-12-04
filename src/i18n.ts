@@ -168,6 +168,10 @@ export const UI_TEXT = {
     sessionScanWarningsHelp: "Файлы не изменялись. Проверьте указанные пути и повторите чтение.",
     transcriptMalformedRecords:
       "Не удалось разобрать записей в прочитанной части: {count}. Остальные записи показаны.",
+    transcriptRecordedExit: "В последней записи OMP ({time}):",
+    transcriptRecordedExitSignal: "процесс остановлен сигналом.",
+    transcriptRecordedExitFatal: "аварийное завершение процесса.",
+    transcriptRecordedExitProcess: "процесс завершился.",
     transcriptIncompleteLastRecord:
       "Последнюю строку не удалось прочитать. Возможно, она ещё записывается; обновите просмотр позже.",
     copySelection: "Копировать",
@@ -1009,6 +1013,10 @@ export const UI_TEXT = {
     sessionScanWarningsHelp: "No files were changed. Check the listed paths and retry reading.",
     transcriptMalformedRecords:
       "Records that could not be parsed in the read portion: {count}. Other records are shown.",
+    transcriptRecordedExit: "In the final OMP record ({time}):",
+    transcriptRecordedExitSignal: "the process stopped on a signal.",
+    transcriptRecordedExitFatal: "the process ended with a fatal error.",
+    transcriptRecordedExitProcess: "the process exited.",
     transcriptIncompleteLastRecord:
       "The last line could not be read. It may still be being written; refresh the view later.",
     copySelection: "Copy",
@@ -1879,6 +1887,10 @@ export const UI_TEXT = {
     sessionScanWarnings: "部分历史记录无法读取：{count}",
     sessionScanWarningsHelp: "未更改任何文件。请检查所列路径并重试读取。",
     transcriptMalformedRecords: "已读取部分中有 {count} 条记录无法解析。其余记录已显示。",
+    transcriptRecordedExit: "OMP 最后一条记录（{time}）：",
+    transcriptRecordedExitSignal: "进程收到信号后停止。",
+    transcriptRecordedExitFatal: "进程因严重错误退出。",
+    transcriptRecordedExitProcess: "进程退出。",
     transcriptIncompleteLastRecord: "无法读取最后一行。它可能仍在写入中；请稍后刷新视图。",
     copySelection: "复制",
     contentLinkOpen: "打开",

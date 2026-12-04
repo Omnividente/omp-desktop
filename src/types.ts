@@ -175,6 +175,7 @@ export interface SessionTranscript {
   truncated: boolean
   malformedRecords: number
   incompleteLastRecord: boolean
+  recordedExit?: { kind: "signal" | "fatal" | "processExit"; recordedAt: string }
 }
 
 export interface WorkspaceSummary {

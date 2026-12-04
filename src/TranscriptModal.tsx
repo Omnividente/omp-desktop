@@ -104,6 +104,24 @@ export function TranscriptModal({
     uri?: string
     focus: HTMLElement | null
   } | null>(null)
+  const recordedExit =
+    !transcriptLoading &&
+    !transcriptError &&
+    transcript?.session.filePath === transcriptSession.filePath &&
+    transcript.session.id === transcriptSession.id &&
+    transcript.session.cwd === transcriptSession.cwd &&
+    transcript.session.createdAt === transcriptSession.createdAt
+      ? transcript.recordedExit
+      : undefined
+  const exitText = recordedExit
+    ? (
+        {
+          signal: "transcriptRecordedExitSignal",
+          fatal: "transcriptRecordedExitFatal",
+          processExit: "transcriptRecordedExitProcess",
+        } as const
+      )[recordedExit.kind]
+    : undefined
   const sessionPath = transcript?.session.filePath ?? transcriptSession.filePath
   const openLink = useCallback(
     (uri: string, action: "open" | "reveal" = "open") => {
@@ -559,6 +577,18 @@ export function TranscriptModal({
             lang={lang}
             onError={onError}
           />
+        )}
+        {recordedExit && exitText && (
+          <div className="transcript-truncated transcript-recorded-exit" role="status">
+            <Icon name="clock" size={14} />
+            <span>
+              {t(lang, "transcriptRecordedExit").replace(
+                "{time}",
+                formatTimestampLocal(recordedExit.recordedAt, lang),
+              )}{" "}
+              {t(lang, exitText)}
+            </span>
+          </div>
         )}
         {transcript?.truncated && (
           <div className="transcript-truncated" role="status">
