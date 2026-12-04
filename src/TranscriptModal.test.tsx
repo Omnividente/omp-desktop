@@ -1860,3 +1860,21 @@ it("reuses a retained snapshot only after Retry succeeds without displaying it d
   expect(writeText).not.toHaveBeenCalled()
   expect(openContentLink).not.toHaveBeenCalled()
 })
+
+it("shows only the projected end-of-snapshot OMP exit without starting a session", async () => {
+  transcript = {
+    ...transcript,
+    recordedExit: { kind: "signal", recordedAt: "2026-12-04T06:05:00Z" },
+  }
+  vi.mocked(readSessionTranscript).mockImplementation(async () => transcript)
+  await click("Open transcript")
+  const status = container.querySelector(".transcript-recorded-exit")
+  expect(status?.textContent).toContain("In the final OMP record")
+  expect(status?.textContent).toContain("the process stopped on a signal.")
+  expect(vi.mocked(writeText)).not.toHaveBeenCalled()
+  expect(vi.mocked(openContentLink)).not.toHaveBeenCalled()
+
+  transcript = { ...transcript, recordedExit: undefined }
+  await click("Open transcript")
+  expect(container.querySelector(".transcript-recorded-exit")).toBeNull()
+})
