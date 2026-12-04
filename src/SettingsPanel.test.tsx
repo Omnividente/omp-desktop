@@ -3155,6 +3155,75 @@ describe("SettingsPanel configuration generations", () => {
     expect(saveSettingsBundleMock.mock.lastCall![0].update).not.toHaveProperty("providerEnv")
   })
 
+  it("finds localized OMP input confirmations and only saves the chosen control", async () => {
+    const snapshot: OmpConfigSnapshot = {
+      ...ompConfig,
+      operationalSettings: [
+        {
+          key: "input.confirmClear",
+          category: "terminal",
+          type: "enum",
+          description: "Synthetic original setting description",
+          value: "off",
+          choices: ["off", "double", "confirm"],
+        },
+        {
+          key: "input.confirmInterrupt",
+          category: "terminal",
+          type: "boolean",
+          description: "",
+          value: false,
+          choices: [],
+        },
+      ],
+    }
+    await renderPanel(runtime, { ...settings, language: "ru" }, false, snapshot)
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-operations")!.click())
+    const field = container.querySelector<HTMLSelectElement>('[id="operation-input.confirmClear"]')!
+    expect(field.labels?.[0]?.textContent).toContain("Очистка черновика")
+    expect(field.labels?.[0]?.textContent).toContain("input.confirmClear")
+    expect([...field.options].map((option) => [option.value, option.text])).toEqual([
+      ["off", "Без подтверждения"],
+      ["double", "Повторное нажатие"],
+      ["confirm", "Запросить подтверждение"],
+    ])
+    expect(container.querySelector('[id="operation-input.confirmExit"]')).toBeNull()
+    changeField('.settings-operation-filters input[type="search"]', "очистка черновика")
+    expect(container.querySelectorAll(".settings-operation-row")).toHaveLength(1)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    const operations = container.querySelectorAll<HTMLButtonElement>(
+      ".settings-operation-actions button",
+    )
+    const reset = operations[0]
+    expect(reset.textContent).toBe("Сбросить в OMP")
+    expect(reset.title).toContain("другого уровня настроек")
+    expect(container.querySelector(".settings-operations")?.textContent).not.toContain(
+      "Записывает значение по умолчанию",
+    )
+    act(() => reset.click())
+    expect(container.querySelector(".settings-operation-effective")?.textContent).toContain(
+      "Запланирован сброс в OMP",
+    )
+    expect(field.disabled).toBe(true)
+    act(() =>
+      container
+        .querySelectorAll<HTMLButtonElement>(".settings-operation-actions button")[1]
+        .click(),
+    )
+    changeField('[id="operation-input.confirmClear"]', "confirm")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    expect(container.querySelector("[class=settings-operation-effective]")?.textContent).toContain(
+      "Без подтверждения",
+    )
+    saveSettingsBundleMock.mockResolvedValueOnce(saveResult(snapshot))
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".settings-actions .primary")!.click(),
+    )
+    expect(saveSettingsBundleMock.mock.lastCall![0].ompConfig.operationalChanges).toEqual({
+      "input.confirmClear": { expectedValue: "off", value: "confirm", reset: false },
+    })
+  })
+
   it("seeds fresh drafts after switching away from a fully loaded runtime", async () => {
     await renderPanel()
     expectAdvisorDraft(false)
