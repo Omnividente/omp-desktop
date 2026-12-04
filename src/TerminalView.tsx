@@ -6,7 +6,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { FitAddon } from "@xterm/addon-fit"
 import { WebLinksAddon } from "@xterm/addon-web-links"
 import { WebglAddon } from "@xterm/addon-webgl"
-import { Terminal, type IDisposable } from "@xterm/xterm"
+import { Terminal, type IDisposable, type IMarker } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
 import {
   attachTerminal,
@@ -74,7 +74,8 @@ function canFocusTerminal(explicitlyRequested = false): boolean {
   // Delayed recovery/attachment must not send typing from a modal to the PTY.
   return (
     !document.querySelector('.terminal-tab-picker, [aria-modal="true"]') &&
-    (explicitlyRequested || !document.activeElement?.closest(".terminal-meta"))
+    (explicitlyRequested ||
+      !document.activeElement?.closest(".terminal-meta, .terminal-output-mark"))
   )
 }
 
@@ -95,6 +96,11 @@ export function TerminalView({
   const [inputHelpOpen, setInputHelpOpen] = useState(false)
   const [scrolledUp, setScrolledUp] = useState(false)
   const inputHelpId = useId()
+  const [outputMarkReady, setOutputMarkReady] = useState(false)
+  const [outputMarkState, setOutputMarkState] = useState<
+    "ready" | "marked" | "lost" | "fullscreen"
+  >("ready")
+  const outputMarkActions = useRef<{ mark: () => void; jump: () => void } | null>(null)
   const [selectionReply, setSelectionReply] = useState<SelectionReplyAction | null>(null)
   const [linkPreview, setLinkPreview] = useState<string | null>(null)
   const [linkMenu, setLinkMenu] = useState<{ uri: string; left: number; top: number } | null>(null)
@@ -451,6 +457,68 @@ export function TerminalView({
       restoringBottom = false
       if (pendingWrites > 0) userScrolledDuringWrite = true
     }
+    let outputMark: IMarker | undefined
+    let outputMarkSeeded = false
+    setOutputMarkReady(false)
+    const finishOutputMarkSeed = () => {
+      if (!outputReady || pendingWrites !== 0 || outputMarkSeeded || disposed) return
+      outputMarkSeeded = true
+      setOutputMarkReady(true)
+    }
+    const discardOutputMark = () => {
+      const previous = outputMark
+      outputMark = undefined
+      previous?.dispose()
+    }
+    const loseOutputMark = () => {
+      if (!outputMark) return
+      discardOutputMark()
+      setOutputMarkState("lost")
+    }
+    outputMarkActions.current = {
+      mark: () => {
+        const buffer = terminal.buffer.active
+        if (!activeRef.current || !outputMarkSeeded || buffer.type !== "normal") return
+        const firstVisible = buffer.viewportY
+        if (firstVisible < 0 || firstVisible >= buffer.length) return
+        const next = terminal.registerMarker(firstVisible - buffer.baseY - buffer.cursorY)
+        if (!next || next.isDisposed || next.line !== firstVisible) {
+          next?.dispose()
+          return
+        }
+        discardOutputMark()
+        outputMark = next
+        next.onDispose(() => {
+          if (outputMark !== next || disposed) return
+          outputMark = undefined
+          setOutputMarkState("lost")
+        })
+        setOutputMarkState("marked")
+      },
+      jump: () => {
+        const buffer = terminal.buffer.active
+        if (!activeRef.current || !outputMarkSeeded || buffer.type !== "normal" || !outputMark)
+          return
+        if (outputMark.isDisposed || outputMark.line < 0 || outputMark.line >= buffer.length) {
+          loseOutputMark()
+          return
+        }
+        markUserScroll()
+        // Commit this explicit position before fresh output can cancel a smooth jump.
+        const duration = terminal.options.smoothScrollDuration
+        try {
+          terminal.options.smoothScrollDuration = 0
+          terminal.scrollToLine(outputMark.line)
+        } finally {
+          terminal.options.smoothScrollDuration = duration
+        }
+      },
+    }
+    setOutputMarkState(terminal.buffer.active.type === "alternate" ? "fullscreen" : "ready")
+    const markBufferSubscription = terminal.buffer.onBufferChange((buffer) => {
+      discardOutputMark()
+      setOutputMarkState(buffer.type === "alternate" ? "fullscreen" : "ready")
+    })
     const handleScrollKey = (event: KeyboardEvent) => {
       if (
         event.key === "PageUp" ||
@@ -535,6 +603,7 @@ export function TerminalView({
     const afterWrite = () => {
       pendingWrites -= 1
       if (disposed || pendingWrites !== 0) return
+      finishOutputMarkSeed()
       const userScrolled = userScrolledDuringWrite
       userScrolledDuringWrite = false
       if (!userScrolled && followingOutput && !atBottom()) {
@@ -577,8 +646,10 @@ export function TerminalView({
     const handleOutputEvent = (event: PtyOutputEvent) => {
       const decision = applyTerminalOutputEvent(event)
       if (decision.generationChanged) {
+        loseOutputMark()
         onErrorRef.current(t(languageRef.current, "terminalOutputGenerationChanged"))
       } else if (decision.gap) {
+        loseOutputMark()
         reportOutputGap(decision.expectedSeq, decision.receivedSeq)
       }
       if (decision.accept && event.data) outputBatcher.enqueue(decodeBase64(event.data))
@@ -633,6 +704,8 @@ export function TerminalView({
         // DOM and WebGL round cell widths differently; fit the chosen renderer.
         activateWebgl(width, height)
         fitAddon.fit()
+        // A reflow can merge/split physical rows, so do not promise the old position.
+        if (terminal.cols !== previousCols) loseOutputMark()
         if (
           webglAddon &&
           (terminal.cols !== previousCols ||
@@ -746,6 +819,7 @@ export function TerminalView({
       for (const output of deferredOutput) handleOutputEvent(output)
       deferredOutput = []
       outputBatcher.flush()
+      finishOutputMarkSeed()
       if (attachment.exited) {
         handleExit({
           terminalId: tab.id,
@@ -811,6 +885,9 @@ export function TerminalView({
       binarySubscription.dispose()
       selectionSubscription.dispose()
       scrollSubscription.dispose()
+      markBufferSubscription.dispose()
+      outputMarkActions.current = null
+      discardOutputMark()
       stopListening()
       terminalRef.current = null
       disposeMotion()
@@ -868,6 +945,57 @@ export function TerminalView({
       onMouseDown={() => terminalRef.current?.focus()}
     >
       <div className="terminal-host" ref={containerRef} />
+      {active && (
+        <div className="terminal-output-mark" onMouseDown={(event) => event.stopPropagation()}>
+          <button
+            aria-label={t(language, "terminalMarkVisibleTop")}
+            aria-disabled={!outputMarkReady || outputMarkState === "fullscreen"}
+            className="terminal-input-help-trigger"
+            onClick={() => outputMarkActions.current?.mark()}
+            title={t(
+              language,
+              outputMarkState === "fullscreen"
+                ? "terminalMarkFullscreen"
+                : outputMarkReady
+                  ? "terminalMarkVisibleTop"
+                  : "terminalMarkLoading",
+            )}
+            type="button"
+          >
+            <Icon name="pin" size={13} />
+          </button>
+          <button
+            aria-disabled={!outputMarkReady || outputMarkState !== "marked"}
+            aria-label={t(language, "terminalMarkJump")}
+            className="terminal-input-help-trigger"
+            onClick={() => outputMarkActions.current?.jump()}
+            title={t(
+              language,
+              !outputMarkReady
+                ? "terminalMarkLoading"
+                : outputMarkState === "marked"
+                  ? "terminalMarkJump"
+                  : outputMarkState === "lost"
+                    ? "terminalMarkLost"
+                    : outputMarkState === "fullscreen"
+                      ? "terminalMarkFullscreen"
+                      : "terminalMarkPlaceFirst",
+            )}
+            type="button"
+          >
+            <Icon name="history" size={13} />
+          </button>
+          <span className="terminal-output-mark-status" role="status">
+            {outputMarkState === "marked"
+              ? t(language, "terminalMarkSaved")
+              : outputMarkState === "lost"
+                ? t(language, "terminalMarkLost")
+                : outputMarkState === "fullscreen"
+                  ? t(language, "terminalMarkFullscreen")
+                  : ""}
+          </span>
+        </div>
+      )}
       {scrolledUp && (
         <button
           aria-label={t(language, "terminalScrollToBottom")}
