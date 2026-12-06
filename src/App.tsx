@@ -16,6 +16,10 @@ import {
 } from "@tauri-apps/plugin-notification"
 import {
   addWorkspace,
+  addProjectWorktree,
+  readProjectWorktreeRegistration,
+  type LinkedGitWorktree,
+  type WorktreeRegistration,
   resolveStartupWorkspace,
   bootstrap as loadBootstrap,
   backendErrorCode,
@@ -1839,6 +1843,86 @@ function App() {
     }
   }, [acceptStartupWorkspaceWarning, applyPayload, lang, refresh, showError])
 
+  const addingLinkedWorktree = useRef(false)
+  const applyWorktreeRegistration = useCallback(
+    (observedRevision: number, patch: WorktreeRegistration | null) => {
+      if (!mountedRef.current || observedRevision !== payloadRevisionRef.current) return false
+      if (!patch) return true
+      ++payloadRevisionRef.current
+      setPayload((current) => {
+        if (!current) return current
+        const workspace = {
+          ...patch.workspace,
+          ...current.sessions.reduce(
+            (summary, session) =>
+              session.projectKey === patch.workspace.key
+                ? {
+                    sessionCount: summary.sessionCount + 1,
+                    lastActive: Math.max(summary.lastActive, session.updatedAt),
+                  }
+                : summary,
+            { sessionCount: 0, lastActive: 0 },
+          ),
+        }
+        // Retrying an already registered item must not move it to the front.
+        const existing = current.workspaces.findIndex((item) => item.key === workspace.key)
+        const workspaces =
+          existing >= 0 && current.workspaces[existing].pinned
+            ? current.workspaces.map((item, index) => (index === existing ? workspace : item))
+            : [workspace, ...current.workspaces.filter((item) => item.key !== workspace.key)]
+        return {
+          ...current,
+          settings: {
+            ...current.settings,
+            recentWorkspaces: patch.recentWorkspaces,
+            hiddenWorkspaces: patch.hiddenWorkspaces,
+          },
+          workspaces,
+        }
+      })
+      return true
+    },
+    [],
+  )
+  const addLinkedWorktree = useCallback(
+    async (workspacePath: string, row: LinkedGitWorktree) => {
+      if (addingLinkedWorktree.current) return "busy" as const
+      if (
+        !mountedRef.current ||
+        currentWorkspacePathRef.current !== workspacePath ||
+        startupWorkspaceWarningRef.current ||
+        settingsRecoveryRef.current ||
+        isInstallingClientUpdate()
+      ) {
+        throw new Error("Cannot add a project in the current view")
+      }
+      addingLinkedWorktree.current = true
+      try {
+        const observedRevision = payloadRevisionRef.current
+        const result = await addProjectWorktree(workspacePath, row)
+        if (result.kind === "limitReached") return result.kind
+        if (applyWorktreeRegistration(observedRevision, result.registration)) return result.kind
+
+        // A newer broader payload won. Re-read only committed registration;
+        // never bootstrap (which can recover or scan unrelated session files).
+        for (let attempt = 0; attempt < 2 && mountedRef.current; attempt += 1) {
+          const revision = payloadRevisionRef.current
+          try {
+            const latest = await readProjectWorktreeRegistration(row.path)
+            if (applyWorktreeRegistration(revision, latest))
+              return latest ? result.kind : ("removed" as const)
+          } catch {
+            break
+          }
+        }
+        return "savedNeedsRefresh" as const
+      } finally {
+        addingLinkedWorktree.current = false
+      }
+    },
+    [applyWorktreeRegistration, isInstallingClientUpdate],
+  )
+
   const prepareDroppedProjects = useCallback(
     (paths: string[]) => {
       const allowed = () =>
@@ -3624,6 +3708,7 @@ function App() {
             )
             if (selection) void launchSession(undefined, undefined, selection)
           }}
+          onAddWorktree={addLinkedWorktree}
           onOpenFolder={() => void openFolder()}
           onReadTranscript={readTerminalTranscript}
           onReorderTabs={handleReorderTabs}

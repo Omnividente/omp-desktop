@@ -71,6 +71,81 @@ export function bootstrap(): Promise<BootstrapPayload> {
   return invokeBootstrap("bootstrap")
 }
 
+export interface ProjectPromptCatalog {
+  paths: string[]
+  partial: boolean
+}
+
+export function listProjectPrompts(workspacePath: string): Promise<ProjectPromptCatalog> {
+  return invoke("list_project_prompts", { workspacePath })
+}
+
+export function readProjectPrompt(workspacePath: string, relativePath: string): Promise<string> {
+  return invoke("read_project_prompt", { workspacePath, relativePath })
+}
+
+export type ProjectGitCheckout =
+  { kind: "branch"; name: string } | { kind: "detached"; short: string }
+
+export function readProjectGitCheckout(workspacePath: string): Promise<ProjectGitCheckout> {
+  return invoke("read_project_git_checkout", { workspacePath })
+}
+
+export interface LinkedGitWorktree {
+  id: string
+  path: string
+  branch: string | null
+}
+
+export interface ProjectWorktreeCatalog {
+  rows: LinkedGitWorktree[]
+  partial: boolean
+}
+
+export function listProjectWorktrees(workspacePath: string): Promise<ProjectWorktreeCatalog> {
+  return invoke("list_project_worktrees", { workspacePath })
+}
+
+export function confirmProjectWorktreePath(
+  workspacePath: string,
+  row: LinkedGitWorktree,
+): Promise<string> {
+  return invoke("confirm_project_worktree_path", {
+    workspacePath,
+    worktreeId: row.id,
+    path: row.path,
+  })
+}
+
+export type WorktreeAddOutcome =
+  "added" | "alreadyAdded" | "limitReached" | "busy" | "savedNeedsRefresh" | "removed"
+
+export interface WorktreeRegistration {
+  workspace: BootstrapPayload["workspaces"][number]
+  recentWorkspaces: string[]
+  hiddenWorkspaces: string[]
+}
+
+export type WorktreeAddResult =
+  { kind: "limitReached" } | { kind: "added" | "alreadyAdded"; registration: WorktreeRegistration }
+
+export function readProjectWorktreeRegistration(
+  path: string,
+): Promise<WorktreeRegistration | null> {
+  return invoke("read_project_worktree_registration", { path })
+}
+
+export function addProjectWorktree(
+  workspacePath: string,
+  row: LinkedGitWorktree,
+): Promise<WorktreeAddResult> {
+  return invoke("add_project_worktree", {
+    workspacePath,
+    worktreeId: row.id,
+    path: row.path,
+  })
+}
+
 export function resolveStartupWorkspace(
   requestedPath: string,
   action: "retry" | "continue",

@@ -11,6 +11,9 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Project sidebar with persisted recent workspaces.
 
+- From **Git worktrees**, add a linked folder to Projects without switching projects or starting a terminal. Desktop rechecks the link before saving.
+- In **Git worktrees**, check and refresh the Git branch recorded for the selected folder. Detached HEAD shows a short commit. This reads local metadata without launching Git or OMP; a linked folder requires its main checkout to also be added to Desktop.
+
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
 
 - On Home, the separate Read button beside each recent session opens its saved history without launching OMP. Resuming a session remains a separate action.

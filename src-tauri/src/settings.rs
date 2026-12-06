@@ -72,7 +72,7 @@ impl SettingsState {
         self.lock_committed().initialized
     }
 
-    fn committed_snapshot(&self) -> Option<AppSettings> {
+    pub(crate) fn committed_snapshot(&self) -> Option<AppSettings> {
         let committed = self.lock_committed();
         committed.initialized.then(|| committed.settings.clone())
     }

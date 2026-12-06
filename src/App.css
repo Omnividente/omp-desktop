@@ -6795,3 +6795,115 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   color: var(--text-soft);
   font-size: 0.75rem;
 }
+
+.project-prompt-card .card-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.project-prompt-note {
+  color: var(--muted);
+}
+
+.project-prompt-list {
+  display: grid;
+  gap: 4px;
+  max-height: 11rem;
+  overflow: auto;
+  padding: 4px;
+  list-style: none;
+}
+
+.project-prompt-file {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.project-prompt-file[aria-current="true"] {
+  outline: 1px solid currentColor;
+}
+
+.project-prompt-preview h3 {
+  overflow-wrap: anywhere;
+}
+
+.project-prompt-preview textarea {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
+.project-worktrees {
+  margin-top: 16px;
+  min-width: 0;
+}
+
+.project-worktree-list {
+  display: grid;
+  gap: 6px;
+  max-height: 12rem;
+  overflow: auto;
+  padding: 4px;
+  list-style: none;
+}
+
+.project-worktree-row {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
+}
+
+.project-worktree-row span {
+  color: var(--muted);
+}
+
+.project-worktree-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px;
+}
+
+.project-worktree-add {
+  white-space: normal;
+  max-width: 9rem;
+}
+
+@media (max-width: 760px) {
+  .project-worktree-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .project-worktree-add {
+    justify-self: start;
+  }
+}
+
+.project-checkout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 8px;
+}
+
+.project-checkout-result {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-checkout button[aria-disabled="true"] {
+  cursor: wait;
+}

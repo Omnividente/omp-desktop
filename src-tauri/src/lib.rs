@@ -8,6 +8,8 @@ mod models;
 mod omp_bridge;
 mod omp_command;
 mod operational_config;
+mod project_prompts;
+mod project_worktrees;
 mod provider_config;
 mod resource_health;
 mod secrets;
@@ -845,6 +847,8 @@ fn workspace_path_key(path: &str) -> Result<String, String> {
     Ok(path_key(path))
 }
 
+pub(crate) const MAX_RECENT_WORKSPACES: usize = 24;
+
 fn add_workspace_to_settings(snapshot: &mut AppSettings, path: &str) -> Result<(), String> {
     let workspace = Path::new(path);
     if path.trim().is_empty() || !workspace.is_dir() {
@@ -859,7 +863,7 @@ fn add_workspace_to_settings(snapshot: &mut AppSettings, path: &str) -> Result<(
         .hidden_workspaces
         .retain(|hidden| path_key(hidden) != key);
     snapshot.recent_workspaces.insert(0, workspace);
-    snapshot.recent_workspaces.truncate(24);
+    snapshot.recent_workspaces.truncate(MAX_RECENT_WORKSPACES);
     Ok(())
 }
 
@@ -1564,6 +1568,13 @@ pub fn run() {
             read_session_transcript,
             read_session_answers,
             content_links::open_content_link,
+            project_prompts::list_project_prompts,
+            project_worktrees::list_project_worktrees,
+            project_worktrees::read_project_git_checkout,
+            project_worktrees::confirm_project_worktree_path,
+            project_worktrees::add_project_worktree,
+            project_worktrees::read_project_worktree_registration,
+            project_prompts::read_project_prompt,
             load_omp_config,
             refresh_omp_config,
             check_omp_update,

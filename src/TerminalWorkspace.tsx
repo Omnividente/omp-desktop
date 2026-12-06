@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import type { AddWorktree } from "./ProjectWorktrees"
 import { CompletedAnswers } from "./CompletedAnswers"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -45,6 +46,7 @@ interface TerminalWorkspaceProps {
   onShowWorkspace: () => void
   onLaunch: (session?: SessionSummary) => void
   onLaunchWithSavedModel?: (session: SessionSummary) => void
+  onAddWorktree?: AddWorktree
   onOpenFolder: () => void
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void
@@ -127,6 +129,7 @@ export function TerminalWorkspace({
   onShowWorkspace,
   onLaunch,
   onLaunchWithSavedModel,
+  onAddWorktree,
   onOpenFolder,
   onReadTranscript,
   onReady,
@@ -400,6 +403,7 @@ export function TerminalWorkspace({
           onLaunch={onLaunch}
           models={ompConfig?.models}
           onLaunchWithSavedModel={onLaunchWithSavedModel}
+          onAddWorktree={onAddWorktree}
           onOpenFolder={onOpenFolder}
           onReadTranscript={onReadTranscript}
           onReveal={onReveal}
@@ -791,6 +795,7 @@ export function TerminalWorkspace({
               onLaunch={onLaunch}
               models={ompConfig?.models}
               onLaunchWithSavedModel={onLaunchWithSavedModel}
+              onAddWorktree={onAddWorktree}
               onOpenFolder={onOpenFolder}
               onReadTranscript={onReadTranscript}
               onError={onError}

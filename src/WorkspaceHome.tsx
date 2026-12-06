@@ -1,6 +1,9 @@
 import { useId, type RefObject } from "react"
+import type { AddWorktree } from "./ProjectWorktrees"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
+import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
+import { ProjectWorktrees } from "./ProjectWorktrees"
 import { t, type Lang } from "./i18n"
 import type { OmpModelInfo, RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
 import { savedSessionModelStart } from "./ProjectLaunchPresetDialog"
@@ -20,6 +23,7 @@ interface WorkspaceHomeProps {
   onReadTranscript: (path: string) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
+  onAddWorktree?: AddWorktree
   onOpenFolder: () => void
 }
 
@@ -37,6 +41,7 @@ export function WorkspaceHome({
   onReadTranscript,
   onError,
   onReveal,
+  onAddWorktree,
   onOpenFolder,
 }: WorkspaceHomeProps) {
   const savedModelDescriptionId = useId()
@@ -153,6 +158,14 @@ export function WorkspaceHome({
               </small>
             </div>
           )}
+          {workspace.pinned && (
+            <ProjectWorktrees
+              key={workspace.path}
+              workspacePath={workspace.path}
+              lang={lang}
+              onAdd={onAddWorktree}
+            />
+          )}
         </div>
         <div className="hero-mark" aria-hidden="true">
           <Icon name="logo" size={112} />
@@ -236,6 +249,14 @@ export function WorkspaceHome({
           </div>
         )}
       </section>
+      {workspace.pinned && (
+        <ProjectPromptTemplates
+          key={workspace.path}
+          workspacePath={workspace.path}
+          lang={lang}
+          onError={onError}
+        />
+      )}
     </div>
   )
 }
