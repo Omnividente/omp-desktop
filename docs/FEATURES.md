@@ -102,11 +102,13 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Large transcripts use bounded reads: the UI shows the beginning and latest entries and explicitly marks the omitted middle. Malformed records in the read portion and an incomplete final line are reported separately; reading never changes the source file.
 
-- After an answer finishes, a collapsed panel appears above the terminal: Show answer reveals Markdown, tables and code blocks, with code-block copy, whole-message text/Markdown copy, previous-answer navigation and collapse controls. New and restored answers do not force expansion; no Escape or focus interception is added. The full terminal is shown while the next request runs; its process, input and draft stay intact. The panel reads persisted answers from the current session's JSONL rather than parsing terminal output, and excludes tool calls, reasoning and aborted answers. Saved answers are available again when the session is resumed after a Desktop restart.
+- Show answer reveals a saved answer above the terminal, with Markdown, tables, code-block and whole-message copy controls, and answer navigation. New and restored answers start collapsed. The panel only appears once there is a saved answer or a read error. You can open a saved answer while OMP is running without losing the terminal or its draft; Reread file is unavailable during a run. The panel reads persisted answers from the current session’s JSONL, not terminal output, and excludes tool calls, reasoning and aborted answers. Saved answers are available when you resume a session after restarting Desktop.
+
+- When “Expand completed answers to fill the pane” is on, opening or selecting an answer while OMP is idle can hide the terminal. Escape within the full-pane answer collapses it and returns focus to the terminal. A new request brings the terminal back; the answer only fills the pane again after you open or select it while OMP is idle.
 
 - Latest loaded answer jumps to the end of the current completed-answer snapshot and expands the panel. It does not reread the file, acknowledge reading or promise the last answer of a live branch.
 
-- Completed-answer reads validate JSON without materializing user messages, tool results or service records as JSON trees. Unrelated window updates do not rerender an unchanged answer's Markdown; switching tabs preserves the selected answer, collapse state and panel scroll position.
+- Completed-answer reads validate JSON without materializing user messages, tool results or service records as JSON trees. Unrelated window updates do not rerender an unchanged answer's Markdown; switching between idle tabs preserves the selected answer, display mode and scroll position.
 
 - Read above the current terminal opens the latest saved messages in Dialogue only mode without stopping OMP or changing the input draft. This is a JSONL snapshot: new records appear after Reread file, without sending a model request.
 
@@ -154,7 +156,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Settings and recovery
 
-- Configurable OMP executable, session root, models, language, and fonts. Settings → General → Interface text scale enlarges application text from 100% to 200%, persists across restarts, and does not change the independent terminal font size.
+- Configurable OMP executable, session root, models, language, and fonts. Settings → General → Interface text scale enlarges application text from 100% to 200%, persists across restarts, and does not change the independent terminal font size. Settings → General also offers the «Expand completed answers to fill the pane» option, which is off by default.
 
 - Every integer terminal font size from 8–32 px is selectable. Settings categories support Up/Down, Home/End and one tab stop. Prefers-reduced-motion disables subsequent xterm smooth scrolling without recreating the terminal; Linux still uses zero duration.
 

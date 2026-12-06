@@ -490,7 +490,7 @@ function App() {
   useEffect(() => {
     const root = document.documentElement
     const previousLanguage = root.getAttribute("lang")
-    root.lang = lang
+    root.lang = localeTag(lang)
     return () => {
       if (previousLanguage === null) root.removeAttribute("lang")
       else root.setAttribute("lang", previousLanguage)
@@ -3170,6 +3170,7 @@ function App() {
           activeTabId={activeTabId}
           focusRequest={terminalFocusRequest}
           language={lang}
+          completedAnswersExpandFill={payload.settings.completedAnswersExpandFill}
           terminalFontFamily={payload.settings.terminalFontFamily}
           terminalFontSize={payload.settings.terminalFontSize}
           launching={installingClientUpdate ? "desktop-update" : launching}
