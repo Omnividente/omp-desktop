@@ -129,6 +129,7 @@ fn parse_internal_error_code(default_code: &str, error: &str) -> (String, String
             | "omp_invalid_json"
             | "omp_command_failed"
             | "terminal_restart_stopped"
+            | "reopen_session_unavailable"
     ) {
         return (default_code.to_owned(), error.to_owned());
     }
@@ -172,6 +173,57 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLaunchPreset {
+    pub name: String,
+    pub model: crate::terminal::StartupModelSelection,
+}
+
+pub const MAX_WORKSPACE_LAUNCH_PRESETS: usize = 8;
+
+impl WorkspaceLaunchPreset {
+    pub(crate) fn normalize(&mut self) -> Result<(), String> {
+        self.name = self.name.trim().to_owned();
+        if self.name.is_empty()
+            || self.name.chars().count() > 48
+            || self.name.chars().any(char::is_control)
+        {
+            return Err("Введите название пресета длиной от 1 до 48 символов".to_owned());
+        }
+        self.model.validate()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+#[serde(transparent)]
+pub struct WorkspaceLaunchPresetList(pub Vec<WorkspaceLaunchPreset>);
+
+impl<'de> Deserialize<'de> for WorkspaceLaunchPresetList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            List(Vec<WorkspaceLaunchPreset>),
+            Single(WorkspaceLaunchPreset),
+        }
+
+        Ok(Self(match Stored::deserialize(deserializer)? {
+            Stored::List(items) => items,
+            Stored::Single(item) => vec![item],
+        }))
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLaunchPresetUpdate {
+    pub workspace_path: String,
+    pub workspace_key: String,
+    pub previous: Option<WorkspaceLaunchPreset>,
+    pub preset: Option<WorkspaceLaunchPreset>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -185,6 +237,8 @@ pub struct AppSettings {
     pub last_workspace: Option<String>,
     #[serde(default)]
     pub workspace_names: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_launch_presets: BTreeMap<String, WorkspaceLaunchPresetList>,
     #[serde(default)]
     pub hidden_workspaces: Vec<String>,
     #[serde(default)]
@@ -230,6 +284,7 @@ impl Default for AppSettings {
             recent_workspaces: Vec::new(),
             last_workspace: None,
             workspace_names: BTreeMap::new(),
+            workspace_launch_presets: BTreeMap::new(),
             hidden_workspaces: Vec::new(),
             session_title_pins: BTreeMap::new(),
             primary_provider_pins: BTreeSet::new(),
@@ -260,6 +315,10 @@ impl fmt::Debug for AppSettings {
             .field("recent_workspaces", &self.recent_workspaces)
             .field("last_workspace", &self.last_workspace)
             .field("workspace_name_count", &self.workspace_names.len())
+            .field(
+                "workspace_launch_preset_count",
+                &self.workspace_launch_presets.len(),
+            )
             .field("hidden_workspace_count", &self.hidden_workspaces.len())
             .field("session_title_pin_count", &self.session_title_pins.len())
             .field(
@@ -356,6 +415,8 @@ pub struct SettingsUpdate {
     pub terminal_font_size: SettingsPatch<u16>,
     #[serde(default)]
     pub rail_mode: SettingsPatch<RailMode>,
+    #[serde(default)]
+    pub workspace_launch_preset: SettingsPatch<WorkspaceLaunchPresetUpdate>,
     /// Missing and null leave the preference unchanged, like rail_mode.
     #[serde(default)]
     pub desktop_theme: SettingsPatch<DesktopTheme>,
@@ -873,6 +934,14 @@ pub struct TranscriptEntry {
     pub model: Option<String>,
 }
 
+/// Numeric metadata only; an unsent scheduled prompt is not transcript content.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedScheduleSummary {
+    pub count: usize,
+    pub earliest_due_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTranscript {
@@ -882,6 +951,8 @@ pub struct SessionTranscript {
     pub truncated: bool,
     pub malformed_records: usize,
     pub incomplete_last_record: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_schedule: Option<SavedScheduleSummary>,
 }
 
 #[cfg(test)]

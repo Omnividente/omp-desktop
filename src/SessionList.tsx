@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -43,6 +44,7 @@ export interface SessionListProps {
   onCopySession?: (session: SessionSummary) => void
   onLaunchSession: (session: SessionSummary) => void
   onNewSession: () => void
+  projectPresetActions?: ReactNode
   onLoadTranscript: (session: SessionSummary) => void
   onStartRename: (session: SessionSummary) => void
   onToggleTitlePin: (session: SessionSummary) => void
@@ -77,6 +79,7 @@ export function SessionList({
   onCopySession,
   onLaunchSession,
   onNewSession,
+  projectPresetActions,
   onLoadTranscript,
   onStartRename,
   onToggleTitlePin,
@@ -386,6 +389,7 @@ export function SessionList({
           <Icon name="plus" size={16} />
           {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
         </button>
+        {projectPresetActions}
         <label className="search-box">
           <Icon name="search" size={15} />
           <input

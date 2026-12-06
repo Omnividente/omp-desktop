@@ -1,8 +1,9 @@
-import type { RefObject } from "react"
+import { useId, type RefObject } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
-import type { RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
+import type { OmpModelInfo, RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
+import { savedSessionModelStart } from "./ProjectLaunchPresetDialog"
 import { formatRelative, formatShortcut } from "./uiUtils"
 
 interface WorkspaceHomeProps {
@@ -14,6 +15,8 @@ interface WorkspaceHomeProps {
   launching: string | null
   lang: Lang
   onLaunch: (session?: SessionSummary) => void
+  models?: OmpModelInfo[]
+  onLaunchWithSavedModel?: (session: SessionSummary) => void
   onReadTranscript: (path: string) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
@@ -29,11 +32,14 @@ export function WorkspaceHome({
   launching,
   lang,
   onLaunch,
+  models,
+  onLaunchWithSavedModel,
   onReadTranscript,
   onError,
   onReveal,
   onOpenFolder,
 }: WorkspaceHomeProps) {
+  const savedModelDescriptionId = useId()
   if (!workspace) {
     return (
       <section className="empty-workspace">
@@ -62,6 +68,14 @@ export function WorkspaceHome({
 
   const latest = sessions[0] ?? null
   const focusSession = selectedSession ?? latest
+  const savedModel =
+    focusSession?.source === "omp" &&
+    focusSession.cwd === workspace.path &&
+    (focusSession.model?.length ?? 0) <= 512
+      ? focusSession.model
+      : null
+  const savedModelUsable =
+    focusSession && savedSessionModelStart(models ?? [], workspace.path, focusSession)
   return (
     <div className="workspace-home">
       <section className="hero-card">
@@ -117,6 +131,28 @@ export function WorkspaceHome({
               </button>
             )}
           </div>
+          {savedModel && focusSession && onLaunchWithSavedModel && (
+            <div className="hero-saved-model">
+              <button
+                aria-describedby={savedModelDescriptionId}
+                className="button secondary"
+                disabled={!savedModelUsable || launching !== null || !runtime.ompAvailable}
+                onClick={() => onLaunchWithSavedModel(focusSession)}
+                type="button"
+              >
+                <Icon name="plus" size={14} />
+                {t(lang, "newWithSavedModel")}
+              </button>
+              <small id={savedModelDescriptionId}>
+                <code>{savedModel}</code>
+                {" · "}
+                {t(
+                  lang,
+                  savedModelUsable ? "newWithSavedModelHint" : "newWithSavedModelUnavailable",
+                )}
+              </small>
+            </div>
+          )}
         </div>
         <div className="hero-mark" aria-hidden="true">
           <Icon name="logo" size={112} />

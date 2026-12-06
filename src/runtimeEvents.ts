@@ -92,6 +92,7 @@ export type PendingRuntimeTab = Pick<TerminalTab, "id"> &
       TerminalTab,
       | "currentModel"
       | "currentModelRole"
+      | "resumeModelUnconfirmed"
       | "currentThinking"
       | "currentThinkingConfigured"
       | "activity"
@@ -108,6 +109,7 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
   return {
     ...tab,
     currentModel: event.model ?? tab.currentModel,
+    ...(event.model && tab.resumeModelUnconfirmed ? { resumeModelUnconfirmed: false } : {}),
     currentModelRole:
       event.model === null
         ? tab.currentModelRole

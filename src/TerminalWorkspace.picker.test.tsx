@@ -7,15 +7,29 @@ import { TerminalWorkspace } from "./TerminalWorkspace"
 import type { TerminalTab } from "./types"
 import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
+import type { TerminalOutputReader } from "./terminalOutputSearch"
 
 const mounted = vi.hoisted(() => vi.fn())
 const unmounted = vi.hoisted(() => vi.fn())
+const readBuffer = vi.hoisted(() =>
+  vi.fn<(id: string, needle: string, locale: string) => ReturnType<TerminalOutputReader>>(),
+)
 vi.mock("./TerminalView", () => ({
-  TerminalView: ({ tab }: { tab: TerminalTab }) => {
+  TerminalView: ({
+    tab,
+    registerOutputReader,
+  }: {
+    tab: TerminalTab
+    registerOutputReader: (id: string, reader: TerminalOutputReader | null) => void
+  }) => {
     useEffect(() => {
       mounted(tab.id)
-      return () => unmounted(tab.id)
-    }, [tab.id])
+      registerOutputReader(tab.id, (needle, locale) => readBuffer(tab.id, needle, locale))
+      return () => {
+        registerOutputReader(tab.id, null)
+        unmounted(tab.id)
+      }
+    }, [registerOutputReader, tab.id])
     return <div data-terminal-view={tab.id} />
   },
 }))
@@ -152,7 +166,7 @@ describe("open terminal tab search", () => {
   }
 
   function filterProcessState(value: "all" | "running" | "exited") {
-    const select = container.querySelector<HTMLSelectElement>(".terminal-tab-picker-state select")
+    const select = container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")
     expect(select).not.toBeNull()
     act(() => {
       select!.value = value
@@ -175,6 +189,73 @@ describe("open terminal tab search", () => {
     act(() => root.unmount())
     container.remove()
     outside.remove()
+  })
+
+  function setOutputMode() {
+    const select = dialog()!.querySelector<HTMLSelectElement>("select")!
+    act(() => {
+      select.value = "output"
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+  }
+
+  it("only checks terminal text on demand, then activates an exact result on Enter release", () => {
+    readBuffer.mockImplementation((id, needle) =>
+      id === "terminal-29" && needle === "ошибка"
+        ? "match"
+        : id === "terminal-28"
+          ? "unavailable"
+          : "none",
+    )
+    open()
+    setOutputMode()
+    search(" ОшИбКа ")
+    expect(readBuffer).not.toHaveBeenCalled()
+    expect(results()).toHaveLength(0)
+    key(input(), "Enter")
+    expect(readBuffer).toHaveBeenCalledTimes(12)
+    expect(readBuffer.mock.calls[0]).toEqual(["terminal-0", "ошибка", "en"])
+    expect(results()).toHaveLength(1)
+    expect(dialog()?.textContent).toContain(
+      "Tabs checked: 11, unavailable: 1, beyond the limit: 18",
+    )
+    expect(results()[0].textContent).not.toContain("ошибка")
+    expect(focus).not.toHaveBeenCalled()
+    const result = results()[0]
+    result.focus()
+    expect(key(result, "Enter").defaultPrevented).toBe(true)
+    expect(key(result, "Enter", { repeat: true }).defaultPrevented).toBe(true)
+    expect(focus).not.toHaveBeenCalled()
+    act(() =>
+      result.dispatchEvent(
+        new KeyboardEvent("keyup", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+    expect(dialog()).toBeNull()
+    expect(mounted).toHaveBeenCalledTimes(30)
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it("does not activate a stale output match or reuse it after the search changes", () => {
+    readBuffer.mockImplementation((id) => (id === "terminal-29" ? "match" : "none"))
+    open()
+    setOutputMode()
+    search("example")
+    const check = dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!
+    expect(key(check, "Enter", { repeat: true }).defaultPrevented).toBe(true)
+    expect(readBuffer).not.toHaveBeenCalled()
+    act(() => check.click())
+    expect(results()).toHaveLength(1)
+    readBuffer.mockReturnValue("none")
+    act(() => results()[0].click())
+    expect(results()).toHaveLength(0)
+    expect(dialog()?.textContent).toContain("The output or tabs have changed")
+    expect(document.activeElement).toBe(input())
+    expect(focus).not.toHaveBeenCalled()
+    search("different")
+    expect(dialog()?.textContent).not.toContain("The output or tabs have changed")
+    expect(readBuffer).toHaveBeenCalledTimes(13)
   })
 
   it("finds and activates an off-strip tab without filtering or remounting terminals", () => {
@@ -272,7 +353,7 @@ describe("open terminal tab search", () => {
     expect(document.activeElement).toBe(dialog())
     expect(input().value).toBe(" CAFE\u0301 ")
     expect(
-      container.querySelector<HTMLSelectElement>(".terminal-tab-picker-state select")?.value,
+      container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")?.value,
     ).toBe("running")
     expect(dialog()?.textContent).toContain("Tabs: 0 of 3")
     key(input(), "Enter")
@@ -327,7 +408,7 @@ describe("open terminal tab search", () => {
     open()
     expect(input().value).toBe("")
     expect(
-      container.querySelector<HTMLSelectElement>(".terminal-tab-picker-state select")?.value,
+      container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")?.value,
     ).toBe("all")
     expect(results()).toHaveLength(30)
     expect(focus).not.toHaveBeenCalled()
@@ -411,7 +492,7 @@ describe("open terminal tab search", () => {
       )
       expect(input().value).toBe("project-29")
       expect(
-        container.querySelector<HTMLSelectElement>(".terminal-tab-picker-state select")?.value,
+        container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")?.value,
       ).toBe("running")
     }
     act(() => root.render(<Harness tabs={initialTabs} />))

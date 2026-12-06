@@ -1860,3 +1860,23 @@ it("reuses a retained snapshot only after Retry succeeds without displaying it d
   expect(writeText).not.toHaveBeenCalled()
   expect(openContentLink).not.toHaveBeenCalled()
 })
+
+it("shows saved schedule metadata without launching or copying, and removes stale metadata on reread", async () => {
+  transcript.savedSchedule = { count: 2, earliestDueAt: Date.UTC(2026, 11, 3, 10, 30) }
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const status = Array.from(container.querySelectorAll('[role="status"]')).find((node) =>
+    node.textContent?.includes("OMP scheduled prompts"),
+  )
+  expect(status?.textContent).toContain("OMP scheduled prompts in saved history: 2")
+  expect(status?.textContent).toContain("OMP may send them after resuming the session")
+  expect(status?.textContent).toContain("not delivery status")
+  expect(writeText).not.toHaveBeenCalled()
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    savedSchedule: undefined,
+  })
+  await click("Open transcript")
+  expect(container.textContent).not.toContain("OMP scheduled prompts in saved history")
+  expect(writeText).not.toHaveBeenCalled()
+})

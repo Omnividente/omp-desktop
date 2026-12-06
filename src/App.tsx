@@ -20,6 +20,7 @@ import {
   bootstrap as loadBootstrap,
   backendErrorCode,
   checkOmpUpdate,
+  closeSavedTerminal,
   closeTerminal,
   discardSwitchInputRecovery,
   deleteSession,
@@ -47,6 +48,7 @@ import {
   switchInputRecoveryDetails,
   writeTerminal,
 } from "./api"
+import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
@@ -58,6 +60,16 @@ import { catalogModelForSelector } from "./modelPassportMetadata"
 import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectRail } from "./ProjectRail"
+import {
+  hasMatchingProjectPresetEvidence,
+  launchPresetIsAvailable,
+  projectPresetEvidence,
+  ProjectLaunchPresetDialog,
+  sameProjectLaunchPreset,
+  visibleProjectLaunchPresets,
+  savedSessionModelStart,
+  settleProjectPresetRequest,
+} from "./ProjectLaunchPresetDialog"
 import {
   applyRuntimeEventToTab,
   rememberPendingRuntimeTab,
@@ -109,12 +121,15 @@ import type {
   PtySessionTitleEvent,
   PtyUpdateEvent,
   OmpConfigSnapshot,
+  SavedSessionIdentity,
   SessionSummary,
   SettingsUnavailableDetails,
   SettingsSavePayload,
   SingleInstanceEvent,
   TerminalTab,
   WorkspaceSummary,
+  StartupModelSelection,
+  WorkspaceLaunchPreset,
 } from "./types"
 import {
   isSuccessfulTerminalTab,
@@ -140,6 +155,7 @@ type PendingUpdateRestart = {
 }
 type PendingLaunchDiscovery = {
   freshSession: boolean
+  startupModel?: StartupModelSelection
   terminalId: string | null
   workspaceSelectionRequest: number
   superseded: boolean
@@ -162,7 +178,7 @@ type SessionLaunchTarget = Pick<
   | "thinkingLevel"
   | "configuredThinkingLevel"
   | "primaryProviderPinned"
->
+> & { createdAt?: string }
 const MAX_ENDED_RUNTIME_TERMINALS = 256
 
 async function runWithSessionLeaseReclaim<T>(
@@ -284,18 +300,29 @@ function App() {
   const pendingLaunchDiscoveriesRef = useRef(new Map<symbol, PendingLaunchDiscovery>())
   const [search, setSearch] = useState("")
   const [tabs, setTabs] = useState<TerminalTab[]>([])
+  const [lastClosedSavedTab, setLastClosedSavedTab] = useState<SavedSessionIdentity | null>(null)
+  const closedSavedTabSequenceRef = useRef(0)
+  const rememberedCloseSequenceRef = useRef(0)
+  const [savedCloseCount, setSavedCloseCount] = useState(0)
+  const closingSavedTerminalIds = useRef(new Set<string>())
+  const reopeningClosedTabRef = useRef(false)
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
   const runtimeModelsRef = useRef(
     new Map<string, Pick<TerminalTab, "currentModel" | "currentModelRole">>(),
   )
   const unpublishedTerminalIdsRef = useRef(new Set<string>())
+  const explicitResumeTerminalIdsRef = useRef(new Set<string>())
   useLayoutEffect(() => {
     const unpublished = unpublishedTerminalIdsRef.current
     // A command response may race tab closure; keep only owned live identities.
     for (const terminalId of runtimeModelsRef.current.keys()) {
       if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
         runtimeModelsRef.current.delete(terminalId)
+    }
+    for (const terminalId of explicitResumeTerminalIdsRef.current) {
+      if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
+        explicitResumeTerminalIdsRef.current.delete(terminalId)
     }
     if (unpublished.size === 0) return
     // A spawned process remains guarded until its tab reaches the committed tree.
@@ -313,7 +340,12 @@ function App() {
   const endedRuntimeTerminalIdsRef = useRef<string[]>([])
   const pendingProxyErrorsRef = useRef(new Set<string>())
   const discoveredSessionsRef = useRef(new Map<string, SessionSummary>())
-  const earlyRuntimeRef = useRef(new Map<string, PendingRuntimeTab>())
+  const earlyRuntimeRef = useRef(
+    new Map<
+      string,
+      PendingRuntimeTab & { startupPresetAttested?: boolean; startupPresetAutoSeen?: boolean }
+    >(),
+  )
   const completionNotifiedRef = useRef(new Set<string>())
   const settingsWarningShownRef = useRef<string | null>(null)
   const pendingInitialInputRef = useRef(new Map<string, string>())
@@ -459,6 +491,20 @@ function App() {
   const [railAutoOpen, setRailAutoOpen] = useState(false)
   const [railModeSaving, setRailModeSaving] = useState(false)
 
+  const [presetEditor, setPresetEditorWorkspace] = useState<WorkspaceSummary | null>(null)
+  const presetEditorWorkspace =
+    presetEditor &&
+    selectedWorkspace?.key === presetEditor.key &&
+    selectedWorkspace.path === presetEditor.path
+      ? presetEditor
+      : null
+  useEffect(() => {
+    if (presetEditor && !presetEditorWorkspace) setPresetEditorWorkspace(null)
+  }, [presetEditor, presetEditorWorkspace])
+  const [selectedPreset, setSelectedPreset] = useState<{
+    workspaceKey: string
+    preset: WorkspaceLaunchPreset
+  } | null>(null)
   const [ompConfig, setOmpConfig] = useState<OmpConfigSnapshot | null>(null)
   const [ompConfigError, setOmpConfigError] = useState<string | null>(null)
   const [ompConfigLoading, setOmpConfigLoading] = useState(false)
@@ -543,6 +589,7 @@ function App() {
     loadTranscript,
     loadTranscriptPath,
     closeTranscript,
+    prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
@@ -1135,7 +1182,10 @@ function App() {
       }
       setTabs((current) =>
         current.map((tab) =>
-          (eventsByTerminal.get(tab.id) ?? []).reduce(applyRuntimeEventToTab, tab),
+          (eventsByTerminal.get(tab.id) ?? []).reduce(
+            (current, event) => settleProjectPresetRequest(applyRuntimeEventToTab(current, event)),
+            tab,
+          ),
         ),
       )
     }
@@ -1159,14 +1209,62 @@ function App() {
       }
     }
 
+    const unpublishedPresetForEvent = (terminalId: string) =>
+      launchingRef.current && !tabsRef.current.some((tab) => tab.id === terminalId)
+        ? [...pendingLaunchDiscoveriesRef.current.values()].find(
+            (pending) => pending.terminalId === null,
+          )
+        : undefined
+
+    const rememberStartupAttestation = (
+      terminalId: string,
+      observation: Parameters<typeof hasMatchingProjectPresetEvidence>[0],
+    ) => {
+      const existing = earlyRuntimeRef.current.get(terminalId)
+      if (!existing && earlyRuntimeRef.current.size >= 64) {
+        earlyRuntimeRef.current.delete(earlyRuntimeRef.current.keys().next().value!)
+      }
+      const { requestedStartupModel, ...reported } = observation
+      const next: PendingRuntimeTab & {
+        startupPresetAttested?: boolean
+        startupPresetAutoSeen?: boolean
+      } = {
+        ...existing,
+        id: terminalId,
+        ...Object.fromEntries(
+          Object.entries(reported).filter(([, value]) => value !== undefined && value !== null),
+        ),
+        startupPresetAutoSeen:
+          existing?.startupPresetAutoSeen ||
+          (requestedStartupModel?.thinkingLevel === "auto" &&
+            reported.currentThinkingConfigured === "auto"),
+      }
+      next.startupPresetAttested =
+        existing?.startupPresetAttested ||
+        hasMatchingProjectPresetEvidence({ ...next, requestedStartupModel })
+      earlyRuntimeRef.current.set(terminalId, next)
+    }
+
     const unlistenSession = listen<PtySessionEvent>("pty-session", ({ payload: event }) => {
       if (disposed) return
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
       const { session } = event
       discoveredSessionsRef.current.set(event.terminalId, session)
+      const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
+      if (pendingLaunch?.startupModel) {
+        rememberStartupAttestation(event.terminalId, {
+          requestedStartupModel: pendingLaunch.startupModel,
+          currentModel: session.model ?? undefined,
+          currentThinking: session.thinkingLevel,
+          currentThinkingConfigured: session.configuredThinkingLevel,
+        })
+      }
+      const published = tabsRef.current.find((tab) => tab.id === event.terminalId)
+      // A discovered session can still carry the historical model, not a startup acknowledgement.
       if (
         session.model &&
-        (tabsRef.current.some((tab) => tab.id === event.terminalId) ||
+        !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
+        (published ||
           unpublishedTerminalIdsRef.current.has(event.terminalId) ||
           runtimeModelsRef.current.has(event.terminalId))
       ) {
@@ -1209,13 +1307,21 @@ function App() {
       setTabs((current) =>
         current.map((tab) =>
           tab.id === event.terminalId
-            ? {
+            ? settleProjectPresetRequest({
                 ...tab,
                 label: session.title,
                 pinnedTitle: session.pinnedTitle,
                 sessionId: session.id,
                 sessionPath: session.filePath,
-                currentModel: session.model ?? tab.currentModel,
+                savedSessionIdentity:
+                  tab.savedSessionIdentity?.id === session.id &&
+                  tab.savedSessionIdentity.filePath === session.filePath
+                    ? tab.savedSessionIdentity
+                    : savedSessionIdentity(session),
+                currentModel:
+                  tab.resumeModelUnconfirmed === undefined
+                    ? (session.model ?? tab.currentModel)
+                    : tab.currentModel,
                 currentThinking: session.thinkingLevel ?? tab.currentThinking,
                 currentThinkingConfigured:
                   session.configuredThinkingLevel ??
@@ -1223,7 +1329,7 @@ function App() {
                   tab.currentThinkingConfigured,
                 primaryProviderPinned: session.primaryProviderPinned,
                 primaryProviderPinPending: false,
-              }
+              })
             : tab,
         ),
       )
@@ -1336,7 +1442,9 @@ function App() {
           pendingProxyErrorsRef.current,
           event,
           runtimeModelsRef.current.get(event.terminalId)?.currentModel ??
-            terminal?.currentModel ??
+            (explicitResumeTerminalIdsRef.current.has(event.terminalId)
+              ? undefined
+              : terminal?.currentModel) ??
             earlyRuntimeRef.current.get(event.terminalId)?.currentModel,
           proxyProvidersRef.current,
         )
@@ -1345,14 +1453,17 @@ function App() {
       }
       // A watcher can report before the start IPC acknowledgement publishes its tab.
       // Retain state, not an unbounded event log; incidents still consume every event once.
-      const prepublication =
-        !terminal &&
-        launchingRef.current &&
-        [...pendingLaunchDiscoveriesRef.current.values()].some(
-          (pending) => pending.terminalId === null,
-        )
+      const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
+      const prepublication = pendingLaunch !== undefined
       if (prepublication) {
         rememberPendingRuntimeTab(earlyRuntimeRef.current, event)
+        const early = earlyRuntimeRef.current.get(event.terminalId)
+        if (early && pendingLaunch.startupModel) {
+          rememberStartupAttestation(event.terminalId, {
+            ...early,
+            requestedStartupModel: pendingLaunch.startupModel,
+          })
+        }
       }
       queueRuntimeEvent(event, terminal?.label ?? null, prepublication)
       const feedback = runtimeEventFeedback(event)
@@ -1845,7 +1956,14 @@ function App() {
   )
 
   const launchSession = useCallback(
-    async (session?: SessionLaunchTarget, initialInput?: string) => {
+    async (
+      session?: SessionLaunchTarget,
+      initialInput?: string,
+      startupModel?: StartupModelSelection,
+      resumeModelSelector?: string,
+      onStarted?: () => void,
+      resumeIdentity?: SavedSessionIdentity,
+    ) => {
       if (
         !payload ||
         startupWorkspaceWarningRef.current ||
@@ -1863,24 +1981,61 @@ function App() {
         showError(t(lang, "requireOmp"))
         return
       }
+      if (
+        startupModel &&
+        (session || !launchPresetIsAvailable(ompConfig?.models ?? [], startupModel))
+      ) {
+        showError(t(lang, "projectLaunchPresetUnavailable"))
+        return
+      }
+      if (resumeModelSelector !== undefined) {
+        const candidates = ompConfig?.models.filter(
+          (model) =>
+            (model.kind ?? "chat") === "chat" &&
+            model.selector.toLowerCase() === resumeModelSelector.toLowerCase(),
+        )
+        if (
+          !session ||
+          initialInput ||
+          !candidates ||
+          candidates.length !== 1 ||
+          candidates[0].selector !== resumeModelSelector ||
+          !candidates[0].available
+        )
+          return
+      }
       if (session) {
         const platform = payload.runtime.platform
-        const existing = tabs.find(
-          (tab) => tab.status === "running" && tabMatchesSession(tab, session, platform),
+        const existing = (resumeModelSelector === undefined ? tabs : tabsRef.current).find(
+          (tab) =>
+            tab.status === "running" &&
+            (resumeIdentity
+              ? closedSavedTab(tab)?.createdAt === resumeIdentity.createdAt &&
+                tab.sessionId === session.id &&
+                tab.sessionPath === session.filePath &&
+                tab.savedSessionIdentity?.cwd === resumeIdentity.cwd
+              : tabMatchesSession(tab, session, platform)),
         )
         if (existing) {
+          if (resumeModelSelector !== undefined) {
+            showNotice(t(lang, "transcriptResumeModelAlreadyRunning"))
+            return
+          }
           focusTab(existing.id)
           if (initialInput) await queueInitialInput(existing.id, initialInput)
-          return
+          return true
         }
       }
       const launchKey = session?.id ?? "new"
       launchingRef.current = true
       setLaunching(launchKey)
       const tabSelectionRequest = tabSelectionRequestRef.current
+      const workspaceSelectionRequest = workspaceSelectionRequestRef.current
+      const reopenFocusOrigin = resumeIdentity ? document.activeElement : null
       const pendingDiscovery = Symbol()
       pendingLaunchDiscoveriesRef.current.set(pendingDiscovery, {
         freshSession: !session,
+        startupModel,
         terminalId: null,
         workspaceSelectionRequest: workspaceSelectionRequestRef.current,
         superseded: false,
@@ -1890,9 +2045,28 @@ function App() {
           lang,
           "reclaimSessionLeaseConfirm",
           (forceSessionLease) =>
-            startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+            startupModel
+              ? startTerminal(cwd, null, 120, 36, null, forceSessionLease, startupModel)
+              : resumeModelSelector !== undefined || resumeIdentity
+                ? startTerminal(
+                    cwd,
+                    session?.filePath ?? null,
+                    120,
+                    36,
+                    null,
+                    forceSessionLease,
+                    null,
+                    resumeModelSelector,
+                    resumeIdentity && {
+                      id: resumeIdentity.id,
+                      cwd: resumeIdentity.cwd,
+                      createdAt: resumeIdentity.createdAt,
+                    },
+                  )
+                : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
         )
         if (!started) return
+        onStarted?.()
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
         const discoveredSession = discoveredSessionsRef.current.get(started.terminalId) ?? null
         const runtimeSession = session ?? discoveredSession
@@ -1900,13 +2074,13 @@ function App() {
           ompConfig?.roles.find((role) => role.role === "default")?.selector ?? ""
         const initialSelector = sessionModelSelection(
           ompConfig?.models.filter((model) => (model.kind ?? "chat") === "chat") ?? [],
-          runtimeSession?.model ?? defaultSelector,
+          resumeModelSelector ?? runtimeSession?.model ?? (startupModel ? "" : defaultSelector),
         )
         const initialConfiguredThinking =
           initialSelector.thinking ??
           runtimeSession?.configuredThinkingLevel ??
           runtimeSession?.thinkingLevel ??
-          ompConfig?.defaultThinkingLevel ??
+          (startupModel ? null : ompConfig?.defaultThinkingLevel) ??
           null
         const initialThinking = runtimeSession?.thinkingLevel ?? initialConfiguredThinking
         const tab: TerminalTab = {
@@ -1921,6 +2095,11 @@ function App() {
           processId: started.processId,
           sessionId: session?.id ?? discoveredSession?.id ?? null,
           sessionPath: session?.filePath ?? discoveredSession?.filePath ?? null,
+          savedSessionIdentity: savedSessionIdentity(runtimeSession),
+          preserveFocusOnAttach:
+            resumeIdentity !== undefined &&
+            document.activeElement !== reopenFocusOrigin &&
+            document.activeElement !== document.body,
           status: "running",
           activity: "idle",
           exitCode: null,
@@ -1928,6 +2107,11 @@ function App() {
           switching: false,
           switchRecovery: null,
           currentModel: initialSelector.base || undefined,
+          requestedStartupModel: startupModel,
+          resumeModelUnconfirmed:
+            resumeModelSelector === undefined
+              ? undefined
+              : !earlyRuntimeRef.current.get(started.terminalId)?.currentModel,
           currentModelRole: null,
           currentThinking: initialThinking,
           currentThinkingConfigured: initialConfiguredThinking,
@@ -1942,16 +2126,16 @@ function App() {
             ...discovery,
             terminalId: tab.id,
           })
-        const early = earlyRuntimeRef.current.get(tab.id)
-        const publishedTab: TerminalTab = early
-          ? {
-              ...tab,
-              ...Object.fromEntries(
-                Object.entries(early).filter(([, value]) => value !== undefined),
-              ),
-            }
-          : tab
-        if (publishedTab.currentModel)
+        const earlyState = earlyRuntimeRef.current.get(tab.id)
+        const { startupPresetAttested, startupPresetAutoSeen, ...early } = earlyState ?? {}
+        const publishedTab = settleProjectPresetRequest({
+          ...tab,
+          ...Object.fromEntries(Object.entries(early).filter(([, value]) => value !== undefined)),
+          requestedStartupModel: startupPresetAttested ? undefined : tab.requestedStartupModel,
+          startupPresetAutoSeen: startupPresetAttested ? undefined : startupPresetAutoSeen,
+        })
+        if (resumeModelSelector !== undefined) explicitResumeTerminalIdsRef.current.add(tab.id)
+        if (publishedTab.currentModel && !publishedTab.resumeModelUnconfirmed)
           runtimeModelsRef.current.set(tab.id, {
             currentModel: publishedTab.currentModel,
             currentModelRole: publishedTab.currentModelRole,
@@ -1959,9 +2143,18 @@ function App() {
         unpublishedTerminalIdsRef.current.add(tab.id)
         setTabs((current) => [...current, publishedTab])
         // Publish the new terminal without taking back a newer explicit tab choice.
-        if (tabSelectionRequest === tabSelectionRequestRef.current) setActiveTabId(tab.id)
+        if (
+          tabSelectionRequest === tabSelectionRequestRef.current &&
+          (!resumeIdentity || workspaceSelectionRequest === workspaceSelectionRequestRef.current)
+        )
+          setActiveTabId(tab.id)
+        return true
       } catch (error) {
-        showError(errorMessage(error, lang))
+        showError(
+          backendErrorCode(error) === "reopen_session_unavailable"
+            ? t(lang, "reopenClosedSessionUnavailable")
+            : errorMessage(error, lang),
+        )
       } finally {
         if (pendingLaunchDiscoveriesRef.current.get(pendingDiscovery)?.terminalId === null)
           pendingLaunchDiscoveriesRef.current.delete(pendingDiscovery)
@@ -1979,9 +2172,80 @@ function App() {
       queueInitialInput,
       selectedWorkspace,
       showError,
+      showNotice,
       tabs,
     ],
   )
+
+  const saveProjectPreset = useCallback(
+    async (
+      workspace: WorkspaceSummary,
+      previous: WorkspaceLaunchPreset | null,
+      preset: WorkspaceLaunchPreset | null,
+    ) => {
+      if (currentWorkspacePathRef.current !== workspace.path) return false
+      const selectionRequest = workspaceSelectionRequestRef.current
+      const revision = ++payloadRevisionRef.current
+      try {
+        const result = await saveSettingsBundle({
+          update: {
+            workspaceLaunchPreset: {
+              workspacePath: workspace.path,
+              workspaceKey: workspace.key,
+              previous,
+              preset,
+            },
+          },
+          ompConfig: null,
+        })
+        if (revision === payloadRevisionRef.current) applyPayload(result.bootstrap)
+        else void refresh()
+        if (
+          preset &&
+          mountedRef.current &&
+          currentWorkspacePathRef.current === workspace.path &&
+          workspaceSelectionRequestRef.current === selectionRequest &&
+          result.bootstrap.workspaces.some(
+            (candidate) => candidate.key === workspace.key && candidate.path === workspace.path,
+          )
+        ) {
+          setSelectedPreset({ workspaceKey: workspace.key, preset })
+        }
+        return true
+      } catch (error) {
+        showError(errorMessage(error, lang))
+        return false
+      }
+    },
+    [applyPayload, lang, refresh, showError],
+  )
+
+  const reopenClosedSavedTab = useCallback(async () => {
+    if (
+      !lastClosedSavedTab ||
+      !payload?.runtime.ompAvailable ||
+      startupWorkspaceWarningRef.current ||
+      launchingRef.current ||
+      reopeningClosedTabRef.current ||
+      closingSavedTerminalIds.current.size > 0 ||
+      isInstallingClientUpdate()
+    )
+      return
+    const target = lastClosedSavedTab
+    const session = resolveClosedSavedTab(target, payload.sessions)
+    if (!session) {
+      showError(t(lang, "reopenClosedSessionUnavailable"))
+      return
+    }
+    reopeningClosedTabRef.current = true
+    try {
+      if (await launchSession(session, undefined, undefined, undefined, undefined, target)) {
+        setLastClosedSavedTab((current) => (current === target ? null : current))
+      }
+    } finally {
+      reopeningClosedTabRef.current = false
+    }
+  }, [isInstallingClientUpdate, lang, lastClosedSavedTab, launchSession, payload, showError])
 
   const openAndRereadSession = useCallback(
     async (session: SessionSummary) => {
@@ -2268,7 +2532,7 @@ function App() {
           model,
           thinking,
           thinkingOptionsForModel(targetModel),
-          tab.currentModel ?? null,
+          tab.resumeModelUnconfirmed ? null : (tab.currentModel ?? null),
           tab.currentThinking ?? null,
           tab.currentThinkingConfigured ?? tab.currentThinking ?? null,
         )
@@ -2283,7 +2547,11 @@ function App() {
                   ...candidate,
                   switching: false,
                   switchRecovery: null,
+                  requestedStartupModel: undefined,
+                  startupPresetAutoSeen: undefined,
                   currentModel: runtime.model,
+                  resumeModelUnconfirmed:
+                    candidate.resumeModelUnconfirmed === undefined ? undefined : false,
                   currentModelRole: runtime.modelRole,
                   currentThinking: runtime.thinkingLevel,
                   currentThinkingConfigured: runtime.configuredThinkingLevel,
@@ -2432,7 +2700,9 @@ function App() {
         tab.activity === "thinking" ||
         tab.sessionPath === null ||
         tab.switching ||
+        tab.resumeModelUnconfirmed ||
         tab.switchRecovery ||
+        projectPresetEvidence(tab).pending ||
         tab.primaryProviderPinPending ||
         tab.primaryProviderPinned === pinned
       ) {
@@ -2490,7 +2760,9 @@ function App() {
         setTabs((current) =>
           current.map((candidate) =>
             replaceTerminalAfterRestart(
-              candidate.id === terminalId ? { ...candidate, ...runtimeModel } : candidate,
+              candidate.id === terminalId
+                ? { ...candidate, ...runtimeModel, resumeModelUnconfirmed: undefined }
+                : candidate,
               terminalId,
               started,
               pinned,
@@ -2548,7 +2820,7 @@ function App() {
   }, [tabs])
 
   const performCloseTab = useCallback(
-    (terminalId: string) => {
+    (terminalId: string, nativeAlreadyClosed = false) => {
       forgetTerminalContinuity(terminalId)
       rememberEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, terminalId)
       setRuntimeIncidentState((current) =>
@@ -2565,9 +2837,13 @@ function App() {
       completionNotifiedRef.current.delete(terminalId)
       restartingTerminalIdsRef.current.delete(terminalId)
       restartExitEventsRef.current.delete(terminalId)
-      void closeTerminal(terminalId)
-        .then(() => refresh())
-        .catch((error) => showError(errorMessage(error, lang)))
+      if (nativeAlreadyClosed) {
+        void refresh()
+      } else {
+        void closeTerminal(terminalId)
+          .then(() => refresh())
+          .catch((error) => showError(errorMessage(error, lang)))
+      }
       setTabs((current) => {
         const index = current.findIndex((tab) => tab.id === terminalId)
         const remaining = current.filter((tab) => tab.id !== terminalId)
@@ -2584,33 +2860,70 @@ function App() {
   const closeSuccessfulTabs = useCallback(() => {
     if (closingSuccessfulTabsRef.current) return
     // Recheck the current tabs, not the count from the triggering render.
-    const completed = tabsRef.current.filter(isSuccessfulTerminalTab)
+    const completed = tabsRef.current.filter(
+      (tab) => isSuccessfulTerminalTab(tab) && !closingSavedTerminalIds.current.has(tab.id),
+    )
     if (completed.length === 0) return
     closingSuccessfulTabsRef.current = true
     for (const tab of completed) performCloseTab(tab.id)
   }, [performCloseTab])
 
   const closeTab = useCallback(
-    (terminalId: string) => {
-      const target = tabs.find((tab) => tab.id === terminalId)
+    (terminalId: string, rememberSavedSession = true) => {
+      const target = tabsRef.current.find((tab) => tab.id === terminalId)
       if (!target || target.switching || target.primaryProviderPinPending) return
+      const close = () => {
+        const current = tabsRef.current.find((tab) => tab.id === terminalId)
+        if (!current || current.switching || current.primaryProviderPinPending) return
+        if (closingSavedTerminalIds.current.has(terminalId)) return
+        const closedSession = rememberSavedSession ? closedSavedTab(current) : null
+        if (!closedSession) {
+          performCloseTab(terminalId)
+          return
+        }
+        const sequence = ++closedSavedTabSequenceRef.current
+        closingSavedTerminalIds.current.add(terminalId)
+        setSavedCloseCount(closingSavedTerminalIds.current.size)
+        void closeSavedTerminal(terminalId)
+          .then((confirmedExit) => {
+            if (!mountedRef.current) return
+            if (confirmedExit && sequence > rememberedCloseSequenceRef.current) {
+              rememberedCloseSequenceRef.current = sequence
+              setLastClosedSavedTab(closedSession)
+            } else if (!confirmedExit) {
+              setLastClosedSavedTab((record) =>
+                record?.id === closedSession.id &&
+                record.filePath === closedSession.filePath &&
+                record.cwd === closedSession.cwd &&
+                record.createdAt === closedSession.createdAt
+                  ? null
+                  : record,
+              )
+              showNotice(t(langRef.current, "savedSessionClosedWithoutReopen"))
+            }
+            performCloseTab(terminalId, true)
+          })
+          .catch((error) => showError(errorMessage(error, langRef.current)))
+          .finally(() => {
+            closingSavedTerminalIds.current.delete(terminalId)
+            if (mountedRef.current) setSavedCloseCount(closingSavedTerminalIds.current.size)
+          })
+      }
       if (target.status === "running") {
         void confirm(t(lang, "stopAndCloseConfirm"), {
           title: target.label,
           kind: "warning",
         }).then(
           (shouldClose) => {
-            if (shouldClose) {
-              performCloseTab(terminalId)
-            }
+            if (shouldClose) close()
           },
           (error) => showError(errorMessage(error, lang)),
         )
       } else {
-        performCloseTab(terminalId)
+        close()
       }
     },
-    [lang, performCloseTab, showError, tabs],
+    [lang, performCloseTab, showError, showNotice],
   )
 
   useEffect(() => {
@@ -2645,7 +2958,7 @@ function App() {
           (forceSessionLease) => deleteSession(session.filePath, forceSessionLease),
         )
         if (!next) return
-        for (const tab of matchingTabs) closeTab(tab.id)
+        for (const tab of matchingTabs) closeTab(tab.id, false)
         // An acknowledged deletion is authoritative even if other files failed discovery.
         setSelectedSessionPath((current) => (current === session.filePath ? null : current))
         applyPayload(next)
@@ -2732,6 +3045,20 @@ function App() {
     },
     [renameValue, renamingSessionPath, updateSessionTitlePin],
   )
+
+  const setTabTextSize = useCallback((tabId: string, textSizeOverride: number | undefined) => {
+    if (launchingRef.current) return
+    setTabs((current) =>
+      current.map((tab) =>
+        tab.id === tabId &&
+        !tab.switching &&
+        !tab.primaryProviderPinPending &&
+        tab.textSizeOverride !== textSizeOverride
+          ? { ...tab, textSizeOverride }
+          : tab,
+      ),
+    )
+  }, [])
 
   const toggleTabTitlePin = useCallback(
     (tab: TerminalTab) => {
@@ -2825,6 +3152,7 @@ function App() {
               pinnedTitle: pendingUpdate.sourceTab.pinnedTitle,
               cwd: pendingUpdate.sourceTab.cwd,
               filePath: pendingUpdate.sourceTab.sessionPath,
+              createdAt: pendingUpdate.sourceTab.savedSessionIdentity?.createdAt,
               model: pendingUpdate.sourceTab.currentModel ?? null,
               thinkingLevel: pendingUpdate.sourceTab.currentThinking ?? null,
               configuredThinkingLevel: pendingUpdate.sourceTab.currentThinkingConfigured ?? null,
@@ -2861,6 +3189,7 @@ function App() {
         return
       if (
         incidentCenterOpen ||
+        presetEditorWorkspace ||
         resourceHealthOpen ||
         settingsOpen ||
         codexOpen ||
@@ -2903,6 +3232,7 @@ function App() {
     codexOpen,
     focusPersistentRailControl,
     incidentCenterOpen,
+    presetEditorWorkspace,
     launchSession,
     openFolder,
     ompFilePickerOpen,
@@ -2955,6 +3285,25 @@ function App() {
     )
   }
 
+  const storedProjectPresets = selectedWorkspace
+    ? (payload.settings.workspaceLaunchPresets?.[selectedWorkspace.key] ?? [])
+    : []
+  const projectPresets = visibleProjectLaunchPresets(storedProjectPresets)
+  const hasAmbiguousPresets = projectPresets.length !== storedProjectPresets.length
+  const heldPreset =
+    selectedPreset?.workspaceKey === selectedWorkspace?.key ? selectedPreset?.preset : undefined
+  const savedProjectPreset = heldPreset
+    ? projectPresets.find((preset) => sameProjectLaunchPreset(preset, heldPreset))
+    : projectPresets.length === 1
+      ? projectPresets[0]
+      : undefined
+  const showPresetChooser =
+    projectPresets.length > 1 ||
+    (Boolean(heldPreset) && !savedProjectPreset && projectPresets.length > 0)
+  const canLaunchPreset = savedProjectPreset
+    ? launchPresetIsAvailable(ompConfig?.models ?? [], savedProjectPreset.model)
+    : false
+
   return (
     <div
       inert={startupWorkspaceWarning !== null}
@@ -2993,6 +3342,10 @@ function App() {
           setSettingsOpenedAt(Date.now())
         }}
         onRefresh={() => void refresh()}
+        onReopenClosedSession={lastClosedSavedTab ? () => void reopenClosedSavedTab() : undefined}
+        reopenClosedSessionDisabled={
+          launching !== null || installingClientUpdate || savedCloseCount > 0
+        }
         onUpdate={() => void launchUpdate()}
         refreshing={refreshing}
         runtime={payload.runtime}
@@ -3089,7 +3442,8 @@ function App() {
             ompFilePickerOpen ||
             copySession !== null ||
             pendingOmpImportPath !== null ||
-            transcriptSession !== null
+            transcriptSession !== null ||
+            presetEditorWorkspace !== null
           }
           autoOpen={railAutoOpen}
           dropActive={projectDropActive}
@@ -3142,6 +3496,78 @@ function App() {
             onLaunchSession: (session) => void launchSession(session),
             onLoadTranscript: (session) => void loadTranscript(session),
             onNewSession: () => void launchSession(),
+            projectPresetActions: selectedWorkspace && (
+              <div className="project-preset-actions">
+                {showPresetChooser && (
+                  <select
+                    aria-label={t(lang, "projectLaunchPresetChoose")}
+                    onChange={(event) => {
+                      const preset = projectPresets.find(
+                        (candidate) => candidate.name === event.target.value,
+                      )
+                      setSelectedPreset(
+                        preset ? { workspaceKey: selectedWorkspace.key, preset } : null,
+                      )
+                    }}
+                    value={savedProjectPreset?.name ?? ""}
+                  >
+                    <option value="">{t(lang, "projectLaunchPresetChoose")}</option>
+                    {projectPresets.map((preset) => (
+                      <option key={preset.name} value={preset.name}>
+                        {preset.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {savedProjectPreset && (
+                  <button
+                    className="button secondary"
+                    disabled={
+                      !canLaunchPreset ||
+                      launching !== null ||
+                      !payload.runtime.ompAvailable ||
+                      installingClientUpdate
+                    }
+                    onClick={() =>
+                      void launchSession(undefined, undefined, savedProjectPreset.model)
+                    }
+                    title={
+                      canLaunchPreset
+                        ? savedProjectPreset.model.selector
+                        : t(lang, "projectLaunchPresetUnavailable")
+                    }
+                    type="button"
+                  >
+                    {t(lang, "projectLaunchPresetStart").replace(
+                      "{name}",
+                      () => savedProjectPreset.name,
+                    )}
+                    {" · "}
+                    {savedProjectPreset.model.selector}
+                  </button>
+                )}
+                <button
+                  className="button secondary"
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true })
+                    setPresetEditorWorkspace(selectedWorkspace)
+                  }}
+                  type="button"
+                >
+                  {t(lang, "projectLaunchPreset")}
+                </button>
+                {hasAmbiguousPresets && (
+                  <span className="field-help" role="status">
+                    {t(lang, "projectLaunchPresetAmbiguous")}
+                  </span>
+                )}
+                {savedProjectPreset && ompConfig && !canLaunchPreset && (
+                  <span className="field-help" role="status">
+                    {t(lang, "projectLaunchPresetUnavailable")}
+                  </span>
+                )}
+              </div>
+            ),
             onOpenCodex: () => void openCodexImport(),
             onRenameKeyDown: handleRenameKeyDown,
             onRenameValueChange: changeRenameValue,
@@ -3189,6 +3615,15 @@ function App() {
             setActiveTabId(null)
           }}
           onLaunch={(session) => void launchSession(session)}
+          onLaunchWithSavedModel={(session) => {
+            if (!selectedWorkspace) return
+            const selection = savedSessionModelStart(
+              ompConfig?.models ?? [],
+              selectedWorkspace.path,
+              session,
+            )
+            if (selection) void launchSession(undefined, undefined, selection)
+          }}
           onOpenFolder={() => void openFolder()}
           onReadTranscript={readTerminalTranscript}
           onReorderTabs={handleReorderTabs}
@@ -3200,6 +3635,7 @@ function App() {
             void togglePrimaryProviderPin(terminalId, pinned)
           }
           onToggleTitlePin={toggleTabTitlePin}
+          onSetTabTextSize={setTabTextSize}
           runtime={payload.runtime}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
           selectedSession={selectedSession}
@@ -3231,6 +3667,23 @@ function App() {
           onFocusTerminal={focusTerminal}
           returnFocusRef={incidentCenterTriggerRef}
           tabs={tabs}
+        />
+      )}
+
+      {presetEditorWorkspace && (
+        <ProjectLaunchPresetDialog
+          language={lang}
+          models={ompConfig?.models ?? []}
+          key={presetEditorWorkspace.key}
+          onClose={() =>
+            setPresetEditorWorkspace((current) =>
+              current === presetEditorWorkspace ? null : current,
+            )
+          }
+          onSave={(previous, preset) => saveProjectPreset(presetEditorWorkspace, previous, preset)}
+          presets={projectPresets}
+          initialPreset={savedProjectPreset ?? projectPresets[0] ?? null}
+          workspaceName={presetEditorWorkspace.name}
         />
       )}
 
@@ -3267,6 +3720,40 @@ function App() {
       {transcriptSession && (
         <TranscriptModal
           initialPosition={transcriptInitialPosition}
+          resumeModels={
+            !ompConfigLoading &&
+            !ompConfigError &&
+            !tabs.some(
+              (tab) =>
+                tab.status === "running" &&
+                tabMatchesSession(tab, transcriptSession, payload.runtime.platform),
+            )
+              ? (ompConfig?.models ?? [])
+              : []
+          }
+          onResumeWithModel={(model) => {
+            if (
+              launchingRef.current ||
+              isInstallingClientUpdate() ||
+              startupWorkspaceWarningRef.current
+            )
+              return
+            if (
+              tabsRef.current.some(
+                (tab) =>
+                  tab.status === "running" &&
+                  tabMatchesSession(tab, transcriptSession, payload.runtime.platform),
+              )
+            )
+              return
+            void launchSession(
+              transcriptSession,
+              undefined,
+              undefined,
+              model,
+              prepareCloseCurrentTranscript(),
+            )
+          }}
           lang={lang}
           launching={launching}
           onClearSearch={() => setTranscriptSearch("")}

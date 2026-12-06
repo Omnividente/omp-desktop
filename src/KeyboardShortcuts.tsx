@@ -9,6 +9,7 @@ export function KeyboardShortcuts({ language, platform }: { language: Lang; plat
     ["Ctrl + N", t(language, "btnNewSession"), t(language, "shortcutDesktopScope")],
     ["Ctrl + W", t(language, "shortcutCloseTab"), t(language, "shortcutDesktopScope")],
     ["Alt + Shift + ← / →", t(language, "shortcutReorder"), t(language, "shortcutTabScope")],
+    ["Ctrl + Shift + F", t(language, "terminalFindTitle"), t(language, "shortcutTerminalScope")],
     ["Ctrl + F", t(language, "transcriptSearch"), t(language, "shortcutHistoryScope")],
     ["↑ / ↓ / Home / End", t(language, "settingsCategories"), t(language, "shortcutCategoryScope")],
   ]

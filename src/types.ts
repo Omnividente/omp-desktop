@@ -44,12 +44,23 @@ export interface DesktopUpdateStatus {
   installed: ClientUpdateInfo | null
 }
 
+export interface StartupModelSelection {
+  selector: string
+  thinkingLevel: string | null
+}
+
+export interface WorkspaceLaunchPreset {
+  name: string
+  model: StartupModelSelection
+}
+
 export interface AppSettings {
   ompExecutable: string | null
   sessionRoot: string | null
   recentWorkspaces: string[]
   lastWorkspace: string | null
   workspaceNames: Record<string, string>
+  workspaceLaunchPresets?: Record<string, WorkspaceLaunchPreset[]>
   hiddenWorkspaces: string[]
   sessionTitlePins: Record<string, string>
   primaryProviderPins: string[]
@@ -176,6 +187,7 @@ export interface SessionTranscript {
   truncated: boolean
   malformedRecords: number
   incompleteLastRecord: boolean
+  savedSchedule?: { count: number; earliestDueAt: number }
 }
 
 export interface WorkspaceSummary {
@@ -248,6 +260,12 @@ export interface SettingsUpdate {
   sessionRoot?: string | null
   language?: Lang | null
   railMode?: RailMode | null
+  workspaceLaunchPreset?: {
+    workspacePath: string
+    workspaceKey: string
+    previous: WorkspaceLaunchPreset | null
+    preset: WorkspaceLaunchPreset | null
+  }
   providerEnv?: Record<string, string> | null
 }
 
@@ -557,6 +575,8 @@ export interface PtyExitEvent {
   error: string | null
 }
 
+export type SavedSessionIdentity = Pick<SessionSummary, "id" | "filePath" | "cwd" | "createdAt">
+
 export type TerminalStatus = "running" | "exited"
 export type TerminalActivity = "idle" | "thinking" | "error"
 
@@ -568,6 +588,7 @@ export interface TerminalTab {
   processId: number | null
   sessionId: string | null
   sessionPath: string | null
+  savedSessionIdentity?: SavedSessionIdentity
   status: TerminalStatus
   activity: TerminalActivity
   exitCode: number | null
@@ -575,7 +596,10 @@ export interface TerminalTab {
   kind: "agent" | "utility"
   switching: boolean
   switchRecovery: SwitchInputRecoveryMetadata | null
+  requestedStartupModel?: StartupModelSelection
+  startupPresetAutoSeen?: boolean
   currentModel?: string
+  resumeModelUnconfirmed?: boolean
   currentModelRole?: string | null
   currentThinking?: string | null
   currentThinkingConfigured?: string | null
@@ -583,4 +607,5 @@ export interface TerminalTab {
   primaryProviderPinned: boolean
   primaryProviderPinPending: boolean
   preserveFocusOnAttach?: boolean
+  textSizeOverride?: number
 }

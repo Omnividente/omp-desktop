@@ -2,8 +2,8 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
-        TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        ImportMode, ImportSessionRequest, SavedScheduleSummary, SessionScanWarning, SessionSummary,
+        SessionTranscript, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -22,7 +22,7 @@ use tauri::AppHandle;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-const TITLE_SLOT_BYTES: usize = 256;
+pub(crate) const TITLE_SLOT_BYTES: usize = 256;
 const CODEX_DISCOVERY_MAX_LINES: usize = 80;
 const CODEX_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
 const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;
@@ -1116,6 +1116,7 @@ struct TranscriptRegions {
     tail: Vec<u8>,
     truncated: bool,
     tail_reaches_end: bool,
+    whole_file_stamp_stable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1331,15 +1332,22 @@ fn read_session_transcript_with_filter(
     let path = validated_session_file(path, session_root)?;
     let session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
-    let regions = read_transcript_regions(&path, prefix_limit, tail_limit)?;
+    let regions = read_transcript_regions(
+        &path,
+        prefix_limit,
+        tail_limit,
+        entry_filter == TranscriptEntryFilter::All,
+    )?;
     let mut entries = Vec::new();
     let mut line_index = 0_usize;
+    let mut saved_schedule = None;
     let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
         &regions.prefix,
         !regions.truncated,
         &mut line_index,
         &mut entries,
         entry_filter,
+        &mut saved_schedule,
     );
     let (tail_malformed, tail_incomplete) = parse_transcript_region(
         &regions.tail,
@@ -1347,15 +1355,29 @@ fn read_session_transcript_with_filter(
         &mut line_index,
         &mut entries,
         entry_filter,
+        &mut saved_schedule,
     );
+
+    let malformed_records = prefix_malformed + tail_malformed;
+    let incomplete_last_record = prefix_incomplete || tail_incomplete;
+    if saved_schedule.is_some()
+        && (regions.truncated
+            || !regions.whole_file_stamp_stable
+            || malformed_records != 0
+            || incomplete_last_record
+            || !schedule_capture_matches_session(&regions.prefix, &session))
+    {
+        saved_schedule = None;
+    }
 
     Ok(SessionTranscript {
         session,
         entries,
         updated_at: modified_millis(&path),
         truncated: regions.truncated,
-        malformed_records: prefix_malformed + tail_malformed,
-        incomplete_last_record: prefix_incomplete || tail_incomplete,
+        malformed_records,
+        incomplete_last_record,
+        saved_schedule,
     })
 }
 
@@ -1363,6 +1385,7 @@ fn read_transcript_regions(
     path: &Path,
     prefix_limit: usize,
     tail_limit: usize,
+    observe_whole_stamp: bool,
 ) -> Result<TranscriptRegions, String> {
     if prefix_limit == 0 || tail_limit == 0 {
         return Err("Лимиты чтения транскрипта должны быть больше нуля".to_owned());
@@ -1372,15 +1395,13 @@ fn read_transcript_regions(
         .ok_or_else(|| "Лимит чтения транскрипта слишком велик".to_owned())?;
     let mut file = fs::File::open(path)
         .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
-    let declared_size = file
-        .metadata()
-        .map_err(|error| {
-            format!(
-                "Не удалось прочитать метаданные {}: {error}",
-                path.display()
-            )
-        })?
-        .len();
+    let before = file.metadata().map_err(|error| {
+        format!(
+            "Не удалось прочитать метаданные {}: {error}",
+            path.display()
+        )
+    })?;
+    let declared_size = before.len();
 
     if declared_size <= total_limit as u64 {
         let mut full = Vec::new();
@@ -1390,6 +1411,14 @@ fn read_transcript_regions(
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
         if full.len() <= total_limit {
             return Ok(TranscriptRegions {
+                whole_file_stamp_stable: observe_whole_stamp
+                    && full.len() as u64 == declared_size
+                    && before.is_file()
+                    && before.modified().ok().is_some_and(|modified| {
+                        file.metadata().ok().is_some_and(|after| {
+                            after.len() == declared_size && after.modified().ok() == Some(modified)
+                        })
+                    }),
                 prefix: full,
                 tail: Vec::new(),
                 truncated: false,
@@ -1449,6 +1478,7 @@ fn read_transcript_regions(
         tail,
         truncated: true,
         tail_reaches_end,
+        whole_file_stamp_stable: false,
     })
 }
 
@@ -1463,12 +1493,95 @@ fn trim_trailing_partial_line(bytes: &mut Vec<u8>) {
     }
 }
 
+fn schedule_capture_matches_session(bytes: &[u8], session: &SessionSummary) -> bool {
+    // Match the summary against the header in the same captured bytes as the
+    // schedule. A concurrent ordinary path replacement must not mix two sessions.
+    let parse_header = |row: &[u8]| {
+        (row.len() <= 16 * 1024)
+            .then(|| serde_json::from_slice::<Value>(row).ok())
+            .flatten()
+    };
+    let mut rows = bytes.split_inclusive(|byte| *byte == b'\n').enumerate();
+    let Some((index, row)) = rows.find(|(_, row)| !row.iter().all(u8::is_ascii_whitespace)) else {
+        return false;
+    };
+    let Some(first) = parse_header(row) else {
+        return false;
+    };
+    let value = if index == 0
+        && row.len() == TITLE_SLOT_BYTES
+        && row.last() == Some(&b'\n')
+        && first.get("type").and_then(Value::as_str) == Some("title")
+        && first.get("v").and_then(Value::as_u64) == Some(1)
+        && ["title", "updatedAt", "pad"]
+            .iter()
+            .all(|key| first.get(key).is_some_and(Value::is_string))
+        && first
+            .get("source")
+            .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+    {
+        let Some(header) = rows.next().and_then(|(_, row)| parse_header(row)) else {
+            return false;
+        };
+        header
+    } else {
+        first
+    };
+    value.get("type").and_then(Value::as_str) == Some("session")
+        && !session.id.is_empty()
+        && !session.cwd.is_empty()
+        && !session.created_at.is_empty()
+        && value.get("id").and_then(Value::as_str) == Some(session.id.as_str())
+        && value.get("cwd").and_then(Value::as_str) == Some(session.cwd.as_str())
+        && value.get("timestamp").and_then(Value::as_str) == Some(session.created_at.as_str())
+}
+
+fn is_saved_schedule_snapshot(value: &Value) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("custom")
+        && value.get("customType").and_then(Value::as_str) == Some("scheduled_prompts")
+}
+
+fn saved_schedule_summary(value: &Value) -> Option<SavedScheduleSummary> {
+    // OMP 19.4 writes complete snapshots. Do not carry older metadata past a
+    // cancelled or unrecognized latest snapshot or return private prompt text.
+    const MAX_JS_DATE_MS: u64 = 8_640_000_000_000_000;
+    const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+    let data = value.get("data")?;
+    let next_id = data.get("nextId")?.as_u64()?;
+    if next_id > MAX_JS_SAFE_INTEGER {
+        return None;
+    }
+    let prompts = data.get("prompts")?.as_array()?;
+    let mut earliest_due_at = MAX_JS_DATE_MS;
+    let mut ids = HashSet::new();
+    for prompt in prompts {
+        let id = prompt.get("id")?.as_u64()?;
+        let due_at = prompt.get("dueAt")?.as_u64()?;
+        let created_at = prompt.get("createdAt")?.as_u64()?;
+        if id == 0
+            || id >= next_id
+            || !ids.insert(id)
+            || due_at > MAX_JS_DATE_MS
+            || created_at > MAX_JS_DATE_MS
+            || !prompt.get("text")?.is_string()
+        {
+            return None;
+        }
+        earliest_due_at = earliest_due_at.min(due_at);
+    }
+    (!prompts.is_empty()).then_some(SavedScheduleSummary {
+        count: prompts.len(),
+        earliest_due_at,
+    })
+}
+
 fn parse_transcript_region(
     region: &[u8],
     reaches_end: bool,
     line_index: &mut usize,
     entries: &mut Vec<TranscriptEntry>,
     entry_filter: TranscriptEntryFilter,
+    saved_schedule: &mut Option<SavedScheduleSummary>,
 ) -> (usize, bool) {
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
@@ -1500,6 +1613,10 @@ fn parse_transcript_region(
         }
         match serde_json::from_slice::<Value>(row) {
             Ok(value) => {
+                if is_saved_schedule_snapshot(&value) {
+                    *saved_schedule = saved_schedule_summary(&value);
+                    continue;
+                }
                 if entry_filter.allows(&value) {
                     if let Some(entry) = transcript_entry_from_value(&value, current_index) {
                         entries.push(entry);
@@ -3265,6 +3382,7 @@ fn parse_session_with_names(
         path,
         SESSION_SUMMARY_REGION_BYTES,
         SESSION_SUMMARY_REGION_BYTES,
+        false,
     )?;
     let mut line_index = 0_usize;
     let mut id = None;
@@ -5121,6 +5239,93 @@ mod tests {
                 && entry.dialogue_text.is_none()));
         assert_eq!(fs::read(&path).unwrap(), contents.as_bytes());
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn transcript_schedule_keeps_only_the_latest_complete_snapshot_and_never_its_text() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-transcript-schedule-{}-{nonce}",
+            std::process::id()
+        ));
+        let path = root.join("session.jsonl");
+        fs::create_dir_all(&root).unwrap();
+        let path_str = path.to_str().unwrap();
+        let title = r#"{"type":"title","v":1,"title":"Synthetic schedules","updatedAt":"2026-07-22T00:00:00Z","source":"user","pad":""}"#;
+        let header = r#"{"type":"session","id":"schedule-test","timestamp":"2026-07-22T00:00:00Z","cwd":"/tmp/project"}"#;
+        let prefix = format!("{title:<255}\n{header}\n");
+        let first = serde_json::json!({
+            "type": "custom", "customType": "scheduled_prompts", "id": "old",
+            "data": {"nextId": 2, "prompts": [
+                {"id": 1, "dueAt": 1750000000000_u64, "createdAt": 1749999990000_u64,
+                 "text": "PRIVATE_UNSENT_CANCELLED"}
+            ]}
+        });
+        let latest = serde_json::json!({
+            "type": "custom", "customType": "scheduled_prompts", "id": "other-branch",
+            "data": {"nextId": 4, "prompts": [
+                {"id": 3, "dueAt": 1770000000000_u64, "createdAt": 1749999990000_u64,
+                 "text": "PRIVATE_UNSENT_LATE"},
+                {"id": 2, "dueAt": 1760000000000_u64, "createdAt": 1749999990000_u64,
+                 "text": "PRIVATE_UNSENT_EARLY"}
+            ]}
+        });
+        let unrelated = r#"{"type":"custom","customType":"unrelated-service","data":{"text":"visible unrelated data"}}"#;
+        let sent =
+            r#"{"type":"message","message":{"role":"user","content":"The actual user message"}}"#;
+        let contents = format!("{prefix}{first}\n{latest}\n{unrelated}\n{sent}\n");
+        fs::write(&path, &contents).unwrap();
+        let snapshot = read_session_transcript(path_str, &root).unwrap();
+        for mismatched in [
+            contents.replace("schedule-test", "different-id"),
+            contents.replace("/tmp/project", "/tmp/other-project"),
+            contents.replace("2026-07-22T00:00:00Z", "2026-07-23T00:00:00Z"),
+        ] {
+            assert!(!super::schedule_capture_matches_session(
+                mismatched.as_bytes(),
+                &snapshot.session,
+            ));
+        }
+        assert!(super::schedule_capture_matches_session(
+            format!("{header}\n{first}\n").as_bytes(),
+            &snapshot.session,
+        ));
+        let wire = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(
+            wire["savedSchedule"],
+            serde_json::json!({
+                "count":2, "earliestDueAt":1760000000000_u64
+            })
+        );
+        let wire_text = wire.to_string();
+        assert!(!wire_text.contains("PRIVATE_UNSENT"));
+        assert!(wire_text.contains("visible unrelated data"));
+        assert!(wire_text.contains("The actual user message"));
+        assert!(read_session_answers(path_str, &root)
+            .unwrap()
+            .saved_schedule
+            .is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        let clipped = read_session_transcript_with_limits(path_str, &root, 400, 200).unwrap();
+        assert!(clipped.truncated);
+        assert!(clipped.saved_schedule.is_none());
+
+        for last in [
+            r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":4,"prompts":[]}}"#,
+            r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":4,"prompts":[{"id":2,"dueAt":"bad","createdAt":3,"text":"PRIVATE_UNSENT_MALFORMED"}]}}"#,
+            r#"{"type":"custom","customType":"scheduled_prompts","#,
+            "{bad row}\n",
+        ] {
+            fs::write(&path, format!("{contents}{last}")).unwrap();
+            let wire =
+                serde_json::to_value(read_session_transcript(path_str, &root).unwrap()).unwrap();
+            assert!(wire.get("savedSchedule").is_none());
+            assert!(!wire.to_string().contains("PRIVATE_UNSENT"));
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -163,6 +163,51 @@ describe("TerminalWorkspace project overview", () => {
     expect(lifecycle.disposals).toEqual([])
   })
 
+  it("toggles the last two visited tabs rather than their neighbours and does not remount them", () => {
+    const three = { ...tabs[0], id: "three", label: "three" }
+    act(() => root.render(<Harness initialTabs={[...tabs, three]} />))
+    const previous = container.querySelector<HTMLButtonElement>(".terminal-previous-tab")!
+    expect(previous.disabled).toBe(true)
+    const headers = container.querySelectorAll<HTMLButtonElement>(
+      ".terminal-tab > button:first-child",
+    )
+    act(() => headers[2].click())
+    expect(previous.title).toContain("one")
+    previous.focus()
+    act(() => previous.click())
+    expect(container.querySelector(".terminal-tab.is-active button")?.textContent).toContain("one")
+    expect(previous.title).toContain("three")
+    expect(document.activeElement).toBe(previous)
+    act(() => previous.click())
+    expect(container.querySelector(".terminal-tab.is-active button")?.textContent).toContain(
+      "three",
+    )
+    act(() => overview().click())
+    expect(previous.title).toContain("three")
+    act(() => previous.click())
+    expect(container.querySelector(".terminal-tab.is-active button")?.textContent).toContain(
+      "three",
+    )
+    expect(lifecycle.mounts).toEqual(["one", "two", "three"])
+    expect(lifecycle.disposals).toEqual([])
+  })
+
+  it("does not return to a closed or never visited tab", () => {
+    const three = { ...tabs[0], id: "three", label: "three" }
+    act(() => root.render(<Harness initialTabs={[...tabs, three]} />))
+    const previous = container.querySelector<HTMLButtonElement>(".terminal-previous-tab")!
+    act(() =>
+      container
+        .querySelectorAll<HTMLButtonElement>(".terminal-tab > button:first-child")[2]
+        .click(),
+    )
+    act(() => container.querySelector<HTMLButtonElement>(".terminal-tab .tab-close")!.click())
+    expect(previous.disabled).toBe(true)
+    expect(container.querySelector(".terminal-tab.is-active button")?.textContent).toContain(
+      "three",
+    )
+  })
+
   it.each([{ launching: "new" }, { installingDesktopUpdate: true }])(
     "does not switch during %j",
     (props) => {

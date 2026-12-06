@@ -24,6 +24,11 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Project paths retain their exact spelling, including valid leading or trailing whitespace; display-name normalization does not change directory identity. Empty or whitespace-only paths are rejected.
 
 
+- A project can keep up to eight named launch presets, each with a chat model and optional reasoning setting. In the Sessions panel, open **Launch preset** to add, edit or remove a preset; when there are several, choose one before clicking its named launch button. Desktop does not substitute a model absent from its loaded catalog. OMP resolves the selected model at launch. **New session** still uses normal OMP defaults; reopening history is unchanged. Launching a preset sends no message and does not edit global OMP configuration.
+
+- From Home, **Request model in a new session** requests the model recorded in the same project’s selected or latest saved OMP session. Desktop requires one exact, available match in the loaded catalog. OMP resolves the request at launch; the toolbar distinguishes requested from confirmed. This is a new session: it does not carry over history, scheduled prompts, reasoning, or a session’s pin.
+
+
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.
@@ -98,6 +103,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## History and completed answers
 
+- When opening a saved transcript, Desktop can show the count and earliest local due time from a complete, readable OMP 19.4 `/schedule` snapshot. OMP may send those prompts after resume. This is not live or delivery status; an absent notice does not establish an empty queue. Unsent prompt bodies in scheduler snapshots are omitted from service rows, search and transcript copies. Desktop does not change the queue or start OMP to read it.
+
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 
 - Large transcripts use bounded reads: the UI shows the beginning and latest entries and explicitly marks the omitted middle. Malformed records in the read portion and an incomplete final line are reported separately; reading never changes the source file.
@@ -127,9 +134,13 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Terminals and rendering
 
+- The terminal toolbar can set a different text size in each open tab (8–32 px). The Default option follows Settings; a tab override is not saved and does not change other tabs or restart Oh My Pi.
+- The top bar can reopen the last individually closed, known saved OMP session during the current Desktop run. Reopen starts a normal new terminal for the same saved history; earlier terminal output and unsent input are not restored. An unavailable or changed history is not replaced with another session.
+
 - Multiple concurrent terminal tabs.
 
 - Alt+Shift+Left/Right on a header reorders its tab. Open-tab search matches title/path and explicitly focuses the selected terminal. Close successfully exited tabs selects only exit-success tabs without a model switch or input recovery. Running/failed/unknown tabs remain. Closed terminal output is discarded, including utility output not stored in JSONL; saved session history is retained.
+- Open-tab search also offers a terminal-text mode. Check up to 256 recent display rows in the current xterm buffer of up to 12 filtered tabs (current first, then from the end of the strip), without visiting each tab. In a fullscreen alternate buffer it cannot find scrollback outside that buffer. A match is within one display row. The picker shows only the matching tabs, not terminal snippets, and rechecks the match before focusing the tab. It does not read saved transcripts, store output, or send or launch anything.
 
 - Open-tab search can also filter observed process state: all, running or exited. The filter intersects title/path search without stopping, restarting or automatically selecting terminals.
 
@@ -259,3 +270,5 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - If the SDK confirmed installation but a relaunch call returning to the app failed, the next explicit retry performs relaunch only, without downloading or installing again; active-terminal confirmation is checked again. State lives in the current native process, not a durable installation journal. On Windows the SDK exits after launching the external installer; that transition alone is not proof of successful installation.
 
 - One codebase and installable packages for Windows and Linux.
+
+Use the magnifier in the Oh My Pi terminal, or **Ctrl+Shift+F** when it has focus, to find literal, case-sensitive text in that tab’s current terminal buffer. Enter selects the next match; Shift+Enter selects the previous one. Escape closes the search and returns to the terminal. The search does not send its query to Oh My Pi or search saved session history. If Oh My Pi switches to its fullscreen screen, its current buffer does not include the normal scrollback. Very large buffers can exceed the search limit, especially when lines wrap.

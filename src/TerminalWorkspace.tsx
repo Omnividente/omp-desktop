@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { CompletedAnswers } from "./CompletedAnswers"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -6,6 +6,7 @@ import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import { SessionControls } from "./SessionControls"
 import { TerminalView } from "./TerminalView"
 import { TerminalTabPicker } from "./TerminalTabPicker"
+import type { TerminalOutputReader } from "./terminalOutputSearch"
 import type {
   OmpConfigSnapshot,
   PtyExitEvent,
@@ -43,6 +44,7 @@ interface TerminalWorkspaceProps {
   onFocusTerminal: (terminalId: string) => void
   onShowWorkspace: () => void
   onLaunch: (session?: SessionSummary) => void
+  onLaunchWithSavedModel?: (session: SessionSummary) => void
   onOpenFolder: () => void
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void
@@ -51,6 +53,7 @@ interface TerminalWorkspaceProps {
   onSwitch: (terminalId: string, model: string, thinking: string | null) => void
   onTogglePrimaryProviderPin: (terminalId: string, pinned: boolean) => void
   onToggleTitlePin: (tab: TerminalTab) => void
+  onSetTabTextSize?: (tabId: string, size: number | undefined) => void
 }
 
 function revealTabHeader(strip: HTMLDivElement, header: HTMLElement) {
@@ -123,6 +126,7 @@ export function TerminalWorkspace({
   onFocusTerminal,
   onShowWorkspace,
   onLaunch,
+  onLaunchWithSavedModel,
   onOpenFolder,
   onReadTranscript,
   onReady,
@@ -132,6 +136,7 @@ export function TerminalWorkspace({
   onSwitch,
   onTogglePrimaryProviderPin,
   onToggleTitlePin,
+  onSetTabTextSize,
 }: TerminalWorkspaceProps) {
   const [reorderAnnouncement, setReorderAnnouncement] = useState("")
   const keyboardReorderFocusRef = useRef<HTMLButtonElement | null>(null)
@@ -150,7 +155,28 @@ export function TerminalWorkspace({
     if (strip && header) revealTabHeader(strip, header)
   }, [tabs])
 
+  // Track committed visits, never infer them from the tab strip's visual order.
+  // The workspace overview does not count as a visit.
+  const [tabVisits, setTabVisits] = useState<readonly string[]>([])
+  const tabsById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs])
+  const activeVisit = activeTabId && tabsById.has(activeTabId) ? activeTabId : null
+  const previousVisit = tabVisits.find((id) => id !== activeVisit && tabsById.has(id))
+  const previousTab = previousVisit ? tabsById.get(previousVisit) : undefined
+  useLayoutEffect(() => {
+    setTabVisits((current) => {
+      if ((!activeVisit || current[0] === activeVisit) && current.every((id) => tabsById.has(id)))
+        return current
+      const remaining = current.filter((id) => id !== activeVisit && tabsById.has(id))
+      return activeVisit ? [activeVisit, ...remaining] : remaining
+    })
+  }, [activeVisit, tabsById])
+
   const [tabPickerOpen, setTabPickerOpen] = useState(false)
+  const outputReaders = useRef(new Map<string, TerminalOutputReader>())
+  const registerOutputReader = useCallback((id: string, reader: TerminalOutputReader | null) => {
+    if (reader) outputReaders.current.set(id, reader)
+    else outputReaders.current.delete(id)
+  }, [])
   const successfulTabCount = tabs.filter(isSuccessfulTerminalTab).length
   const cleanupButtonRef = useRef<HTMLButtonElement>(null)
   const cleanupFocusRef = useRef(false)
@@ -372,6 +398,8 @@ export function TerminalWorkspace({
           primaryActionRef={homePrimaryActionRef}
           launching={launching}
           onLaunch={onLaunch}
+          models={ompConfig?.models}
+          onLaunchWithSavedModel={onLaunchWithSavedModel}
           onOpenFolder={onOpenFolder}
           onReadTranscript={onReadTranscript}
           onReveal={onReveal}
@@ -592,17 +620,44 @@ export function TerminalWorkspace({
               <Icon name="chevron" size={14} />
             </button>
           </div>
-          <button
-            aria-expanded={tabPickerOpen}
-            aria-haspopup="dialog"
-            aria-label={t(language, "terminalTabPickerTitle")}
-            className="terminal-tab-picker-trigger"
-            onClick={() => setTabPickerOpen(true)}
-            title={t(language, "terminalTabPickerTitle")}
-            type="button"
-          >
-            <Icon name="search" size={15} />
-          </button>
+          <div className="terminal-tab-tools">
+            {tabs.length > 1 && (
+              <button
+                aria-label={t(language, "terminalPreviousTab")}
+                className="terminal-previous-tab"
+                disabled={!previousTab || launching !== null || installingDesktopUpdate}
+                onClick={(event) => {
+                  if (!previousTab) return
+                  // Some WebViews do not focus buttons on pointer activation.
+                  // Keep subsequent Enter/Space on this toggle, not in the PTY.
+                  event.currentTarget.focus({ preventScroll: true })
+                  onFocusTab(previousTab.id)
+                }}
+                title={
+                  previousTab
+                    ? t(language, "terminalPreviousTabTarget").replace(
+                        "{title}",
+                        () => previousTab.label,
+                      )
+                    : t(language, "terminalPreviousTab")
+                }
+                type="button"
+              >
+                <Icon name="history" size={15} />
+              </button>
+            )}
+            <button
+              aria-expanded={tabPickerOpen}
+              aria-haspopup="dialog"
+              aria-label={t(language, "terminalTabPickerTitle")}
+              className="terminal-tab-picker-trigger"
+              onClick={() => setTabPickerOpen(true)}
+              title={t(language, "terminalTabPickerTitle")}
+              type="button"
+            >
+              <Icon name="search" size={15} />
+            </button>
+          </div>
           <div className="terminal-meta">
             {onCloseSuccessfulTabs && (
               <button
@@ -658,6 +713,36 @@ export function TerminalWorkspace({
                 {t(language, "transcriptRead")}
               </button>
             )}
+            {activeTab && onSetTabTextSize && (
+              <select
+                aria-label={t(language, "terminalTabTextSize")}
+                className="terminal-tab-text-size"
+                disabled={
+                  launching !== null || activeTab.switching || activeTab.primaryProviderPinPending
+                }
+                key={activeTab.id}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  const size = Number(value)
+                  if (value !== "" && (!Number.isInteger(size) || size < 8 || size > 32)) return
+                  onSetTabTextSize(activeTab.id, value === "" ? undefined : size)
+                }}
+                title={t(language, "terminalTabTextSize")}
+                value={activeTab.textSizeOverride ?? ""}
+              >
+                <option value="">
+                  {t(language, "terminalTabTextDefault").replace(
+                    "{size}",
+                    String(terminalFontSize),
+                  )}
+                </option>
+                {Array.from({ length: 25 }, (_, index) => index + 8).map((size) => (
+                  <option key={size} value={size}>
+                    {size} px
+                  </option>
+                ))}
+              </select>
+            )}
             {activeTab?.processId && <span>PID {activeTab.processId}</span>}
           </div>
         </div>
@@ -688,10 +773,11 @@ export function TerminalWorkspace({
                   language={language}
                   platform={runtime.platform}
                   terminalFontFamily={terminalFontFamily}
-                  terminalFontSize={terminalFontSize}
+                  terminalFontSize={tab.textSizeOverride ?? terminalFontSize}
                   onError={onError}
                   onExit={onExit}
                   onReady={onReady}
+                  registerOutputReader={registerOutputReader}
                   tab={tab}
                 />
               </div>
@@ -703,6 +789,8 @@ export function TerminalWorkspace({
               primaryActionRef={homePrimaryActionRef}
               launching={launching}
               onLaunch={onLaunch}
+              models={ompConfig?.models}
+              onLaunchWithSavedModel={onLaunchWithSavedModel}
               onOpenFolder={onOpenFolder}
               onReadTranscript={onReadTranscript}
               onError={onError}
@@ -725,6 +813,9 @@ export function TerminalWorkspace({
             onFocusTerminal(terminalId)
           }}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
+          readTerminalOutput={(id, needle, locale) =>
+            outputReaders.current.get(id)?.(needle, locale) ?? "unavailable"
+          }
           tabs={tabs}
         />
       )}

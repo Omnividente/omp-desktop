@@ -1333,6 +1333,139 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  describe("reopen last closed saved session", () => {
+    const control = `button[aria-label="${t("ru", "reopenClosedSession")}"]`
+
+    it("waits for native close acknowledgement, then resumes the file without sending input", async () => {
+      const close = deferred<boolean>()
+      invokeMock.mockImplementation((command: string) =>
+        command === "close_saved_terminal" ? close.promise : Promise.resolve(undefined),
+      )
+      await mountAndResume()
+      expect(container.querySelector(control)).toBeNull()
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(control)).toBeNull()
+      expect(container.querySelector(".terminal-tab")).not.toBeNull()
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      await act(async () => close.resolve(true))
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      const original = bootstrap.sessions[0]
+      const restarted = { ...started, terminalId: "terminal-reopened", processId: 103 }
+      vi.mocked(api.startTerminal).mockResolvedValueOnce(restarted)
+      await act(async () => element(control).click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      expect(api.startTerminal).toHaveBeenLastCalledWith(
+        original.cwd,
+        original.filePath,
+        120,
+        36,
+        null,
+        false,
+        null,
+        undefined,
+        { id: original.id, cwd: original.cwd, createdAt: original.createdAt },
+      )
+      expect(element('[data-terminal-id="terminal-reopened"]').dataset.active).toBe("true")
+      expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+      expect(container.querySelector(control)).toBeNull()
+    })
+
+    it("does not remember a cancelled or failed close", async () => {
+      invokeMock.mockImplementation((command: string) =>
+        command === "close_saved_terminal"
+          ? Promise.reject(new Error("Synthetic close failure"))
+          : Promise.resolve(undefined),
+      )
+      await mountAndResume()
+      vi.mocked(confirm).mockResolvedValueOnce(false)
+      await act(async () => element(".tab-close").click())
+      expect(invokeMock.mock.calls.some(([command]) => command === "close_saved_terminal")).toBe(
+        false,
+      )
+      expect(container.querySelector(control)).toBeNull()
+      await act(async () => element(".tab-close").click())
+      expect(container.textContent).toContain("Synthetic close failure")
+      expect(container.querySelector(".terminal-tab")).not.toBeNull()
+      expect(container.querySelector(control)).toBeNull()
+    })
+
+    it("retains the terminal’s original identity if the saved file is replaced before close", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await mountAndResume()
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        sessions: [{ ...bootstrap.sessions[0], createdAt: "2026-11-30T05:00:00Z" }],
+      })
+      await act(async () => element(`button[title="${t("ru", "refresh")}"]`).click())
+      await act(async () => element(".tab-close").click())
+      await act(async () => element(control).click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(container.textContent).toContain(t("ru", "reopenClosedSessionUnavailable"))
+    })
+
+    it("keeps a failed reopen available rather than opening a new blank session", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await mountAndResume()
+      await act(async () => element(".tab-close").click())
+      vi.mocked(api.startTerminal).mockRejectedValueOnce(new Error("Synthetic unavailable session"))
+      await act(async () => element(control).click())
+      expect(container.textContent).toContain("Synthetic unavailable session")
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      expect(element(control).disabled).toBe(false)
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(api.startTerminal).mock.lastCall?.[1]).toBe(bootstrap.sessions[0].filePath)
+    })
+
+    it("does not reactivate the old project terminal after newer project navigation", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      const projects = workspacePayload("Alpha", "Beta")
+      vi.mocked(api.bootstrap).mockResolvedValue(projects)
+      await act(async () => root.render(<App />))
+      await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
+      await act(async () => element(".hero-actions .secondary").click())
+      await act(async () => element(".tab-close").click())
+      const pending = deferred<TerminalStarted>()
+      vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+      await act(async () => element(control).click())
+      await act(async () => element('.project-item[aria-label^="Beta,"]').click())
+      await act(async () =>
+        pending.resolve({
+          ...started,
+          terminalId: "old-project-reopen",
+          cwd: projects.workspaces[0].path,
+        }),
+      )
+      expect(element('[data-terminal-id="old-project-reopen"]').dataset.active).toBe("false")
+      expect(element(".workspace-home h1").textContent).toBe("Beta")
+    })
+
+    it("dismisses a finalized wait error without offering to reopen the session", async () => {
+      invokeMock.mockResolvedValue(false)
+      await mountAndResume()
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      expect(container.querySelector(control)).toBeNull()
+      expect(container.textContent).toContain(t("ru", "savedSessionClosedWithoutReopen"))
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not remember a closed new tab without a saved session", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await act(async () => root.render(<App />))
+      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(control)).toBeNull()
+    })
+  })
+
   it("opens the selected project overview without closing its running terminal", async () => {
     await mountAndResume()
     const pane = element(".terminal-pane")
@@ -2439,6 +2572,391 @@ describe("App lifecycle serialization", () => {
     if (previousDocumentLanguage === null) document.documentElement.removeAttribute("lang")
     else document.documentElement.setAttribute("lang", previousDocumentLanguage)
     vi.restoreAllMocks()
+  })
+
+  it("starts a blank terminal with the selected history model, not its contents or reasoning", async () => {
+    const latest = {
+      ...bootstrap.sessions[0],
+      model: "obsolete/Initial",
+      updatedAt: 2,
+    }
+    const older = {
+      ...latest,
+      id: "older-record",
+      title: "Older model",
+      filePath: "C:/fixture/sessions/older.jsonl",
+      model: "provider/Initial",
+      configuredThinkingLevel: "auto",
+      primaryProviderPinned: true,
+      updatedAt: 1,
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [latest, older] })
+    await act(async () => root.render(<App />))
+    const button = () => element<HTMLButtonElement>(".hero-saved-model button")
+    expect(button().disabled).toBe(true)
+    expect(button().parentElement?.textContent).toContain("obsolete/Initial")
+    await act(async () => button().click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+
+    await act(async () => element('.session-select[aria-label="Older model"]').click())
+    expect(button().disabled).toBe(false)
+    expect(button().parentElement?.textContent).toContain("provider/Initial")
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => button().click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      older.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+      { selector: older.model, thinkingLevel: null },
+    )
+    expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+  })
+
+  it("saves a project launch preset and requests it only on explicit preset start", async () => {
+    await act(async () => root.render(<App />))
+    const edit = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(".project-preset-actions button"),
+      ).find((button) => button.textContent === t("ru", "projectLaunchPreset"))!
+    await act(async () => edit().click())
+    const editor = element<HTMLElement>(".project-preset-dialog")
+    const name = editor.querySelector<HTMLInputElement>("input")!
+    const [model, thinking] = editor.querySelectorAll<HTMLSelectElement>("select")
+    const preset = {
+      name: "Review $&",
+      model: { selector: "provider/Initial", thinkingLevel: "auto" },
+    }
+    vi.mocked(api.saveSettingsBundle).mockResolvedValue({
+      bootstrap: {
+        ...bootstrap,
+        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
+      },
+      ompConfig: null,
+    })
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        name,
+        " Review $& ",
+      )
+      name.dispatchEvent(new Event("input", { bubbles: true }))
+      model.value = preset.model.selector
+      model.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    act(() => {
+      thinking.value = "auto"
+      thinking.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    await act(async () => editor.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+    expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
+      update: {
+        workspaceLaunchPreset: {
+          workspacePath: bootstrap.workspaces[0].path,
+          workspaceKey: bootstrap.workspaces[0].key,
+          previous: null,
+          preset,
+        },
+      },
+      ompConfig: null,
+    })
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(container.querySelector(".project-preset-dialog")).toBeNull()
+    const start = container.querySelector<HTMLButtonElement>(".project-preset-actions button")!
+    expect(start.textContent).toContain("Review $&")
+    await act(async () => start.click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      started.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+      preset.model,
+    )
+    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+    expect(element<HTMLElement>("[data-terminal-id]").dataset.runtimeModel).toBe("")
+    const emitSession = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+    await act(async () =>
+      emitSession({
+        event: "pty-session",
+        id: 1,
+        payload: {
+          terminalId: started.terminalId,
+          session: {
+            ...bootstrap.sessions[0],
+            model: "provider/Initial",
+            thinkingLevel: "medium",
+            configuredThinkingLevel: null,
+          },
+        },
+      }),
+    )
+    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+    expect(container.textContent).not.toContain("Запрошен режим")
+    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(true)
+    const scheduler = runtimeScheduler()
+    const runtime = runtimeInput()
+    await act(async () => {
+      runtime({
+        kind: "thinkingLevelChange",
+        activity: null,
+        thinkingLevel: "medium",
+        configuredThinkingLevel: "auto",
+      })
+      scheduler.flush()
+    })
+    expect(container.textContent).not.toContain("Запрошено при запуске")
+    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
+    await act(async () => {
+      runtime({
+        kind: "thinkingLevelChange",
+        activity: null,
+        thinkingLevel: "low",
+        configuredThinkingLevel: "low",
+      })
+      scheduler.flush()
+    })
+    expect(container.textContent).not.toContain("Запрошено при запуске")
+    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
+  })
+
+  it.each(["runtime", "session", "split", "split-reverse"] as const)(
+    "retains matching startup acknowledgement from %s across a pre-publication runtime tail",
+    async (source) => {
+      const preset = {
+        name: "Review",
+        model: { selector: "provider/Initial", thinkingLevel: "auto" },
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
+      })
+      const launch = deferred<TerminalStarted>()
+      vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
+      await act(async () => root.render(<App />))
+      const scheduler = runtimeScheduler()
+      const runtime = runtimeInput()
+      await act(async () => element<HTMLButtonElement>(".project-preset-actions button").click())
+      await act(async () => {
+        const emitSession = vi
+          .mocked(listen)
+          .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+        const discovery = (configured: string | null) =>
+          emitSession({
+            event: "pty-session",
+            id: 1,
+            payload: {
+              terminalId: started.terminalId,
+              session: {
+                ...bootstrap.sessions[0],
+                model: "provider/Initial",
+                configuredThinkingLevel: configured,
+                thinkingLevel: "medium",
+              },
+            },
+          })
+        const auto = () =>
+          runtime({
+            kind: "thinkingLevelChange",
+            activity: null,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "auto",
+          })
+        if (source === "runtime") {
+          runtime({ kind: "modelChange", activity: null, model: "provider/Initial" })
+          auto()
+        } else if (source === "session") discovery("auto")
+        else if (source === "split") {
+          discovery(null)
+          auto()
+        } else auto()
+        runtime({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: "low",
+          configuredThinkingLevel: "low",
+        })
+        if (source === "split-reverse") discovery(null)
+        scheduler.flush()
+      })
+      expect(container.querySelector("[data-terminal-id]")).toBeNull()
+      await act(async () => launch.resolve(started))
+      expect(element<HTMLElement>("[data-terminal-id]").dataset.runtimeModel).toBe(
+        "provider/Initial",
+      )
+      expect(container.textContent).not.toContain("Запрошено при запуске")
+      expect(container.textContent).not.toContain("Запрошен режим")
+    },
+  )
+
+  it("adds a second project preset and chooses the exact provider without auto-start", async () => {
+    const first = { name: "Review", model: { selector: "provider/Initial", thinkingLevel: "auto" } }
+    const second = { name: "Build", model: { selector: "other/Initial", thinkingLevel: null } }
+    const scenario = config("Initial")
+    scenario.models.push({
+      ...scenario.models[0],
+      provider: "other",
+      selector: second.model.selector,
+    })
+    vi.mocked(api.loadOmpConfig).mockResolvedValue(scenario)
+    const snapshot = (presets: (typeof first | typeof second)[]) => ({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: presets } },
+    })
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([first]))
+    vi.mocked(api.saveSettingsBundle).mockResolvedValue({
+      bootstrap: snapshot([first, second]),
+      ompConfig: null,
+    })
+    await act(async () => root.render(<App />))
+    const actions = element<HTMLElement>(".project-preset-actions")
+    const edit = Array.from(actions.querySelectorAll("button")).find(
+      (button) => button.textContent === t("ru", "projectLaunchPreset"),
+    )!
+    await act(async () => edit.click())
+    const dialog = element<HTMLElement>(".project-preset-dialog")
+    const [existing, model] = dialog.querySelectorAll<HTMLSelectElement>("select")
+    const change = (select: HTMLSelectElement, value: string) => {
+      select.value = value
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    }
+    await act(async () => change(existing, ""))
+    const input = dialog.querySelector<HTMLInputElement>("input")!
+    expect(input.value).toBe("")
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const name = (value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+    act(() => {
+      name(" Review ")
+      change(model, second.model.selector)
+    })
+    expect(submit.disabled).toBe(true)
+    act(() => name(second.name))
+    expect(submit.disabled).toBe(false)
+    await act(async () => submit.click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
+      update: {
+        workspaceLaunchPreset: {
+          workspacePath: bootstrap.workspaces[0].path,
+          workspaceKey: bootstrap.workspaces[0].key,
+          previous: null,
+          preset: second,
+        },
+      },
+      ompConfig: null,
+    })
+    const chooser = element<HTMLSelectElement>(".project-preset-actions select")
+    expect(Array.from(chooser.options, (option) => option.value)).toEqual([
+      "",
+      first.name,
+      second.name,
+    ])
+    await act(async () => change(chooser, first.name))
+    await act(async () => change(chooser, second.name))
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => element<HTMLButtonElement>(".project-preset-actions button").click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      started.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+      second.model,
+    )
+  })
+
+  it("requires a fresh selection when a preset changes under the same name", async () => {
+    const review = { name: "Review", model: { selector: "provider/Initial", thinkingLevel: null } }
+    const build = { name: "Build", model: { selector: "other/Initial", thinkingLevel: null } }
+    const snapshot = (presets: (typeof review)[]) => ({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: presets } },
+    })
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([review, build]))
+    await act(async () => root.render(<App />))
+    const chooser = () => element<HTMLSelectElement>(".project-preset-actions select")
+    act(() => {
+      chooser().value = review.name
+      chooser().dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+      review.model.selector,
+    )
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([{ ...review, model: build.model }, build]))
+    await act(async () => element<HTMLButtonElement>(`[title="${t("ru", "refresh")}"]`).click())
+    expect(chooser().value).toBe("")
+    expect(
+      container.querySelector(".project-preset-actions")?.querySelectorAll("button"),
+    ).toHaveLength(1)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("does not offer either persisted preset when two names collide", async () => {
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      settings: {
+        ...bootstrap.settings,
+        workspaceLaunchPresets: {
+          project: [
+            { name: "Same", model: { selector: "provider/Initial", thinkingLevel: null } },
+            { name: "Same", model: { selector: "other/Initial", thinkingLevel: null } },
+          ],
+        },
+      },
+    })
+    await act(async () => root.render(<App />))
+    expect(container.querySelector(".project-preset-actions select")).toBeNull()
+    expect(
+      container.querySelector(".project-preset-actions")?.querySelectorAll("button"),
+    ).toHaveLength(1)
+    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+      t("ru", "projectLaunchPresetAmbiguous"),
+    )
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("keeps a missing preset explicit and allows ordinary launch unchanged", async () => {
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      settings: {
+        ...bootstrap.settings,
+        workspaceLaunchPresets: {
+          project: [
+            {
+              name: "Missing",
+              model: { selector: "provider/missing", thinkingLevel: "medium" },
+            },
+          ],
+        },
+      },
+    })
+    await act(async () => root.render(<App />))
+    const preset = element<HTMLButtonElement>(".project-preset-actions button")
+    expect(preset.disabled).toBe(true)
+    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+      t("ru", "projectLaunchPresetUnavailable"),
+    )
+    await act(async () => preset.click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => element<HTMLButtonElement>(".new-session-button").click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      started.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+    )
   })
 
   it.each(["en", "ru"] as const)(
@@ -4798,6 +5316,196 @@ describe("App lifecycle serialization", () => {
     expect(element(".transcript-panel").textContent).toContain(loaded.session.title)
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
+
+  it.each(["started", "active external lease"] as const)(
+    "resumes the same transcript only after an explicit model choice (%s)",
+    async (outcome) => {
+      const session = { ...bootstrap.sessions[0], model: "retired/old-model" }
+      const snapshot = config("new-model")
+      const [model] = snapshot.models
+      const unavailable = {
+        ...model,
+        id: "offline",
+        selector: "provider/offline",
+        available: false,
+      }
+      const ambiguous = { ...model, id: "duplicate", selector: "provider/duplicate" }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: {
+          ...bootstrap.settings,
+          language: "en",
+          proxyProviders: ["provider", "retired"],
+          workspaceLaunchPresets: {
+            project: [
+              {
+                name: "Separate fresh preset",
+                model: { selector: "provider/fresh", thinkingLevel: null },
+              },
+            ],
+          },
+        },
+        sessions: [session],
+      })
+      vi.mocked(api.loadOmpConfig).mockResolvedValue({
+        ...snapshot,
+        models: [
+          model,
+          unavailable,
+          ambiguous,
+          { ...ambiguous, provider: "Provider", selector: "Provider/duplicate" },
+        ],
+      })
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "read_session_transcript") {
+          return Promise.resolve({
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          })
+        }
+        throw new Error(`Unexpected explicit session resume command: ${command}`)
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".recent-read").click())
+      const panel = element<HTMLDetailsElement>(".transcript-resume-model")
+      panel.open = true
+      const select = element<HTMLSelectElement>(".transcript-resume-model select")
+      const confirm = element<HTMLButtonElement>(".transcript-resume-model button")
+      const consent = (confirm.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent)
+        .join(" ")
+      expect(consent).toContain("history to the selected provider")
+      expect(consent).toContain("as soon as it resumes, without new input")
+      expect(panel.querySelector(".transcript-resume-schedule-warning")?.textContent).toContain(
+        "scheduled prompts",
+      )
+      expect([...select.options].map((option) => option.value)).toEqual(["", model.selector])
+      expect(confirm.disabled).toBe(true)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      await act(async () => {
+        select.value = model.selector
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      if (outcome === "active external lease") {
+        vi.mocked(api.startTerminal).mockRejectedValueOnce(
+          "[session_lease_active] Synthetic active terminal",
+        )
+      }
+      const launch = outcome === "started" ? deferred<TerminalStarted>() : null
+      if (launch) vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
+      await act(async () => confirm.click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        session.cwd,
+        session.filePath,
+        120,
+        36,
+        null,
+        false,
+        null,
+        model.selector,
+        undefined,
+      )
+      if (launch) {
+        const discover = vi
+          .mocked(listen)
+          .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+        const receive = vi
+          .mocked(listen)
+          .mock.calls.find(([name]) => name === "pty-runtime")![1] as EventCallback<PtyRuntimeEvent>
+        const frames: FrameRequestCallback[] = []
+        vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+          frames.push(callback)
+          return frames.length
+        })
+        const discovered = (id: number) =>
+          discover({
+            event: "pty-session",
+            id,
+            payload: { terminalId: started.terminalId, session },
+          })
+        const send = (reported: string | null, error?: string) =>
+          receive({
+            event: "pty-runtime",
+            id: 1,
+            payload: {
+              terminalId: started.terminalId,
+              kind: error ? "modelError" : "modelChange",
+              activity: error ? "error" : null,
+              model: reported,
+              modelRole: null,
+              thinkingLevel: null,
+              configuredThinkingLevel: null,
+              errorMessage: error ?? null,
+              fallbackFrom: null,
+              fallbackTo: null,
+              fallbackRole: null,
+              resolvedModelIsFallback: null,
+            },
+          })
+        const flush = async () =>
+          act(async () => frames.splice(0).forEach((callback) => callback(0)))
+        const report = async (reported: string | null, error?: string) => {
+          await act(async () => send(reported, error))
+          expect(frames.length).toBe(1)
+          await flush()
+        }
+        await act(async () => {
+          launch.resolve(started)
+          for (let tick = 0; tick < 6; tick++) await Promise.resolve()
+          expect(container.querySelector(".terminal-tab")).toBeNull()
+          discovered(2)
+          send(null, "Synthetic unidentified failure before tab commit")
+        })
+        await flush()
+        expect(container.textContent).toContain("Synthetic unidentified failure before tab commit")
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        await act(async () => terminalReady.get(started.terminalId)!(started.terminalId))
+        const toolbar = element<HTMLSelectElement>(".session-model-select")
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("Requested: new-model")
+        expect(toolbar.getAttribute("aria-label")).toBe(
+          "The requested model is not confirmed. Check the terminal.",
+        )
+        const pin = element<HTMLButtonElement>(".primary-provider-pin")
+        expect(pin.disabled).toBe(true)
+        await act(async () => pin.click())
+        expect(api.setTerminalPrimaryProviderPin).not.toHaveBeenCalled()
+        await report(null, "Synthetic unidentified failure after tab commit")
+        expect(container.textContent).toContain("Synthetic unidentified failure after tab commit")
+        await report(null)
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("Requested: new-model")
+        await report(model.selector)
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("new-model")
+        expect(toolbar.getAttribute("aria-label")).toBe("Current session model")
+        expect(pin.disabled).toBe(false)
+        await report("other/runtime-confirmed")
+        await act(async () =>
+          discover({
+            event: "pty-session",
+            id: 3,
+            payload: { terminalId: started.terminalId, session },
+          }),
+        )
+        expect(toolbar.value).toBe("other/runtime-confirmed")
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("other/runtime-confirmed")
+      } else {
+        expect(container.querySelector(".transcript-panel")).not.toBeNull()
+        expect(select.value).toBe(model.selector)
+        expect(confirm.disabled).toBe(false)
+      }
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "write_terminal"),
+      ).toHaveLength(0)
+    },
+  )
 
   it.each([
     ["en", "new"],

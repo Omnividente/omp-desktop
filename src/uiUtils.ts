@@ -191,6 +191,8 @@ export function replaceTerminalAfterRestart(
     success: null,
     switching: false,
     switchRecovery: null,
+    requestedStartupModel: undefined,
+    startupPresetAutoSeen: undefined,
     primaryProviderPinned,
     primaryProviderPinPending: false,
     preserveFocusOnAttach: true,

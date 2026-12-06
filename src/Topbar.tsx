@@ -25,6 +25,8 @@ interface TopbarProps {
   onOpenResourceHealth: () => void
   onOpenSettings: () => void
   onRefresh: () => void
+  onReopenClosedSession?: () => void
+  reopenClosedSessionDisabled?: boolean
   onUpdate: () => void
 }
 
@@ -49,6 +51,8 @@ export function Topbar({
   onOpenResourceHealth,
   onOpenSettings,
   onRefresh,
+  onReopenClosedSession,
+  reopenClosedSessionDisabled,
   onUpdate,
 }: TopbarProps) {
   const incidentLabel = t(
@@ -157,6 +161,18 @@ export function Topbar({
             ? incidentLabel
             : t(language, "incidentNoActiveTerminals")}
         </span>
+        {onReopenClosedSession && (
+          <button
+            aria-label={t(language, "reopenClosedSession")}
+            className="icon-button"
+            disabled={reopenClosedSessionDisabled || !runtime.ompAvailable}
+            onClick={onReopenClosedSession}
+            title={t(language, "reopenClosedSession")}
+            type="button"
+          >
+            <Icon name="reply" />
+          </button>
+        )}
         <button
           className={`icon-button${refreshing ? " is-spinning" : ""}`}
           disabled={refreshing}
