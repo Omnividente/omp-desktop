@@ -727,6 +727,8 @@ export const UI_TEXT = {
       "Запрос на перечитывание ещё ожидает отправки. Измените фиксацию провайдера после отправки запроса.",
     transcriptRereadRestartPending:
       "Сессия перезапускается. Дождитесь завершения перезапуска и повторите перечитывание.",
+    transcriptRereadNotSent:
+      "Запрос на перечитывание не отправлен. Снова откройте историю и выберите «Открыть и перечитать».",
     thinkingUnavailable: "Не поддерживается",
     switchingSession: "Переключаем…",
     switchRecoveryTitle: "Сохранённый ввод",
@@ -1807,6 +1809,8 @@ export const UI_TEXT = {
       "The reread request is still waiting to be sent. Change the provider pin after the request is sent.",
     transcriptRereadRestartPending:
       "The session is restarting. Wait for the restart to finish, then try rereading again.",
+    transcriptRereadNotSent:
+      "The reread request wasn’t sent. Reopen the history and choose Open and reread again.",
     thinkingUnavailable: "Not supported",
     switchingSession: "Switching…",
     switchRecoveryTitle: "Preserved input",
@@ -2229,6 +2233,7 @@ export const UI_TEXT = {
     shortcutCategoryScope: "设置分类获得焦点时。",
     primaryProviderPinQueuedInput: "重读请求仍在等待发送。请在请求发送后更改提供商锁定。",
     transcriptRereadRestartPending: "会话正在重启。请等待重启完成后再尝试重读。",
+    transcriptRereadNotSent: "重读请求未发送。请重新打开会话记录，再选择“打开并重读”。",
     incidentKindFilter: "类型",
     incidentAllKinds: "所有类型",
     incidentNoMatchingIncidents: "没有符合所选筛选条件的事件",
