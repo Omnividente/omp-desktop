@@ -8,7 +8,9 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Projects and session selection
 
+- Assign an optional group to an added project in the Projects rail to filter the list without switching projects or opening sessions.
 - Project sidebar with persisted recent workspaces.
+- The **Quick navigation** button searches built-in screens: project overview, open-tab search, settings, resource details and runtime incidents. Use Ctrl/Cmd+Shift+P outside text fields and the terminal, then use Up/Down and Enter. It does not launch a new terminal or send input.
 
 - From **Git worktrees**, add a linked folder to Projects without switching projects or starting a terminal. Desktop rechecks the link before saving.
 - In **Git worktrees**, check and refresh the Git branch recorded for the selected folder. Detached HEAD shows a short commit. This reads local metadata without launching Git or OMP; a linked folder requires its main checkout to also be added to Desktop.
@@ -32,6 +34,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.
+- **Project instructions** previews the selected added project's local `AGENTS.md`, `CLAUDE.md`, `.omp/AGENTS.md` and `.omp/RULES.md` as plain text, up to 64 KiB per UTF-8 file. It does not show the effective OMP prompt, follow references, open links, change settings, or start a session. Missing, unreadable and oversized files are distinguished.
 
 - A scan warning does not dismiss an open reader whose history is absent from the result. Removal is reconciled on the next warning-free scan, even when the warning concerns another file; loaded text is not reread automatically.
 

@@ -9,6 +9,7 @@ import {
 } from "react"
 import { Icon, type IconName } from "./Icon"
 import { t } from "./i18n"
+import { visibleProjectGroups, workspaceGroupFor, workspaceMatchesGroup } from "./projectGroups"
 import { SessionList, type SessionListProps } from "./SessionList"
 import type { RailMode, WorkspaceSummary } from "./types"
 import { formatShortcut, localeTag } from "./uiUtils"
@@ -26,6 +27,8 @@ interface ProjectRailProps {
   renamingWorkspaceKey: string | null
   workspaceNameValue: string
   workspaceBusyKey: string | null
+  workspaceGroups?: Readonly<Record<string, string>>
+  onSetWorkspaceGroup?: (workspace: WorkspaceSummary, group: string | null) => Promise<void>
   onAutoOpenChange: (open: boolean) => void
   onModeChange: (mode: RailMode) => void
   onOpenFolder: () => void
@@ -39,6 +42,8 @@ interface ProjectRailProps {
   ) => void
   onRemoveWorkspace: (workspace: WorkspaceSummary) => void
 }
+
+const NO_GROUPS: Readonly<Record<string, string>> = {}
 
 const MODE_OPTIONS: Array<{
   mode: RailMode
@@ -62,6 +67,8 @@ export function ProjectRail({
   renamingWorkspaceKey,
   workspaceNameValue,
   workspaceBusyKey,
+  workspaceGroups = NO_GROUPS,
+  onSetWorkspaceGroup,
   onAutoOpenChange,
   onModeChange,
   onOpenFolder,
@@ -75,6 +82,36 @@ export function ProjectRail({
   const { lang } = sessionList
   const [projectSearch, setProjectSearch] = useState("")
   const [projectOrder, setProjectOrder] = useState("default")
+  const [groupFilter, setGroupFilter] = useState("")
+  const [groupEditor, setGroupEditor] = useState<{
+    key: string
+    path: string
+    draft: string
+    failed: boolean
+  } | null>(null)
+  const [groupSaving, setGroupSaving] = useState(false)
+  const groupRequest = useRef(false)
+  const groupOrigin = useRef<HTMLButtonElement | null>(null)
+  const groupInputRef = useRef<HTMLInputElement>(null)
+  const groupEditorRef = useRef<HTMLElement>(null)
+  const groupFilterRef = useRef<HTMLSelectElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const groupRestoreFocus = useRef(false)
+  const groupOptions = useMemo(
+    () => visibleProjectGroups(workspaces, workspaceGroups, localeTag(lang)),
+    [lang, workspaceGroups, workspaces],
+  )
+  const editingWorkspace = groupEditor
+    ? workspaces.find(
+        (workspace) =>
+          workspace.key === groupEditor.key &&
+          workspace.path === groupEditor.path &&
+          workspace.pinned,
+      )
+    : undefined
+  const draftGroup = groupEditor?.draft.trim() ?? ""
+  const invalidGroup =
+    Array.from(draftGroup).length > 40 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(draftGroup)
   const orderedWorkspaces = useMemo(() => {
     if (projectOrder !== "name") return workspaces
     const collator = new Intl.Collator(localeTag(lang), { numeric: true, sensitivity: "base" })
@@ -99,13 +136,81 @@ export function ProjectRail({
   const revealed = mode === "expanded" || (mode === "autoHide" && autoOpen)
   const compact = mode === "collapsed" || !revealed
   const query = revealed ? projectSearch.trim().normalize("NFC").toLowerCase() : ""
+  const effectiveGroupFilter =
+    revealed &&
+    groupOptions.length > 0 &&
+    (groupFilter === "ungrouped" || groupOptions.some((group) => `group:${group}` === groupFilter))
+      ? groupFilter
+      : ""
   const visibleWorkspaces = orderedWorkspaces.filter(
     (workspace) =>
       workspace.key === renamingWorkspaceKey ||
-      [workspace.name, workspace.path].some((value) =>
-        value.normalize("NFC").toLowerCase().includes(query),
-      ),
+      (workspaceMatchesGroup(
+        effectiveGroupFilter,
+        workspace.pinned ? workspaceGroupFor(workspaceGroups, workspace.path) : "",
+      ) &&
+        [workspace.name, workspace.path].some((value) =>
+          value.normalize("NFC").toLowerCase().includes(query),
+        )),
   )
+
+  const closeGroupEditor = () => {
+    groupRestoreFocus.current =
+      document.activeElement === document.body ||
+      Boolean(groupEditorRef.current?.contains(document.activeElement))
+    setGroupEditor(null)
+  }
+  const saveGroup = async () => {
+    if (
+      !editingWorkspace ||
+      !groupEditor ||
+      !onSetWorkspaceGroup ||
+      invalidGroup ||
+      groupRequest.current
+    )
+      return
+    if (draftGroup === workspaceGroupFor(workspaceGroups, editingWorkspace.path)) {
+      closeGroupEditor()
+      return
+    }
+    groupRequest.current = true
+    setGroupSaving(true)
+    try {
+      await onSetWorkspaceGroup(editingWorkspace, draftGroup || null)
+      closeGroupEditor()
+    } catch {
+      setGroupEditor((current) => current && { ...current, failed: true })
+      if (groupEditorRef.current?.contains(document.activeElement)) groupInputRef.current?.focus()
+    } finally {
+      groupRequest.current = false
+      setGroupSaving(false)
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (groupEditor || !groupRestoreFocus.current) return
+    groupRestoreFocus.current = false
+    const origin = groupOrigin.current
+    groupOrigin.current = null
+    if (origin?.isConnected && !origin.disabled && !compact) origin.focus({ preventScroll: true })
+    else
+      (groupFilterRef.current ?? searchRef.current ?? openFolderRef.current)?.focus({
+        preventScroll: true,
+      })
+  }, [compact, groupEditor])
+
+  useLayoutEffect(() => {
+    if (revealed && groupFilter !== effectiveGroupFilter) setGroupFilter(effectiveGroupFilter)
+  }, [effectiveGroupFilter, groupFilter, revealed])
+
+  useLayoutEffect(() => {
+    if (groupEditor && (!editingWorkspace || compact) && !groupSaving) {
+      // The DOM row may be reused for a different path with the same normalized key.
+      groupOrigin.current = null
+      groupRestoreFocus.current = document.activeElement === document.body
+      setGroupEditor(null)
+    }
+  }, [compact, editingWorkspace, groupEditor, groupSaving])
 
   useEffect(() => {
     if (autoHidePaused && closeTimerRef.current !== null) {
@@ -214,6 +319,7 @@ export function ProjectRail({
       openTimerRef.current = null
       // Revealing must not remove a compact project row that just received focus.
       setProjectSearch("")
+      setGroupFilter("")
       onAutoOpenChange(true)
     }, 220)
     openTimerRef.current = timer
@@ -242,7 +348,10 @@ export function ProjectRail({
         cancelAutoClose()
         cancelAutoOpen()
         if (mode === "autoHide") {
-          if (!autoOpen) setProjectSearch("")
+          if (!autoOpen) {
+            setProjectSearch("")
+            setGroupFilter("")
+          }
           onAutoOpenChange(true)
         }
       }}
@@ -292,7 +401,8 @@ export function ProjectRail({
           <div className="project-search">
             <input
               aria-label={t(lang, "searchProjects")}
-              disabled={renamingWorkspaceKey !== null}
+              disabled={renamingWorkspaceKey !== null || groupEditor !== null}
+              ref={searchRef}
               onChange={(event) => setProjectSearch(event.target.value)}
               onKeyDown={(event) => {
                 if (
@@ -310,7 +420,7 @@ export function ProjectRail({
               value={projectSearch}
             />
             <span aria-atomic="true" aria-live="polite" className="project-search-count">
-              {query
+              {query || effectiveGroupFilter
                 ? t(lang, "projectsShown").replace("{count}", String(visibleWorkspaces.length))
                 : ""}
             </span>
@@ -320,7 +430,9 @@ export function ProjectRail({
           <label className="project-order">
             <span>{t(lang, "projectOrder")}</span>
             <select
-              disabled={workspaces.length < 2 || renamingWorkspaceKey !== null}
+              disabled={
+                workspaces.length < 2 || renamingWorkspaceKey !== null || groupEditor !== null
+              }
               onChange={(event) => setProjectOrder(event.target.value)}
               value={projectOrder}
             >
@@ -329,13 +441,102 @@ export function ProjectRail({
             </select>
           </label>
         )}
+        {revealed && groupOptions.length > 0 && (
+          <label className="project-order project-group-filter">
+            <span>{t(lang, "projectGroup")}</span>
+            <select
+              ref={groupFilterRef}
+              disabled={groupEditor !== null || renamingWorkspaceKey !== null}
+              value={effectiveGroupFilter}
+              onChange={(event) => setGroupFilter(event.target.value)}
+            >
+              <option value="">{t(lang, "projectGroupsAll")}</option>
+              <option value="ungrouped">{t(lang, "projectGroupsNone")}</option>
+              {groupOptions.map((group) => (
+                <option key={group} value={`group:${group}`}>
+                  {group}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
 
+      {revealed && groupEditor && editingWorkspace && (
+        <section
+          className="project-group-editor"
+          aria-label={t(lang, "projectGroupEdit")}
+          ref={groupEditorRef}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
+            if (event.key === "Escape") {
+              event.preventDefault()
+              event.stopPropagation()
+              if (!groupRequest.current) closeGroupEditor()
+            }
+          }}
+        >
+          <strong title={editingWorkspace.path}>{editingWorkspace.name}</strong>
+          <small title={editingWorkspace.path}>{editingWorkspace.path}</small>
+          <label>
+            {t(lang, "projectGroupName")}
+            <input
+              autoFocus
+              ref={groupInputRef}
+              readOnly={groupSaving}
+              value={groupEditor.draft}
+              aria-invalid={invalidGroup || undefined}
+              onChange={(event) => {
+                const draft = event.currentTarget.value
+                setGroupEditor((current) => current && { ...current, draft, failed: false })
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Enter" &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229
+                ) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                }
+              }}
+            />
+          </label>
+          <small>{t(lang, "projectGroupHelp")}</small>
+          {(invalidGroup || groupEditor.failed) && (
+            <small role="alert">
+              {t(lang, invalidGroup ? "projectGroupInvalid" : "projectGroupSaveFailed")}
+            </small>
+          )}
+          <div className="project-group-actions">
+            <button
+              type="button"
+              className="button secondary"
+              onClick={closeGroupEditor}
+              disabled={groupSaving}
+            >
+              {t(lang, "cancel")}
+            </button>
+            <button
+              type="button"
+              className="button"
+              aria-disabled={groupSaving || invalidGroup}
+              onClick={() => void saveGroup()}
+            >
+              {t(lang, "save")}
+            </button>
+          </div>
+        </section>
+      )}
       <nav className="project-list" aria-label={t(lang, "projects")}>
+        {effectiveGroupFilter && visibleWorkspaces.length === 0 && (
+          <small className="project-search-count">{t(lang, "projectGroupEmpty")}</small>
+        )}
         {visibleWorkspaces.map((workspace) => {
           const active = selectedWorkspace?.key === workspace.key
           const renaming = renamingWorkspaceKey === workspace.key
           const busy = workspaceBusyKey === workspace.key
+          const group = workspace.pinned ? workspaceGroupFor(workspaceGroups, workspace.path) : ""
           const recentStatus = workspace.pinned ? t(lang, "projectInRecentList") : null
           return (
             <div className={`project-item-row${active ? " is-active" : ""}`} key={workspace.key}>
@@ -377,14 +578,14 @@ export function ProjectRail({
               ) : (
                 <button
                   aria-expanded={active && revealed}
-                  aria-label={`${workspace.name}, ${query ? workspace.path : `${workspace.sessionCount} ${t(lang, "sessShort")}`}`}
+                  aria-label={`${workspace.name}, ${query ? workspace.path : `${group && revealed ? `${group} · ` : ""}${workspace.sessionCount} ${t(lang, "sessShort")}`}${revealed && group ? `, ${t(lang, "projectGroup")}: ${group}` : ""}`}
                   className={`project-item${active ? " is-active" : ""}`}
                   disabled={busy}
                   onClick={() => {
                     setProjectSearch("")
                     onSelectWorkspace(workspace.key)
                   }}
-                  title={`${workspace.name}\n${workspace.path}${recentStatus ? `\n${recentStatus}` : ""}`}
+                  title={`${workspace.name}\n${workspace.path}${group ? `\n${t(lang, "projectGroup")}: ${group}` : ""}${recentStatus ? `\n${recentStatus}` : ""}`}
                   type="button"
                 >
                   <span className="project-glyph">
@@ -403,9 +604,28 @@ export function ProjectRail({
               )}
               {!renaming && (
                 <div className="project-actions">
+                  {revealed && workspace.pinned && onSetWorkspaceGroup && (
+                    <button
+                      aria-label={t(lang, "projectGroupEdit")}
+                      disabled={busy || groupEditor !== null || renamingWorkspaceKey !== null}
+                      onClick={(event) => {
+                        groupOrigin.current = event.currentTarget
+                        setGroupEditor({
+                          key: workspace.key,
+                          path: workspace.path,
+                          draft: group,
+                          failed: false,
+                        })
+                      }}
+                      title={t(lang, "projectGroupEdit")}
+                      type="button"
+                    >
+                      <Icon name="tag" size={12} />
+                    </button>
+                  )}
                   <button
                     aria-label={t(lang, "renameProject")}
-                    disabled={busy}
+                    disabled={busy || groupEditor !== null}
                     onClick={() => onStartWorkspaceRename(workspace)}
                     title={t(lang, "renameProject")}
                     type="button"
@@ -415,7 +635,7 @@ export function ProjectRail({
                   <button
                     aria-label={t(lang, "removeProject")}
                     className="project-remove"
-                    disabled={busy}
+                    disabled={busy || groupEditor !== null}
                     onClick={(event) => {
                       removalFocusRef.current =
                         document.activeElement === event.currentTarget

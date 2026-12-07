@@ -41,6 +41,7 @@ import {
   saveSettingsBundle,
   saveWorkspaceSelection,
   setSessionTitlePin,
+  setWorkspaceGroup,
   setTerminalPrimaryProviderPin,
   sendSwitchInputRecovery,
   sessionLeaseConflictDetails,
@@ -57,12 +58,14 @@ import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
 import { SessionCopyModal } from "./SessionCopyModal"
+import { DesktopNavigation, type NavigationDestination } from "./DesktopNavigation"
 import { ImportSessionModal } from "./ImportSessionModal"
 import { Icon } from "./Icon"
 import { thinkingOptionsForModel } from "./ModelPicker"
 import { catalogModelForSelector } from "./modelPassportMetadata"
 import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
+import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectRail } from "./ProjectRail"
 import {
   hasMatchingProjectPresetEvidence,
@@ -95,6 +98,7 @@ import {
 import { ResourceHealthPanel } from "./ResourceHealthPanel"
 import { SettingsPanel } from "./SettingsPanel"
 import { SettingsRecoveryScreen } from "./SettingsRecoveryScreen"
+import { TerminalTabPicker } from "./TerminalTabPicker"
 import { TerminalWorkspace } from "./TerminalWorkspace"
 import { Topbar } from "./Topbar"
 import { TranscriptModal } from "./TranscriptModal"
@@ -284,11 +288,24 @@ function App() {
   const proxyProvidersRef = useRef<readonly string[]>([])
   proxyProvidersRef.current = payload?.settings.proxyProviders ?? []
   const [appVersion, setAppVersion] = useState(packageMetadata.version)
+  const [instructionsTarget, setInstructionsTarget] = useState<{
+    key: string
+    path: string
+  } | null>(null)
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string | null>(null)
   const selectedWorkspace = useMemo(() => {
     if (!payload || !selectedWorkspaceKey) return null
     return payload.workspaces.find((workspace) => workspace.key === selectedWorkspaceKey) ?? null
   }, [payload, selectedWorkspaceKey])
+  const showInstructions = Boolean(
+    instructionsTarget &&
+    selectedWorkspace?.pinned &&
+    selectedWorkspace.key === instructionsTarget.key &&
+    selectedWorkspace.path === instructionsTarget.path,
+  )
+  useEffect(() => {
+    if (instructionsTarget && !showInstructions) setInstructionsTarget(null)
+  }, [instructionsTarget, showInstructions])
 
   const selectedWorkspacePath = payload ? (selectedWorkspace?.path ?? null) : undefined
   const currentWorkspacePathRef = useRef(selectedWorkspacePath)
@@ -374,6 +391,9 @@ function App() {
   const [toastState, setToastState] = useState(createToastState)
   const [launching, setLaunching] = useState<string | null>(null)
   const launchingRef = useRef(false)
+  const [navigationOpen, setNavigationOpen] = useState(false)
+  const [navigationTabPickerOpen, setNavigationTabPickerOpen] = useState(false)
+  const [navigationFocusWorkspace, setNavigationFocusWorkspace] = useState(false)
   const [settingsOpenedAt, setSettingsOpenedAt] = useState<number | null>(null)
   const settingsOpen = settingsOpenedAt !== null
   const settingsSaveGenerationRef = useRef(0)
@@ -3318,6 +3338,98 @@ function App() {
     ],
   )
 
+  const navigationEnterHeld = useRef(false)
+  useEffect(() => {
+    const stopRepeatedEnter = (event: KeyboardEvent) => {
+      if (!navigationEnterHeld.current || event.key !== "Enter") return
+      if (!event.repeat) {
+        navigationEnterHeld.current = false
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    const releaseEnter = (event: KeyboardEvent) => {
+      if (event.key === "Enter") navigationEnterHeld.current = false
+    }
+    const reset = () => {
+      navigationEnterHeld.current = false
+    }
+    window.addEventListener("keydown", stopRepeatedEnter, true)
+    window.addEventListener("keyup", releaseEnter, true)
+    window.addEventListener("blur", reset)
+    return () => {
+      window.removeEventListener("keydown", stopRepeatedEnter, true)
+      window.removeEventListener("keyup", releaseEnter, true)
+      window.removeEventListener("blur", reset)
+    }
+  }, [])
+
+  const navigationAvailable = Boolean(
+    payload &&
+    !startupWorkspaceWarning &&
+    !settingsRecovery &&
+    !installingClientUpdate &&
+    !launching &&
+    !incidentCenterOpen &&
+    !resourceHealthOpen &&
+    !settingsOpen &&
+    !codexOpen &&
+    !ompFilePickerOpen &&
+    !copySession &&
+    !pendingOmpImportPath &&
+    !transcriptSession &&
+    !showInstructions &&
+    !presetEditorWorkspace &&
+    !navigationTabPickerOpen,
+  )
+  useEffect(() => {
+    if (!navigationAvailable) setNavigationOpen(false)
+  }, [navigationAvailable])
+  useEffect(() => {
+    if (tabs.length === 0) setNavigationTabPickerOpen(false)
+  }, [tabs.length])
+  const openDesktopNavigation = () => {
+    if (
+      navigationAvailable &&
+      !launchingRef.current &&
+      !isInstallingClientUpdate() &&
+      !document.querySelector('[aria-modal="true"]')
+    )
+      setNavigationOpen(true)
+  }
+  useLayoutEffect(() => {
+    if (!navigationFocusWorkspace) return
+    setNavigationFocusWorkspace(false)
+    document.getElementById("workspace-main")?.focus({ preventScroll: true })
+  }, [navigationFocusWorkspace])
+  const navigateTo = (where: NavigationDestination, fromEnter: boolean) => {
+    if (
+      !navigationOpen ||
+      !navigationAvailable ||
+      launchingRef.current ||
+      isInstallingClientUpdate()
+    )
+      return
+    // A held Enter belongs to the navigation dialog, not the next screen's focused control.
+    navigationEnterHeld.current = fromEnter
+    setNavigationOpen(false)
+    if (where === "workspace") {
+      if (!selectedWorkspace) return
+      ++sessionSelectionRequestRef.current
+      setActiveTabId(null)
+      setNavigationFocusWorkspace(true)
+    } else if (where === "tabs") {
+      if (tabsRef.current.length) setNavigationTabPickerOpen(true)
+    } else if (where === "settings") {
+      setSettingsOpenedAt(Date.now())
+    } else if (where === "resources") {
+      openResourceHealth()
+    } else if (where === "incidents") {
+      openIncidentCenter()
+    }
+  }
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
@@ -3336,13 +3448,28 @@ function App() {
         ompFilePickerOpen ||
         copySession ||
         pendingOmpImportPath ||
-        transcriptSession
+        transcriptSession ||
+        showInstructions ||
+        navigationOpen ||
+        navigationTabPickerOpen
       )
         return
-      const target = event.target as HTMLElement | null
+      const target = event.target instanceof Element ? event.target : null
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return
       const modifier = (event.ctrlKey || event.metaKey) && !event.altKey
-      if (modifier && event.shiftKey && event.code === "KeyO") {
+      if (modifier && event.shiftKey && event.code === "KeyP") {
+        if (
+          event.repeat ||
+          target?.closest(".xterm") ||
+          !navigationAvailable ||
+          launchingRef.current ||
+          isInstallingClientUpdate() ||
+          document.querySelector('[aria-modal="true"]')
+        )
+          return
+        event.preventDefault()
+        setNavigationOpen(true)
+      } else if (modifier && event.shiftKey && event.code === "KeyO") {
         event.preventDefault()
         void openFolder()
       } else if (modifier && !event.shiftKey && event.code === "KeyB") {
@@ -3373,6 +3500,10 @@ function App() {
     focusPersistentRailControl,
     incidentCenterOpen,
     presetEditorWorkspace,
+    isInstallingClientUpdate,
+    navigationAvailable,
+    navigationOpen,
+    navigationTabPickerOpen,
     launchSession,
     openFolder,
     ompFilePickerOpen,
@@ -3383,6 +3514,7 @@ function App() {
     resourceHealthOpen,
     settingsOpen,
     transcriptSession,
+    showInstructions,
   ])
 
   if (settingsRecovery) {
@@ -3475,6 +3607,8 @@ function App() {
         resourceHealth={resourceHealth}
         resourceHealthOpen={resourceHealthOpen}
         resourceTriggerRef={resourceHealthTriggerRef}
+        navigationAvailable={navigationAvailable || navigationOpen || navigationTabPickerOpen}
+        onOpenNavigation={openDesktopNavigation}
         onOpenIncidentCenter={openIncidentCenter}
         onOpenResourceHealth={openResourceHealth}
         onOpenSettings={() => {
@@ -3583,7 +3717,10 @@ function App() {
             copySession !== null ||
             pendingOmpImportPath !== null ||
             transcriptSession !== null ||
-            presetEditorWorkspace !== null
+            presetEditorWorkspace !== null ||
+            showInstructions ||
+            navigationOpen ||
+            navigationTabPickerOpen
           }
           autoOpen={railAutoOpen}
           dropActive={projectDropActive}
@@ -3603,12 +3740,36 @@ function App() {
           workspaceBusyKey={workspaceBusyKey}
           workspaceNameValue={workspaceNameValue}
           onRemoveWorkspace={(workspace) => void removeWorkspace(workspace)}
+          workspaceGroups={payload.settings.workspaceGroups}
+          onSetWorkspaceGroup={async (workspace, group) => {
+            const savedGroup = await setWorkspaceGroup(workspace.path, workspace.key, group)
+            setPayload((current) => {
+              if (
+                !current?.workspaces.some(
+                  (entry) =>
+                    entry.key === workspace.key && entry.path === workspace.path && entry.pinned,
+                )
+              )
+                return current
+              const workspaceGroups = { ...current.settings.workspaceGroups }
+              if (savedGroup === null) delete workspaceGroups[workspace.path]
+              else workspaceGroups[workspace.path] = savedGroup
+              return { ...current, settings: { ...current.settings, workspaceGroups } }
+            })
+          }}
           onStartWorkspaceRename={startWorkspaceRename}
           onSubmitWorkspaceRename={(workspace) => void submitWorkspaceRename(workspace)}
           onWorkspaceNameChange={changeWorkspaceName}
           onWorkspaceRenameKeyDown={handleWorkspaceRenameKeyDown}
           sessionList={{
             canLaunch: payload.runtime.ompAvailable && !installingClientUpdate,
+            onShowProjectInstructions: selectedWorkspace?.pinned
+              ? () =>
+                  setInstructionsTarget({
+                    key: selectedWorkspace.key,
+                    path: selectedWorkspace.path,
+                  })
+              : undefined,
             allSessions: workspaceSessions,
             deletingSessionId,
             lang,
@@ -3799,6 +3960,33 @@ function App() {
         />
       </div>
 
+      {navigationOpen && navigationAvailable && (
+        <DesktopNavigation
+          available={[
+            ...(selectedWorkspace ? ["workspace" as const] : []),
+            ...(tabs.length ? ["tabs" as const] : []),
+            "settings",
+            "resources",
+            "incidents",
+          ]}
+          language={lang}
+          onClose={() => setNavigationOpen(false)}
+          onNavigate={navigateTo}
+        />
+      )}
+      {navigationTabPickerOpen && tabs.length > 0 && (
+        <TerminalTabPicker
+          activeTabId={activeTabId}
+          language={lang}
+          onClose={() => setNavigationTabPickerOpen(false)}
+          onSelect={(id) => {
+            setNavigationTabPickerOpen(false)
+            focusTerminal(id)
+          }}
+          runtimeStatusByTerminal={runtimeStatusByTerminal}
+          tabs={tabs}
+        />
+      )}
       {resourceHealthOpen && (
         <ResourceHealthPanel
           error={resourceHealthError}
@@ -3868,6 +4056,15 @@ function App() {
           onSaved={handleSettingsSaved}
           runtime={payload.runtime}
           settings={payload.settings}
+        />
+      )}
+
+      {showInstructions && instructionsTarget && (
+        <ProjectInstructionsModal
+          language={lang}
+          path={instructionsTarget.path}
+          workspaceKey={instructionsTarget.key}
+          onClose={() => setInstructionsTarget(null)}
         />
       )}
 

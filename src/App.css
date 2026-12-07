@@ -666,6 +666,7 @@ button:disabled {
 }
 
 .project-search input,
+.project-group-editor input,
 .project-order select {
   width: 100%;
   min-width: 0;
@@ -679,9 +680,62 @@ button:disabled {
 }
 
 .project-search input:focus-visible,
+.project-group-editor input:focus-visible,
 .project-order select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.project-group-editor {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.project-group-editor strong,
+.project-group-editor small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-group-editor > small:first-of-type {
+  white-space: nowrap;
+}
+
+.project-group-editor label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.75rem;
+}
+
+.project-group-editor small {
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+.project-group-editor [role="alert"] {
+  color: var(--chrome-danger-text, #ff9b91);
+}
+
+.project-group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.project-group-actions .button {
+  padding: 4px 8px;
+  font-size: 0.75rem;
+}
+
+.project-group-actions button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .project-search-count {
@@ -6377,4 +6431,45 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
 .project-bookmarks .recent-resume {
   width: 100%;
   text-align: start;
+}
+
+.project-instructions-panel {
+  width: min(44rem, 100%);
+}
+
+.project-instructions-path,
+.project-instructions-text {
+  overflow-wrap: anywhere;
+}
+
+.project-instructions-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block: 0.8rem;
+}
+
+.project-instructions-files [aria-pressed="true"] {
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.project-instructions-text {
+  margin: 0;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.desktop-navigation-result {
+  cursor: pointer;
+}
+
+.desktop-navigation-result[aria-selected="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.desktop-navigation-trigger[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
 }

@@ -2276,6 +2276,180 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
+  it("opens quick navigation from the shell but leaves typing and terminal keys alone", async () => {
+    await act(async () => root.render(<App />))
+    const button = element(".desktop-navigation-trigger")
+    const field = element(".search-box input")
+    const event = () =>
+      new KeyboardEvent("keydown", {
+        ctrlKey: true,
+        shiftKey: true,
+        code: "KeyP",
+        bubbles: true,
+        cancelable: true,
+      })
+    act(() => field.dispatchEvent(event()))
+    expect(container.querySelector(".desktop-navigation")).toBeNull()
+    const terminal = document.createElement("div")
+    terminal.className = "xterm"
+    container.append(terminal)
+    try {
+      const shortcut = event()
+      act(() => terminal.dispatchEvent(shortcut))
+      expect(shortcut.defaultPrevented).toBe(false)
+      expect(container.querySelector(".desktop-navigation")).toBeNull()
+    } finally {
+      terminal.remove()
+    }
+    const shortcut = event()
+    act(() => button.dispatchEvent(shortcut))
+    expect(shortcut.defaultPrevented).toBe(true)
+    const input = element(".desktop-navigation input")
+    expect(document.activeElement).toBe(input)
+    act(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          ctrlKey: true,
+          code: "KeyN",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    expect(container.querySelector(".desktop-navigation")).toBeNull()
+    expect(document.activeElement).toBe(element("#workspace-main"))
+    expect(open).not.toHaveBeenCalled()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("isolates quick navigation while project instructions have focus", async () => {
+    const initial = workspacePayload("Alpha", "Beta")
+    initial.workspaces = initial.workspaces.map((workspace) => ({ ...workspace, pinned: true }))
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    await act(async () => root.render(<App />))
+    const instructions = element<HTMLButtonElement>(".project-instructions-button")
+    const navigation = element<HTMLButtonElement>(".desktop-navigation-trigger")
+    invokeMock.mockResolvedValueOnce([])
+    await act(async () => instructions.click())
+    const dialog = element(".project-instructions-panel")
+    expect(navigation.getAttribute("aria-disabled")).toBe("true")
+    act(() => navigation.click())
+    for (const code of ["KeyP", "KeyN"]) {
+      act(() =>
+        dialog.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            ctrlKey: true,
+            shiftKey: code === "KeyP",
+            code,
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      )
+    }
+    expect(container.querySelector(".desktop-navigation")).toBeNull()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    act(() =>
+      dialog.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(container.querySelector(".project-instructions-panel")).toBeNull()
+    expect(document.activeElement).toBe(instructions)
+    expect(navigation.getAttribute("aria-disabled")).not.toBe("true")
+    act(() => navigation.click())
+    expect(container.querySelector(".desktop-navigation")).not.toBeNull()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("restores the launcher after Settings and does not forward held Enter into an open tab", async () => {
+    vi.mocked(api.startTerminal).mockResolvedValueOnce(started)
+    await act(async () => root.render(<App />))
+    const button = element(".desktop-navigation-trigger")
+    await act(async () => button.click())
+    const routes = () => [
+      ...container.querySelectorAll<HTMLElement>(".desktop-navigation [role=option]"),
+    ]
+    const settings = routes().find((item) => item.id.endsWith("-settings"))!
+    await act(async () => settings.click())
+    const settingsDialog = element<HTMLElement>('[aria-modal="true"]')
+    expect(settingsDialog.classList.contains("desktop-navigation")).toBe(false)
+    await act(async () =>
+      settingsDialog.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(container.querySelector('[aria-modal="true"]')).toBeNull()
+    expect(document.activeElement).toBe(button)
+    await act(async () => element(".new-session-button").click())
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    await act(async () => button.click())
+    const navInput = element(".desktop-navigation input")
+    await act(async () => {
+      navInput.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    })
+    await act(async () => {
+      navInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    })
+    const picker = element(".terminal-tab-picker input")
+    await act(async () =>
+      picker.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(container.querySelector(".terminal-tab-picker")).not.toBeNull()
+    expect(document.activeElement).toBe(picker)
+    await act(async () =>
+      picker.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(container.querySelector(".terminal-tab-picker")).toBeNull()
+    expect(document.activeElement).toBe(button)
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+  })
+
+  it("consumes held Enter after navigation to a panel with an initially focused button", async () => {
+    await act(async () => root.render(<App />))
+    await act(async () => element(".desktop-navigation-trigger").click())
+    const input = element<HTMLInputElement>(".desktop-navigation input")
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "память")
+    act(() => input.dispatchEvent(new Event("input", { bubbles: true })))
+    expect(container.querySelectorAll(".desktop-navigation [role=option]")).toHaveLength(1)
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    const button = element<HTMLButtonElement>('[aria-labelledby="resource-health-title"] button')
+    expect(document.activeElement).toBe(button)
+    const enter = (repeat: boolean) =>
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat,
+        bubbles: true,
+        cancelable: true,
+      })
+    const held = enter(true)
+    act(() => button.dispatchEvent(held))
+    expect(held.defaultPrevented).toBe(true)
+    act(() => button.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })))
+    const released = enter(false)
+    act(() => button.dispatchEvent(released))
+    expect(released.defaultPrevented).toBe(false)
+  })
+
   it("does not let a background skip link bypass startup recovery", async () => {
     vi.mocked(api.bootstrap).mockResolvedValue(warningPayload)
     await act(async () => root.render(<App />))
