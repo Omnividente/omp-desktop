@@ -7233,3 +7233,87 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
 .project-file-journal .recorded-files-list li {
   overflow-wrap: anywhere;
 }
+
+.side-question-topic {
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  margin-block: 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.side-question-toggle {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.4rem;
+  padding: 0.5rem 0.65rem;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+
+.side-question-toggle svg {
+  margin-block-start: 0.15rem;
+}
+
+.side-question-toggle[aria-expanded="true"] svg {
+  rotate: 90deg;
+}
+
+.saved-side-questions-panel .recorded-files-scope {
+  color: var(--text-soft);
+}
+
+.side-question-toggle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  border-radius: inherit;
+}
+
+.side-question-heading {
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+
+.side-question-toggle .side-question-meta {
+  display: block;
+  margin-block-start: 0.15rem;
+}
+
+.side-question-meta {
+  color: var(--text-soft);
+  font-size: 0.8rem;
+}
+
+.side-question-meta time {
+  margin-inline-start: 0.6rem;
+}
+
+.side-question-answer,
+.side-question-follow-up {
+  padding: 0.5rem 0.65rem;
+  border-top: 1px solid var(--line);
+}
+
+.side-question-follow-up > .side-question-text {
+  font-weight: 600;
+}
+
+.side-question-follow-up > .side-question-answer {
+  padding-inline: 0;
+  border: 0;
+}
+
+.side-question-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.side-question-full-heading {
+  padding: 0.5rem 0.65rem;
+  font-weight: 600;
+}

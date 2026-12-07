@@ -14,11 +14,13 @@ mod project_prompts;
 mod project_worktrees;
 mod provider_config;
 mod resource_health;
+mod saved_session_artifacts;
 mod secrets;
 mod session_deletion;
 mod session_file_changes;
 mod session_inline_edits;
 mod session_lease;
+mod session_side_questions;
 mod sessions;
 mod settings;
 mod startup_workspace;
@@ -2146,7 +2148,7 @@ async fn search_project_dialogue(
 
 #[tauri::command]
 async fn read_recorded_file_changes(
-    request: session_file_changes::RecordedFileChangesRequest,
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
     app: AppHandle,
 ) -> Result<Option<session_file_changes::RecordedFileChanges>, AppError> {
     run_blocking(
@@ -2174,7 +2176,7 @@ async fn read_recorded_file_changes(
 
 #[tauri::command]
 async fn read_recorded_file_edits(
-    request: session_file_changes::RecordedFileChangesRequest,
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
     literal_path: String,
     expected_revision: String,
     app: AppHandle,
@@ -2195,6 +2197,34 @@ async fn read_recorded_file_edits(
             let result = sessions::with_session_import_guard(|| {
                 session_file_changes::read_edits(&root, &request, &literal_path, &expected_revision)
                     .ok()
+            });
+            check_dialogue_workspace_visible(&settings_snapshot(&app, &settings)?, &request.cwd)?;
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_saved_side_questions(
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
+    app: AppHandle,
+) -> Result<Option<session_side_questions::SavedSideQuestions>, AppError> {
+    run_blocking(
+        "чтения дополнительных вопросов",
+        "session_side_questions_read_failed",
+        "Сохранённые дополнительные вопросы недоступны",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if check_dialogue_workspace_visible(&snapshot, &request.cwd).is_err() {
+                return Ok(None);
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            let result = sessions::with_session_import_guard(|| {
+                session_side_questions::read(&root, &request).ok()
             });
             check_dialogue_workspace_visible(&settings_snapshot(&app, &settings)?, &request.cwd)?;
             Ok(result)
@@ -2392,6 +2422,7 @@ pub fn run() {
             dialogue_export::save_loaded_dialogue,
             read_recorded_file_changes,
             read_recorded_file_edits,
+            read_saved_side_questions,
             read_session_answers,
             read_project_instructions,
             read_transcript_page,

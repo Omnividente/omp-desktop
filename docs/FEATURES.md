@@ -308,3 +308,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - One codebase and installable packages for Windows and Linux.
 
 Use the magnifier in the Oh My Pi terminal, or **Ctrl+Shift+F** when it has focus, to find literal, case-sensitive text in that tab’s current terminal buffer. Enter selects the next match; Shift+Enter selects the previous one. Escape closes the search and returns to the terminal. The search does not send its query to Oh My Pi or search saved session history. If Oh My Pi switches to its fullscreen screen, its current buffer does not include the normal scrollback. Very large buffers can exceed the search limit, especially when lines wrap.
+
+### Saved side questions
+
+In the saved transcript, open **Side questions (/btw)** to read the questions, answers and follow-ups that Oh My Pi saved separately from the main dialogue. Desktop never starts or resumes OMP, sends a request, or opens nested agents’ histories for this view. The window shows saved text and saved status, not a live inference indicator. Long text and omitted entries are marked; a missing or blocked archive is not an empty saved history. Attachments, on-disk display title sidecars, and internal errors are not displayed.

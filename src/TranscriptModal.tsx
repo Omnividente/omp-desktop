@@ -29,6 +29,7 @@ import { HistoryReadReport } from "./HistoryReadReport"
 import { TranscriptAnswerTimings } from "./TranscriptAnswerTimings"
 import { projectDraftMessageText } from "./projectPromptDraft"
 import { RecordedFileChangesDialog } from "./RecordedFileChangesDialog"
+import { SavedSideQuestionsDialog } from "./SavedSideQuestionsDialog"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -160,34 +161,37 @@ export function TranscriptModal({
   const [sourceMode, setSourceMode] = useState(initialSourceMode)
   const [wrapCode, setWrapCode] = useState(false)
   const wrappingCode = wrapCode && !sourceMode
-  const [fileChangesRequest, setFileChangesRequest] = useState<{
+  const [savedPanelRequest, setSavedPanelRequest] = useState<{
+    kind: "files" | "sideQuestions"
     transcript: SessionTranscript
     selected: SessionSummary
   } | null>(null)
-  const fileChangesRequestIsCurrent =
-    fileChangesRequest !== null &&
-    fileChangesRequest.transcript === transcript &&
-    fileChangesRequest.selected === transcriptSession &&
+  const savedPanelRequestIsCurrent =
+    savedPanelRequest !== null &&
+    savedPanelRequest.transcript === transcript &&
+    savedPanelRequest.selected === transcriptSession &&
     !transcriptLoading && !suspended
   const fileChangesTrigger = useRef<HTMLButtonElement>(null)
-  const restoreFileChangesTrigger = useRef<typeof fileChangesRequest>(null)
-  const closeFileChanges = () => {
-    restoreFileChangesTrigger.current = fileChangesRequest
-    setFileChangesRequest(null)
+  const sideQuestionsTrigger = useRef<HTMLButtonElement>(null)
+  const restoreSavedPanelTrigger = useRef<typeof savedPanelRequest>(null)
+  const closeSavedPanel = () => {
+    restoreSavedPanelTrigger.current = savedPanelRequest
+    setSavedPanelRequest(null)
   }
   useLayoutEffect(() => {
-    if (fileChangesRequest && !fileChangesRequestIsCurrent) {
+    if (savedPanelRequest && !savedPanelRequestIsCurrent) {
       // A late result from the previously selected archive must never cover the new reader.
-      setFileChangesRequest(null)
+      setSavedPanelRequest(null)
     }
-    const restore = restoreFileChangesTrigger.current
-    if (!fileChangesRequest && restore) {
-      restoreFileChangesTrigger.current = null
+    const restore = restoreSavedPanelTrigger.current
+    if (!savedPanelRequest && restore) {
+      restoreSavedPanelTrigger.current = null
       if (restore.transcript === transcript && restore.selected === transcriptSession) {
-        fileChangesTrigger.current?.focus({ preventScroll: true })
+        const trigger = restore.kind === "files" ? fileChangesTrigger : sideQuestionsTrigger
+        trigger.current?.focus({ preventScroll: true })
       }
     }
-  }, [fileChangesRequest, fileChangesRequestIsCurrent, transcript, transcriptSession])
+  }, [savedPanelRequest, savedPanelRequestIsCurrent, transcript, transcriptSession])
   const handleModalKeyDown = useModalFocus(panelRef, onClose, { enabled: !suspended })
   const [matchCase, setMatchCase] = useState(false)
   const [bookmarks, setBookmarks] = useState(() => readTranscriptBookmarks())
@@ -834,8 +838,8 @@ export function TranscriptModal({
   const transcriptDialog = (
     <div
       className="settings-backdrop"
-      inert={suspended || fileChangesRequestIsCurrent || undefined}
-      onMouseDown={suspended || fileChangesRequestIsCurrent ? undefined : onClose}
+      inert={suspended || savedPanelRequestIsCurrent || undefined}
+      onMouseDown={suspended || savedPanelRequestIsCurrent ? undefined : onClose}
       role="presentation"
       style={suspended ? { visibility: "hidden" } : undefined}
     >
@@ -874,12 +878,32 @@ export function TranscriptModal({
               <button
                 aria-label={t(lang, "recordedFilesButton")}
                 className="icon-button"
-                onClick={() => setFileChangesRequest({ transcript, selected: transcriptSession })}
+                onClick={() =>
+                  setSavedPanelRequest({ kind: "files", transcript, selected: transcriptSession })
+                }
                 ref={fileChangesTrigger}
                 title={t(lang, "recordedFilesButton")}
                 type="button"
               >
                 <Icon name="folder" />
+              </button>
+            )}
+            {transcript && (
+              <button
+                aria-label={t(lang, "sideQuestionsTitle")}
+                className="icon-button"
+                onClick={() =>
+                  setSavedPanelRequest({
+                    kind: "sideQuestions",
+                    transcript,
+                    selected: transcriptSession,
+                  })
+                }
+                ref={sideQuestionsTrigger}
+                title={t(lang, "sideQuestionsTitle")}
+                type="button"
+              >
+                <Icon name="reply" />
               </button>
             )}
             {!bookmarkReader && onReread && (
@@ -1725,13 +1749,20 @@ export function TranscriptModal({
   return (
     <>
       {transcriptDialog}
-      {fileChangesRequestIsCurrent && (
-        <RecordedFileChangesDialog
-          lang={lang}
-          onClose={closeFileChanges}
-          session={fileChangesRequest.transcript.session}
-        />
-      )}
+      {savedPanelRequestIsCurrent &&
+        (savedPanelRequest.kind === "files" ? (
+          <RecordedFileChangesDialog
+            lang={lang}
+            onClose={closeSavedPanel}
+            session={savedPanelRequest.transcript.session}
+          />
+        ) : (
+          <SavedSideQuestionsDialog
+            lang={lang}
+            onClose={closeSavedPanel}
+            session={savedPanelRequest.transcript.session}
+          />
+        ))}
     </>
   )
 }
