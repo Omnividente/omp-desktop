@@ -111,6 +111,15 @@ fn unavailable() -> io::Error {
     io::Error::other("Project template unavailable or outside preview limits")
 }
 
+// A checked ordinary file, in an explicitly selected local directory.
+pub(crate) fn open_selected_regular(path: &Path, name: &str, max_bytes: u64) -> io::Result<File> {
+    if path.file_name() != Some(std::ffi::OsStr::new(name)) || !safe_segment(name) {
+        return Err(unavailable());
+    }
+    let directory = Directory::project(path.parent().ok_or_else(unavailable)?)?;
+    directory.open_regular_bounded(name, max_bytes)
+}
+
 fn prompts_root(root: &Path) -> io::Result<Directory> {
     Directory::project(root)?.subdir(".omp")?.subdir("prompts")
 }

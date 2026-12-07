@@ -9368,4 +9368,46 @@ describe("App lifecycle serialization", () => {
     expect(confirm).toHaveBeenCalledTimes(2)
     expect(api.removeWorkspace).not.toHaveBeenCalled()
   })
+  it("finds a native pin in the sidebar without opening a terminal or transcript", async () => {
+    const projects = workspacePayload("A", "B")
+    projects.settings = {
+      ...projects.settings,
+      lastWorkspace: "C:/fixture/A",
+      railMode: "expanded",
+      language: "en",
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue(projects)
+    const pinned = projects.sessions.find((session) => session.cwd === "C:/fixture/A")!
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "pick_native_session_pins") return [pinned.id]
+      return undefined
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element('button[aria-label="Pinned in OMP"]').click())
+    const dialog = element('section[aria-labelledby="native-session-pins-title"]')
+    await act(async () => {
+      const choose = Array.from(dialog.querySelectorAll("button")).find((item) =>
+        item.textContent?.includes("Choose file"),
+      )
+      choose?.click()
+    })
+    const row = Array.from(dialog.querySelectorAll("button")).find(
+      (item) => item.getAttribute("aria-label") === `Find in history: ${pinned.title}`,
+    )!
+    expect(row).toBeDefined()
+    await act(async () => {
+      row.focus()
+      row.click()
+    })
+    expect(
+      container.querySelector('section[aria-labelledby="native-session-pins-title"]'),
+    ).toBeNull()
+    const active = element(".session-item.is-selected .session-select")
+    expect(active.getAttribute("aria-label")).toBe(pinned.title)
+    expect(document.activeElement).toBe(active)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(invokeMock.mock.calls.some(([command]) => command === "read_session_transcript")).toBe(
+      false,
+    )
+  })
 })

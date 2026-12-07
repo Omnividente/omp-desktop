@@ -20,6 +20,7 @@ mod session_deletion;
 mod session_file_changes;
 mod session_inline_edits;
 mod session_lease;
+mod session_pins;
 mod session_side_questions;
 mod sessions;
 mod settings;
@@ -2840,6 +2841,7 @@ pub fn run() {
             search_project_dialogue,
             read_saved_answer_preview,
             content_links::open_content_link,
+            session_pins::pick_native_session_pins,
             project_prompts::list_project_prompts,
             project_worktrees::list_project_worktrees,
             project_worktrees::read_project_git_checkout,

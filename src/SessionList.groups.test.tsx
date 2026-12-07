@@ -415,3 +415,107 @@ it("translates the row hint and leaves whitespace-only search enabled", async ()
   expect(titles()).toEqual(previousTitles)
   expect(container.querySelector<HTMLButtonElement>(".session-group-toggle")!.disabled).toBe(false)
 })
+
+it("reveals the exact pinned history card in a collapsed hierarchy without opening a session", async () => {
+  const target = current.allSessions[0]
+  const settle = vi.fn()
+  const request = { ...target, selectionRequest: 1, workspaceRequest: 1 }
+  await render({ onOpenNativePins: noop, onNativePinSettled: settle })
+  const pinTrigger = button("Pinned in OMP")
+  pinTrigger.focus()
+  await render({ nativePinLocate: request })
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(target.title)
+  expect(settle).toHaveBeenCalledWith(request, true)
+  expect(current.onSelectSession).not.toHaveBeenCalled()
+  expect(current.onLaunchSession).not.toHaveBeenCalled()
+  expect(current.onLoadTranscript).not.toHaveBeenCalled()
+})
+
+it("does not follow a pin if its exact known card has changed", async () => {
+  const target = current.allSessions[0]
+  const settle = vi.fn()
+  const request = { ...target, selectionRequest: 1, workspaceRequest: 1 }
+  await render({ onOpenNativePins: noop, onNativePinSettled: settle })
+  const pinTrigger = button("Pinned in OMP")
+  pinTrigger.focus()
+  const changed = current.allSessions.map((session) =>
+    session === target ? { ...session, createdAt: "different" } : session,
+  )
+  await render({
+    nativePinLocate: request,
+    allSessions: changed,
+    visibleSessions: changed,
+  })
+  expect(document.activeElement).toBe(pinTrigger)
+  expect(settle).toHaveBeenCalledWith(request, false)
+  expect(current.onLoadTranscript).not.toHaveBeenCalled()
+})
+
+it("does not scroll or change focus if the refreshed history makes a pin ambiguous", async () => {
+  const target = current.allSessions[0]
+  const request = { ...target, selectionRequest: 1, workspaceRequest: 1 }
+  const settle = vi.fn()
+  await render({ onOpenNativePins: noop, onNativePinSettled: settle })
+  const pinTrigger = button("Pinned in OMP")
+  pinTrigger.focus()
+  const changed = [
+    ...current.allSessions,
+    { ...target, filePath: "/synthetic/other.jsonl", title: "Late duplicate" },
+  ]
+  await render({ nativePinLocate: request, allSessions: changed, visibleSessions: changed })
+  expect(document.activeElement).toBe(pinTrigger)
+  expect(settle).toHaveBeenCalledWith(request, false)
+  expect(current.onSelectSession).not.toHaveBeenCalled()
+  expect(current.onLaunchSession).not.toHaveBeenCalled()
+})
+
+it("locates an offscreen pin in a narrow fractional viewport", async () => {
+  const allSessions = sessions(150, "wide").map((session) => ({
+    ...session,
+    parentSessionPath: null,
+  }))
+  const target = allSessions[0]
+  const request = { ...target, selectionRequest: 1, workspaceRequest: 1 }
+  const settle = vi.fn()
+  await render({
+    allSessions,
+    visibleSessions: allSessions,
+    onOpenNativePins: noop,
+    onNativePinSettled: settle,
+  })
+  const list = container.querySelector<HTMLElement>(".session-list")!
+  Object.defineProperty(list, "clientHeight", { configurable: true, get: () => 175 })
+  list.style.paddingTop = "6.5px"
+  const pinTrigger = button("Pinned in OMP")
+  pinTrigger.focus()
+  expect(titles()).not.toContain(target.title)
+  await render({ nativePinLocate: request })
+  expect(list.scrollTop).toBeGreaterThan(1000)
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(target.title)
+  expect(settle).toHaveBeenCalledWith(request, true)
+  expect(current.onLaunchSession).not.toHaveBeenCalled()
+})
+
+it("clears the visible model filter to reveal a different pinned OMP model", async () => {
+  const allSessions = current.allSessions.map((session, index) => ({
+    ...session,
+    model: index === 0 ? "fixture/alternate" : "fixture/current",
+  }))
+  const target = allSessions[0]
+  const settle = vi.fn()
+  const request = { ...target, selectionRequest: 1, workspaceRequest: 1 }
+  await render({ allSessions, visibleSessions: allSessions, onOpenNativePins: noop, onNativePinSettled: settle })
+  const select = container.querySelector<HTMLSelectElement>(".session-model-filter select")!
+  await act(async () => {
+    select.value = JSON.stringify("fixture/current")
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(titles()).not.toContain(target.title)
+  button("Pinned in OMP").focus()
+  await render({ nativePinLocate: request })
+  expect(select.value).toBe("all")
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(target.title)
+  expect(settle).toHaveBeenCalledWith(request, true)
+  expect(current.onLaunchSession).not.toHaveBeenCalled()
+  expect(current.onLoadTranscript).not.toHaveBeenCalled()
+})

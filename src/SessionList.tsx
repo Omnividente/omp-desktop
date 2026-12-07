@@ -39,6 +39,11 @@ const dateOptions = [
 
 const sessionItemKey = (item: FlattenedSessionTreeItem): string => item.session.id
 
+export type NativePinLocateRequest = Pick<
+  SessionSummary,
+  "id" | "filePath" | "cwd" | "createdAt"
+> & { selectionRequest: number; workspaceRequest: number }
+
 export interface SessionListProps {
   lang: Lang
   allSessions: SessionSummary[]
@@ -69,6 +74,9 @@ export interface SessionListProps {
   onSubmitRename: (session: SessionSummary) => void
   onRenameValueChange: (value: string) => void
   onRenameKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>, session: SessionSummary) => void
+  nativePinLocate?: NativePinLocateRequest | null
+  onNativePinSettled?: (request: NativePinLocateRequest, revealed: boolean) => void
+  onOpenNativePins?: () => void
   onOpenCodex: () => void
   onImportOmp: () => void
   onRevealWorkspace: (path: string) => void
@@ -140,6 +148,9 @@ function SessionListContent({
   onSubmitRename,
   onRenameValueChange,
   onRenameKeyDown,
+  nativePinLocate,
+  onNativePinSettled,
+  onOpenNativePins,
   onOpenCodex,
   onImportOmp,
   onRevealWorkspace,
@@ -157,6 +168,8 @@ function SessionListContent({
   onDateFilterChange: (period: SessionDatePeriod | null) => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
+  const nativePinsButtonRef = useRef<HTMLButtonElement>(null)
+  const nativePinScrollRef = useRef<{ request: NativePinLocateRequest; tries: number } | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const sessionRowsRef = useRef(new Map<string, HTMLDivElement>())
   const searchSelectionRef = useRef<{
@@ -418,6 +431,89 @@ function SessionListContent({
     }
   })
 
+  // A native pin reveals an already-known card, never loads its file or focuses a running tab.
+  useLayoutEffect(() => {
+    const pending = nativePinLocate
+    const list = listRef.current
+    if (!pending || !list || !onNativePinSettled) {
+      nativePinScrollRef.current = null
+      return
+    }
+    const isExact = (session: SessionSummary) =>
+      session.source === "omp" &&
+      session.id === pending.id &&
+      session.filePath === pending.filePath &&
+      session.cwd === pending.cwd &&
+      session.createdAt === pending.createdAt
+    if (
+      pending.cwd !== selectedWorkspacePath ||
+      allSessions.filter((session) => session.id === pending.id).length !== 1 ||
+      !allSessions.some(isExact) ||
+      search.trim().length > 0
+    ) {
+      onNativePinSettled(pending, false)
+      return
+    }
+    searchSelectionRef.current = null
+    if (selectedModel !== null) {
+      onModelFilterChange(null)
+      return
+    }
+    const ancestors = sessionGroupExpansionIds(sessionTree, pending.id)
+    if (ancestors.some((ancestor) => !expandedSessionIds.has(ancestor))) {
+      setExpandedSessionIds((current) => new Set([...current, ...ancestors]))
+      return
+    }
+    const index = flattenedSessions.findIndex((item) => isExact(item.session))
+    if (index >= 0) {
+      if (!sessionRowsRef.current.has(pending.id)) {
+        const previous = nativePinScrollRef.current
+        const tries = previous?.request === pending ? previous.tries : 0
+        if (tries < 2) {
+          nativePinScrollRef.current = { request: pending, tries: tries + 1 }
+          scrollToIndex(index)
+          return
+        }
+        onNativePinSettled(pending, false)
+        return
+      }
+      // Modal teardown also restores the trigger. Wait until all layout cleanup has
+      // run so that it cannot override the deliberate reveal focus.
+      let cancelled = false
+      queueMicrotask(() => {
+        if (cancelled) return
+        const target = sessionRowsRef.current
+          .get(pending.id)
+          ?.querySelector<HTMLElement>(".session-select")
+        const active = document.activeElement
+        if (target && (active === document.body || active === nativePinsButtonRef.current)) {
+          // A mounted native row can have a different actual box than the virtual
+          // viewport estimates. Let the WebView reveal that exact DOM control.
+          target.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+          target.focus({ preventScroll: true })
+        }
+        onNativePinSettled(pending, Boolean(target))
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+    onNativePinSettled(pending, false)
+  }, [
+    nativePinLocate,
+    onNativePinSettled,
+    onModelFilterChange,
+    selectedWorkspacePath,
+    allSessions,
+    search,
+    selectedModel,
+    sessionTree,
+    expandedSessionIds,
+    flattenedSessions,
+    virtualItems,
+    scrollToIndex,
+  ])
+
   const showEmpty = Boolean(selectedWorkspacePath) && flattenedSessions.length === 0
   const newSessionLabel = t(lang, launching === "new" ? "launching" : "btnNewSession")
 
@@ -471,6 +567,22 @@ function SessionListContent({
                     type="button"
                   >
                     <Icon name="clock" size={15} />
+                  </button>
+                )}
+                {onOpenNativePins && (
+                  <button
+                    aria-label={t(lang, "nativeSessionPins")}
+                    aria-haspopup="dialog"
+                    className="icon-button compact"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      onOpenNativePins()
+                    }}
+                    ref={nativePinsButtonRef}
+                    title={t(lang, "nativeSessionPins")}
+                    type="button"
+                  >
+                    <Icon name="pin" size={15} />
                   </button>
                 )}
                 <button
