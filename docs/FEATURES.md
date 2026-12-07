@@ -182,6 +182,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - The split-view button previews the live terminal of another open tab without moving input or tab selection. Click its normal tab to interact; the preview removes itself when that tab closes. The preview jumps to the latest output and fits the existing PTY to the smaller pane; it does not restart the process. A narrow workspace stacks the panes. The preview is not saved across Desktop restarts.
 - An open background tab is marked when Desktop observes new saved answer text. The tab picker can show only those tabs. Selecting a marked tab clears its marker; old history, tool steps and errors alone do not count. Markers do not persist after restart.
+- When the running OMP session records an outstanding tool confirmation, Desktop marks that terminal tab and its entry in open-tab search. OMP 19.4.0 was checked. The cue is based on readable records for the current run; if they are unavailable, it may be absent. Open the terminal to review and respond directly in OMP. Desktop does not confirm, decline, or change the runtime settings.
 
 - Closing the final terminal tab restores lost focus to Home's New session action, to Open folder when no workspace is selected, or to another enabled Home action when launching is unavailable. Restoration requires focus to have belonged to the removed interface; canceled closes and a newer focus choice outside it are respected. An initially empty workspace is not autofocused.
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   applyRuntimeEventToTab,
+  isWaitingForToolApproval,
   rememberPendingRuntimeTab,
   type PendingRuntimeTab,
   runtimeEventFeedback,
@@ -50,6 +51,36 @@ function event(overrides: Partial<PtyRuntimeEvent>): PtyRuntimeEvent {
 }
 
 describe("runtime event contract", () => {
+  it("scopes passive approval to the exact process activation, independent of path spelling", () => {
+    const live = { ...tab, toolApprovalScope: 17 }
+    const pending = event({ kind: "toolApprovalPending", toolApprovalScope: 17 })
+    expect(applyRuntimeEventToTab({ ...live, id: "other" }, pending)).not.toHaveProperty(
+      "toolApprovalPendingScope",
+    )
+    const waiting = applyRuntimeEventToTab(
+      { ...live, sessionPath: "/tmp/alias/session.jsonl" },
+      pending,
+    )
+    expect(isWaitingForToolApproval(waiting)).toBe(true)
+    expect(waiting.activity).toBe("idle")
+    expect(runtimeEventFeedback(pending)).toBeNull()
+    const stillWaiting = applyRuntimeEventToTab(waiting, event({ activity: "thinking" }))
+    expect(isWaitingForToolApproval(stillWaiting)).toBe(true)
+    const returnedToOldPath = {
+      ...stillWaiting,
+      sessionPath: tab.sessionPath,
+      toolApprovalScope: 19,
+    }
+    expect(isWaitingForToolApproval(returnedToOldPath)).toBe(false)
+    expect(applyRuntimeEventToTab(returnedToOldPath, pending)).toBe(returnedToOldPath)
+    const cleared = applyRuntimeEventToTab(
+      stillWaiting,
+      event({ kind: "toolApprovalCleared", toolApprovalScope: 17 }),
+    )
+    expect(isWaitingForToolApproval(cleared)).toBe(false)
+    expect(cleared.activity).toBe("thinking")
+  })
+
   it("applies model-change payload to the terminal tab", () => {
     const updated = applyRuntimeEventToTab(
       tab,

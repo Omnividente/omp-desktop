@@ -14,6 +14,7 @@ mod project_prompts;
 mod project_worktrees;
 mod provider_config;
 mod resource_health;
+mod runtime_approval;
 mod saved_branch;
 mod saved_session_artifacts;
 mod secrets;

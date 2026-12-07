@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react"
 import type { AddWorktree } from "./ProjectWorktrees"
+import { isWaitingForToolApproval } from "./runtimeEvents"
 import { CompletedAnswers } from "./CompletedAnswers"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -565,14 +566,17 @@ export function TerminalWorkspace({
               {tabs.map((tab, index) => {
                 const runtimeStatus = runtimeStatusByTerminal[tab.id] ?? "normal"
                 const hasNewAnswer = tabsWithNewAnswers.has(tab.id)
-                const visualStatus =
-                  runtimeStatus !== "normal"
+                const awaitingApproval = isWaitingForToolApproval(tab)
+                const visualStatus = awaitingApproval
+                  ? "approval"
+                  : runtimeStatus !== "normal"
                     ? runtimeStatus
                     : tab.activity === "thinking"
                       ? "thinking"
                       : "normal"
-                const accessibleStatus =
-                  runtimeStatus === "error"
+                const accessibleStatus = awaitingApproval
+                  ? t(language, "sessionApprovalPending")
+                  : runtimeStatus === "error"
                     ? t(language, "sessionErrorTitle")
                     : runtimeStatus === "fallback"
                       ? t(language, "sessionFallbackTitle")
@@ -654,18 +658,25 @@ export function TerminalWorkspace({
                           <Icon name="check" size={11} />
                         </span>
                       )}
-                      {runtimeStatus === "normal" && tab.activity === "thinking" && (
-                        <span aria-live="polite" className="terminal-tab-thinking">
-                          <span className="thinking-pulse" />
-                          {t(language, "thinkingShort")}
+                      {awaitingApproval && (
+                        <span aria-live="polite" className="terminal-tab-approval">
+                          {t(language, "sessionApprovalShort")}
                         </span>
                       )}
-                      {runtimeStatus === "error" && (
+                      {!awaitingApproval &&
+                        runtimeStatus === "normal" &&
+                        tab.activity === "thinking" && (
+                          <span aria-live="polite" className="terminal-tab-thinking">
+                            <span className="thinking-pulse" />
+                            {t(language, "thinkingShort")}
+                          </span>
+                        )}
+                      {!awaitingApproval && runtimeStatus === "error" && (
                         <span aria-live="assertive" className="terminal-tab-error">
                           {t(language, "sessionErrorShort")}
                         </span>
                       )}
-                      {runtimeStatus === "fallback" && (
+                      {!awaitingApproval && runtimeStatus === "fallback" && (
                         <span aria-live="polite" className="terminal-tab-fallback">
                           {t(language, "fallbackActive")}
                         </span>

@@ -153,6 +153,7 @@ import type {
   SettingsUnavailableDetails,
   SettingsSavePayload,
   SingleInstanceEvent,
+  TerminalStarted,
   TerminalTab,
   WorkspaceSummary,
   StartupModelSelection,
@@ -421,6 +422,7 @@ function App() {
       PendingRuntimeTab & { startupPresetAttested?: boolean; startupPresetAutoSeen?: boolean }
     >(),
   )
+  const earlyApprovalRef = useRef(new Map<string, PendingRuntimeTab>())
   const completionNotifiedRef = useRef(new Set<string>())
   const settingsWarningShownRef = useRef<string | null>(null)
   const pendingInitialInputRef = useRef(new Map<string, string>())
@@ -1412,8 +1414,23 @@ function App() {
       stop?.()
     }
   }, [acceptStartupWorkspaceWarning, applyPayload, refresh, showError])
+  const readStartedApproval = useCallback((started: TerminalStarted) => {
+    const cache = earlyApprovalRef.current
+    const early = cache.get(started.terminalId)
+    cache.delete(started.terminalId)
+    const toolApprovalScope = early?.toolApprovalScope ?? started.toolApprovalScope
+    return {
+      toolApprovalScope,
+      toolApprovalPendingScope:
+        early?.toolApprovalPendingScope === toolApprovalScope
+          ? early?.toolApprovalPendingScope
+          : null,
+    }
+  }, [])
+
   useEffect(() => {
     let disposed = false
+    const earlyApprovals = earlyApprovalRef.current
     const earlyRuntime = earlyRuntimeRef.current
     const runtimeModels = runtimeModelsRef.current
     let runtimeFrame: number | null = null
@@ -1516,7 +1533,7 @@ function App() {
     const unlistenSession = listen<PtySessionEvent>("pty-session", ({ payload: event }) => {
       if (disposed) return
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
-      const { session } = event
+      const { session, toolApprovalScope } = event
       discoveredSessionsRef.current.set(event.terminalId, session)
       keepAnswerPaths((id, path) => id !== event.terminalId || path === session.filePath)
       const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
@@ -1530,6 +1547,22 @@ function App() {
       }
       const published = tabsRef.current.find((tab) => tab.id === event.terminalId)
       // A discovered session can still carry the historical model, not a startup acknowledgement.
+      if (
+        toolApprovalScope !== undefined &&
+        !tabsRef.current.some((tab) => tab.id === event.terminalId) &&
+        (launchingRef.current || restartingTerminalIdsRef.current.size > 0)
+      ) {
+        const prior = earlyApprovals.get(event.terminalId)
+        if (!prior && earlyApprovals.size >= 64)
+          earlyApprovals.delete(earlyApprovals.keys().next().value!)
+        earlyApprovals.set(event.terminalId, {
+          ...prior,
+          id: event.terminalId,
+          toolApprovalScope,
+          toolApprovalPendingScope:
+            prior?.toolApprovalPendingScope === toolApprovalScope ? toolApprovalScope : null,
+        })
+      }
       if (
         session.model &&
         !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
@@ -1582,6 +1615,15 @@ function App() {
                 pinnedTitle: session.pinnedTitle,
                 sessionId: session.id,
                 sessionPath: session.filePath,
+                ...(toolApprovalScope !== undefined
+                  ? {
+                      toolApprovalScope,
+                      toolApprovalPendingScope:
+                        tab.toolApprovalPendingScope === toolApprovalScope
+                          ? toolApprovalScope
+                          : null,
+                    }
+                  : {}),
                 savedSessionIdentity:
                   tab.savedSessionIdentity?.id === session.id &&
                   tab.savedSessionIdentity.filePath === session.filePath
@@ -1717,6 +1759,15 @@ function App() {
           return { ...current, unreadAnswerPaths: paths }
         })
       }
+      if (event.kind === "toolApprovalPending" || event.kind === "toolApprovalCleared") {
+        if (!terminal && (launchingRef.current || restartingTerminalIdsRef.current.size > 0)) {
+          rememberPendingRuntimeTab(earlyApprovals, event)
+        }
+        // Apply independently of the runtime health batch so a discovery,
+        // publication and a cue in one React commit keep native IPC order.
+        setTabs((current) => current.map((tab) => applyRuntimeEventToTab(tab, event)))
+        return
+      }
       // Error records may omit their model. Classification must follow IPC order,
       // including model changes waiting for a frame or a batched React commit.
       if (
@@ -1808,6 +1859,7 @@ function App() {
       runtimeFrame = null
       pendingRuntimeEvents = []
       earlyRuntime.clear()
+      earlyApprovals.clear()
       runtimeModels.clear()
       void unlistenSession.then((stop) => stop?.())
       void unlistenSessionTitle.then((stop) => stop?.())
@@ -2593,6 +2645,7 @@ function App() {
         const initialThinking = runtimeSession?.thinkingLevel ?? initialConfiguredThinking
         const tab: TerminalTab = {
           id: started.terminalId,
+          ...readStartedApproval(started),
           label:
             runtimeSession?.title ??
             `${lang === "en" ? "New" : lang === "zh" ? "新建" : "Новая"} · ${
@@ -2678,6 +2731,7 @@ function App() {
       ompConfig,
       payload,
       queueInitialInput,
+      readStartedApproval,
       selectedWorkspace,
       setActiveTabId,
       showError,
@@ -3314,16 +3368,20 @@ function App() {
         completionNotifiedRef.current.delete(terminalId)
         completionNotifiedRef.current.delete(started.terminalId)
 
+        const approval = readStartedApproval(started)
         setTabs((current) =>
           current.map((candidate) =>
-            replaceTerminalAfterRestart(
-              candidate.id === terminalId
-                ? { ...candidate, ...runtimeModel, resumeModelUnconfirmed: undefined }
-                : candidate,
-              terminalId,
-              started,
-              pinned,
-            ),
+            candidate.id === terminalId
+              ? {
+                  ...replaceTerminalAfterRestart(
+                    { ...candidate, ...runtimeModel, resumeModelUnconfirmed: undefined },
+                    terminalId,
+                    started,
+                    pinned,
+                  ),
+                  ...approval,
+                }
+              : candidate,
           ),
         )
         setActiveTabId((current) => (current === terminalId ? started.terminalId : current))
@@ -3364,7 +3422,15 @@ function App() {
         showError(errorMessage(error, langRef.current))
       }
     },
-    [changeUpdateSource, isInstallingClientUpdate, refresh, setActiveTabId, showError, showNotice],
+    [
+      changeUpdateSource,
+      isInstallingClientUpdate,
+      readStartedApproval,
+      refresh,
+      setActiveTabId,
+      showError,
+      showNotice,
+    ],
   )
 
   const setTabWorkingLabel = useCallback((tabId: string, value: string | null) => {
@@ -3661,6 +3727,7 @@ function App() {
   const handleExit = useCallback(
     (event: PtyExitEvent) => {
       earlyRuntimeRef.current.delete(event.terminalId)
+      earlyApprovalRef.current.delete(event.terminalId)
       if (!restartingTerminalIdsRef.current.has(event.terminalId))
         runtimeModelsRef.current.delete(event.terminalId)
       rememberEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
