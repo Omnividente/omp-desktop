@@ -17,6 +17,11 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import {
+  bookmarkMatchesSession,
+  readTranscriptBookmarks,
+  writeTranscriptBookmark,
+} from "./transcriptBookmarks"
 import "./WorkspaceDialogs.css"
 
 interface TranscriptModalProps {
@@ -28,10 +33,12 @@ interface TranscriptModalProps {
   transcriptSearch: string
   transcriptMode: "dialogue" | "all"
   initialPosition?: "start" | "end"
+  initialBookmarkEntryId?: string | null
   launching: string | null
   runtimeAvailable: boolean
   resumeModels?: OmpModelInfo[]
   onResumeWithModel?: (selector: string) => void
+  bookmarkReader?: boolean
   visibleEntries: Array<SessionTranscript["entries"][number]>
   onClose: () => void
   onRefresh: () => void
@@ -74,10 +81,12 @@ export function TranscriptModal({
   transcriptSearch,
   transcriptMode,
   initialPosition = "start",
+  initialBookmarkEntryId,
   launching,
   runtimeAvailable,
   resumeModels,
   onResumeWithModel,
+  bookmarkReader,
   visibleEntries,
   onClose,
   onRefresh,
@@ -116,6 +125,7 @@ export function TranscriptModal({
   }, [resumeModels])
   const [sourceMode, setSourceMode] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
+  const [bookmarks, setBookmarks] = useState(() => readTranscriptBookmarks())
   const [latestRequest, setLatestRequest] = useState(0)
   // A small identity token invalidates pending jumps without retaining old content.
   const transcriptToken = useMemo(() => ({ path: transcript?.session.filePath }), [transcript])
@@ -125,7 +135,39 @@ export function TranscriptModal({
     entryId: string
     token: object
   } | null>(null)
+  const [ompLabelSelection, setOmpLabelSelection] = useState<{
+    token: object
+    entryId: string
+  } | null>(null)
   const consumedMessageRequest = useRef<typeof messageRequest>(null)
+  const consumedInitialBookmark = useRef<object | null>(null)
+  const savedBookmark = transcript
+    ? bookmarks.find((bookmark) => bookmark.path === transcript.session.filePath)
+    : undefined
+  const bookmarkInSession = Boolean(
+    savedBookmark && transcript && bookmarkMatchesSession(savedBookmark, transcript.session),
+  )
+  const bookmarkEntry = useMemo(
+    () =>
+      bookmarkInSession
+        ? visibleEntries.find((entry) => entry.bookmarkable && entry.id === savedBookmark?.entryId)
+        : undefined,
+    [bookmarkInSession, savedBookmark, visibleEntries],
+  )
+  const bookmarkUnavailable = !bookmarkInSession
+    ? "transcriptBookmarkChanged"
+    : transcript?.truncated
+      ? "transcriptBookmarkPartial"
+      : "transcriptBookmarkUnavailable"
+
+  function changeBookmark(entryId: string | null) {
+    if (!transcript || transcriptLoading || transcriptError) return false
+    const next = writeTranscriptBookmark(transcript.session, entryId)
+    if (next) setBookmarks(next)
+    else onError(t(lang, "transcriptBookmarkSaveError"))
+    return next !== null
+  }
+
   const [menu, setMenu] = useState<{
     left: number
     top: number
@@ -291,11 +333,22 @@ export function TranscriptModal({
     userMessages.some((message) => message.id === messageSelection.entryId)
       ? messageSelection.entryId
       : ""
-  const outlineUnavailable =
-    !userMessages.length ||
-    transcriptLoading ||
-    Boolean(transcriptError) ||
-    transcript?.session.filePath !== transcriptSession.filePath
+  const boundHistory =
+    !transcriptLoading &&
+    !transcriptError &&
+    transcript?.session.filePath === transcriptSession.filePath
+  const outlineUnavailable = !userMessages.length || !boundHistory
+  const ompLabels = boundHistory ? transcript?.ompLabels : undefined
+  const selectedOmpLabel =
+    ompLabelSelection?.token === transcriptToken &&
+    ompLabels?.items.some((item) => item.entryId === ompLabelSelection.entryId)
+      ? ompLabelSelection.entryId
+      : ""
+  const requestMessageJump = (entryId: string) => {
+    if (!boundHistory || !entryId) return
+    onClearSearch()
+    setMessageRequest({ path: transcriptSession.filePath, entryId, token: transcriptToken })
+  }
   // Changing an idle search option must not move the reader's current position.
   const searchMatchCase = Boolean(transcriptSearch) && matchCase
   const search = useMemo(
@@ -334,23 +387,37 @@ export function TranscriptModal({
       (!transcriptSearch && !pendingRestoreRef.current ? { index: -1, entryIndex: 0 } : null)
   }, [currentMatch, navigation, transcriptSearch, transcriptMode, transcript])
   useLayoutEffect(() => {
-    if (!messageRequest || consumedMessageRequest.current === messageRequest) return
-    consumedMessageRequest.current = messageRequest
     if (
-      messageRequest.path !== transcriptSession.filePath ||
-      messageRequest.token !== transcriptToken ||
       transcript?.session.filePath !== transcriptSession.filePath ||
       transcriptLoading ||
       transcriptError
     )
       return
-    const index = visibleEntries.findIndex((entry) => entry.id === messageRequest.entryId)
+    const initialRequest =
+      initialBookmarkEntryId && consumedInitialBookmark.current !== transcriptToken
+    const manualRequest = messageRequest && consumedMessageRequest.current !== messageRequest
+    if (!initialRequest && !manualRequest) return
+    if (initialRequest) {
+      consumedInitialBookmark.current = transcriptToken
+    } else {
+      consumedMessageRequest.current = messageRequest
+      if (
+        messageRequest?.path !== transcriptSession.filePath ||
+        messageRequest.token !== transcriptToken
+      )
+        return
+    }
+    const entryId = initialRequest ? initialBookmarkEntryId : messageRequest?.entryId
+    if (!entryId) return
+    const index = visibleEntries.findIndex(
+      (entry) => entry.id === entryId && (!initialRequest || entry.bookmarkable),
+    )
     if (index < 0) return
     pendingLatestRef.current = false
     followLatestRef.current = false
     pendingMatchRef.current = null
     pendingRestoreRef.current = {
-      entryId: messageRequest.entryId,
+      entryId,
       snapshotToken: transcriptToken,
       index,
       offset: 0,
@@ -358,6 +425,7 @@ export function TranscriptModal({
       sourceMode,
     }
   }, [
+    initialBookmarkEntryId,
     messageRequest,
     transcriptToken,
     transcriptSession.filePath,
@@ -552,15 +620,17 @@ export function TranscriptModal({
             </small>
           </div>
           <div className="transcript-header-actions">
-            <button
-              className="button secondary transcript-reread-button"
-              disabled={launching !== null || !runtimeAvailable}
-              onClick={onReread}
-              type="button"
-            >
-              <Icon name="terminal" size={14} />
-              {t(lang, "transcriptOpenAndReread")}
-            </button>
+            {!bookmarkReader && (
+              <button
+                className="button secondary transcript-reread-button"
+                disabled={launching !== null || !runtimeAvailable}
+                onClick={onReread}
+                type="button"
+              >
+                <Icon name="terminal" size={14} />
+                {t(lang, "transcriptOpenAndReread")}
+              </button>
+            )}
             <button
               className={`icon-button${transcriptLoading ? " is-spinning" : ""}`}
               disabled={transcriptLoading}
@@ -580,55 +650,59 @@ export function TranscriptModal({
             </button>
           </div>
         </header>
-        {transcript && runtimeAvailable && onResumeWithModel && resumeChoices.length > 0 && (
-          <details className="session-details transcript-resume-model">
-            <summary>{t(lang, "transcriptResumeModel")}</summary>
-            <div className="transcript-resume-model-content">
-              <p id={resumeHelpId}>{t(lang, "transcriptResumeModelHelp")}</p>
-              <p id={resumeScheduleWarningId} className="transcript-resume-schedule-warning">
-                {t(lang, "transcriptResumeScheduleWarning")}
-              </p>
-              <label>
-                <span>{t(lang, "chooseModel")}</span>
-                <select
-                  disabled={launching !== null}
-                  onChange={(event) =>
-                    setResumeSelection({
-                      path: transcriptSession.filePath,
-                      selector: event.target.value,
-                    })
-                  }
-                  value={
-                    resumeChoices.some((model) => model.selector === resumeSelector)
-                      ? resumeSelector
-                      : ""
-                  }
-                >
-                  <option value="" disabled>
-                    {t(lang, "chooseModel")}
-                  </option>
-                  {resumeChoices.map((model) => (
-                    <option key={model.selector} value={model.selector}>
-                      {model.selector}
+        {!bookmarkReader &&
+          transcript &&
+          runtimeAvailable &&
+          onResumeWithModel &&
+          resumeChoices.length > 0 && (
+            <details className="session-details transcript-resume-model">
+              <summary>{t(lang, "transcriptResumeModel")}</summary>
+              <div className="transcript-resume-model-content">
+                <p id={resumeHelpId}>{t(lang, "transcriptResumeModelHelp")}</p>
+                <p id={resumeScheduleWarningId} className="transcript-resume-schedule-warning">
+                  {t(lang, "transcriptResumeScheduleWarning")}
+                </p>
+                <label>
+                  <span>{t(lang, "chooseModel")}</span>
+                  <select
+                    disabled={launching !== null}
+                    onChange={(event) =>
+                      setResumeSelection({
+                        path: transcriptSession.filePath,
+                        selector: event.target.value,
+                      })
+                    }
+                    value={
+                      resumeChoices.some((model) => model.selector === resumeSelector)
+                        ? resumeSelector
+                        : ""
+                    }
+                  >
+                    <option value="" disabled>
+                      {t(lang, "chooseModel")}
                     </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                className="button secondary"
-                disabled={
-                  launching !== null ||
-                  !resumeChoices.some((model) => model.selector === resumeSelector)
-                }
-                aria-describedby={`${resumeHelpId} ${resumeScheduleWarningId}`}
-                onClick={() => onResumeWithModel(resumeSelector)}
-                type="button"
-              >
-                {t(lang, "transcriptResumeModelConfirm")}
-              </button>
-            </div>
-          </details>
-        )}
+                    {resumeChoices.map((model) => (
+                      <option key={model.selector} value={model.selector}>
+                        {model.selector}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  className="button secondary"
+                  disabled={
+                    launching !== null ||
+                    !resumeChoices.some((model) => model.selector === resumeSelector)
+                  }
+                  aria-describedby={`${resumeHelpId} ${resumeScheduleWarningId}`}
+                  onClick={() => onResumeWithModel(resumeSelector)}
+                  type="button"
+                >
+                  {t(lang, "transcriptResumeModelConfirm")}
+                </button>
+              </div>
+            </details>
+          )}
         {transcript && (
           <SessionDetails
             key={transcript.session.filePath}
@@ -677,6 +751,40 @@ export function TranscriptModal({
           <div className="transcript-truncated" role="status">
             <Icon name="alert" size={14} />
             <span>{t(lang, "transcriptIncompleteLastRecord")}</span>
+          </div>
+        )}
+
+        {savedBookmark && (
+          <div className="transcript-bookmark-bar">
+            <button
+              className="button secondary"
+              disabled={!bookmarkEntry}
+              onClick={() => {
+                if (!bookmarkEntry) return
+                onClearSearch()
+                setMessageRequest({
+                  path: transcriptSession.filePath,
+                  entryId: bookmarkEntry.id,
+                  token: transcriptToken,
+                })
+              }}
+              type="button"
+            >
+              <Icon name="pin" size={14} />
+              {t(lang, "transcriptGoToBookmark")}
+            </button>
+            <button
+              className="icon-button compact"
+              aria-label={t(lang, "transcriptRemoveBookmark")}
+              title={t(lang, "transcriptRemoveBookmark")}
+              onClick={() => {
+                if (changeBookmark(null)) scrollRef.current?.focus({ preventScroll: true })
+              }}
+              type="button"
+            >
+              <Icon name="close" size={14} />
+            </button>
+            {!bookmarkEntry && <span role="status">{t(lang, bookmarkUnavailable)}</span>}
           </div>
         )}
 
@@ -834,15 +942,7 @@ export function TranscriptModal({
                 className="button secondary"
                 type="button"
                 disabled={outlineUnavailable || !selectedMessage}
-                onClick={() => {
-                  if (outlineUnavailable || !selectedMessage || !transcript) return
-                  onClearSearch()
-                  setMessageRequest({
-                    path: transcriptSession.filePath,
-                    entryId: selectedMessage,
-                    token: transcriptToken,
-                  })
-                }}
+                onClick={() => requestMessageJump(selectedMessage)}
               >
                 {t(lang, "transcriptJumpToUserMessage")}
               </button>
@@ -857,6 +957,37 @@ export function TranscriptModal({
               </button>
             </div>
             {userOutline.limited && <span>{t(lang, "transcriptUserOutlineLimited")}</span>}
+            {ompLabels && ompLabels.items.length > 0 && (
+              <>
+                <select
+                  aria-label={t(lang, "transcriptSelectOmpLabel")}
+                  title={t(lang, "transcriptSelectOmpLabel")}
+                  style={{ maxWidth: "min(100%, 18rem)" }}
+                  value={selectedOmpLabel}
+                  onChange={(event) =>
+                    setOmpLabelSelection({ token: transcriptToken, entryId: event.target.value })
+                  }
+                >
+                  <option value="" disabled>
+                    {t(lang, "transcriptSelectOmpLabel")}
+                  </option>
+                  {ompLabels.items.map((item, index) => (
+                    <option key={item.entryId} value={item.entryId}>
+                      {index + 1}. {item.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={!selectedOmpLabel}
+                  onClick={() => requestMessageJump(selectedOmpLabel)}
+                >
+                  {t(lang, "transcriptJumpToOmpLabel")}
+                </button>
+                {ompLabels.limited && <span>{t(lang, "transcriptOmpLabelsLimited")}</span>}
+              </>
+            )}
             {(dialogueCopyText || dialogueCopyText === null) && (
               <div className="transcript-copy-action">
                 {dialogueCopyText === null ? (
@@ -989,6 +1120,20 @@ export function TranscriptModal({
                         <time dateTime={entry.timestamp}>
                           {formatTimestampLocal(entry.timestamp, lang)}
                         </time>
+                        {entry.bookmarkable && (
+                          <button
+                            aria-label={t(lang, "transcriptBookmark")}
+                            aria-pressed={bookmarkEntry?.id === entry.id}
+                            className="icon-button compact transcript-bookmark-button"
+                            onClick={() =>
+                              changeBookmark(bookmarkEntry?.id === entry.id ? null : entry.id)
+                            }
+                            title={t(lang, "transcriptBookmark")}
+                            type="button"
+                          >
+                            <Icon name="pin" size={14} />
+                          </button>
+                        )}
                         {!sourceMode && (
                           <CopyButton
                             text={contents[vi.index].text}

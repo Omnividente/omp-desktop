@@ -3361,6 +3361,20 @@ button:disabled {
   color: var(--accent);
 }
 
+.transcript-bookmark-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--chrome-text-soft, #8e9891);
+  font-size: 0.7rem;
+}
+
+.transcript-bookmark-button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--chrome-hover-surface, #242925);
+}
+
 .transcript-entry-meta {
   display: flex;
   min-width: 0;
@@ -6338,4 +6352,29 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+.project-bookmark-disclosure {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.project-bookmark-disclosure > .muted-count {
+  margin-inline-start: auto;
+}
+
+.project-bookmarks > .recent-list[hidden] {
+  display: none;
+}
+
+.project-bookmarks > .recent-list {
+  list-style: none;
+  padding: 0;
+  margin-block: 8px 0;
+  max-block-size: 19rem;
+  overflow: auto;
+}
+
+.project-bookmarks .recent-resume {
+  width: 100%;
+  text-align: start;
 }

@@ -171,6 +171,7 @@ export interface SessionSummary {
 
 export interface TranscriptEntry {
   id: string
+  bookmarkable?: boolean
   timestamp: string
   role: string
   text: string
@@ -184,6 +185,7 @@ export interface TranscriptEntry {
 export interface SessionTranscript {
   session: SessionSummary
   entries: TranscriptEntry[]
+  ompLabels?: { items: Array<{ entryId: string; label: string }>; limited: boolean }
   updatedAt: number
   truncated: boolean
   malformedRecords: number

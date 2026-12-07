@@ -98,6 +98,11 @@ import { SettingsRecoveryScreen } from "./SettingsRecoveryScreen"
 import { TerminalWorkspace } from "./TerminalWorkspace"
 import { Topbar } from "./Topbar"
 import { TranscriptModal } from "./TranscriptModal"
+import {
+  bookmarkMatchesSession,
+  projectBookmarkCandidates,
+  type TranscriptBookmark,
+} from "./transcriptBookmarks"
 import { UpdateNotice } from "./UpdateNotice"
 import {
   persistUpdateReminderSnooze,
@@ -590,14 +595,22 @@ function App() {
     transcriptSearch,
     transcriptMode,
     transcriptInitialPosition,
+    transcriptBookmarkReader,
+    transcriptBookmarkEntryId,
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
     loadTranscriptPath,
+    loadTranscriptBookmark,
+    refreshTranscript,
     closeTranscript,
     prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
+  const [projectBookmarkScope, setProjectBookmarkScope] = useState<{
+    workspacePath: string
+    bookmark: TranscriptBookmark
+  } | null>(null)
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!payload) return
@@ -1700,6 +1713,32 @@ function App() {
     if (!payload || !selectedWorkspace) return []
     return payload.sessions.filter((session) => session.projectKey === selectedWorkspace.key)
   }, [payload, selectedWorkspace])
+
+  const bookmarkSessions = useMemo(
+    () =>
+      payload && selectedWorkspace
+        ? projectBookmarkCandidates(payload.sessions, selectedWorkspace)
+        : [],
+    [payload, selectedWorkspace],
+  )
+
+  useLayoutEffect(() => {
+    if (!transcriptBookmarkReader || !projectBookmarkScope) return
+    if (
+      selectedWorkspace?.path !== projectBookmarkScope.workspacePath ||
+      !bookmarkSessions.some((session) =>
+        bookmarkMatchesSession(projectBookmarkScope.bookmark, session),
+      )
+    ) {
+      closeTranscript()
+    }
+  }, [
+    bookmarkSessions,
+    closeTranscript,
+    projectBookmarkScope,
+    selectedWorkspace?.path,
+    transcriptBookmarkReader,
+  ])
 
   const visibleSessions = useMemo(() => {
     const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
@@ -3728,6 +3767,18 @@ function App() {
           onAddWorktree={addLinkedWorktree}
           onOpenFolder={() => void openFolder()}
           onReadTranscript={readTerminalTranscript}
+          bookmarkSessions={bookmarkSessions}
+          onOpenBookmark={(session, bookmark) => {
+            if (
+              !selectedWorkspace ||
+              !bookmarkSessions.includes(session) ||
+              !bookmarkMatchesSession(bookmark, session)
+            )
+              return
+            setProjectBookmarkScope({ workspacePath: selectedWorkspace.path, bookmark })
+            void loadTranscriptBookmark(session, bookmark)
+          }}
+          transcriptReaderOpen={transcriptSession !== null}
           onReorderTabs={handleReorderTabs}
           onReady={handleTerminalReady}
           onSendSwitchRecovery={(terminalId) => void sendRecoveredSwitchInput(terminalId)}
@@ -3836,6 +3887,7 @@ function App() {
           }
           onResumeWithModel={(model) => {
             if (
+              transcriptBookmarkReader ||
               launchingRef.current ||
               isInstallingClientUpdate() ||
               startupWorkspaceWarningRef.current
@@ -3857,13 +3909,15 @@ function App() {
               prepareCloseCurrentTranscript(),
             )
           }}
+          initialBookmarkEntryId={transcriptBookmarkEntryId}
+          bookmarkReader={transcriptBookmarkReader}
           lang={lang}
           launching={launching}
           onClearSearch={() => setTranscriptSearch("")}
           onClose={closeTranscript}
           onError={showError}
           onModeChange={setTranscriptMode}
-          onRefresh={() => void loadTranscript(transcriptSession)}
+          onRefresh={() => void refreshTranscript()}
           onReread={() => void openAndRereadSession(transcriptSession)}
           onSearchChange={setTranscriptSearch}
           runtimeAvailable={payload.runtime.ompAvailable && !installingClientUpdate}

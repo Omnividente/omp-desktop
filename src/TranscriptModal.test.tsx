@@ -50,8 +50,10 @@ let resizeObservers: Set<() => void>
 function Harness({
   hideSearchedEntries = false,
   lang = "en",
+  withResumeModel = false,
 }: {
   hideSearchedEntries?: boolean
+  withResumeModel?: boolean
   lang?: Lang
 }) {
   const state = useTranscript(lang)
@@ -62,6 +64,19 @@ function Harness({
   return (
     <>
       <button onClick={() => void state.loadTranscript(session)}>Open transcript</button>
+      <button
+        onClick={() =>
+          void state.loadTranscriptBookmark(session, {
+            path: session.filePath,
+            sessionId: session.id,
+            createdAt: session.createdAt,
+            cwd: session.cwd,
+            entryId: "entry-85",
+          })
+        }
+      >
+        Open project bookmark
+      </button>
       <button onClick={() => void state.loadTranscriptPath(session.filePath)}>
         Read current transcript
       </button>
@@ -77,12 +92,32 @@ function Harness({
           lang={lang}
           {...state}
           initialPosition={state.transcriptInitialPosition}
+          initialBookmarkEntryId={state.transcriptBookmarkEntryId}
+          bookmarkReader={state.transcriptBookmarkReader}
           transcriptSession={state.transcriptSession}
           launching={null}
           runtimeAvailable
+
+          resumeModels={
+            withResumeModel
+              ? [
+                  {
+                    provider: "fixture",
+                    id: "chat",
+                    selector: "fixture/chat",
+                    name: "Synthetic chat",
+                    available: true,
+                    status: "available",
+                    detail: null,
+                    thinking: [],
+                  },
+                ]
+              : undefined
+          }
+          onResumeWithModel={withResumeModel ? () => undefined : undefined}
           visibleEntries={hideSearchedEntries && state.transcriptSearch ? [] : state.visibleEntries}
           onClose={state.closeTranscript}
-          onRefresh={() => void state.loadTranscript(session)}
+          onRefresh={() => void state.refreshTranscript()}
           onReread={() => undefined}
           onError={() => undefined}
           onSearchChange={state.setSearch}
@@ -1216,6 +1251,41 @@ it("jumps to an unmounted user message after search and keeps subsequent manual 
   expect(currentOccurrence()).not.toBeNull()
 })
 
+it("jumps to the selected OMP label without making its label searchable as dialogue", async () => {
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    ompLabels: {
+      items: [
+        { entryId: "entry-40", label: "Plan landmark" },
+        { entryId: "entry-150", label: "Review landmark" },
+      ],
+      limited: false,
+    },
+  })
+  await click("Reread file")
+  await click("Dialogue only")
+  await searchFor("Review landmark")
+  expect(currentOccurrence()).toBeNull()
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="OMP /tree labels"]')!
+  expect(select.options[2].textContent).toBe("2. Review landmark")
+  const readingIndex = readingRow().dataset.virtualIndex
+  await act(async () => {
+    select.focus()
+    select.value = "entry-150"
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  await flushFrames()
+  expect(readingRow().dataset.virtualIndex).toBe(readingIndex)
+  await click("Go to OMP label")
+  expect(readingRow().textContent).toContain("Message 150")
+  expect(container.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("")
+  expect(readSessionTranscript).toHaveBeenLastCalledWith(session.filePath)
+
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, truncated: true })
+  await click("Reread file")
+  expect(container.querySelector('[aria-label="OMP /tree labels"]')).toBeNull()
+})
+
 it("disables the user-message outline when there are no loaded user entries", () => {
   const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   expect(select.disabled).toBe(true)
@@ -1909,4 +1979,104 @@ it("distinguishes an interrupted saved reply from an ordinary reply without chan
   expect(row.textContent).not.toContain("Ordinary saved output")
   await click("Source")
   expect(container.querySelector(".saved-answer-outcome")?.textContent).toBe("Reply interrupted")
+})
+
+it("returns to one explicitly bookmarked message after remount without storing its text", async () => {
+  const eligible = {
+    ...transcript.entries[85],
+    id: "actual-source-85",
+    bookmarkable: true,
+    text: "Synthetic private bookmark text",
+    dialogueText: "Synthetic private bookmark text",
+  }
+  const older = { ...transcript.entries[84], bookmarkable: true }
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: transcript.entries.map((entry, index) =>
+      index === 85 ? eligible : index === 84 ? older : entry,
+    ),
+  })
+  await click("Open transcript")
+  await scrollTo(85 * 92)
+  const bookmarkButton = (row: number) =>
+    container.querySelector<HTMLButtonElement>(
+      `article[data-virtual-index="${row}"] .transcript-bookmark-button`,
+    )!
+  await act(async () => bookmarkButton(84).click())
+  await act(async () => bookmarkButton(85).click())
+  expect(bookmarkButton(84).getAttribute("aria-pressed")).toBe("false")
+  expect(bookmarkButton(85).getAttribute("aria-pressed")).toBe("true")
+  const stored = localStorage.getItem("omp-desktop:transcript-bookmarks-v1")!
+  expect(stored).toContain("actual-source-85")
+  expect(stored).not.toContain("entry-84")
+  expect(stored).not.toContain("Synthetic private bookmark text")
+  await act(async () => root.render(null))
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  await scrollTo(0)
+  expect(readingRow().dataset.virtualIndex).toBe("0")
+  await click("Go to bookmark")
+  expect(readingRow().textContent).toContain("Synthetic private bookmark text")
+  await click("Remove bookmark")
+  expect(localStorage.getItem("omp-desktop:transcript-bookmarks-v1")).not.toContain(
+    "actual-source-85",
+  )
+})
+
+it("does not jump to a replaced or partially loaded same-path transcript", async () => {
+  const eligible = { ...transcript.entries[1], bookmarkable: true }
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [transcript.entries[0], eligible],
+  })
+  await click("Open transcript")
+  await click("Bookmark message")
+  const gotoButton = () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent === "Go to bookmark",
+    )!
+  expect(gotoButton().disabled).toBe(false)
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [{ ...eligible, bookmarkable: false }],
+    truncated: true,
+  })
+  await click("Open transcript")
+  expect(gotoButton().disabled).toBe(true)
+  expect(container.textContent).toContain("Only part of the history is loaded")
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    session: { ...session, id: "replacement" },
+    entries: [eligible],
+  })
+  await click("Open transcript")
+  expect(gotoButton().disabled).toBe(true)
+  expect(container.textContent).toContain("different version of this session")
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    session: { ...session, cwd: "/tmp/different-project", projectKey: "different-project" },
+    entries: [eligible],
+  })
+  await click("Open transcript")
+  expect(gotoButton().disabled).toBe(true)
+  expect(container.textContent).toContain("different version of this session")
+})
+
+it("jumps to the verified bookmark and does not offer a terminal launch from that reader", async () => {
+  await act(async () => root.render(<Harness withResumeModel />))
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: transcript.entries.map((entry, index) =>
+      index === 85 ? { ...entry, bookmarkable: true } : entry,
+    ),
+  })
+  await click("Open project bookmark")
+  expect(readingRow().dataset.virtualIndex).toBe("85")
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  expect(container.querySelector(".transcript-resume-model")).toBeNull()
+  await scrollTo(0)
+  expect(readingRow().dataset.virtualIndex).toBe("0")
+  await click("Open transcript")
+  expect(container.querySelector(".transcript-reread-button")).not.toBeNull()
+  expect(container.querySelector(".transcript-resume-model")).not.toBeNull()
 })

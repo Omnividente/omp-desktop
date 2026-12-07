@@ -4,6 +4,7 @@ import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
 import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
 import { ProjectWorktrees } from "./ProjectWorktrees"
+import { ProjectTranscriptBookmarks, type OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
 import { t, type Lang } from "./i18n"
 import type { OmpModelInfo, RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
 import { savedSessionModelStart } from "./ProjectLaunchPresetDialog"
@@ -21,6 +22,9 @@ interface WorkspaceHomeProps {
   onLaunch: (session?: SessionSummary) => void
   models?: OmpModelInfo[]
   onLaunchWithSavedModel?: (session: SessionSummary) => void
+  bookmarkSessions?: SessionSummary[]
+  transcriptReaderOpen?: boolean
+  onOpenBookmark?: OpenProjectBookmark
   onReadTranscript: (path: string) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
@@ -45,6 +49,9 @@ export function WorkspaceHome({
   onLaunch,
   models,
   onLaunchWithSavedModel,
+  bookmarkSessions,
+  transcriptReaderOpen = false,
+  onOpenBookmark,
   onReadTranscript,
   onError,
   onReveal,
@@ -201,6 +208,16 @@ export function WorkspaceHome({
               </div>
             )}
           </section>
+        )}
+
+        {onOpenBookmark && bookmarkSessions && (
+          <ProjectTranscriptBookmarks
+            key={"project-bookmarks:" + workspace.path}
+            language={lang}
+            sessions={bookmarkSessions}
+            readerOpen={transcriptReaderOpen}
+            onOpen={onOpenBookmark}
+          />
         )}
 
         {(recentSessions.length > 0 || !focusSession) && (
