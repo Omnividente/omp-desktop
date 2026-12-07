@@ -55,6 +55,32 @@ const MODE_OPTIONS: Array<{
   { mode: "autoHide", icon: "pin", label: "railModeAutoHide" },
 ]
 
+function commonProjectDirectoryLength(
+  left: string,
+  right: string,
+  limit: number,
+  windows: boolean,
+): number {
+  const separator = (char: string) => char === "/" || (windows && char === "\\")
+  const lastComponentEnd = (path: string) => {
+    let end = path.length
+    while (end > 0 && separator(path[end - 1])) end -= 1
+    return end
+  }
+  if (windows && /^[\\/]{2}[.?][\\/]/.test(left)) return 0
+  const root = windows
+    ? (left.match(/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/]*)/i)?.[0].length ?? 0)
+    : left.startsWith("/")
+      ? 1
+      : 0
+  const end = Math.min(lastComponentEnd(left), lastComponentEnd(right), limit)
+  let boundary = 0
+  for (let i = 0; i < end && left[i] === right[i]; i++) {
+    if (separator(left[i])) boundary = i + 1
+  }
+  return boundary > root ? boundary : 0
+}
+
 export function ProjectRail({
   autoHidePaused,
   autoOpen,
@@ -79,7 +105,7 @@ export function ProjectRail({
   onWorkspaceRenameKeyDown,
   onRemoveWorkspace,
 }: ProjectRailProps) {
-  const { lang } = sessionList
+  const { lang, platform } = sessionList
   const [projectSearch, setProjectSearch] = useState("")
   const [projectOrder, setProjectOrder] = useState("default")
   const [groupFilter, setGroupFilter] = useState("")
@@ -122,6 +148,28 @@ export function ProjectRail({
         (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
     )
   }, [lang, projectOrder, workspaces])
+  const repeatedNames = useMemo(() => {
+    const firstPaths = new Map<string, string>()
+    const prefixLengths = new Map<string, number>()
+    for (const { name, path } of workspaces) {
+      const key = name.normalize("NFC").toLowerCase()
+      const firstPath = firstPaths.get(key)
+      if (firstPath === undefined) {
+        firstPaths.set(key, path)
+      } else {
+        prefixLengths.set(
+          key,
+          commonProjectDirectoryLength(
+            firstPath,
+            path,
+            prefixLengths.get(key) ?? Infinity,
+            platform === "windows",
+          ),
+        )
+      }
+    }
+    return prefixLengths
+  }, [platform, workspaces])
   const shortcutHint = formatShortcut(t(lang, "railModeShortcut"), sessionList.platform)
   const railRef = useRef<HTMLElement>(null)
   const openFolderRef = useRef<HTMLButtonElement>(null)
@@ -538,6 +586,15 @@ export function ProjectRail({
           const busy = workspaceBusyKey === workspace.key
           const group = workspace.pinned ? workspaceGroupFor(workspaceGroups, workspace.path) : ""
           const recentStatus = workspace.pinned ? t(lang, "projectInRecentList") : null
+          const detail = query
+            ? workspace.path
+            : `${group && revealed ? `${group} · ` : ""}${workspace.sessionCount} ${t(lang, "sessShort")}`
+          const prefixLength = repeatedNames.get(workspace.name.normalize("NFC").toLowerCase())
+          const showPath = !query && prefixLength !== undefined
+          const visiblePath = prefixLength
+            ? `…${workspace.path.slice(prefixLength - 1)}`
+            : workspace.path
+          const accessibleName = `${workspace.name}, ${detail}${showPath ? `, ${workspace.path}` : ""}${revealed && group ? `, ${t(lang, "projectGroup")}: ${group}` : ""}`
           return (
             <div className={`project-item-row${active ? " is-active" : ""}`} key={workspace.key}>
               {renaming ? (
@@ -578,7 +635,7 @@ export function ProjectRail({
               ) : (
                 <button
                   aria-expanded={active && revealed}
-                  aria-label={`${workspace.name}, ${query ? workspace.path : `${group && revealed ? `${group} · ` : ""}${workspace.sessionCount} ${t(lang, "sessShort")}`}${revealed && group ? `, ${t(lang, "projectGroup")}: ${group}` : ""}`}
+                  aria-label={accessibleName}
                   className={`project-item${active ? " is-active" : ""}`}
                   disabled={busy}
                   onClick={() => {
@@ -592,10 +649,28 @@ export function ProjectRail({
                     <Icon name="folder" size={17} />
                   </span>
                   <span className="project-copy">
-                    <strong>{workspace.name}</strong>
-                    <small>
-                      {query ? workspace.path : `${workspace.sessionCount} ${t(lang, "sessShort")}`}
-                    </small>
+                    {showPath ? (
+                      <>
+                        <span className="project-disambiguation-title">
+                          <strong>{workspace.name}</strong>
+                          <small>{detail}</small>
+                        </span>
+                        <small className="project-disambiguation-path">{visiblePath}</small>
+                      </>
+                    ) : (
+                      <>
+                        <strong>{workspace.name}</strong>
+                        <small
+                          className={
+                            query && prefixLength !== undefined
+                              ? "project-disambiguation-path"
+                              : undefined
+                          }
+                        >
+                          {detail}
+                        </small>
+                      </>
+                    )}
                   </span>
                   {recentStatus && (
                     <span aria-hidden="true" className="pin-dot" title={recentStatus} />
