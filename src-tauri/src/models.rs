@@ -924,6 +924,8 @@ pub enum TranscriptEntryCategory {
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
     pub id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bookmarkable: bool,
     pub timestamp: String,
     pub role: String,
     pub text: String,
@@ -944,9 +946,25 @@ pub struct SavedScheduleSummary {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TranscriptOmpLabel {
+    pub entry_id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptOmpLabels {
+    pub items: Vec<TranscriptOmpLabel>,
+    pub limited: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionTranscript {
     pub session: SessionSummary,
     pub entries: Vec<TranscriptEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omp_labels: Option<TranscriptOmpLabels>,
     pub updated_at: u64,
     pub truncated: bool,
     pub malformed_records: usize,

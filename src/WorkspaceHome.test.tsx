@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
 import { WorkspaceHome } from "./WorkspaceHome"
 import type { SessionSummary } from "./types"
+import { projectBookmarkCandidates } from "./transcriptBookmarks"
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -168,3 +169,116 @@ it.each(["en", "ru"] as const)(
     }
   },
 )
+
+it("lists old bookmarked sessions only in the current project, without opening one until clicked", () => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  const recent = session("recent")
+  const old = session("old")
+  const duplicate = session("duplicate")
+  const changed = session("changed")
+  const foreign = { ...session("foreign"), cwd: "/other", projectKey: "/other" }
+  const bookmark = (value: SessionSummary) => ({
+    path: value.filePath,
+    cwd: value.cwd,
+    createdAt: value.createdAt,
+    sessionId: value.id,
+    entryId: "marked",
+  })
+  const store = "omp-desktop:transcript-bookmarks-v1"
+  localStorage.setItem(
+    store,
+    JSON.stringify([
+      bookmark(old),
+      bookmark(duplicate),
+      bookmark(foreign),
+      { ...bookmark(changed), createdAt: "old-version" },
+    ]),
+  )
+  const onOpenBookmark = vi.fn()
+  const onLaunch = vi.fn()
+  const onReadTranscript = vi.fn()
+  const props = {
+    primaryActionRef: { current: null },
+    workspace: {
+      key: "/synthetic",
+      path: "/synthetic",
+      name: "Synthetic",
+      sessionCount: 6,
+      lastActive: 1,
+      pinned: true,
+    },
+    sessions: [recent],
+    bookmarkSessions: [recent, old, changed, duplicate, { ...duplicate }],
+    selectedSession: null,
+    runtime: {
+      platform: "linux",
+      arch: "x64",
+      language: "en",
+      ompAvailable: false,
+      ompExecutable: "omp",
+      ompVersion: null,
+      sessionRoot: "/synthetic",
+    },
+    launching: null,
+    lang: "en" as const,
+    onLaunch,
+    onError: vi.fn(),
+    onOpenBookmark,
+    onReadTranscript,
+    onReveal: vi.fn(),
+    onOpenFolder: vi.fn(),
+  }
+  try {
+    act(() => root.render(<WorkspaceHome {...props} />))
+    const panel = container.querySelector<HTMLElement>(".project-bookmarks")!
+    const trigger = panel.querySelector<HTMLButtonElement>(".project-bookmark-disclosure")!
+    const list = panel.querySelector<HTMLUListElement>("ul")!
+    expect(trigger.getAttribute("aria-expanded")).toBe("false")
+    expect(list.hidden).toBe(true)
+    expect(panel.textContent).toContain("Message bookmarks")
+    expect(list.querySelectorAll("button")).toHaveLength(1)
+    expect(panel.textContent).toContain(old.title)
+    expect(onOpenBookmark).not.toHaveBeenCalled()
+    act(() => trigger.click())
+    expect(trigger.getAttribute("aria-expanded")).toBe("true")
+    expect(list.hidden).toBe(false)
+    act(() => list.querySelector("button")!.click())
+    expect(onOpenBookmark).toHaveBeenCalledExactlyOnceWith(old, bookmark(old))
+    expect(onReadTranscript).not.toHaveBeenCalled()
+    expect(onLaunch).not.toHaveBeenCalled()
+    // With project templates and bookmarks mounted together, switching projects
+    // must not leave the old project's bookmark disclosure in the DOM.
+    act(() =>
+      root.render(
+        <WorkspaceHome
+          {...props}
+          workspace={{ ...props.workspace, path: "/other", key: "/other", name: "Other" }}
+          sessions={[]}
+          bookmarkSessions={[]}
+        />,
+      ),
+    )
+    expect(container.querySelector(".project-bookmarks")).toBeNull()
+    act(() => root.render(<WorkspaceHome {...props} />))
+    expect(container.querySelector(".project-bookmarks")).not.toBeNull()
+    act(() => root.render(<WorkspaceHome {...props} transcriptReaderOpen />))
+    localStorage.removeItem(store)
+    act(() => root.render(<WorkspaceHome {...props} transcriptReaderOpen={false} />))
+    expect(container.querySelector(".project-bookmarks")).toBeNull()
+  } finally {
+    localStorage.removeItem(store)
+    act(() => root.unmount())
+    container.remove()
+  }
+})
+
+it("uses the current project's raw folder as well as its normalized key and refuses duplicated paths across projects", () => {
+  const selected = { key: "/root/team/api", path: "/root/team/api" }
+  const exact = { ...session("one"), projectKey: selected.key, cwd: selected.path }
+  const alien = { ...session("two"), projectKey: selected.key, cwd: "/root/team\\api" }
+  const dupe = { ...session("three"), projectKey: selected.key, cwd: selected.path }
+  const dupeOther = { ...dupe, projectKey: "/other", cwd: "/other" }
+  expect(projectBookmarkCandidates([exact, alien, dupe, dupeOther], selected)).toEqual([exact])
+})

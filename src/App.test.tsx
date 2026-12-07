@@ -5661,6 +5661,78 @@ describe("App lifecycle serialization", () => {
       }
     },
   )
+  it("cancels a pending project-bookmark read when a refreshed snapshot makes its path ambiguous", async () => {
+    const source = bootstrap.sessions[0]
+    const pending = deferred<SessionTranscript>()
+    const bookmark = {
+      path: source.filePath,
+      sessionId: source.id,
+      cwd: source.cwd,
+      createdAt: source.createdAt,
+      entryId: "marked",
+    }
+    const key = "omp-desktop:transcript-bookmarks-v1"
+    const first = { ...bootstrap, settings: { ...bootstrap.settings, language: "en" as const } }
+    vi.mocked(api.bootstrap).mockResolvedValue(first)
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "read_session_transcript") return pending.promise
+      throw new Error(`Unexpected bookmark command: ${command}`)
+    })
+    localStorage.setItem(key, JSON.stringify([bookmark]))
+    try {
+      await act(async () => root.render(<App />))
+      expect(invokeMock).not.toHaveBeenCalledWith(
+        "read_session_transcript",
+        expect.anything(),
+        undefined,
+      )
+      await act(async () => element(".project-bookmark-disclosure").click())
+      const bookmarkOpen = element<HTMLButtonElement>(".project-bookmarks li button")
+      await act(async () => bookmarkOpen.click())
+      expect(container.querySelector(".transcript-panel")).not.toBeNull()
+      expect(container.querySelector(".transcript-reread-button")).toBeNull()
+
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...first,
+        sessions: [source, { ...source, cwd: "C:/fixture/elsewhere", projectKey: "elsewhere" }],
+      })
+      const subscription = vi
+        .mocked(listen)
+        .mock.calls.find(([event]) => event === "single-instance")
+      const receive = subscription![1] as EventCallback<SingleInstanceEvent>
+      await act(async () => {
+        receive({ event: "single-instance", id: 2, payload: { workspace: null, error: null } })
+      })
+      expect(container.querySelector(".project-bookmarks")).toBeNull()
+      expect(container.querySelector(".transcript-panel")).toBeNull()
+      await act(async () => {
+        pending.resolve({
+          session: source,
+          entries: [
+            {
+              id: "marked",
+              category: "dialogue",
+              role: "user",
+              timestamp: "1",
+              text: "marked text",
+              dialogueText: "marked text",
+              bookmarkable: true,
+            },
+          ],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+        })
+      })
+      expect(container.querySelector(".transcript-panel")).toBeNull()
+      expect(container.textContent).not.toContain("marked text")
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    } finally {
+      localStorage.removeItem(key)
+    }
+  })
+
   it("closes a transcript when external refresh removes its session", async () => {
     vi.mocked(api.bootstrap)
       .mockResolvedValueOnce(bootstrap)

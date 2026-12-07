@@ -6,7 +6,6 @@ This reference describes the current source tree. Check an installed version aga
 
 Start with [installation](../README.md#installation). See also [privacy and providers](PRIVACY.md#english), [release preparation](RELEASES.md), and the [proposal register](PROPOSALS.md).
 
-
 ## Projects and session selection
 
 - Project sidebar with persisted recent workspaces.
@@ -26,11 +25,9 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Project paths retain their exact spelling, including valid leading or trailing whitespace; display-name normalization does not change directory identity. Empty or whitespace-only paths are rejected.
 
-
 - A project can keep up to eight named launch presets, each with a chat model and optional reasoning setting. In the Sessions panel, open **Launch preset** to add, edit or remove a preset; when there are several, choose one before clicking its named launch button. Desktop does not substitute a model absent from its loaded catalog. OMP resolves the selected model at launch. **New session** still uses normal OMP defaults; reopening history is unchanged. Launching a preset sends no message and does not edit global OMP configuration.
 
 - From Home, **Request model in a new session** requests the model recorded in the same project’s selected or latest saved OMP session. Desktop requires one exact, available match in the loaded catalog. OMP resolves the request at launch; the toolbar distinguishes requested from confirmed. This is a new session: it does not carry over history, scheduled prompts, reasoning, or a session’s pin.
-
 
 ## Discovery and metadata
 
@@ -54,7 +51,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Handoff transitions are tracked without restarting: the current session stays at the root of an expandable group, archived predecessors are nested below it, and search preserves the full lineage. Deep chains use iterative processing rather than recursive traversals.
 
-
 ## Providers and models
 
 - Primary-provider pinning is stored per session: toggling it while idle restarts the exact `--session` target with a local no-model/usage-fallback overlay and transfers the pin to the active continuation after handoff. Focus returns to the switch after restart unless the user chose another control; attaching the replacement terminal does not override that choice.
@@ -75,7 +71,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Settings → Models separates primary roles (`default`, `smol`, `slow`, `plan`), fallback chains and auxiliary roles. All 15 current builtin OMP roles and custom names from `modelRoles`, `cycleOrder` and `modelTags` are shown, even if unassigned. Model kinds are preserved: sessions select chat models, while image/tts/stt and other kinds remain available for corresponding roles. The CLI does not expose web-search capability, so OMP determines final compatibility for `web`.
 
-
 ## Agent definitions
 
 - The agents subsection shows actual `reviewer`, `security-reviewer` and other definitions, their source, definition selectors, delegation availability and model override. Agent types are distinct from `modelRoles`: changes use `task.disabledAgents` and `task.agentModelOverrides`. Clearing an override restores inheritance; ordinary Save preserves ordered selector arrays. Enabling an agent allows delegation rather than invoking a reviewer after every response. Only changed fields with expected baselines are saved; other-agent updates survive, while same-agent conflicts require rereading settings.
@@ -87,7 +82,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Agent discovery covers the public bundled export, the OMP user agents directory, nearest `.omp/agents` for Desktop's last workspace and accessible absolute `extensions` roots. Relative extensions, installed/marketplace plugins and transient session definitions are not exhaustively enumerated; this limit is explained as help in the agents section rather than an OMP status warning. Actual catalog read failures remain warnings. A `configured` row represents saved settings without a known definition, and the runtime ultimately resolves inheritance in session cwd. Catalog refresh adds newly discovered rows without discarding drafts.
 
 - Agent search filters the loaded catalog by name, description, and source without changing assignments or delegation flags.
-
 
 ## Import, copy and deletion
 
@@ -103,10 +97,12 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Session copy accepts a known project or the system folder picker and writes only after explicit confirmation. Invalid UTF-8 is rejected before creating a result, without lossy conversion. A post-write list refresh failure preserves known per-item outcomes with a separate warning rather than inviting a blind repeat of a confirmed success.
 
-
 ## History and completed answers
 
 - When opening a saved transcript, Desktop can show the count and earliest local due time from a complete, readable OMP 19.4 `/schedule` snapshot. OMP may send those prompts after resume. This is not live or delivery status; an absent notice does not establish an empty queue. Unsent prompt bodies in scheduler snapshots are omitted from service rows, search and transcript copies. Desktop does not change the queue or start OMP to read it.
+- In a fully loaded history, bookmark one user or assistant message per session. **Go to bookmark** returns to it after restarting Desktop. Desktop keeps up to 128 recently set bookmarks on this device, without storing message text or changing the history file. Messages without a verifiable source ID cannot be bookmarked; Desktop refuses to jump from a partial snapshot or when the source session path, ID, creation time, or working folder no longer matches.
+- OMP labels created with `/tree` are available as read-only shortcuts in a complete saved dialogue. Pick a label and use **Go to OMP label** to jump to its message without starting OMP or changing the active branch. The list excludes labels on non-dialogue entries and is separate from the local Desktop bookmark.
+- Open **Message bookmarks** in the project overview to jump to a marked message in that project, even in a session outside the recent cards. It reads only the selected history; OMP does not start.
 
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 
@@ -133,7 +129,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Opening a transcript from the sidebar remembers the message and offset during the current Desktop run; sessions keep independent positions and nothing is written to JSONL. Rereading preserves the position, and switching source/formatted views keeps the current message. `Tab` focuses the transcript viewport for arrows, `PageUp` / `PageDown`, `Home`, and `End`.
 
 - Resizing the window preserves the visible message and its intra-message offset, clamping the offset if the message becomes shorter. Both explicit Clear search buttons return focus to the search field; latest-message navigation reaches the bottom even for an oversized message and does not steal focus.
-
 
 ## Terminals and rendering
 
@@ -166,7 +161,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Reassigning the same WebGL atlas with identical canvas pages preserves uploaded textures. Changed pages or page versions still update textures; a new GPU renderer after context loss uploads them again.
 
 - On Linux, Settings does not blur the terminal behind it; rotating indicators and refresh buttons, the moving progress bar, and shimmer placeholders are disabled. Loading status, warnings, data, and refresh controls remain available without continuous animation.
-
 
 ## Settings and recovery
 
@@ -208,7 +202,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - OMP operation exposes numeric, boolean and enum settings supported by the installed runtime: search, categories, changed-only filtering and reset to the OMP schema default. Saving checks conflicts; project settings retain precedence and running processes are not restarted.
 
-
 ## Resources and diagnostics
 
 - The resource monitor reports available RAM, swap pressure, free space for sessions, the workspace and temporary files, plus RSS for Desktop and direct OMP processes. A project change or visibility return during a sample queues one catch-up for the current state; periodic ticks do not accumulate a backlog. It never terminates processes or deletes data automatically.
@@ -226,7 +219,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Raw capture is bounded to a 2 MiB window, not the entire session history. Metadata records the timestamp, byte count, sequence boundaries, and dropped bytes. Binary output is not stripped of ANSI or secrets: inspect and redact it before sharing. Directories and files follow Desktop's existing private-access policy: Unix `0700`/`0600` and protected Windows ACLs.
 
 - An unavailable path does not abort other resource measurements: the panel shows a partial result with the path and reason. The next sample clears the warning after recovery; missing paths are never replaced by an ancestor disk. An error without a snapshot displays a warning rather than a successful check.
-
 
 ## Navigation, links and keyboard
 
@@ -250,7 +242,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - In agent tabs, non-composing Backspace/Delete keydown with an xterm screen selection is consumed instead of calculating deletion from screen cells. Selection remains available for Copy/Reply; ordinary typing and Ctrl+A then Backspace without a selection retain existing behavior. This is a narrow guard, not an OMP semantic editor or a general IME guarantee.
 
-
 ## Session ownership and launch
 
 - Cross-process ownership of session JSONL uses an OS lease: active resume/discovered/delete/import operations hold the lock through Update-import atomic replacement and transaction recovery. An active session is not overwritten; first-path publication agrees with the lease and UI tab. Stale metadata requires explicit reclaim. Crash remnants are retained in bounded quarantine; silent automatic takeover is not performed.
@@ -258,7 +249,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - A second launch with `--project <path>`, `-p <path>`, or a positional path forwards the workspace to the existing window and restores its focus. Relative paths resolve against the second process's working directory, not the first window's. Ambiguous Windows paths relative to another drive (for example, `C:repo` when launched from `D:`) are explicitly rejected: supply an absolute path instead.
 
 - The `--` delimiter ends project-flag parsing: the next argument is a literal path, even if it looks like `--project=repo`. Explicit flags before the delimiter retain their precedence.
-
 
 ## Update channels
 

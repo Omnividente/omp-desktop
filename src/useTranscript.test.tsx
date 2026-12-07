@@ -139,3 +139,89 @@ it("honors a sidebar open of the same path rather than the preceding pending dir
   expect(container.querySelector("h1")?.textContent).toBe("/a.jsonl")
   expect(container.textContent).toContain("Service output")
 })
+
+function bookTrans() {
+  const full = transcript("/a.jsonl")
+  full.entries = [
+    {
+      id: "exact-mark",
+      text: "marked",
+      dialogueText: "marked",
+      kind: "message",
+      role: "user",
+      category: "dialogue",
+      timestamp: "2026-01-01",
+      bookmarkable: true,
+    },
+  ]
+  const bookmark = {
+    path: full.session.filePath,
+    sessionId: full.session.id,
+    cwd: full.session.cwd,
+    createdAt: full.session.createdAt,
+    entryId: "exact-mark",
+  }
+  return { full, bookmark }
+}
+
+it("validates the marked entry once, reads only on click and refreshes without a repeated jump", async () => {
+  const { full, bookmark } = bookTrans()
+  vi.mocked(readSessionTranscript).mockResolvedValue(full)
+  expect(readSessionTranscript).not.toHaveBeenCalled()
+  await act(async () => state.loadTranscriptBookmark(full.session, bookmark))
+  expect(readSessionTranscript).toHaveBeenCalledExactlyOnceWith(full.session.filePath)
+  expect(state.transcriptBookmarkEntryId).toBe("exact-mark")
+  expect(state.transcriptBookmarkReader).toBe(true)
+  expect(state.transcriptMode).toBe("all")
+  await act(async () => state.refreshTranscript())
+  expect(state.transcriptBookmarkEntryId).toBeNull()
+  expect(state.transcriptBookmarkReader).toBe(true)
+  expect(state.transcript).toBe(full)
+  await act(async () => state.loadTranscript(full.session))
+  expect(state.transcriptBookmarkReader).toBe(false)
+})
+
+it.each(["replaced", "partial", "duplicate", "absent", "pending-line", "broken-record"] as const)(
+  "does not display an unverified bookmarked session (%s)",
+  async (reason) => {
+    const { full, bookmark } = bookTrans()
+    const result = {
+      ...full,
+      session: reason === "replaced" ? { ...full.session, createdAt: "different" } : full.session,
+      entries:
+        reason === "duplicate"
+          ? [...full.entries, ...full.entries]
+          : reason === "absent"
+            ? []
+            : full.entries,
+      truncated: reason === "partial",
+      incompleteLastRecord: reason === "pending-line",
+      malformedRecords: reason === "broken-record" ? 1 : 0,
+    }
+    vi.mocked(readSessionTranscript).mockResolvedValue(result)
+    await act(async () => state.loadTranscriptBookmark(full.session, bookmark))
+    expect(state.transcript).toBeNull()
+    expect(state.transcriptError).toBeTruthy()
+    expect(state.transcriptBookmarkReader).toBe(true)
+    expect(state.transcriptBookmarkEntryId).toBeNull()
+    await act(async () => state.refreshTranscript())
+    expect(state.transcript).toBeNull()
+  },
+)
+
+it("never opens after a pending bookmark reader is closed", async () => {
+  const { full, bookmark } = bookTrans()
+  const pending = pendingRead()
+  let loading!: Promise<void>
+  act(() => {
+    loading = state.loadTranscriptBookmark(full.session, bookmark)
+  })
+  act(() => state.closeTranscript())
+  await act(async () => {
+    pending.resolve(full)
+    await loading
+  })
+  expect(state.transcriptSession).toBeNull()
+  expect(state.transcriptBookmarkEntryId).toBeNull()
+  expect(state.transcriptBookmarkReader).toBe(false)
+})
