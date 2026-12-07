@@ -4599,7 +4599,7 @@ fn runtime_event_from_value(terminal_id: &str, value: &Value) -> Option<PtyRunti
                 thinking_level: None,
                 configured_thinking_level: None,
                 saved_answer: activity == "idle"
-                    && crate::sessions::is_completed_assistant_answer(&value),
+                    && crate::sessions::is_completed_assistant_answer(value),
                 saved_answer_path: None,
                 activity: Some(activity),
                 error_message,
