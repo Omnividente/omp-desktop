@@ -176,6 +176,13 @@ export interface TranscriptAnswerTiming {
   firstTokenMs?: number
 }
 
+export type RecordedModelFallback =
+  "request-error" | "agent-loop" | "usage-preflight" | "missing-credential" | "unspecified"
+
+export type RecordedModelEvent =
+  | { type: "model"; role: string | null; fallback: RecordedModelFallback | null }
+  | { type: "thinking"; effective: string | null; configured: string | null }
+
 export interface TranscriptEntry {
   id: string
   bookmarkable?: boolean
@@ -191,6 +198,7 @@ export interface TranscriptEntry {
   model?: string
   answerOutcome?: "interrupted" | "error" | "limit"
   answerTiming?: TranscriptAnswerTiming
+  recordedModelEvent?: RecordedModelEvent
 }
 
 export interface SessionTranscript {

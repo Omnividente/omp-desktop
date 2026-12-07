@@ -912,6 +912,7 @@ export function TranscriptModal({
             detailsRef={sessionDetailsRef}
             onExpand={() => setTimingsToken(null)}
             session={transcript.session}
+            transcript={transcript}
             lang={lang}
             onError={onError}
           />

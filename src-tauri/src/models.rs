@@ -1027,6 +1027,33 @@ pub struct TranscriptAnswerTiming {
     pub first_token_ms: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordedModelFallback {
+    RequestError,
+    AgentLoop,
+    UsagePreflight,
+    MissingCredential,
+    Unspecified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RecordedModelEvent {
+    Model {
+        role: Option<String>,
+        fallback: Option<RecordedModelFallback>,
+    },
+    Thinking {
+        effective: Option<String>,
+        configured: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
@@ -1048,6 +1075,8 @@ pub struct TranscriptEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compaction_method: Option<TranscriptCompactionMethod>,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_model_event: Option<RecordedModelEvent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer_timing: Option<TranscriptAnswerTiming>,
 }
