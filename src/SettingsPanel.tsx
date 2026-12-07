@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { confirm, open } from "@tauri-apps/plugin-dialog"
+import { openUrl } from "@tauri-apps/plugin-opener"
 import {
   bootstrap,
   desktopUpdateReconcileSettings,
@@ -474,6 +475,7 @@ export function SettingsPanel({
   const [discardOpen, setDiscardOpen] = useState(false)
   const dismissTriggerRef = useRef<HTMLElement | null>(null)
 
+  const executableInputRef = useRef<HTMLInputElement>(null)
   const [executable, setExecutable] = useState(settings.ompExecutable ?? "")
   const [sessionRoot, setSessionRoot] = useState(settings.sessionRoot ?? "")
   const [language, setLanguage] = useState<Lang>(lang)
@@ -1749,6 +1751,28 @@ export function SettingsPanel({
                       ))}
                     </ul>
                   )}
+                {!runtime.ompAvailable && activeSection === "general" && (
+                  <div className="runtime-setup-actions">
+                    <button
+                      className="button secondary"
+                      onClick={() =>
+                        void openUrl("https://github.com/can1357/oh-my-pi#install").catch((error) =>
+                          onError(errorMessage(error, language)),
+                        )
+                      }
+                      type="button"
+                    >
+                      {t(language, "ompInstallInstructions")}
+                    </button>
+                    <button
+                      className="button secondary"
+                      onClick={() => executableInputRef.current?.focus()}
+                      type="button"
+                    >
+                      {t(language, "ompSetExecutablePath")}
+                    </button>
+                  </div>
+                )}
               </div>
               {runtime.ompAvailable && (
                 <button
@@ -1855,6 +1879,7 @@ export function SettingsPanel({
                     <div className="path-field">
                       <input
                         id="omp-executable"
+                        ref={executableInputRef}
                         onChange={(event) => setExecutable(event.target.value)}
                         placeholder={runtime.ompExecutable}
                         spellCheck={false}
