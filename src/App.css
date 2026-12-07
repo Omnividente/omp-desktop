@@ -3764,6 +3764,7 @@ label.project-dialogue-workspace {
 .project-dialogue-hit:focus-visible,
 .terminal-tab-picker input:focus-visible,
 .terminal-tab-picker select:focus-visible,
+.terminal-tab-picker-empty > button:focus-visible,
 .terminal-tab-picker-result:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -6664,4 +6665,12 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   margin: 6px 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.terminal-tab-picker-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }

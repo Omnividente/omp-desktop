@@ -241,7 +241,24 @@ export function TerminalTabPicker({
           </p>
         )}
         <div className="terminal-tab-picker-results" id={resultsId}>
-          {!outputMode && results.length === 0 && <p>{t(language, "terminalTabPickerEmpty")}</p>}
+          {!outputMode && results.length === 0 && (
+            <div className="terminal-tab-picker-empty">
+              <p>{t(language, "terminalTabPickerEmpty")}</p>
+              {tabs.length > 0 && (normalizedQuery || processState !== "all") && (
+                <button
+                  className="button secondary"
+                  onClick={() => {
+                    setQuery("")
+                    setProcessState("all")
+                    inputRef.current?.focus({ preventScroll: true })
+                  }}
+                  type="button"
+                >
+                  {t(language, "terminalTabPickerResetFilters")}
+                </button>
+              )}
+            </div>
+          )}
           {results.map((tab) => {
             const runtimeStatus = runtimeStatusByTerminal[tab.id] ?? "normal"
             const sessionStatus =
