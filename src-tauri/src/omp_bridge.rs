@@ -199,6 +199,7 @@ impl ModelCatalogState {
 #[derive(Default)]
 struct ModelCatalogSnapshot {
     models: Vec<OmpModelInfo>,
+    forced_refresh_confirmed: bool,
     refresh_error: Option<String>,
     has_diagnostics: bool,
 }
@@ -264,6 +265,7 @@ fn load_config_snapshot_with_refresh(
             message: format!("Не удалось обновить каталог OMP; показан доступный кэш: {error}"),
         });
     }
+    let model_catalog_refreshed = catalog_snapshot.forced_refresh_confirmed;
     let mut models = catalog_snapshot.models;
     let usage = snapshot_value_or_warning(usage_result, "usage", "omp_usage_failed", &mut warnings);
     apply_usage_to_models(&mut models, &usage.providers);
@@ -336,6 +338,7 @@ fn load_config_snapshot_with_refresh(
         agent_settings_supported,
         usage_observed_at: usage.observed_at,
         models,
+        model_catalog_refreshed,
         accounts: usage.accounts,
         advisor_enabled: extract_bool(&raw, "advisor.enabled").unwrap_or(false),
         auto_resume: extract_bool(&raw, "autoResume").unwrap_or(false),
@@ -1213,6 +1216,16 @@ where
     }
 }
 
+fn confirmed_catalog_refresh(result: &Result<ModelCatalogRefresh, String>) -> bool {
+    matches!(
+        result,
+        Ok(ModelCatalogRefresh {
+            value: Some(_),
+            has_diagnostics: false,
+        })
+    )
+}
+
 fn load_models(
     executable: &str,
     env_map: &HashMap<String, String>,
@@ -1226,6 +1239,7 @@ fn load_models(
             env_map,
         )
     });
+    let forced_refresh_confirmed = force && confirmed_catalog_refresh(&refreshed);
     let (value, refresh_error, has_diagnostics) = resolve_model_catalog(refreshed, || {
         catalog.list(executable, env_map, || {
             run_models_json(executable, &["models", "--json", "--kind", "all"], env_map)
@@ -1238,6 +1252,7 @@ fn load_models(
 
     Ok(ModelCatalogSnapshot {
         models: models.iter().filter_map(parse_model).collect(),
+        forced_refresh_confirmed,
         refresh_error,
         has_diagnostics,
     })
@@ -3275,6 +3290,36 @@ mod tests {
             parse_models_output(false, "", "secret-from-extension")
         })
         .is_err());
+    }
+
+    #[test]
+    fn only_a_new_clean_discovery_confirms_a_manual_catalog_refresh() {
+        let state = ModelCatalogState::default();
+        let env = HashMap::new();
+        let start = Instant::now();
+        let first = state.refresh("omp", &env, true, start, || {
+            parse_models_output(true, r#"{"models":[]}"#, "")
+        });
+        assert!(confirmed_catalog_refresh(&first));
+
+        let cached = state.refresh("omp", &env, true, start + Duration::from_secs(1), || {
+            panic!("forced cooldown must not invoke discovery")
+        });
+        assert!(!confirmed_catalog_refresh(&cached));
+        assert!(resolve_model_catalog(cached, || {
+            state.list("omp", &env, || {
+                parse_models_output(true, r#"{"models":[]}"#, "")
+            })
+        })
+        .is_ok());
+
+        let partial = state.refresh("omp", &env, true, start + Duration::from_secs(31), || {
+            parse_models_output(true, r#"{"models":[]}"#, "private-diagnostic")
+        });
+        assert!(!confirmed_catalog_refresh(&partial));
+        assert!(!confirmed_catalog_refresh(&Err(
+            "synthetic failure".to_owned()
+        )));
     }
 
     #[test]

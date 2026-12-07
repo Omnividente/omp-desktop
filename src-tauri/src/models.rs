@@ -889,6 +889,7 @@ pub struct OmpConfigSnapshot {
     pub agents: Vec<OmpAgentInfo>,
     pub agent_settings_supported: bool,
     pub models: Vec<OmpModelInfo>,
+    pub model_catalog_refreshed: bool,
     pub accounts: Vec<OmpAccountUsageInfo>,
     pub usage_observed_at: Option<u64>,
     pub advisor_enabled: bool,
