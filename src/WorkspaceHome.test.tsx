@@ -342,6 +342,7 @@ it("searches existing file journals only on submit, exposes the path and drops o
     },
     sessions: [alpha],
     fileJournalSessions: [alpha, old, other],
+    otherProjectHistory: <section key="/synthetic" data-other-project-history />,
     selectedSession: null,
     runtime: {
       platform: "linux",
@@ -362,6 +363,8 @@ it("searches existing file journals only on submit, exposes the path and drops o
   }
   try {
     act(() => root.render(<WorkspaceHome {...props} />))
+    expect(container.querySelectorAll(".project-file-journal")).toHaveLength(1)
+    expect(container.querySelectorAll("[data-other-project-history]")).toHaveLength(1)
     const panel = container.querySelector<HTMLElement>(".project-file-journal")!
     const toggle = panel.querySelector<HTMLButtonElement>("h2 button")!
     expect(toggle.getAttribute("aria-expanded")).toBe("false")
@@ -407,6 +410,8 @@ it("searches existing file journals only on submit, exposes the path and drops o
     expect(panel.querySelector(".recorded-files-list")).toBeNull()
     act(() => root.render(<WorkspaceHome {...props} />))
     expect(panel.querySelector(".recorded-files-list")).toBeNull()
+    expect(container.querySelectorAll(".project-file-journal")).toHaveLength(1)
+    expect(container.querySelectorAll("[data-other-project-history]")).toHaveLength(1)
     expect(input.value).toBe("a.ts")
     expect(journal).toHaveBeenCalledTimes(2)
   } finally {

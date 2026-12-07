@@ -342,7 +342,7 @@ export function WorkspaceHome({
         )}
         {fileJournalSessions && (
           <ProjectFileJournalSearch
-            key={workspace.key}
+            key={"file-journal:" + workspace.key}
             lang={lang}
             platform={runtime.platform}
             projectKey={workspace.key}
