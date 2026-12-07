@@ -495,9 +495,12 @@ async function start(binary, label) {
     "Native app metadata mismatch",
   )
   const window = await nativeIdentity(app)
+  requireThat(Number.isFinite(Date.parse(window.started)), "Missing native process start time")
   requireThat(
-    !result.launches.some((launch) => launch.pid === window.pid),
-    "Native restart reused a previous PID",
+    !result.launches.some(
+      (launch) => launch.pid === window.pid && launch.started === window.started,
+    ),
+    "Native restart reused a previous process",
   )
   const identity = {
     label,
