@@ -3409,6 +3409,17 @@ fn parse_session_with_names(
         }
         let parse_prefix = line_index < 12;
         line_index += 1;
+        // A compact OMP dialogue row no longer affects the summary once both
+        // pieces of dialogue state are known. Check only the literal first
+        // field; metadata and other JSON spellings still use the real parser.
+        // Count the row above even here so the initial header region is stable.
+        if has_messages
+            && fallback_title.is_some()
+            && (line.starts_with(br#"{"type":"message","#)
+                || line.starts_with(br#"{"type":"custom_message","#))
+        {
+            continue;
+        }
         let Ok(record) = serde_json::from_slice::<RecordType<'_>>(line) else {
             continue;
         };
@@ -5043,6 +5054,66 @@ mod tests {
         assert!(session.primary_provider_pinned);
         assert!(session.updated_at > 0);
         fs::remove_file(&path).expect("fixture should be removable");
+    }
+
+    #[test]
+    fn compact_dialogue_prefilter_preserves_summary_and_history_errors() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-compact-summary-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).expect("fixture root");
+        let path = root.join("session.jsonl");
+        let original = concat!(
+            r#"{"type":"session","id":"fixture","cwd":"/private/project"}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"assistant","content":"first blank context"}}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"user","content":"first saved prompt"}}"#,
+            "\n",
+            r#"{"type":"custom_message","message":{"role":"user","content":"later prompt"}}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"assistant","content":"later words"}}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"user","content":"corrupt body""#,
+            "\n",
+            r#"{"type":"message","type":"title_change","title":"not a title"}"#,
+            "\n",
+            r#"{"type":"model_\u0063hange","model":"fixture/latest"}"#,
+            "\n",
+            r#"{"type":"thinking_level_change","thinkingLevel":"high","configured":"auto"}"#,
+            "\n",
+        );
+        let parse = |text| {
+            fs::write(&path, text).expect("write fixture");
+            let summary = parse_session_with_names(&path, &HashMap::new())
+                .expect("read summary")
+                .expect("known session");
+            assert!(summary.has_messages);
+            assert_eq!(summary.title, "first saved prompt");
+            assert_eq!(summary.model.as_deref(), Some("fixture/latest"));
+            assert_eq!(summary.thinking_level.as_deref(), Some("high"));
+            assert_eq!(summary.configured_thinking_level.as_deref(), Some("auto"));
+            let mut comparable = serde_json::to_value(summary).unwrap();
+            comparable.as_object_mut().unwrap().remove("updatedAt");
+            comparable
+        };
+        let compact = parse(original);
+        let full_parse_input = original.replace(r#"{"type":"#, r#"{ "type":"#);
+        assert_eq!(parse(&full_parse_input), compact);
+
+        fs::write(&path, original).expect("write compact fixture");
+        let history = read_session_transcript(path.to_str().unwrap(), &root).expect("read history");
+        assert_eq!(history.malformed_records, 1);
+        assert!(history
+            .entries
+            .iter()
+            .any(|entry| entry.text.contains("later words")));
+        fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]
