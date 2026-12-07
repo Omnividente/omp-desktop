@@ -1,4 +1,4 @@
-use super::{unavailable, Entry, MAX_FILE_BYTES};
+use super::{safe_segment, unavailable, Entry};
 use rustix::fs::{fstat, open, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
 use std::{
     fs::File,
@@ -61,6 +61,13 @@ impl Directory {
     }
 
     pub(crate) fn open_regular(&self, name: &str) -> io::Result<File> {
+        self.open_regular_bounded(name, u64::MAX)
+    }
+
+    pub(crate) fn open_regular_bounded(&self, name: &str, max_bytes: u64) -> io::Result<File> {
+        if !safe_segment(name) {
+            return Err(unavailable());
+        }
         let before = statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile || before.st_nlink != 1
         {
@@ -79,7 +86,7 @@ impl Directory {
             || after.st_ino != before.st_ino
             || after.st_nlink != 1
             || after.st_size < 0
-            || after.st_size as u64 > MAX_FILE_BYTES
+            || after.st_size as u64 > max_bytes
         {
             return Err(unavailable());
         }

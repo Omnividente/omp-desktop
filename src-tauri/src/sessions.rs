@@ -1590,6 +1590,13 @@ fn opened_session_snapshot_path(_file: &fs::File) -> io::Result<PathBuf> {
     ))
 }
 
+pub(crate) fn with_session_import_guard<T>(read: impl FnOnce() -> T) -> T {
+    let _guard = IMPORT_TRANSACTION_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    read()
+}
+
 pub fn read_session_transcript(
     path: &str,
     session_root: &Path,
@@ -5727,7 +5734,7 @@ pub(crate) fn apply_handoff_title_pins(
     Ok((active_title, archive_title))
 }
 
-fn serialize_title_slot(
+pub(crate) fn serialize_title_slot(
     title: &str,
     source: Option<&str>,
     updated_at: &str,

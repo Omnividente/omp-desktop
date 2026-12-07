@@ -141,6 +141,13 @@ impl Directory {
     }
 
     pub(crate) fn open_regular(&self, name: &str) -> io::Result<File> {
+        self.open_regular_bounded(name, u64::MAX)
+    }
+
+    pub(crate) fn open_regular_bounded(&self, name: &str, max_bytes: u64) -> io::Result<File> {
+        if !safe_segment(name) {
+            return Err(unavailable());
+        }
         // The entire ancestor chain is pinned and each step refused redirection.
         // Open the file itself without resolution and check the same handle we read.
         let file = OpenOptions::new()
@@ -149,7 +156,10 @@ impl Directory {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(self.0.path.join(name))?;
         let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if !metadata.is_file()
+            || metadata.len() > max_bytes
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
             return Err(unavailable());
         }
         if !exact_child(

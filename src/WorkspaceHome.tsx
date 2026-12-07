@@ -2,6 +2,7 @@ import { useId, type ReactNode, type RefObject } from "react"
 import type { AddWorktree } from "./ProjectWorktrees"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
+import { ProjectFileJournalSearch } from "./ProjectFileJournalSearch"
 import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
 import { ProjectWorktrees } from "./ProjectWorktrees"
 import { ProjectTranscriptBookmarks, type OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
@@ -15,6 +16,7 @@ interface WorkspaceHomeProps {
   primaryActionRef: RefObject<HTMLButtonElement | null>
   workspace: WorkspaceSummary | null
   sessions: SessionSummary[]
+  fileJournalSessions?: readonly SessionSummary[]
   selectedSession: SessionSummary | null
   runtime: RuntimeInfo
   launching: string | null
@@ -45,6 +47,7 @@ export function WorkspaceHome({
   primaryActionRef,
   workspace,
   sessions,
+  fileJournalSessions,
   selectedSession,
   runtime,
   launching,
@@ -308,6 +311,16 @@ export function WorkspaceHome({
             workspacePath={workspace.path}
             lang={lang}
             onError={onError}
+          />
+        )}
+        {fileJournalSessions && (
+          <ProjectFileJournalSearch
+            key={workspace.key}
+            lang={lang}
+            platform={runtime.platform}
+            projectKey={workspace.key}
+            sessions={fileJournalSessions}
+            workspacePath={workspace.path}
           />
         )}
         {otherProjectHistory}

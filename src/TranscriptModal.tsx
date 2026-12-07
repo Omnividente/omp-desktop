@@ -28,6 +28,7 @@ import { TranscriptPages } from "./TranscriptPages"
 import { HistoryReadReport } from "./HistoryReadReport"
 import { TranscriptAnswerTimings } from "./TranscriptAnswerTimings"
 import { projectDraftMessageText } from "./projectPromptDraft"
+import { RecordedFileChangesDialog } from "./RecordedFileChangesDialog"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -129,7 +130,6 @@ export function TranscriptModal({
   const boundedWarningId = useId()
   const sessionDetailsRef = useRef<HTMLDetailsElement>(null)
   const returnToDraftSource = useRef<HTMLButtonElement | null>(null)
-  const handleModalKeyDown = useModalFocus(panelRef, onClose, { enabled: !suspended })
   useLayoutEffect(() => {
     if (suspended) return
     const action = returnToDraftSource.current
@@ -160,6 +160,35 @@ export function TranscriptModal({
   const [sourceMode, setSourceMode] = useState(initialSourceMode)
   const [wrapCode, setWrapCode] = useState(false)
   const wrappingCode = wrapCode && !sourceMode
+  const [fileChangesRequest, setFileChangesRequest] = useState<{
+    transcript: SessionTranscript
+    selected: SessionSummary
+  } | null>(null)
+  const fileChangesRequestIsCurrent =
+    fileChangesRequest !== null &&
+    fileChangesRequest.transcript === transcript &&
+    fileChangesRequest.selected === transcriptSession &&
+    !transcriptLoading && !suspended
+  const fileChangesTrigger = useRef<HTMLButtonElement>(null)
+  const restoreFileChangesTrigger = useRef<typeof fileChangesRequest>(null)
+  const closeFileChanges = () => {
+    restoreFileChangesTrigger.current = fileChangesRequest
+    setFileChangesRequest(null)
+  }
+  useLayoutEffect(() => {
+    if (fileChangesRequest && !fileChangesRequestIsCurrent) {
+      // A late result from the previously selected archive must never cover the new reader.
+      setFileChangesRequest(null)
+    }
+    const restore = restoreFileChangesTrigger.current
+    if (!fileChangesRequest && restore) {
+      restoreFileChangesTrigger.current = null
+      if (restore.transcript === transcript && restore.selected === transcriptSession) {
+        fileChangesTrigger.current?.focus({ preventScroll: true })
+      }
+    }
+  }, [fileChangesRequest, fileChangesRequestIsCurrent, transcript, transcriptSession])
+  const handleModalKeyDown = useModalFocus(panelRef, onClose, { enabled: !suspended })
   const [matchCase, setMatchCase] = useState(false)
   const [bookmarks, setBookmarks] = useState(() => readTranscriptBookmarks())
   const [suppressProjectTarget, setSuppressProjectTarget] = useState(false)
@@ -802,11 +831,11 @@ export function TranscriptModal({
     )
   }
 
-  return (
+  const transcriptDialog = (
     <div
       className="settings-backdrop"
-      inert={suspended || undefined}
-      onMouseDown={suspended ? undefined : onClose}
+      inert={suspended || fileChangesRequestIsCurrent || undefined}
+      onMouseDown={suspended || fileChangesRequestIsCurrent ? undefined : onClose}
       role="presentation"
       style={suspended ? { visibility: "hidden" } : undefined}
     >
@@ -841,6 +870,18 @@ export function TranscriptModal({
             </small>
           </div>
           <div className="transcript-header-actions">
+            {transcript && (
+              <button
+                aria-label={t(lang, "recordedFilesButton")}
+                className="icon-button"
+                onClick={() => setFileChangesRequest({ transcript, selected: transcriptSession })}
+                ref={fileChangesTrigger}
+                title={t(lang, "recordedFilesButton")}
+                type="button"
+              >
+                <Icon name="folder" />
+              </button>
+            )}
             {!bookmarkReader && onReread && (
               <button
                 className="button secondary transcript-reread-button"
@@ -1680,6 +1721,18 @@ export function TranscriptModal({
         )}
       </section>
     </div>
+  )
+  return (
+    <>
+      {transcriptDialog}
+      {fileChangesRequestIsCurrent && (
+        <RecordedFileChangesDialog
+          lang={lang}
+          onClose={closeFileChanges}
+          session={fileChangesRequest.transcript.session}
+        />
+      )}
+    </>
   )
 }
 

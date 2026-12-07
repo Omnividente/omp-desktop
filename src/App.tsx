@@ -4364,6 +4364,7 @@ function App() {
           selectedSession={selectedSession}
           selectedWorkspace={selectedWorkspace}
           tabs={tabs}
+          fileJournalSessions={payload.sessions}
           workspaceSessions={workspaceSessions}
           otherProjectHistory={
             selectedWorkspace && (

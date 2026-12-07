@@ -406,6 +406,19 @@ export function searchProjectDialogue(
   return invoke("search_project_dialogue", { workspacePath, candidates, query })
 }
 
+export interface RecordedFileChanges {
+  files: { path: string; changes: number; lastChangeAt: number }[]
+  omittedPaths: number
+  skippedRecords: number
+}
+
+export function readRecordedFileChanges(
+  session: SessionSummary,
+): Promise<RecordedFileChanges | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("read_recorded_file_changes", { request: { path, id, cwd, createdAt } })
+}
+
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
   return invoke("read_session_answers", { path })
 }
