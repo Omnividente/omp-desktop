@@ -16,11 +16,11 @@ const apiRoot = `https://api.github.com/repos/${repository}`
 const harnessRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const targetRoot = resolve(process.cwd())
 const baseIdentity = {
-  tag: "v0.9.12",
-  version: "0.9.12",
-  commit: "dba7f41a77c4b957b45527a591cdfdb0be5f252f",
-  tagObjectSha: "c6a574bfccad037bd66cf52b8c8294cdf598e477",
-  releaseId: 438773398,
+  tag: "v0.9.16",
+  version: "0.9.16",
+  commit: "88a950ab3394b763d835ec2c120c6109acca54f3",
+  tagObjectSha: "3e15c3b8ab28e5413ce577c1e081f1f6184b2f44",
+  releaseId: 453930784,
 }
 const endpoint = `https://github.com/${repository}/releases/latest/download/latest.json`
 const manifestName = "release-assets-manifest.json"
