@@ -90,6 +90,7 @@ export function TranscriptModal({
   const scrollRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const boundedWarningId = useId()
   const handleModalKeyDown = useModalFocus(panelRef, onClose)
   const [resumeSelection, setResumeSelection] = useState<{ path: string; selector: string } | null>(
     null,
@@ -658,7 +659,7 @@ export function TranscriptModal({
         {transcript?.truncated && (
           <div className="transcript-truncated" role="status">
             <Icon name="alert" size={14} />
-            <span>{t(lang, "transcriptTruncated")}</span>
+            <span id={boundedWarningId}>{t(lang, "transcriptTruncated")}</span>
           </div>
         )}
         {transcript && transcript.malformedRecords > 0 && (
@@ -685,6 +686,7 @@ export function TranscriptModal({
               <Icon name="search" size={14} />
               <input
                 aria-label={t(lang, "transcriptSearch")}
+                aria-describedby={transcript.truncated ? boundedWarningId : undefined}
                 ref={searchRef}
                 onKeyDown={(event) => {
                   if (event.keyCode === 229) return
