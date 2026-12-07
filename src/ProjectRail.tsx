@@ -12,6 +12,7 @@ import { t } from "./i18n"
 import { SessionList, type SessionListProps } from "./SessionList"
 import type { RailMode, WorkspaceSummary } from "./types"
 import { formatShortcut, localeTag } from "./uiUtils"
+import "./WorkspaceNavigation.css"
 
 interface ProjectRailProps {
   autoHidePaused: boolean
@@ -232,7 +233,7 @@ export function ProjectRail({
 
   return (
     <aside
-      className={`project-rail is-${mode === "autoHide" ? "auto-hide" : mode}${revealed ? " is-revealed" : ""}${compact ? " is-compact" : ""}`}
+      className={`project-rail workspace-navigation is-${mode === "autoHide" ? "auto-hide" : mode}${revealed ? " is-revealed" : ""}${compact ? " is-compact" : ""}`}
       onBlur={handleBlur}
       onFocusCapture={() => {
         cancelAutoClose()
@@ -247,8 +248,13 @@ export function ProjectRail({
       ref={railRef}
     >
       <div className="rail-toolbar">
-        <span className="rail-heading">{t(lang, "projects")}</span>
-        <div className="rail-mode-controls" role="group" aria-label={shortcutHint}>
+        <h2 className="rail-heading">{t(lang, "projects")}</h2>
+        <div
+          className="rail-mode-controls"
+          role="group"
+          aria-label={shortcutHint}
+          title={shortcutHint}
+        >
           {MODE_OPTIONS.map((option) => (
             <button
               aria-label={t(lang, option.label)}
@@ -272,21 +278,8 @@ export function ProjectRail({
           title={t(lang, "btnOpenFolder")}
           type="button"
         >
-          <Icon name="plus" size={16} />
+          <Icon name="folderOpen" size={16} />
         </button>
-        {revealed && (
-          <label className="project-order">
-            <span>{t(lang, "projectOrder")}</span>
-            <select
-              disabled={workspaces.length < 2 || renamingWorkspaceKey !== null}
-              onChange={(event) => setProjectOrder(event.target.value)}
-              value={projectOrder}
-            >
-              <option value="default">{t(lang, "projectOrderDefault")}</option>
-              <option value="name">{t(lang, "projectOrderName")}</option>
-            </select>
-          </label>
-        )}
         {revealed && (
           <div className="project-search">
             <input
@@ -304,7 +297,7 @@ export function ProjectRail({
                   setProjectSearch("")
                 }
               }}
-              placeholder={t(lang, "searchProjects")}
+              placeholder={t(lang, "projectSearchPlaceholder")}
               type="search"
               value={projectSearch}
             />
@@ -314,6 +307,19 @@ export function ProjectRail({
                 : ""}
             </span>
           </div>
+        )}
+        {revealed && (
+          <label className="project-order">
+            <span>{t(lang, "projectOrder")}</span>
+            <select
+              disabled={workspaces.length < 2 || renamingWorkspaceKey !== null}
+              onChange={(event) => setProjectOrder(event.target.value)}
+              value={projectOrder}
+            >
+              <option value="default">{t(lang, "projectOrderDefault")}</option>
+              <option value="name">{t(lang, "projectOrderName")}</option>
+            </select>
+          </label>
         )}
       </div>
 
@@ -364,7 +370,7 @@ export function ProjectRail({
                 <button
                   aria-expanded={active && revealed}
                   aria-label={`${workspace.name}, ${query ? workspace.path : `${workspace.sessionCount} ${t(lang, "sessShort")}`}`}
-                  className={`project-item${active ? " is-active is-expanded" : ""}`}
+                  className={`project-item${active ? " is-active" : ""}`}
                   disabled={busy}
                   onClick={() => {
                     setProjectSearch("")
@@ -381,9 +387,6 @@ export function ProjectRail({
                     <small>
                       {query ? workspace.path : `${workspace.sessionCount} ${t(lang, "sessShort")}`}
                     </small>
-                  </span>
-                  <span aria-hidden="true" className="project-expand-marker">
-                    <Icon name="chevron" size={13} />
                   </span>
                   {recentStatus && (
                     <span aria-hidden="true" className="pin-dot" title={recentStatus} />
@@ -425,17 +428,6 @@ export function ProjectRail({
       </nav>
 
       {revealed && <SessionList {...sessionList} />}
-      {revealed && (
-        <button className="open-project-button" onClick={onOpenFolder} type="button">
-          <Icon name="folderOpen" size={16} />
-          {t(lang, "btnOpenFolder")}
-        </button>
-      )}
-      <div className="rail-footer">
-        <Icon name="command" size={15} />
-        <span>{formatShortcut("Ctrl + B", sessionList.platform)}</span>
-        <small>{shortcutHint}</small>
-      </div>
     </aside>
   )
 }

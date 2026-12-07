@@ -412,7 +412,7 @@ it("announces empty and filtered-out transcripts as status changes", async () =>
   vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries: [] })
   await click("Open transcript")
   expect(container.querySelector('[role="status"].transcript-state')?.textContent).toContain(
-    "There are no transcript entries yet",
+    "There are no history entries yet",
   )
 
   vi.mocked(readSessionTranscript).mockResolvedValue(transcript)
@@ -787,7 +787,7 @@ it("opens direct reads at the latest saved dialogue and returns there after sear
   await click("Read current transcript")
   expect(readSessionTranscript).toHaveBeenCalledTimes(calls + 1)
   expect(
-    container.querySelector('[aria-label="Transcript content"] button[aria-pressed="true"]')
+    container.querySelector('[aria-label="History contents"] button[aria-pressed="true"]')
       ?.textContent,
   ).toBe("Dialogue only")
   const last = container.querySelector<HTMLElement>('article[data-virtual-index="178"]')!
@@ -1191,7 +1191,7 @@ it("jumps to an unmounted user message after search and keeps subsequent manual 
   vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries })
   await click("Reread file")
   await searchFor("needle")
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   expect(select.options.length).toBe(3)
   const choose = async () => {
     await act(async () => {
@@ -1217,7 +1217,7 @@ it("jumps to an unmounted user message after search and keeps subsequent manual 
 })
 
 it("disables the user-message outline when there are no loaded user entries", () => {
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   expect(select.disabled).toBe(true)
   expect(select.options.length).toBe(1)
 })
@@ -1228,7 +1228,7 @@ it("retains native selection without moving the reader until the explicit Go act
     entries: transcript.entries.map((entry) => ({ ...entry, role: "user" })),
   })
   await click("Reread file")
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   expect(select.options.length).toBe(101)
   expect(container.textContent).toContain("The list shows the first 100 user messages")
   await act(async () => {
@@ -1262,7 +1262,7 @@ it.each(["same-turn", "before-animation-frame"])(
     await click("Reread file")
     await scrollTo(60 * 102)
     const select = container.querySelector<HTMLSelectElement>(
-      '[aria-label="Select a user message"]',
+      '[aria-label="User message"]',
     )!
     await act(async () => {
       select.value = "entry-40"
@@ -1290,7 +1290,7 @@ it.each(["same-turn", "before-animation-frame"])(
       })
     }
     expect(select.isConnected).toBe(false)
-    expect(container.querySelector('[aria-label="Select a user message"]')).toBeNull()
+    expect(container.querySelector('[aria-label="User message"]')).toBeNull()
     await act(async () => {
       finish({
         ...snapshot,
@@ -1302,7 +1302,7 @@ it.each(["same-turn", "before-animation-frame"])(
     })
     await flushFrames()
     const refreshedSelect = container.querySelector<HTMLSelectElement>(
-      '[aria-label="Select a user message"]',
+      '[aria-label="User message"]',
     )!
     expect(refreshedSelect).not.toBe(select)
     expect(refreshedSelect.disabled).toBe(false)
@@ -1344,7 +1344,7 @@ it("cancels an unsettled jump on direct snapshot replacement without preservePos
   await act(async () => renderSnapshot(first))
   await flushFrames()
   await scrollTo(60 * 102)
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   await act(async () => {
     select.value = "entry-40"
     select.dispatchEvent(new Event("change", { bubbles: true }))
@@ -1471,7 +1471,7 @@ it("explains the clipboard and privacy scope before copying", () => {
   const hint = document.getElementById(button.getAttribute("aria-describedby")!)!
   expect(hint.textContent).toContain("system clipboard")
   expect(hint.textContent).toContain("private data")
-  expect(hint.textContent).toContain("Search and display filters do not limit the copy")
+  expect(hint.textContent).toContain("Search and filters don’t affect what’s copied")
   expect(writeText).not.toHaveBeenCalled()
 })
 

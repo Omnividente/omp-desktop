@@ -929,7 +929,7 @@ function App() {
     const rail = activeElement.closest<HTMLElement>(".project-rail")
     if (
       !rail ||
-      !activeElement.closest(".project-actions, .project-sessions, .open-project-button")
+      !activeElement.closest(".project-actions, .project-sessions, .project-search, .project-order")
     )
       return
     rail.querySelector<HTMLButtonElement>(".rail-open-folder")?.focus()
@@ -2861,8 +2861,8 @@ function App() {
         </div>
         <h1>OMP Desktop</h1>
         {refreshing ? (
-          <p>
-            <span className="loading-dot" /> {t("ru", "loading")}
+          <p role="status">
+            <span aria-hidden="true" className="loading-dot" /> {t("ru", "loading")}
           </p>
         ) : (
           <>

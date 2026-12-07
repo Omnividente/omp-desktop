@@ -102,14 +102,14 @@ it.each([
 
 it("keeps the existing reveal action separate from copy", () => {
   render()
-  act(() => container.querySelector<HTMLButtonElement>(".hero-path")!.click())
+  act(() => container.querySelector<HTMLButtonElement>(".workspace-path")!.click())
   expect(props.onReveal).toHaveBeenCalledExactlyOnceWith(props.workspace!.path)
   expect(writeText).not.toHaveBeenCalled()
 })
 
 it("does not offer a path when no project is selected", () => {
   render({ workspace: null })
-  expect(container.querySelector(".hero-path-actions")).toBeNull()
+  expect(container.querySelector(".workspace-path-actions")).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
 })
 
@@ -178,7 +178,7 @@ it("drops pending feedback when the selected project disappears", async () => {
   render({ workspace: null })
   await act(async () => old.reject(new Error("Old synthetic failure")))
   expect(props.onError).not.toHaveBeenCalled()
-  expect(container.querySelector(".hero-path-actions")).toBeNull()
+  expect(container.querySelector(".workspace-path-actions")).toBeNull()
 })
 
 it("keeps a current copy acknowledgement across a rename and clears it after the timer", async () => {

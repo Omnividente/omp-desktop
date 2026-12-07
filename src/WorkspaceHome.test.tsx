@@ -27,7 +27,7 @@ function session(id: string): SessionSummary {
   }
 }
 
-it("keeps each recent read target separate from resume and limits both to four cards", () => {
+it("keeps four other sessions with separate read and resume actions", () => {
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
@@ -45,7 +45,7 @@ it("keeps each recent read target separate from resume and limits both to four c
       pinned: false,
     },
     sessions,
-    selectedSession: sessions[4],
+    selectedSession: { ...sessions[1] },
     runtime: {
       platform: "linux",
       arch: "x64",
@@ -65,15 +65,15 @@ it("keeps each recent read target separate from resume and limits both to four c
   }
   try {
     act(() => root.render(<WorkspaceHome {...props} />))
+    const expected = [sessions[0], ...sessions.slice(2)]
     const reads = container.querySelectorAll<HTMLButtonElement>(".recent-read")
     expect(reads).toHaveLength(4)
     expect(container.querySelectorAll(".recent-resume")).toHaveLength(4)
     reads.forEach((button, index) => {
       expect(button.textContent).toContain("Read")
-      expect(button.getAttribute("aria-label")).toContain(sessions[index].title)
-      expect(button.parentElement?.tagName).toBe("DIV")
+      expect(button.getAttribute("aria-label")).toContain(expected[index].title)
       act(() => button.click())
-      expect(read).toHaveBeenLastCalledWith(sessions[index].filePath)
+      expect(read).toHaveBeenLastCalledWith(expected[index].filePath)
     })
     expect(launch).not.toHaveBeenCalled()
     act(() => container.querySelector<HTMLButtonElement>(".recent-resume")!.click())
@@ -142,8 +142,12 @@ it.each(["en", "ru"] as const)(
             />,
           ),
         )
-        const resumes = container.querySelectorAll<HTMLButtonElement>(".recent-resume")
-        const reads = container.querySelectorAll<HTMLButtonElement>(".recent-read")
+        const resumes = container.querySelectorAll<HTMLButtonElement>(
+          ".workspace-resume, .recent-resume",
+        )
+        const reads = container.querySelectorAll<HTMLButtonElement>(
+          ".workspace-continuation button[aria-label], .recent-read",
+        )
         expect(resumes).toHaveLength(2)
         resumes.forEach((button) => {
           expect(button.disabled).toBe(true)
@@ -157,7 +161,7 @@ it.each(["en", "ru"] as const)(
         })
       }
       act(() => root.render(<WorkspaceHome {...props} />))
-      const resumed = container.querySelectorAll<HTMLButtonElement>(".recent-resume")[1]
+      const resumed = container.querySelector<HTMLButtonElement>(".recent-resume")!
       expect(resumed.disabled).toBe(false)
       act(() => resumed.click())
       expect(launch).toHaveBeenCalledExactlyOnceWith(sessions[1])

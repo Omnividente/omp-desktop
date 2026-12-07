@@ -409,7 +409,7 @@ describe("TerminalWorkspace last-tab focus", () => {
     closeButton().focus()
     act(() => closeButton().click())
     expect(primaryAction().disabled).toBe(true)
-    expect(document.activeElement).toBe(container.querySelector(".hero-path"))
+    expect(document.activeElement).toBe(container.querySelector(".workspace-path"))
   })
 
   it("preserves focus moved outside while an async close is pending", async () => {

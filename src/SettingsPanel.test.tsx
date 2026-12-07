@@ -295,7 +295,8 @@ describe("SettingsPanel Save state", () => {
     tabs[0].focus()
     press("ArrowUp", 4)
     press("ArrowDown", 0)
-    press("ArrowDown", 1)
+    press("ArrowRight", 1)
+    press("ArrowLeft", 0)
     press("End", 4)
     press("Home", 0)
     act(() => tabs[3].click())
@@ -315,8 +316,8 @@ describe("SettingsPanel Save state", () => {
       { key: "ArrowDown", shiftKey: true },
       { key: "ArrowDown", isComposing: true },
       { key: "ArrowDown", keyCode: 229 },
-      { key: "ArrowLeft" },
-      { key: "ArrowRight" },
+      { key: "ArrowLeft", ctrlKey: true },
+      { key: "ArrowRight", shiftKey: true },
       { key: "Tab" },
       { key: "a" },
     ]
@@ -1067,7 +1068,7 @@ describe("SettingsPanel configuration generations", () => {
     act(() => container.querySelector<HTMLButtonElement>("#settings-tab-general")!.click())
     changeField("#language-select", "zh")
     expect(saveSettingsBundleMock).not.toHaveBeenCalled()
-    expect(container.querySelector(".settings-header")?.textContent).toContain("OMP 设置")
+    expect(container.querySelector("#settings-title")?.textContent).toBe("设置")
     act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
     const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
     saveSettingsBundleMock.mockResolvedValueOnce(

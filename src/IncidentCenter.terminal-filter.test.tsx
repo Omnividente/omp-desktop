@@ -224,9 +224,7 @@ describe("Incident Center terminal filter", () => {
   it("supports empty input and existing Escape dismissal from the new control", async () => {
     await render([])
     expect(select().options).toHaveLength(1)
-    expect(container.querySelector(".incident-empty")?.textContent).toContain(
-      "No runtime incidents yet",
-    )
+    expect(container.querySelector(".incident-empty")?.textContent).toContain("No log entries yet")
     select().focus()
     await act(() =>
       select().dispatchEvent(

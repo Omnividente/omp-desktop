@@ -4,6 +4,7 @@ import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
 import { formatRelative, formatShortcut } from "./uiUtils"
+import "./WorkspaceHome.css"
 
 interface WorkspaceHomeProps {
   primaryActionRef: RefObject<HTMLButtonElement | null>
@@ -18,6 +19,12 @@ interface WorkspaceHomeProps {
   onError: (message: string) => void
   onReveal: (path: string) => void
   onOpenFolder: () => void
+}
+
+function sessionDetails(session: SessionSummary, lang: Lang) {
+  const { model } = session
+  const label = model === null ? t(lang, "noModel") : model.slice(model.lastIndexOf("/") + 1)
+  return `${label} / ${formatRelative(session.updatedAt, lang)}`
 }
 
 export function WorkspaceHome({
@@ -37,49 +44,64 @@ export function WorkspaceHome({
   if (!workspace) {
     return (
       <section className="empty-workspace">
-        <div className="empty-orbit" aria-hidden="true">
-          <span />
-          <Icon name="folderOpen" size={34} />
+        <div className="workspace-sheet">
+          <Icon name="folderOpen" size={32} />
+          <h1>{t(lang, "emptyTitle")}</h1>
+          <p>{t(lang, "emptyDesc")}</p>
+          <div className="empty-workspace-actions">
+            <button
+              className="button primary large"
+              onClick={onOpenFolder}
+              ref={primaryActionRef}
+              type="button"
+            >
+              <Icon name="plus" />
+              {t(lang, "btnOpenFolder")}
+            </button>
+            <kbd>{formatShortcut("Ctrl + Shift + O", runtime.platform)}</kbd>
+          </div>
         </div>
-        <span className="eyebrow">{t(lang, "startWork")}</span>
-        <h1>{t(lang, "emptyTitle")}</h1>
-        <p>{t(lang, "emptyDesc")}</p>
-        <button
-          className="button primary large"
-          onClick={onOpenFolder}
-          ref={primaryActionRef}
-          type="button"
-        >
-          <Icon name="folderOpen" />
-          {t(lang, "btnOpenFolder")}
-        </button>
-        <span className="shortcut-hint">
-          {formatShortcut("Ctrl + Shift + O", runtime.platform)}
-        </span>
       </section>
     )
   }
 
   const latest = sessions[0] ?? null
   const focusSession = selectedSession ?? latest
+  const isSelected = selectedSession !== null && selectedSession.filePath !== latest?.filePath
+  const canLaunch = launching === null && runtime.ompAvailable
+  const recentSessions: SessionSummary[] = []
+  for (const session of sessions) {
+    if (session.filePath === focusSession?.filePath) continue
+    recentSessions.push(session)
+    if (recentSessions.length === 4) break
+  }
+
   return (
     <div className="workspace-home">
-      <section className="hero-card">
-        <div className="hero-copy">
-          <span className="eyebrow">
-            <Icon name="spark" size={14} />
-            {t(lang, "workspaceReady")}
-          </span>
+      <div className="workspace-sheet">
+        <header className="workspace-heading">
           <h1>{workspace.name}</h1>
-          <div className="hero-path-actions">
+          <button
+            className="button primary large workspace-new"
+            disabled={!canLaunch}
+            onClick={() => onLaunch()}
+            ref={primaryActionRef}
+            type="button"
+          >
+            <Icon name="plus" />
+            {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
+          </button>
+          <div className="workspace-path-actions">
             <button
-              className="hero-path"
+              aria-label={`${t(lang, "showInExplorer")}: ${workspace.path}`}
+              className="workspace-path"
               onClick={() => onReveal(workspace.path)}
-              title={t(lang, "showInExplorer")}
+              title={`${t(lang, "showInExplorer")}\n${workspace.path}`}
               type="button"
             >
+              <Icon name="folder" size={15} />
               <span>{workspace.path}</span>
-              <Icon name="external" size={14} />
+              <Icon name="external" size={13} />
             </button>
             <CopyButton
               text={workspace.path}
@@ -88,118 +110,104 @@ export function WorkspaceHome({
               onError={onError}
             />
           </div>
-          <p>{t(lang, "workspaceDesc")}</p>
-          <div className="hero-actions">
-            <button
-              className="button primary large"
-              disabled={launching !== null || !runtime.ompAvailable}
-              onClick={() => onLaunch()}
-              ref={primaryActionRef}
-              type="button"
-            >
-              <Icon name="plus" />
-              {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
-            </button>
-            {focusSession && (
+        </header>
+
+        <dl className="workspace-facts">
+          <div>
+            <dt>{t(lang, "statSessions")}</dt>
+            <dd>{workspace.sessionCount}</dd>
+          </div>
+          <div>
+            <dt title={t(lang, "statByFileTime")}>{t(lang, "statLastRun")}</dt>
+            <dd className="workspace-last-active">{formatRelative(workspace.lastActive, lang)}</dd>
+          </div>
+          <div>
+            <dt>{t(lang, "platform")}</dt>
+            <dd>
+              {runtime.platform} {runtime.arch}
+            </dd>
+          </div>
+        </dl>
+        {!runtime.ompAvailable && (
+          <p className="workspace-runtime-note">{t(lang, "workspaceOmpHint")}</p>
+        )}
+
+        {focusSession && (
+          <section className="workspace-continuation">
+            <div>
+              <h2>{t(lang, isSelected ? "workspaceSelectedSession" : "workspaceLastSession")}</h2>
+              <p>{focusSession.title}</p>
+              <small>{sessionDetails(focusSession, lang)}</small>
+            </div>
+            <div className="workspace-continuation-actions">
               <button
-                className="button secondary large"
-                disabled={launching !== null || !runtime.ompAvailable}
+                aria-label={`${t(lang, "openTranscript")}: ${focusSession.title}`}
+                className="button secondary"
+                onClick={() => onReadTranscript(focusSession.filePath)}
+                type="button"
+              >
+                <Icon name="history" size={15} />
+                {t(lang, "transcriptRead")}
+              </button>
+              <button
+                className="button secondary workspace-resume"
+                disabled={!canLaunch}
                 onClick={() => onLaunch(focusSession)}
                 type="button"
               >
-                <Icon name="play" />
-                {t(
-                  lang,
-                  selectedSession && selectedSession.id !== latest?.id
-                    ? "btnResumeSelected"
-                    : "btnResumeLast",
-                )}
+                <Icon name="play" size={15} />
+                {t(lang, isSelected ? "btnResumeSelected" : "btnResumeLast")}
               </button>
-            )}
-          </div>
-        </div>
-        <div className="hero-mark" aria-hidden="true">
-          <Icon name="logo" size={112} />
-          <span>OMP</span>
-        </div>
-      </section>
-
-      <section className="stats-grid" aria-label={t(lang, "statSessions")}>
-        <article>
-          <span>{t(lang, "statSessions")}</span>
-          <strong>{workspace.sessionCount}</strong>
-          <small>{t(lang, "statInFolder")}</small>
-        </article>
-        <article>
-          <span>{t(lang, "statLastRun")}</span>
-          <strong className="stat-text">{formatRelative(workspace.lastActive, lang)}</strong>
-          <small>{t(lang, "statByFileTime")}</small>
-        </article>
-        <article>
-          <span>Runtime</span>
-          <strong className="stat-text">
-            {runtime.ompVersion?.replace(/^omp(?:\s+|\/)/i, "") ?? t(lang, "ompUnavailable")}
-          </strong>
-          <small>
-            {runtime.platform} · {runtime.arch}
-          </small>
-        </article>
-      </section>
-
-      <section className="recent-card">
-        <div className="card-heading">
-          <div>
-            <span className="eyebrow">{t(lang, "recent")}</span>
-            <h2>{t(lang, "continueWork")}</h2>
-          </div>
-          <span className="muted-count">
-            {sessions.length} {t(lang, "total")}
-          </span>
-        </div>
-        {sessions.length === 0 ? (
-          <div className="inline-empty">
-            <Icon name="history" />
-            <div>
-              <strong>{t(lang, "noSessionsYet")}</strong>
-              <span>{t(lang, "noSessionsDesc")}</span>
             </div>
-          </div>
-        ) : (
-          <div className="recent-list">
-            {sessions.slice(0, 4).map((session) => (
-              <div className="recent-session" key={session.id}>
-                <button
-                  className="recent-resume"
-                  disabled={launching !== null || !runtime.ompAvailable}
-                  onClick={() => onLaunch(session)}
-                  type="button"
-                >
-                  <span className="recent-icon">
-                    <Icon name="history" />
-                  </span>
-                  <span className="recent-copy">
-                    <strong>{session.title}</strong>
-                    <small>
-                      {session.model?.split("/").at(-1) ?? t(lang, "noModel")} ·{" "}
-                      {formatRelative(session.updatedAt, lang)}
-                    </small>
-                  </span>
-                  <Icon name="arrow" size={16} />
-                </button>
-                <button
-                  className="button secondary recent-read"
-                  aria-label={`${t(lang, "openTranscript")}: ${session.title}`}
-                  onClick={() => onReadTranscript(session.filePath)}
-                  type="button"
-                >
-                  <Icon name="history" size={14} />
-                  {t(lang, "transcriptRead")}
-                </button>
-              </div>
-            ))}
-          </div>
+          </section>
         )}
-      </section>
+
+        {(recentSessions.length > 0 || !focusSession) && (
+          <section className="workspace-recent">
+            <h2>{t(lang, "recent")}</h2>
+            {recentSessions.length === 0 ? (
+              <div className="inline-empty">
+                <Icon name="history" />
+                <div>
+                  <strong>{t(lang, "noSessionsYet")}</strong>
+                  {runtime.ompAvailable && <p>{t(lang, "noSessionsDesc")}</p>}
+                </div>
+              </div>
+            ) : (
+              <ul className="recent-list">
+                {recentSessions.map((session) => (
+                  <li className="recent-session" key={session.filePath}>
+                    <div className="recent-copy">
+                      <strong title={session.title}>{session.title}</strong>
+                      <small>{sessionDetails(session, lang)}</small>
+                    </div>
+                    <div className="recent-actions">
+                      <button
+                        className="button secondary recent-read"
+                        aria-label={`${t(lang, "openTranscript")}: ${session.title}`}
+                        onClick={() => onReadTranscript(session.filePath)}
+                        type="button"
+                      >
+                        {t(lang, "transcriptRead")}
+                      </button>
+                      <button
+                        className="button secondary recent-resume"
+                        aria-label={`${t(lang, "resumeSession")}: ${session.title}`}
+                        disabled={!canLaunch}
+                        onClick={() => onLaunch(session)}
+                        type="button"
+                      >
+                        <Icon name="play" size={14} />
+                        {t(lang, "workspaceResumeShort")}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+      </div>
     </div>
   )
 }

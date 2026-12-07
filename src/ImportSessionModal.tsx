@@ -47,7 +47,6 @@ export function ImportSessionModal({
       >
         <header className="settings-header">
           <div>
-            <span className="eyebrow">OMP</span>
             <h2 id="omp-import-title">{t(language, "importSessionTitle")}</h2>
           </div>
           <button
