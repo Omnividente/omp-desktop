@@ -4737,7 +4737,7 @@ fn parse_session_with_names(
         path,
         SESSION_SUMMARY_REGION_BYTES,
         SESSION_SUMMARY_REGION_BYTES,
-        false,
+        true,
     )?;
     parse_session_regions(path, thread_names, &regions)
 }
@@ -4753,6 +4753,15 @@ fn parse_session_regions(
         kind: Cow<'a, str>,
     }
 
+    #[derive(serde::Deserialize)]
+    struct CustomType<'a> {
+        #[serde(rename = "customType", borrow)]
+        kind: Cow<'a, str>,
+    }
+
+    let mut schedule_capture_clean =
+        regions.whole_file_stamp_stable && regions.prefix.ends_with(b"\n");
+    let mut saved_schedule = None;
     let mut line_index = 0_usize;
     let mut id = None;
     let mut cwd = None;
@@ -4790,9 +4799,22 @@ fn parse_session_regions(
             continue;
         }
         let Ok(record) = serde_json::from_slice::<RecordType<'_>>(line) else {
+            schedule_capture_clean = false;
             continue;
         };
         let kind = record.kind.as_ref();
+        if schedule_capture_clean && kind == "custom" {
+            match serde_json::from_slice::<CustomType<'_>>(line) {
+                Ok(custom) if custom.kind == "scheduled_prompts" => {
+                    // A complete snapshot replaces older evidence, even when invalid or empty.
+                    saved_schedule = serde_json::from_slice::<Value>(line)
+                        .ok()
+                        .and_then(|value| saved_schedule_summary(&value));
+                }
+                Ok(_) => {}
+                Err(_) => schedule_capture_clean = false,
+            }
+        }
         if !parse_prefix && matches!(kind, "session" | "title") {
             continue;
         }
@@ -4891,7 +4913,7 @@ fn parse_session_regions(
         .filter(|value| !is_synthetic_codex_text(value));
     let indexed_title = codex_parent_id.and_then(|id| thread_names.get(&id).cloned());
 
-    Ok(Some(SessionSummary {
+    let mut summary = SessionSummary {
         id,
         title: local_title
             .or(indexed_title)
@@ -4910,7 +4932,21 @@ fn parse_session_regions(
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
-    }))
+        saved_schedule: None,
+    };
+    if schedule_capture_clean
+        && saved_schedule.is_some()
+        && schedule_capture_matches_session(&regions.prefix, &summary)
+        // The metadata fast path skips compact dialogue rows. Validate the
+        // complete capture separately only when a schedule would be exposed.
+        && regions.prefix.split(|byte| *byte == b'\n').all(|line| {
+            line.iter().all(u8::is_ascii_whitespace)
+                || serde_json::from_slice::<RecordType<'_>>(line).is_ok()
+        })
+    {
+        summary.saved_schedule = saved_schedule;
+    }
+    Ok(Some(summary))
 }
 
 fn read_codex_discovery_prefix(path: &Path) -> Result<String, String> {
@@ -6386,6 +6422,7 @@ mod tests {
             configured_thinking_level: None,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
+            saved_schedule: None,
             has_messages: true,
         };
         let pins = BTreeMap::from([(
@@ -7396,6 +7433,75 @@ mod tests {
                 && entry.dialogue_text.is_none()));
         assert_eq!(fs::read(&path).unwrap(), contents.as_bytes());
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn summary_schedule_uses_current_complete_capture_without_prompt_bodies() {
+        use serde_json::Value;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-summary-schedule-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("summary.jsonl");
+        let title = r#"{"type":"title","v":1,"title":"Synthetic schedules","updatedAt":"2026-07-22T00:00:00Z","source":"user","pad":""}"#;
+        let mut title_value = serde_json::from_str::<Value>(title).unwrap();
+        title_value["pad"] = Value::String(" ".repeat(super::TITLE_SLOT_BYTES - title.len() - 1));
+        let header = r#"{"type":"session","id":"source","timestamp":"2026-07-22T00:00:00Z","cwd":"/tmp/project"}"#;
+        let scheduled = r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":3,"prompts":[{"id":1,"createdAt":10,"dueAt":100,"text":"PRIVATE_UNSENT_LATE"},{"id":2,"createdAt":20,"dueAt":90,"text":"PRIVATE_UNSENT_EARLY"}]}}"#;
+        let original = format!("{title_value}\n{header}\n{scheduled}\n");
+        let names = HashMap::new();
+        let read = || {
+            super::parse_session_cached(&path, &names, 0)
+                .unwrap()
+                .unwrap()
+        };
+        fs::write(&path, original.as_bytes()).unwrap();
+        let wire = serde_json::to_value(read()).unwrap();
+        assert_eq!(
+            wire["savedSchedule"],
+            serde_json::json!({"count": 2, "earliestDueAt": 90})
+        );
+        assert_eq!(wire["hasMessages"], false);
+        assert!(!wire.to_string().contains("PRIVATE_UNSENT"));
+        for tail in [
+            r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":3,"prompts":[]}}"#,
+            r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":3,"prompts":[{"id":1,"dueAt":"bad"}]}}"#,
+            r#"{"type":"custom","customType":"scheduled_prompts","#,
+            r#"{"type":"message","message":{"role":"user","content":"#,
+        ] {
+            fs::write(&path, format!("{original}{tail}\n")).unwrap();
+            let summary = read();
+            assert_eq!(summary.id, "source");
+            assert!(summary.saved_schedule.is_none(), "{tail}");
+        }
+        let dialogue =
+            r#"{"type":"message","message":{"role":"user","content":"Synthetic title"}}"#;
+        let invalid_compact = r#"{"type":"message","message":{"broken":"#;
+        fs::write(
+            &path,
+            format!("{header}\n{dialogue}\n{scheduled}\n{invalid_compact}\n"),
+        )
+        .unwrap();
+        assert!(read().saved_schedule.is_none());
+        let prefix_incomplete = format!("{header}\n{scheduled}");
+        fs::write(&path, prefix_incomplete).unwrap();
+        assert!(read().saved_schedule.is_none());
+        let stray = format!("{{\"type\":\"other\"}}\n{header}\n{scheduled}\n");
+        fs::write(&path, stray).unwrap();
+        assert!(read().saved_schedule.is_none());
+        let padding = format!(
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"{}\"}}}}\n",
+            "x".repeat(4 * 1024 * 1024)
+        );
+        fs::write(&path, format!("{original}{padding}")).unwrap();
+        assert!(read().saved_schedule.is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -10376,6 +10482,7 @@ mod tests {
             configured_thinking_level: None,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
+            saved_schedule: None,
             has_messages: false,
         };
         let key = path_key(&project_path);

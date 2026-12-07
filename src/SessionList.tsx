@@ -61,6 +61,7 @@ export interface SessionListProps {
   onNewSession: () => void
   projectPresetActions?: ReactNode
   onShowProjectInstructions?: () => void
+  onOpenSavedSchedules?: () => void
   onLoadTranscript: (session: SessionSummary) => void
   onStartRename: (session: SessionSummary) => void
   onToggleTitlePin: (session: SessionSummary) => void
@@ -131,6 +132,7 @@ function SessionListContent({
   onNewSession,
   projectPresetActions,
   onShowProjectInstructions,
+  onOpenSavedSchedules,
   onLoadTranscript,
   onStartRename,
   onToggleTitlePin,
@@ -454,6 +456,21 @@ function SessionListContent({
                     type="button"
                   >
                     <Icon name="search" size={15} />
+                  </button>
+                )}
+                {onOpenSavedSchedules && (
+                  <button
+                    className="icon-button compact"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      onOpenSavedSchedules()
+                    }}
+                    title={t(lang, "sessionScheduleFilter")}
+                    aria-label={t(lang, "sessionScheduleFilter")}
+                    aria-haspopup="dialog"
+                    type="button"
+                  >
+                    <Icon name="clock" size={15} />
                   </button>
                 )}
                 <button

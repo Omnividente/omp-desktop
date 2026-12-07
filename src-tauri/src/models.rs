@@ -609,6 +609,8 @@ pub struct SessionSummary {
     pub source: String,
     pub has_messages: bool,
     pub primary_provider_pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_schedule: Option<SavedScheduleSummary>,
 }
 
 #[derive(Debug, Deserialize)]

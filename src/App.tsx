@@ -63,6 +63,7 @@ import { IncidentCenter } from "./IncidentCenter"
 import { SessionCopyModal } from "./SessionCopyModal"
 import { DesktopNavigation, type NavigationDestination } from "./DesktopNavigation"
 import { FileReferenceDialog } from "./FileReferenceDialog"
+import { ScheduledSessionsModal } from "./ScheduledSessionsModal"
 import { ImportSessionModal } from "./ImportSessionModal"
 import { Icon } from "./Icon"
 import { thinkingOptionsForModel } from "./ModelPicker"
@@ -1918,6 +1919,13 @@ function App() {
     transcriptBookmarkReader,
   ])
 
+  const [scheduleWorkspacePath, setScheduleWorkspacePath] = useState<string | null>(null)
+  const scheduleDialogOpen =
+    scheduleWorkspacePath !== null && scheduleWorkspacePath === selectedWorkspace?.path
+  useEffect(() => {
+    if (scheduleWorkspacePath !== null && !scheduleDialogOpen) setScheduleWorkspacePath(null)
+  }, [scheduleDialogOpen, scheduleWorkspacePath])
+
   const visibleSessions = useMemo(() => {
     const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
     if (!query) return workspaceSessions
@@ -3591,6 +3599,7 @@ function App() {
     !pendingOmpImportPath &&
     !transcriptSession &&
     !dialogueSearchOpen &&
+    !scheduleDialogOpen &&
     !projectSwitcherOpen &&
     fileReferencesPath === null &&
     !showInstructions &&
@@ -3660,6 +3669,7 @@ function App() {
         projectSwitcherOpen ||
         fileReferencesPath !== null ||
         resourceHealthOpen ||
+        scheduleDialogOpen ||
         settingsOpen ||
         codexOpen ||
         ompFilePickerOpen ||
@@ -3735,6 +3745,7 @@ function App() {
     settingsOpen,
     transcriptSession,
     showInstructions,
+    scheduleDialogOpen,
   ])
 
   if (settingsRecovery) {
@@ -3988,6 +3999,7 @@ function App() {
             fileReferencesPath !== null ||
             ompFilePickerOpen ||
             copySession !== null ||
+            scheduleDialogOpen ||
             pendingOmpImportPath !== null ||
             transcriptSession !== null ||
             presetEditorWorkspace !== null ||
@@ -4146,6 +4158,11 @@ function App() {
                 )}
               </div>
             ),
+            onOpenSavedSchedules: () => {
+              if (!document.querySelector('[aria-modal="true"]')) {
+                setScheduleWorkspacePath(selectedWorkspace?.path ?? null)
+              }
+            },
             onOpenCodex: () => void openCodexImport(),
             onRenameKeyDown: handleRenameKeyDown,
             onRenameValueChange: changeRenameValue,
@@ -4374,6 +4391,16 @@ function App() {
           runtimeRefreshPending={refreshing}
           runtime={payload.runtime}
           settings={payload.settings}
+        />
+      )}
+
+      {scheduleDialogOpen && selectedWorkspace && (
+        <ScheduledSessionsModal
+          language={lang}
+          onClose={() => setScheduleWorkspacePath(null)}
+          projectName={selectedWorkspace.name}
+          projectPath={selectedWorkspace.path}
+          sessions={workspaceSessions}
         />
       )}
 
