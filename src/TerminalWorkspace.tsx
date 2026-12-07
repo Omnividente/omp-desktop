@@ -200,6 +200,7 @@ export function TerminalWorkspace({
   }, [activeVisit, tabsById])
 
   const [tabPickerOpen, setTabPickerOpen] = useState(false)
+  const tabPickerTriggerRef = useRef<HTMLButtonElement>(null)
   const outputReaders = useRef(new Map<string, TerminalOutputReader>())
   const registerOutputReader = useCallback((id: string, reader: TerminalOutputReader | null) => {
     if (reader) outputReaders.current.set(id, reader)
@@ -473,7 +474,33 @@ export function TerminalWorkspace({
       }}
       ref={stageRef}
     >
-      <div className="terminal-workspace">
+      <div
+        className="terminal-workspace"
+        onKeyDownCapture={(event) => {
+          const trigger = tabPickerTriggerRef.current
+          if (
+            !trigger ||
+            tabPickerOpen ||
+            event.defaultPrevented ||
+            event.nativeEvent.isComposing ||
+            event.keyCode === 229 ||
+            event.key !== "F6" ||
+            !event.ctrlKey ||
+            !event.shiftKey ||
+            event.altKey ||
+            event.metaKey ||
+            !(event.target as HTMLElement).matches(
+              ".terminal-pane.is-active textarea.xterm-helper-textarea",
+            ) ||
+            document.querySelector('[aria-modal="true"]')
+          ) {
+            return
+          }
+          event.preventDefault()
+          event.stopPropagation()
+          trigger.focus()
+        }}
+      >
         <div className="terminal-tabs">
           <span aria-live="polite" aria-atomic="true" className="sr-only">
             {reorderAnnouncement}
@@ -696,6 +723,8 @@ export function TerminalWorkspace({
             )}
             <button
               aria-expanded={tabPickerOpen}
+              aria-keyshortcuts="Control+Shift+F6"
+              ref={tabPickerTriggerRef}
               aria-haspopup="dialog"
               aria-label={t(language, "terminalTabPickerTitle")}
               className="terminal-tab-picker-trigger"

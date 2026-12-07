@@ -92,13 +92,13 @@ function searchBufferSupported(buffer: Terminal["buffer"]["active"], cols: numbe
 }
 
 function canFocusTerminal(explicitlyRequested = false): boolean {
-  // Delayed recovery/attachment must not send typing from a modal to the PTY.
+  // Do not let delayed recovery or attachment take focus from workspace controls.
   return (
     !document.querySelector('.terminal-tab-picker, [aria-modal="true"]') &&
     !document.activeElement?.closest(".terminal-buffer-find") &&
     (explicitlyRequested ||
       !document.activeElement?.closest(
-        ".terminal-meta, .terminal-previous-tab, .terminal-output-mark",
+        ".terminal-meta, .terminal-previous-tab, .terminal-output-mark, .terminal-tab-picker-trigger",
       ))
   )
 }
@@ -138,6 +138,7 @@ export function TerminalView({
     "ready" | "marked" | "lost" | "fullscreen"
   >("ready")
   const outputMarkActions = useRef<{ mark: () => void; jump: () => void } | null>(null)
+  const focusEscapeHelpId = useId()
   const [selectionReply, setSelectionReply] = useState<SelectionReplyAction | null>(null)
   const [linkPreview, setLinkPreview] = useState<string | null>(null)
   const [linkMenu, setLinkMenu] = useState<{ uri: string; left: number; top: number } | null>(null)
@@ -330,6 +331,7 @@ export function TerminalView({
       terminal.options.smoothScrollDuration = duration
     })
     terminal.open(container)
+    terminal.textarea?.setAttribute("aria-describedby", focusEscapeHelpId)
     if (isLinuxRuntime) terminal.element?.setAttribute(WEBGL_SIMPLE_COLOR_ATTRIBUTE, "")
     const markDomFallback = () => {
       if (isLinuxRuntime) {
@@ -1067,6 +1069,7 @@ export function TerminalView({
       terminal.dispose()
     }
   }, [
+    focusEscapeHelpId,
     platform,
     registerOutputReader,
     tab.id,
@@ -1130,6 +1133,9 @@ export function TerminalView({
       }}
     >
       <div className="terminal-host" ref={containerRef} />
+      <span className="sr-only" id={focusEscapeHelpId}>
+        {t(language, "terminalFocusEscapeHelp")}
+      </span>
       {active && (
         <div className="terminal-output-mark" onMouseDown={(event) => event.stopPropagation()}>
           <button

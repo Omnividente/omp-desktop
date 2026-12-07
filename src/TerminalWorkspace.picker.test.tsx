@@ -30,7 +30,7 @@ vi.mock("./TerminalView", () => ({
         unmounted(tab.id)
       }
     }, [registerOutputReader, tab.id])
-    return <div data-terminal-view={tab.id} />
+    return <textarea className="xterm-helper-textarea" data-terminal-view={tab.id} />
   },
 }))
 vi.mock("./SessionControls", () => ({ SessionControls: () => null }))
@@ -256,6 +256,31 @@ describe("open terminal tab search", () => {
     search("different")
     expect(dialog()?.textContent).not.toContain("The output or tabs have changed")
     expect(readBuffer).toHaveBeenCalledTimes(13)
+  })
+
+  it("moves focus out of the active terminal only on the exact reserved chord", () => {
+    const active = container.querySelector<HTMLTextAreaElement>(
+      '[data-terminal-view="terminal-0"]',
+    )!
+    const inactive = container.querySelector<HTMLTextAreaElement>(
+      '[data-terminal-view="terminal-1"]',
+    )!
+    const chord = { code: "F6", ctrlKey: true, shiftKey: true }
+    active.focus()
+    expect(key(active, "Tab").defaultPrevented).toBe(false)
+    expect(key(active, "Tab", { shiftKey: true }).defaultPrevented).toBe(false)
+    expect(key(active, "F6", { code: "F6" }).defaultPrevented).toBe(false)
+    expect(key(active, "F6", { ...chord, altKey: true }).defaultPrevented).toBe(false)
+    expect(key(inactive, "F6", chord).defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(active)
+    expect(key(active, "F6", chord).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+    expect(dialog()).toBeNull()
+    expect(effect).not.toHaveBeenCalled()
+    expect(unmounted).not.toHaveBeenCalled()
+    open()
+    expect(key(input(), "F6", chord).defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(input())
   })
 
   it("finds and activates an off-strip tab without filtering or remounting terminals", () => {
