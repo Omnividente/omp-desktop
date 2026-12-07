@@ -212,3 +212,66 @@ it("reveals the selected result after clearing a model-only filter in a long lis
   ).toBe("session-0")
   expect(div.querySelector<HTMLElement>(".session-list")!.scrollTop).toBeGreaterThan(0)
 })
+
+function dateSelect() {
+  return div.querySelector<HTMLSelectElement>(".session-date-filter select")!
+}
+
+async function chooseDate(value: string) {
+  await act(async () => {
+    dateSelect().value = value
+    dateSelect().dispatchEvent(new Event("change", { bubbles: true }))
+  })
+}
+
+it("intersects date, recorded model and search while preserving the grouped context", async () => {
+  const localNow = new Date()
+  const date = (delta: number) =>
+    new Date(localNow.getFullYear(), localNow.getMonth(), localNow.getDate() + delta, 12).getTime()
+  const sessions = [
+    { ...session("match", "alpha"), updatedAt: date(-1) },
+    { ...session("newer context", "beta", "match"), updatedAt: date(0) },
+    { ...session("other model", "beta"), updatedAt: date(-1) },
+    { ...session("other day", "alpha"), updatedAt: date(0) },
+    { ...session("missing date", "alpha"), updatedAt: 0 },
+  ]
+  const render = await mount(sessions)
+  await chooseDate("yesterday")
+  await filter("alpha")
+  expect(titles()).toEqual(["newer context", "match"])
+  expect(div.querySelector('[role="status"]')?.textContent).toContain("Matches: 1.")
+  expect(div.querySelector('[role="status"]')?.textContent).toContain("modification date")
+  expect(div.querySelector(".session-group-actions")).toBeNull()
+  await render({ search: "other", visibleSessions: [sessions[2], sessions[3]] })
+  expect(titles()).toEqual([])
+  expect(div.textContent).toContain("Change the period or other search filters")
+  await render({ search: "", visibleSessions: sessions })
+  expect(dateSelect().value).toBe("yesterday")
+  await act(async () => {
+    div.querySelector<HTMLElement>('.session-select[aria-label="match"]')!.click()
+  })
+  expect(dateSelect().value).toBe("all")
+  expect(select().value).toBe("all")
+})
+
+it("refreshes the selected calendar period on refocus and clears it on a project change", async () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date(2026, 11, 2, 23, 55))
+    const render = await mount([
+      { ...session("previous", "alpha"), updatedAt: new Date(2026, 11, 2, 14).getTime() },
+      { ...session("new date", "alpha"), updatedAt: new Date(2026, 11, 3, 0).getTime() },
+    ])
+    await chooseDate("today")
+    expect(titles()).toEqual(["previous"])
+    vi.setSystemTime(new Date(2026, 11, 3, 0, 3))
+    await act(async () => window.dispatchEvent(new Event("focus")))
+    expect(titles()).toEqual(["new date"])
+    await render({ selectedWorkspacePath: "/another" })
+    expect(dateSelect().value).toBe("all")
+    await render({ selectedWorkspacePath: "/synthetic" })
+    expect(dateSelect().value).toBe("all")
+  } finally {
+    vi.useRealTimers()
+  }
+})

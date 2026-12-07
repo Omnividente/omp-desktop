@@ -2417,8 +2417,8 @@ describe("App lifecycle serialization", () => {
     },
   )
 
-  it("clears both history filters from zero results and returns focus to search", async () => {
-    const alpha = { ...bootstrap.sessions[0], title: "History Alpha", model: "alpha/model" }
+  it("clears all history filters from zero results and returns focus to search", async () => {
+    const alpha = { ...bootstrap.sessions[0], title: "History Alpha", model: "alpha/model", updatedAt: Date.now() }
     const bravo = {
       ...alpha,
       id: "session-2",
@@ -2440,6 +2440,7 @@ describe("App lifecycle serialization", () => {
     await act(async () => root.render(<App />))
     const search = element<HTMLInputElement>('input[placeholder="Search sessions"]')
     const model = element<HTMLSelectElement>(".session-model-filter select")
+    const date = element<HTMLSelectElement>(".session-date-filter select")
     expect(container.querySelector(".reset-session-filters")).toBeNull()
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
@@ -2449,6 +2450,8 @@ describe("App lifecycle serialization", () => {
       search.dispatchEvent(new Event("input", { bubbles: true }))
       model.value = JSON.stringify(alpha.model)
       model.dispatchEvent(new Event("change", { bubbles: true }))
+      date.value = "today"
+      date.dispatchEvent(new Event("change", { bubbles: true }))
     })
     expect(container.querySelectorAll(".session-select")).toHaveLength(0)
     const clear = element(".reset-session-filters")
@@ -2458,6 +2461,7 @@ describe("App lifecycle serialization", () => {
       clear.click()
     })
     expect(model.value).toBe("all")
+    expect(date.value).toBe("all")
     expect(search.value).toBe("")
     expect(document.activeElement).toBe(search)
     expect(container.querySelectorAll(".session-select")).toHaveLength(2)

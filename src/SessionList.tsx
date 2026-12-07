@@ -13,6 +13,12 @@ import { Icon } from "./Icon"
 import { t } from "./i18n"
 import { SessionRow } from "./SessionRow"
 import { useVirtualList } from "./useVirtualList"
+import {
+  filterSessionsByDate,
+  sessionDateBounds,
+  sessionDatePeriod,
+  type SessionDatePeriod,
+} from "./sessionDateFilter"
 import { filterSessionsByModel, sessionModelOptions } from "./sessionModelFilter"
 import {
   type FlattenedSessionTreeItem,
@@ -23,6 +29,13 @@ import {
   tabMatchesSession,
 } from "./uiUtils"
 import "./WorkspaceNavigation.css"
+
+const dateOptions = [
+  ["today", "sessionDateToday"],
+  ["yesterday", "sessionDateYesterday"],
+  ["week", "sessionDateWeek"],
+  ["month", "sessionDateMonth"],
+] as const satisfies readonly (readonly [SessionDatePeriod, Parameters<typeof t>[1]])[]
 
 const sessionItemKey = (item: FlattenedSessionTreeItem): string => item.session.id
 
@@ -72,10 +85,16 @@ export function SessionList({
     workspace: string | null
     model: string | null
   }>({ workspace, model: null })
+  const [dateFilter, setDateFilter] = useState<{
+    workspace: string | null
+    period: SessionDatePeriod | null
+  }>({ workspace, period: null })
+  const selectedPeriod = dateFilter.workspace === workspace ? dateFilter.period : null
   const selectedModel = modelFilter.workspace === workspace ? modelFilter.model : null
 
   useEffect(() => {
     setModelFilter({ workspace, model: null })
+    setDateFilter({ workspace, period: null })
   }, [workspace])
 
   // Keep the filter across an automatic hide without mounting the virtualized list.
@@ -83,6 +102,8 @@ export function SessionList({
     <SessionListContent
       {...props}
       selectedModel={selectedModel}
+      selectedPeriod={selectedPeriod}
+      onDateFilterChange={(period) => setDateFilter({ workspace, period })}
       onModelFilterChange={(model) => setModelFilter({ workspace, model })}
     />
   ) : null
@@ -125,9 +146,13 @@ function SessionListContent({
   canLaunch,
   selectedModel,
   onModelFilterChange,
+  selectedPeriod,
+  onDateFilterChange,
 }: SessionListProps & {
   selectedModel: string | null
   onModelFilterChange: (model: string | null) => void
+  selectedPeriod: SessionDatePeriod | null
+  onDateFilterChange: (period: SessionDatePeriod | null) => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -145,13 +170,34 @@ function SessionListContent({
     origin: Element
     target: HTMLElement | null
   } | null>(null)
+  const [dateClock, setDateClock] = useState(() => Date.now())
+  const [firstDate, afterLastDate] = selectedPeriod
+    ? sessionDateBounds(selectedPeriod, dateClock)
+    : []
+  useEffect(() => {
+    if (!selectedPeriod) return
+    const refresh = () => setDateClock(Date.now())
+    const timer = window.setInterval(refresh, 60_000)
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [selectedPeriod])
   const models = useMemo(
     () => sessionModelOptions(allSessions, selectedModel),
     [allSessions, selectedModel],
   )
   const matchingSessions = useMemo(
-    () => filterSessionsByModel(visibleSessions, selectedModel),
-    [visibleSessions, selectedModel],
+    () =>
+      filterSessionsByDate(
+        filterSessionsByModel(visibleSessions, selectedModel),
+        firstDate,
+        afterLastDate,
+      ),
+    [visibleSessions, selectedModel, firstDate, afterLastDate],
   )
   const [expandedSessionIds, setExpandedSessionIds] = useState<Set<string>>(() => new Set())
   const selectionExpansionRef = useRef<{
@@ -163,7 +209,8 @@ function SessionListContent({
     () => buildSessionTree(allSessions, platform),
     [allSessions, platform],
   )
-  const filtersActive = search.trim().length > 0 || selectedModel !== null
+  const filtersActive =
+    search.trim().length > 0 || selectedModel !== null || selectedPeriod !== null
   const sessionGroupIds = useMemo(() => {
     const ids: string[] = []
     const pending = [...sessionTree]
@@ -301,7 +348,7 @@ function SessionListContent({
   })
   const lastVirtualItem = virtualItems.at(-1)
 
-  // Selection clears text in App and the local model filter. Reveal the result once, rather
+  // Selection clears text in App and the local filters. Reveal the result once, rather
   // than following selection during polling, ordinary scrolling or tab changes.
   const selectSession = (session: SessionSummary) => {
     const origin = sessionRowsRef.current
@@ -321,6 +368,7 @@ function SessionListContent({
       setExpandedSessionIds((current) => new Set([...current, ...ancestors]))
     }
     onModelFilterChange(null)
+    onDateFilterChange(null)
     onSelectSession(session)
   }
 
@@ -470,32 +518,54 @@ function SessionListContent({
             </button>
           )}
         </div>
-        <label className="session-model-filter">
-          <span>{t(lang, "sessionModelFilter")}</span>
-          <select
-            disabled={!selectedWorkspacePath}
-            value={selectedModel === null ? "all" : JSON.stringify(selectedModel)}
-            onChange={(event) => {
-              searchSelectionRef.current = null
-              onModelFilterChange(
-                event.target.value === "all" ? null : JSON.parse(event.target.value),
-              )
-            }}
-          >
-            <option value="all">{t(lang, "sessionAllModels")}</option>
-            {models.map((model) => (
-              <option key={model} value={JSON.stringify(model)}>
-                {model || t(lang, "sessionModelUnknown")}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="session-filters">
+          <label className="session-model-filter">
+            <span>{t(lang, "sessionModelFilter")}</span>
+            <select
+              disabled={!selectedWorkspacePath}
+              value={selectedModel === null ? "all" : JSON.stringify(selectedModel)}
+              onChange={(event) => {
+                searchSelectionRef.current = null
+                onModelFilterChange(
+                  event.target.value === "all" ? null : JSON.parse(event.target.value),
+                )
+              }}
+            >
+              <option value="all">{t(lang, "sessionAllModels")}</option>
+              {models.map((model) => (
+                <option key={model} value={JSON.stringify(model)}>
+                  {model || t(lang, "sessionModelUnknown")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="session-model-filter session-date-filter">
+            <span>{t(lang, "sessionDateFilter")}</span>
+            <select
+              disabled={!selectedWorkspacePath}
+              value={selectedPeriod ?? "all"}
+              onChange={(event) => {
+                searchSelectionRef.current = null
+                setDateClock(Date.now())
+                onDateFilterChange(sessionDatePeriod(event.target.value))
+              }}
+            >
+              <option value="all">{t(lang, "sessionAnyDate")}</option>
+              {dateOptions.map(([period, label]) => (
+                <option key={period} value={period}>
+                  {t(lang, label)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         {showEmpty && filtersActive && (
           <button
             className="button secondary reset-session-filters"
             onClick={() => {
               searchSelectionRef.current = null
-              setModelFilter({ workspace: selectedWorkspacePath, model: null })
+              onModelFilterChange(null)
+              onDateFilterChange(null)
               onClearSearch()
               searchInputRef.current?.focus()
             }}
@@ -504,13 +574,13 @@ function SessionListContent({
             {t(lang, "clearSessionFilters")}
           </button>
         )}
-        {selectedModel !== null && (
+        {(selectedModel !== null || selectedPeriod !== null) && (
           <p className="session-filter-summary" role="status">
             {t(lang, "sessionModelMatches").replace("{count}", String(matchingSessions.length))}{" "}
-            {t(lang, "sessionModelFilterHelp")}
+            {t(lang, selectedPeriod !== null ? "sessionDateFilterHelp" : "sessionModelFilterHelp")}
           </p>
         )}
-        {sessionGroupIds.length > 0 && (
+        {sessionGroupIds.length > 0 && selectedPeriod === null && (
           <div className="session-group-actions" role="group" aria-label={t(lang, "sessionGroups")}>
             <button
               type="button"
@@ -702,11 +772,13 @@ function SessionListContent({
             <Icon name={filtersActive ? "search" : "history"} />
             <strong>{filtersActive ? t(lang, "nothingFound") : t(lang, "historyEmpty")}</strong>
             <span>
-              {selectedModel !== null
-                ? t(lang, "tryAnotherModelFilter")
-                : filtersActive
-                  ? t(lang, "tryAnotherQuery")
-                  : t(lang, "createFirstSession")}
+              {selectedPeriod !== null
+                ? t(lang, "tryAnotherDateFilter")
+                : selectedModel !== null
+                  ? t(lang, "tryAnotherModelFilter")
+                  : filtersActive
+                    ? t(lang, "tryAnotherQuery")
+                    : t(lang, "createFirstSession")}
             </span>
           </div>
         )}
