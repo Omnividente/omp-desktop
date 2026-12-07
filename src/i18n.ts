@@ -747,6 +747,12 @@ export const UI_TEXT = {
     transcriptTimingMissing: "Нет данных",
     transcriptTimingMs: "мс",
     transcriptTimingSeconds: "с",
+    transcriptSavedBranch: "Сохранённая ветка",
+    transcriptSavedBranchHelp:
+      "Диалог по последней сохранённой ветке. Выбор в работающем OMP может отличаться.",
+    transcriptSavedBranchUnavailable: "Сохранённую ветку в этом снимке подтвердить не удалось.",
+    transcriptSavedBranchChanged:
+      "Файл теперь принадлежит другой сессии. Закройте окно и откройте нужную историю заново.",
     transcriptRead: "Читать",
     transcriptReadHint:
       "Открыть сохранённый диалог с Markdown и копированием; терминал продолжит работать",
@@ -2074,6 +2080,12 @@ export const UI_TEXT = {
     transcriptTimingMissing: "Not recorded",
     transcriptTimingMs: "ms",
     transcriptTimingSeconds: "s",
+    transcriptSavedBranch: "Saved branch",
+    transcriptSavedBranchHelp:
+      "Dialogue on the last saved branch. The selection in a running OMP session may differ.",
+    transcriptSavedBranchUnavailable: "Could not verify the saved branch in this snapshot.",
+    transcriptSavedBranchChanged:
+      "The file now belongs to a different session. Close and reopen the correct history.",
     transcriptRead: "Read",
     transcriptReadHint:
       "Read the saved dialogue with Markdown and copy actions; the terminal keeps running",
@@ -3389,6 +3401,10 @@ export const UI_TEXT = {
     transcriptTimingMissing: "未记录",
     transcriptTimingMs: "毫秒",
     transcriptTimingSeconds: "秒",
+    transcriptSavedBranch: "已保存的分支",
+    transcriptSavedBranchHelp: "显示上次保存的分支对话。正在运行的 OMP 会话可能位于其他分支。",
+    transcriptSavedBranchUnavailable: "无法确认此快照中的已保存分支。",
+    transcriptSavedBranchChanged: "文件现在属于其他会话。请关闭并重新打开所需记录。",
     transcriptRead: "阅读",
     transcriptReadHint: "以 Markdown 和复制操作阅读已保存的对话；终端继续运行",
     transcriptLatest: "最新消息",

@@ -4,7 +4,7 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readSessionTranscript, readRecordedFileChanges, readRecordedFileEdits, readSavedSideQuestions, readTranscriptPage, openContentLink, saveLoadedDialogue } from "./api"
+import { readScopedSessionTranscript, readSessionTranscript, readRecordedFileChanges, readRecordedFileEdits, readSavedSideQuestions, readTranscriptPage, openContentLink, saveLoadedDialogue } from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 }))
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
+  readScopedSessionTranscript: vi.fn(),
   readTranscriptPage: vi.fn(),
   readRecordedFileChanges: vi.fn(),
   readRecordedFileEdits: vi.fn(),
@@ -142,6 +143,7 @@ function Harness({
           onError={() => undefined}
           onSearchChange={state.setSearch}
           onClearSearch={() => state.setSearch("")}
+          savedBranchAllowed={state.transcriptSavedBranchAllowed}
           onModeChange={state.setMode}
         />
       )}
@@ -3021,4 +3023,45 @@ it("distinguishes no readable side history from a saved empty directory", async 
   )
   await click("Side questions (/btw)")
   expect(panel().textContent).toContain("No questions in the saved history.")
+})
+
+it("keeps keyboard selection and restricts search and actions to the requested saved branch", async () => {
+  const ordinary = { ...transcript, session: { ...transcript.session, source: "omp" }, entries: transcript.entries.slice(0, 3) }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(ordinary)
+  await click("Reread file")
+  expect(container.querySelector(".transcript-panel")?.textContent).toContain("Message 1")
+
+  let resolve!: (value: SessionTranscript) => void
+  vi.mocked(readScopedSessionTranscript).mockReturnValueOnce(
+    new Promise((done) => (resolve = done)),
+  )
+  const button = Array.from(container.querySelectorAll("button")).find(
+    (item) => item.textContent === "Saved branch",
+  )!
+  act(() => button.focus())
+  await click("Saved branch")
+  expect(document.activeElement).toBe(button)
+  expect(button.getAttribute("aria-pressed")).toBe("true")
+  expect(container.querySelector(".transcript-panel")?.textContent).not.toContain("Message 1")
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  expect(container.querySelector(".transcript-copy-action")).toBeNull()
+  await act(async () => resolve({ ...ordinary, entries: [ordinary.entries[2]] }))
+  await flushFrames()
+  expect(document.activeElement).toBe(button)
+  expect(container.querySelector(".transcript-panel")?.textContent).toContain("Message 2")
+  await searchFor("Message 1")
+  expect(container.querySelector('[aria-label="Matches"]')?.textContent).toBe("0 / 0")
+  await click("Source")
+  expect(container.querySelector(".transcript-panel")?.textContent).not.toContain("Message 1")
+  expect(container.querySelector(".transcript-copy-action")).toBeNull()
+
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(null)
+  await click("Reread file")
+  expect(container.querySelector(".transcript-panel")?.textContent).toContain(
+    "Could not verify the saved branch",
+  )
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(ordinary)
+  await click("Dialogue only")
+  expect(container.querySelector(".transcript-panel")?.textContent).toContain("Message 1")
 })

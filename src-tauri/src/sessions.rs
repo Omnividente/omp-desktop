@@ -2325,6 +2325,108 @@ fn read_session_transcript_with_filter(
     Ok(result)
 }
 
+pub(crate) fn read_scoped_session_transcript(
+    expected: &crate::models::SavedBranchIdentity,
+    view: crate::models::ScopedTranscriptView,
+    session_root: &Path,
+) -> Result<Option<SessionTranscript>, String> {
+    read_scoped_session_transcript_with_limits(
+        expected,
+        view,
+        session_root,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+    )
+}
+
+fn read_scoped_session_transcript_with_limits(
+    expected: &crate::models::SavedBranchIdentity,
+    view: crate::models::ScopedTranscriptView,
+    session_root: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+) -> Result<Option<SessionTranscript>, String> {
+    use crate::{models::ScopedTranscriptView, saved_branch};
+    let path = validated_session_file(&expected.file_path, session_root)?;
+    let unavailable = || "Could not verify the selected session snapshot".to_owned();
+    let session = parse_session(&path)?.ok_or_else(unavailable)?;
+    if expected.file_path != session.file_path
+        || expected.id != session.id
+        || expected.cwd != session.cwd
+        || expected.created_at != session.created_at
+    {
+        return Err(unavailable());
+    }
+    let (regions, verified) =
+        read_transcript_with_source_binding(&path, prefix_limit, tail_limit, &session)?;
+    if !verified
+        || !regions.whole_file_stamp_stable
+        || regions.truncated
+        || !saved_branch::matches_snapshot_header(&regions.prefix, expected)
+    {
+        return if view == ScopedTranscriptView::Ordinary {
+            Err(unavailable())
+        } else {
+            Ok(None)
+        };
+    }
+    let branch = if view == ScopedTranscriptView::SavedBranch {
+        let mut capture = saved_branch::SavedBranchCapture::default();
+        for (physical_line, row) in regions
+            .prefix
+            .split_inclusive(|byte| *byte == b'\n')
+            .enumerate()
+        {
+            if row.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let Ok(record) = serde_json::from_slice::<saved_branch::BranchRecord>(row) else {
+                return Ok(None);
+            };
+            if !record.unique_fields || capture.observe(&record.value, physical_line, row).is_none()
+            {
+                return Ok(None);
+            }
+        }
+        let Some(ids) = capture.finish(&session.id, &session.cwd, &session.created_at) else {
+            return Ok(None);
+        };
+        Some(ids)
+    } else {
+        None
+    };
+    let mut result =
+        assemble_session_transcript(&path, session, regions, TranscriptEntryFilter::All, None);
+    let complete = result.malformed_records == 0 && !result.incomplete_last_record;
+    if view == ScopedTranscriptView::SavedBranch && !complete {
+        return Ok(None);
+    }
+    if let Some(ids) = branch {
+        result.entries.retain_mut(|entry| {
+            if entry.category != crate::models::TranscriptEntryCategory::Dialogue
+                || !ids.contains(&entry.id)
+            {
+                return false;
+            }
+            let Some(dialogue) = entry.dialogue_text.as_ref() else {
+                return false;
+            };
+            entry.text.clone_from(dialogue);
+            entry.bookmarkable = false;
+            true
+        });
+        if result.entries.is_empty() {
+            return Ok(None);
+        }
+        result.omp_labels = None;
+        result.recorded_exit = None;
+        result.saved_schedule = None;
+    } else {
+        result.source_identity_verified = complete;
+    }
+    Ok(Some(result))
+}
+
 fn assemble_session_transcript(
     path: &Path,
     session: SessionSummary,
@@ -8758,6 +8860,98 @@ mod tests {
         let mut non_answer = row;
         non_answer["message"]["content"] = serde_json::json!([{"type":"toolCall","name":"read"}]);
         assert!(super::recorded_answer_timing(&non_answer).is_none());
+    }
+
+    #[test]
+    fn saved_branch_projects_dialogue_only_and_refuses_unproven_session_identity() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-saved-branch-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.jsonl");
+        let body = concat!(
+            r#"{"type":"session","version":3,"id":"session-1","cwd":"/test/project","timestamp":"2026-01-01T00:00:00.000Z"}"#,
+            "\n",
+            r#"{"type":"message","id":"shared","parentId":null,"message":{"role":"user","content":"shared"}}"#,
+            "\n",
+            r#"{"type":"message","id":"archived","parentId":"shared","message":{"role":"assistant","content":"discarded"}}"#,
+            "\n",
+            r#"{"type":"custom","id":"service","parentId":"shared","customType":"fixture","data":{"text":"service data"}}"#,
+            "\n",
+            r#"{"type":"message","id":"current","parentId":"service","message":{"role":"assistant","content":"current"}}"#,
+            "\n",
+        );
+        fs::write(&path, body).unwrap();
+        let normal = read_session_transcript(path.to_str().unwrap(), &root).unwrap();
+        assert!(normal.entries.iter().any(|entry| entry.id == "archived"));
+        let mut expected = crate::models::SavedBranchIdentity {
+            file_path: normal.session.file_path.clone(),
+            id: "session-1".to_owned(),
+            cwd: "/test/project".to_owned(),
+            created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        };
+
+        use crate::models::ScopedTranscriptView;
+        let read = |expected: &crate::models::SavedBranchIdentity| {
+            super::read_scoped_session_transcript(
+                expected,
+                ScopedTranscriptView::SavedBranch,
+                &root,
+            )
+        };
+        let branch = read(&expected).unwrap().unwrap();
+        assert_eq!(
+            branch
+                .entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["shared", "current"]
+        );
+        let answers = read_session_answers(path.to_str().unwrap(), &root).unwrap();
+        assert!(answers.entries.iter().any(|entry| entry.id == "archived"));
+        assert_eq!(fs::read(&path).unwrap(), body.as_bytes());
+
+        expected.cwd = "/different/project".to_owned();
+        assert!(read(&expected).is_err());
+        expected.cwd = "/test/project".to_owned();
+        assert!(super::read_scoped_session_transcript_with_limits(
+            &expected,
+            ScopedTranscriptView::SavedBranch,
+            &root,
+            192,
+            192,
+        )
+        .unwrap()
+        .is_none());
+
+        fs::write(&path, format!("{body}{{partial")).unwrap();
+        assert!(read(&expected).unwrap().is_none());
+        let ordinary =
+            super::read_scoped_session_transcript(&expected, ScopedTranscriptView::Ordinary, &root)
+                .unwrap()
+                .unwrap();
+        assert!(ordinary.incomplete_last_record);
+        assert!(ordinary.entries.iter().any(|entry| entry.id == "archived"));
+        assert!(!crate::saved_branch::matches_snapshot_header(
+            body.replace("/test/project", "/replacement/project")
+                .as_bytes(),
+            &expected,
+        ));
+        assert!(
+            read_session_transcript(path.to_str().unwrap(), &root)
+                .unwrap()
+                .incomplete_last_record
+        );
+
+        fs::write(&path, body.replace("/test/project", "/replacement/project")).unwrap();
+        assert!(read(&expected).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

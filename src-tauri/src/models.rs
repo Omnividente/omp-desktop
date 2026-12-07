@@ -1122,6 +1122,22 @@ pub struct RecordedSessionExit {
     pub recorded_at: String,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ScopedTranscriptView {
+    SavedBranch,
+    Ordinary,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedBranchIdentity {
+    pub file_path: String,
+    pub id: String,
+    pub cwd: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTranscript {

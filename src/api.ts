@@ -488,6 +488,16 @@ export function readRecordedFileChanges(
   return invoke("read_recorded_file_changes", { request: { path, id, cwd, createdAt } })
 }
 
+export function readScopedSessionTranscript(
+  { filePath, id, cwd, createdAt }: Pick<SessionSummary, "filePath" | "id" | "cwd" | "createdAt">,
+  view: "savedBranch" | "ordinary",
+): Promise<SessionTranscript | null> {
+  return invoke("read_scoped_session_transcript", {
+    expected: { filePath, id, cwd, createdAt },
+    view,
+  })
+}
+
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
   return invoke("read_session_answers", { path })
 }

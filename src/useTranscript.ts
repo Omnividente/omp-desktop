@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { backendErrorCode, errorMessage, readSessionTranscript } from "./api"
+import { backendErrorCode, errorMessage, readScopedSessionTranscript, readSessionTranscript } from "./api"
 import { t, type Lang } from "./i18n"
 import { matchesOtherProjectHistory } from "./otherProjectHistoryModel"
 import type { ProjectDialogueAnchor, SessionSummary, SessionTranscript } from "./types"
 import { bookmarkMatchesSession, type TranscriptBookmark } from "./transcriptBookmarks"
 
-type TranscriptMode = "dialogue" | "all"
+export type TranscriptMode = "dialogue" | "all" | "savedBranch"
 
 interface ProjectDialogueTarget {
   index: number
@@ -21,6 +21,7 @@ export interface TranscriptState {
   transcriptMatchMissing: boolean
   transcriptSearch: string
   transcriptMode: TranscriptMode
+  transcriptSavedBranchAllowed: boolean
   transcriptBookmarkReader: boolean
   transcriptBookmarkEntryId: string | null
   otherProjectRead: boolean
@@ -45,8 +46,16 @@ export interface TranscriptState {
   setMode: (value: TranscriptMode) => void
 }
 
+function sourceForBranch(snapshot: SessionTranscript): SessionSummary | null {
+  return snapshot.session.source === "omp" && !snapshot.truncated &&
+    !snapshot.incompleteLastRecord && !snapshot.malformedRecords &&
+    snapshot.entries.length && snapshot.session.createdAt
+    ? snapshot.session : null
+}
+
 export function useTranscript(language: Lang): TranscriptState {
   const requestRef = useRef(0)
+  const branchSourceRef = useRef<SessionSummary | null>(null)
   const sessionPathRef = useRef<string | null>(null)
   const [bookmarkIntent, setBookmarkIntent] = useState<TranscriptBookmark | undefined>()
   const [transcriptBookmarkEntryId, setBookmarkEntryId] = useState<string | null>(null)
@@ -62,6 +71,11 @@ export function useTranscript(language: Lang): TranscriptState {
   const [transcriptDialogueTarget, setTranscriptDialogueTarget] =
     useState<ProjectDialogueTarget | null>(null)
   const [transcriptMode, setTranscriptMode] = useState<TranscriptMode>("all")
+  const transcriptModeRef = useRef(transcriptMode)
+  const changeMode = useCallback((mode: TranscriptMode) => {
+    transcriptModeRef.current = mode
+    setTranscriptMode(mode)
+  }, [])
   const [transcriptInitialSourceMode, setTranscriptInitialSourceMode] = useState(false)
   const scopedDialogueSession = useRef<SessionSummary | null>(null)
   const scopedWorkspacePath = useRef<string | null>(null)
@@ -95,7 +109,9 @@ export function useTranscript(language: Lang): TranscriptState {
       const requestId = ++requestRef.current
       setBookmarkIntent(bookmark)
       setBookmarkEntryId(null)
+      branchSourceRef.current = null
       const resetView =
+        transcriptModeRef.current === "savedBranch" ||
         initialDialogueQuery !== undefined ||
         Boolean(bookmark && jumpToBookmark) ||
         !session ||
@@ -112,7 +128,7 @@ export function useTranscript(language: Lang): TranscriptState {
       }
       if (resetView) {
         setTranscriptSearch(initialDialogueQuery ?? "")
-        setTranscriptMode(
+        changeMode(
           session && !restricted && initialDialogueQuery === undefined ? "all" : "dialogue",
         )
         setTranscriptInitialPosition(session && !restricted ? "start" : "end")
@@ -202,6 +218,7 @@ export function useTranscript(language: Lang): TranscriptState {
             }
             setTranscriptDialogueTarget({ index, query: target.query })
           }
+          branchSourceRef.current = !restricted && !bookmark && !target ? sourceForBranch(next) : null
           sessionPathRef.current = path
           setTranscript(next)
           setTranscriptSession(next.session)
@@ -230,7 +247,7 @@ export function useTranscript(language: Lang): TranscriptState {
         }
       }
     },
-    [language],
+    [changeMode, language],
   )
 
   const loadTranscript = useCallback(
@@ -256,8 +273,50 @@ export function useTranscript(language: Lang): TranscriptState {
     [load],
   )
 
+  const loadScoped = useCallback(
+    async (session: SessionSummary, mode: TranscriptMode) => {
+      const requestId = ++requestRef.current
+      setTranscript(null)
+      setTranscriptError(null)
+      setTranscriptLoading(true)
+      try {
+        const next = await readScopedSessionTranscript(
+          session,
+          mode === "savedBranch" ? "savedBranch" : "ordinary",
+        )
+        if (requestRef.current !== requestId) return
+        if (
+          next &&
+          (next.session.filePath !== session.filePath ||
+            next.session.id !== session.id ||
+            next.session.cwd !== session.cwd ||
+            next.session.createdAt !== session.createdAt)
+        ) {
+          setTranscriptError(t(language, "transcriptSavedBranchChanged"))
+          return
+        }
+        if (mode !== "savedBranch" && next) {
+          branchSourceRef.current = sourceForBranch(next)
+          setTranscriptSession(next.session)
+          changeMode(mode)
+        }
+        setTranscript(next)
+      } catch (error) {
+        if (requestRef.current === requestId) setTranscriptError(errorMessage(error, language))
+      } finally {
+        if (requestRef.current === requestId) setTranscriptLoading(false)
+      }
+    },
+    [changeMode, language],
+  )
+
   const refreshTranscript = useCallback(
     async (session = transcriptSession ?? undefined) => {
+      const branchSource = branchSourceRef.current
+      if (transcriptModeRef.current === "savedBranch") {
+        if (branchSource && session?.filePath === branchSource.filePath) await loadScoped(branchSource, "savedBranch")
+        return
+      }
       if (session)
         await load(
           session.filePath,
@@ -269,12 +328,13 @@ export function useTranscript(language: Lang): TranscriptState {
           false,
         )
     },
-    [bookmarkIntent, load, otherProjectRead, transcriptSession],
+    [bookmarkIntent, load, loadScoped, otherProjectRead, transcriptSession],
   )
 
   const closeTranscript = useCallback(() => {
     requestRef.current += 1
     sessionPathRef.current = null
+    branchSourceRef.current = null
     setBookmarkIntent(undefined)
     setBookmarkEntryId(null)
     restrictedReadRef.current = false
@@ -292,9 +352,9 @@ export function useTranscript(language: Lang): TranscriptState {
     setTranscriptMatchMissing(false)
     setTranscriptLoading(false)
     setTranscriptSearch("")
-    setTranscriptMode("all")
+    changeMode("all")
     setTranscriptInitialPosition("start")
-  }, [])
+  }, [changeMode])
 
   const prepareCloseCurrentTranscript = useCallback(() => {
     const request = requestRef.current
@@ -306,7 +366,7 @@ export function useTranscript(language: Lang): TranscriptState {
   const visibleEntries = useMemo(
     () =>
       (transcript?.entries ?? []).filter((entry) =>
-        transcriptMode === "dialogue"
+        transcriptMode !== "all"
           ? Boolean(entry.dialogueText)
           : entry.category === "compaction" || Boolean(entry.text),
       ),
@@ -318,11 +378,22 @@ export function useTranscript(language: Lang): TranscriptState {
     setTranscriptDialogueTarget(null)
     setTranscriptSearch(value)
   }, [])
-  const setMode = useCallback((value: TranscriptMode) => {
-    scopedDialogueMatch.current = null
-    setTranscriptDialogueTarget(null)
-    setTranscriptMode(value)
-  }, [])
+  const setMode = useCallback(
+    (mode: TranscriptMode) => {
+      const previous = transcriptModeRef.current
+      const expected = branchSourceRef.current
+      if (mode === previous && mode !== "savedBranch") return
+      if (mode === "savedBranch" || previous === "savedBranch") {
+        if (!expected) return
+        setTranscriptSearch("")
+        if (mode === "savedBranch") changeMode(mode)
+        void loadScoped(expected, mode)
+      } else {
+        changeMode(mode)
+      }
+    },
+    [changeMode, loadScoped],
+  )
 
   return {
     transcriptSession,
@@ -333,6 +404,7 @@ export function useTranscript(language: Lang): TranscriptState {
     transcriptMatchMissing,
     transcriptSearch,
     transcriptMode,
+    transcriptSavedBranchAllowed: branchSourceRef.current !== null,
     transcriptInitialPosition,
     transcriptBookmarkReader: Boolean(bookmarkIntent),
     transcriptBookmarkEntryId,

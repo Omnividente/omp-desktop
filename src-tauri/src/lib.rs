@@ -14,6 +14,7 @@ mod project_prompts;
 mod project_worktrees;
 mod provider_config;
 mod resource_health;
+mod saved_branch;
 mod saved_session_artifacts;
 mod secrets;
 mod session_deletion;
@@ -36,10 +37,10 @@ use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ProjectDialogueCandidate,
     ProjectDialogueSearch, ResourceHealthSnapshot, RuntimeInfo, SavedAnswerPreview,
-    SessionTranscript, SessionTranscriptIdentity, SettingsPatch, SettingsSavePayload,
-    SettingsSaveRequest, SettingsUpdate, StartupWorkspaceWarning, TranscriptPage,
-    TranscriptPageRequest, WorkspaceLaunchPresetCopy, WorkspaceLaunchPresetUpdate,
-    MAX_WORKSPACE_LAUNCH_PRESETS,
+    SavedBranchIdentity, ScopedTranscriptView, SessionTranscript, SessionTranscriptIdentity,
+    SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
+    StartupWorkspaceWarning, TranscriptPage, TranscriptPageRequest, WorkspaceLaunchPresetCopy,
+    WorkspaceLaunchPresetUpdate, MAX_WORKSPACE_LAUNCH_PRESETS,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -2645,6 +2646,41 @@ async fn read_saved_side_questions(
 }
 
 #[tauri::command]
+async fn read_scoped_session_transcript(
+    expected: SavedBranchIdentity,
+    view: ScopedTranscriptView,
+    app: AppHandle,
+) -> Result<Option<SessionTranscript>, AppError> {
+    run_blocking(
+        "чтения сохранённой ветки",
+        "scoped_transcript_read_failed",
+        "Не удалось подтвердить транскрипт выбранной сессии",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings
+                .committed_snapshot()
+                .ok_or_else(|| "Настройки не инициализированы".to_owned())?;
+            check_dialogue_workspace_visible(&snapshot, &expected.cwd)?;
+            let root = settings::session_root(&app, &snapshot)?;
+            let mut result = sessions::read_scoped_session_transcript(&expected, view, &root)?;
+            if let Some(transcript) = result.as_mut() {
+                sessions::apply_session_title_pin(
+                    &mut transcript.session,
+                    &snapshot.session_title_pins,
+                );
+                sessions::apply_session_primary_provider_pin(
+                    &mut transcript.session,
+                    &snapshot.primary_provider_pins,
+                );
+            }
+            check_dialogue_workspace_visible(&settings_snapshot(&app, &settings)?, &expected.cwd)?;
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTranscript, AppError> {
     run_blocking(
         "чтения завершённых ответов",
@@ -2835,6 +2871,7 @@ pub fn run() {
             read_recorded_file_changes,
             read_recorded_file_edits,
             read_saved_side_questions,
+            read_scoped_session_transcript,
             read_session_answers,
             read_project_instructions,
             read_transcript_page,

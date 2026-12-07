@@ -736,6 +736,7 @@ function App() {
     transcriptMatchMissing,
     transcriptSearch,
     transcriptMode,
+    transcriptSavedBranchAllowed,
     transcriptInitialPosition,
     transcriptBookmarkReader,
     transcriptBookmarkEntryId,
@@ -4818,6 +4819,7 @@ function App() {
           transcriptError={transcriptError}
           transcriptLoading={transcriptLoading}
           transcriptMode={transcriptMode}
+          savedBranchAllowed={transcriptSavedBranchAllowed}
           transcriptSearch={transcriptSearch}
           transcriptSession={transcriptSession}
           visibleEntries={visibleTranscriptEntries}

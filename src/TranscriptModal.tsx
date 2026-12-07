@@ -24,6 +24,7 @@ import {
   writeTranscriptBookmark,
 } from "./transcriptBookmarks"
 import "./WorkspaceDialogs.css"
+import type { TranscriptMode } from "./useTranscript"
 import { TranscriptPages } from "./TranscriptPages"
 import { HistoryReadReport } from "./HistoryReadReport"
 import { TranscriptAnswerTimings } from "./TranscriptAnswerTimings"
@@ -38,7 +39,8 @@ interface TranscriptModalProps {
   transcriptLoading: boolean
   transcriptError: string | null
   transcriptSearch: string
-  transcriptMode: "dialogue" | "all"
+  transcriptMode: TranscriptMode
+  savedBranchAllowed?: boolean
   initialSourceMode?: boolean
   dialogueTarget?: { index: number; query: string } | null
   initialPosition?: "start" | "end"
@@ -55,7 +57,7 @@ interface TranscriptModalProps {
   onReread?: () => void
   onSearchChange: (value: string) => void
   onClearSearch: () => void
-  onModeChange: (mode: "dialogue" | "all") => void
+  onModeChange: (mode: TranscriptMode) => void
   onUsePromptDraft?: (entry: TranscriptEntry) => void
   suspended?: boolean
 }
@@ -103,6 +105,7 @@ export function TranscriptModal({
   transcriptError,
   transcriptSearch,
   transcriptMode,
+  savedBranchAllowed = false,
   initialPosition = "start",
   initialBookmarkEntryId,
   initialSourceMode = false,
@@ -126,6 +129,7 @@ export function TranscriptModal({
   const resumeHelpId = useId()
   const resumeScheduleWarningId = useId()
   const scrollRef = useRef<HTMLDivElement>(null)
+  const branchView = transcriptMode === "savedBranch"
   const panelRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const boundedWarningId = useId()
@@ -460,7 +464,7 @@ export function TranscriptModal({
         transcript === null
           ? null
           : visibleEntries.map(
-              (entry) => (transcriptMode === "dialogue" ? entry.dialogueText : entry.text) ?? "",
+              (entry) => (transcriptMode === "all" ? entry.text : entry.dialogueText) ?? "",
             ),
         sourceMode,
       ),
@@ -874,7 +878,7 @@ export function TranscriptModal({
             </small>
           </div>
           <div className="transcript-header-actions">
-            {transcript && (
+            {!branchView && transcript && (
               <button
                 aria-label={t(lang, "recordedFilesButton")}
                 className="icon-button"
@@ -888,7 +892,7 @@ export function TranscriptModal({
                 <Icon name="folder" />
               </button>
             )}
-            {transcript && (
+            {!branchView && transcript && (
               <button
                 aria-label={t(lang, "sideQuestionsTitle")}
                 className="icon-button"
@@ -906,7 +910,7 @@ export function TranscriptModal({
                 <Icon name="reply" />
               </button>
             )}
-            {!bookmarkReader && onReread && (
+            {!branchView && !bookmarkReader && onReread && (
               <button
                 className="button secondary transcript-reread-button"
                 disabled={launching !== null || !runtimeAvailable}
@@ -936,7 +940,7 @@ export function TranscriptModal({
             </button>
           </div>
         </header>
-        {!bookmarkReader &&
+        {!branchView && !bookmarkReader &&
           transcript &&
           runtimeAvailable &&
           onResumeWithModel &&
@@ -989,7 +993,7 @@ export function TranscriptModal({
               </div>
             </details>
           )}
-        {transcript && (
+        {!branchView && transcript && (
           <SessionDetails
             key={transcript.session.filePath}
             detailsRef={sessionDetailsRef}
@@ -1000,7 +1004,7 @@ export function TranscriptModal({
             onError={onError}
           />
         )}
-        {!transcriptLoading && transcript?.session.filePath === transcriptSession.filePath && (
+        {!branchView && !transcriptLoading && transcript?.session.filePath === transcriptSession.filePath && (
           <HistoryReadReport
             key={`loaded:${transcriptSession.filePath}`}
             onExpand={() => {
@@ -1020,7 +1024,7 @@ export function TranscriptModal({
             onError={onError}
           />
         )}
-        {!transcriptLoading && !transcript && transcriptError && (
+        {!branchView && !transcriptLoading && !transcript && transcriptError && (
           <HistoryReadReport
             key={`failed:${transcriptSession.filePath}`}
             facts={{ kind: "failed" }}
@@ -1099,7 +1103,7 @@ export function TranscriptModal({
           </div>
         )}
 
-        {!paging && transcript?.session.filePath === transcriptSession.filePath &&
+        {!branchView && !paging && transcript?.session.filePath === transcriptSession.filePath &&
           !transcriptLoading &&
           !transcriptError && (
             <TranscriptAnswerTimings
@@ -1158,14 +1162,15 @@ export function TranscriptModal({
           </div>
         )}
 
-        {transcript && transcript.entries.length > 0 && (
+        {(branchView || (transcript && transcript.entries.length > 0)) && (
           <div className="transcript-toolbar">
+            {branchView && <p className="transcript-mode-hint">{t(lang, "transcriptSavedBranchHelp")}</p>}
             <div className="transcript-search-row">
               <div className="transcript-search-field" role="search">
                 <Icon name="search" size={14} />
                 <input
                   aria-label={t(lang, "transcriptSearch")}
-                  aria-describedby={transcript.truncated ? boundedWarningId : undefined}
+                  aria-describedby={transcript?.truncated ? boundedWarningId : undefined}
                   ref={searchRef}
                   onKeyDown={(event) => {
                     if (event.keyCode === 229) return
@@ -1265,6 +1270,16 @@ export function TranscriptModal({
                 >
                   {t(lang, "transcriptWithService")}
                 </button>
+                {(savedBranchAllowed || branchView) && !bookmarkReader && (
+                  <button
+                    className="button secondary"
+                    aria-pressed={branchView}
+                    onClick={() => onModeChange("savedBranch")}
+                    type="button"
+                  >
+                    {t(lang, "transcriptSavedBranch")}
+                  </button>
+                )}
               </div>
               <div
                 aria-label={t(lang, "transcriptAppearance")}
@@ -1388,7 +1403,7 @@ export function TranscriptModal({
                 {ompLabels.limited && <span>{t(lang, "transcriptOmpLabelsLimited")}</span>}
               </>
             )}
-            {(canSelectExcerpt || dialogueCopyText || dialogueCopyText === null) && (
+            {!branchView && (canSelectExcerpt || dialogueCopyText || dialogueCopyText === null) && (
               <div className="transcript-copy-action">
                 {canSelectExcerpt && (
                   <button
@@ -1525,7 +1540,7 @@ export function TranscriptModal({
           ) : !transcript || transcript.entries.length === 0 ? (
             <div className="transcript-state" role="status">
               <Icon name="history" size={24} />
-              <strong>{t(lang, "transcriptEmpty")}</strong>
+              <strong>{t(lang, branchView ? "transcriptSavedBranchUnavailable" : "transcriptEmpty")}</strong>
             </div>
           ) : visibleEntries.length === 0 ? (
             <div className="transcript-state" role="status">
@@ -1636,7 +1651,7 @@ export function TranscriptModal({
                         {entry.category !== "compaction" && (
                           <CopyButton
                             text={
-                              (transcriptMode === "dialogue" ? entry.dialogueText : entry.text) ??
+                              (transcriptMode === "all" ? entry.text : entry.dialogueText) ??
                               ""
                             }
                             label={t(lang, "copyMarkdown")}
