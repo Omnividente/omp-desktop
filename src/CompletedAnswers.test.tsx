@@ -868,9 +868,9 @@ it("keeps a real read error visible but does not offer an ineffective reread dur
 })
 
 it("keeps the same answer scroll container when leaving and returning to an idle tab", async () => {
-  vi.mocked(readSessionAnswers).mockResolvedValue(
-    transcript(tab.sessionPath!, "# Saved answer", "# Latest answer"),
-  )
+  const saved = transcript(tab.sessionPath!, "# Saved answer", "# Latest answer")
+  saved.entries[0].answerOutcome = "limit"
+  vi.mocked(readSessionAnswers).mockResolvedValue(saved)
   await render(tab, true, "en", true)
   await act(async () => button("Previous answer").click())
   const body = container.querySelector<HTMLElement>(".completed-answer-body")!
@@ -886,5 +886,17 @@ it("keeps the same answer scroll container when leaving and returning to an idle
   expect(body.hidden).toBe(false)
   expect(body.closest(".completed-answers")?.classList.contains("is-expanded")).toBe(true)
   expect(body.scrollTop).toBe(275)
+  expect(container.querySelector(".saved-answer-outcome")?.textContent).toBe("Reply limit reached")
   expect(container.querySelector("h1")?.textContent).toBe("Saved answer")
+})
+
+it("shows a known reply limit in the saved answer bar and clears it on a normal answer", async () => {
+  const saved = transcript(tab.sessionPath!, "Normal answer", "Limit reached after some text")
+  saved.entries[1].answerOutcome = "limit"
+  vi.mocked(readSessionAnswers).mockResolvedValue(saved)
+  await render()
+  expect(container.querySelector(".saved-answer-outcome")?.textContent).toBe("Reply limit reached")
+  await act(async () => button("Previous answer").click())
+  expect(container.querySelector(".saved-answer-outcome")).toBeNull()
+  expect(container.textContent).toContain("Normal answer")
 })

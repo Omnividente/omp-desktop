@@ -3537,17 +3537,17 @@ button:disabled {
   margin-bottom: 9px;
 }
 
-.transcript-entry > header > strong {
+.transcript-entry > header > .transcript-speaker > strong {
   color: var(--chrome-text, #dce4de);
   font-size: 0.625rem;
   font-weight: 680;
 }
 
-.transcript-entry[data-role="user"] > header > strong {
+.transcript-entry[data-role="user"] > header > .transcript-speaker > strong {
   color: var(--chrome-info-text, #9bbdf0);
 }
 
-.transcript-entry[data-role="assistant"] > header > strong {
+.transcript-entry[data-role="assistant"] > header > .transcript-speaker > strong {
   color: var(--accent);
 }
 
