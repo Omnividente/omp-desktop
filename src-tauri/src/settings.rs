@@ -983,6 +983,26 @@ fn primary_provider_pin_overlay() -> &'static str {
 }
 
 pub fn resolve_omp(app: &AppHandle, settings: &AppSettings) -> OmpResolution {
+    resolve_omp_with_policy(app, settings, ResolutionCachePolicy::UseCached)
+}
+
+#[derive(Clone, Copy)]
+enum ResolutionCachePolicy {
+    UseCached,
+    RetryUnavailable,
+}
+
+impl ResolutionCachePolicy {
+    fn accepts(self, resolution: &OmpResolution) -> bool {
+        matches!(self, Self::UseCached) || resolution.version.is_some()
+    }
+}
+
+fn resolve_omp_with_policy(
+    app: &AppHandle,
+    settings: &AppSettings,
+    policy: ResolutionCachePolicy,
+) -> OmpResolution {
     let key = OmpResolutionKey {
         configured: configured_path(settings.omp_executable.as_deref()).map(str::to_owned),
         environment: env::var_os("OMP_EXECUTABLE"),
@@ -990,7 +1010,7 @@ pub fn resolve_omp(app: &AppHandle, settings: &AppSettings) -> OmpResolution {
         local_app_data: env::var_os("LOCALAPPDATA"),
         home: app.path().home_dir().ok(),
     };
-    resolve_omp_cached(&OMP_RESOLUTION_CACHE, key, || {
+    resolve_omp_cached(&OMP_RESOLUTION_CACHE, key, policy, || {
         resolve_omp_uncached(app, settings)
     })
 }
@@ -998,6 +1018,7 @@ pub fn resolve_omp(app: &AppHandle, settings: &AppSettings) -> OmpResolution {
 fn resolve_omp_cached<F>(
     cache: &Mutex<OmpResolutionCache>,
     key: OmpResolutionKey,
+    policy: ResolutionCachePolicy,
     resolve: F,
 ) -> OmpResolution
 where
@@ -1008,6 +1029,7 @@ where
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&key, now)
+        .filter(|cached| policy.accepts(cached))
     {
         return resolution;
     }
@@ -1017,7 +1039,7 @@ where
     let mut cache = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(cached) = cache.get(&key, now) {
+    if let Some(cached) = cache.get(&key, now).filter(|cached| policy.accepts(cached)) {
         return cached;
     }
     cache.store(key, resolution.clone(), now);
@@ -1148,8 +1170,20 @@ where
 }
 
 pub fn runtime_info(app: &AppHandle, settings: &AppSettings) -> Result<RuntimeInfo, String> {
+    runtime_info_with_policy(app, settings, ResolutionCachePolicy::UseCached)
+}
+
+pub fn recheck_omp_runtime(app: &AppHandle, settings: &AppSettings) -> Result<RuntimeInfo, String> {
+    runtime_info_with_policy(app, settings, ResolutionCachePolicy::RetryUnavailable)
+}
+
+fn runtime_info_with_policy(
+    app: &AppHandle,
+    settings: &AppSettings,
+    policy: ResolutionCachePolicy,
+) -> Result<RuntimeInfo, String> {
     let root = session_root(app, settings)?;
-    let omp = resolve_omp(app, settings);
+    let omp = resolve_omp_with_policy(app, settings, policy);
 
     Ok(RuntimeInfo {
         platform: env::consts::OS.to_owned(),
@@ -1483,14 +1517,20 @@ mod tests {
                 configured: super::configured_path(Some(literal)).map(str::to_owned),
                 ..OmpResolutionKey::default()
             };
-            let found = resolve_omp_cached(&cache, key.clone(), || {
-                calls.set(calls.get() + 1);
-                resolution(literal)
-            });
+            let found = resolve_omp_cached(
+                &cache,
+                key.clone(),
+                super::ResolutionCachePolicy::UseCached,
+                || {
+                    calls.set(calls.get() + 1);
+                    resolution(literal)
+                },
+            );
             assert_eq!(found.executable, literal);
-            let cached = resolve_omp_cached(&cache, key, || {
-                panic!("an identical literal path should reuse its cached result")
-            });
+            let cached =
+                resolve_omp_cached(&cache, key, super::ResolutionCachePolicy::UseCached, || {
+                    panic!("an identical literal path should reuse its cached result")
+                });
             assert_eq!(cached, found);
         }
         assert_eq!(calls.get(), 3);
@@ -1856,6 +1896,54 @@ mod tests {
     }
 
     #[test]
+    fn manual_runtime_recheck_replaces_a_cached_miss() {
+        use super::ResolutionCachePolicy::{RetryUnavailable, UseCached};
+        let cache = std::sync::Mutex::new(OmpResolutionCache::default());
+        let key = OmpResolutionKey::default();
+        let mut missing = resolution("omp");
+        missing.version = None;
+        assert_eq!(
+            resolve_omp_cached(&cache, key.clone(), UseCached, || missing.clone()),
+            missing
+        );
+        assert_eq!(
+            resolve_omp_cached(&cache, key.clone(), UseCached, || panic!("automatic hit")),
+            missing
+        );
+        assert_eq!(
+            resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || resolution("omp")),
+            resolution("omp")
+        );
+        for policy in [UseCached, RetryUnavailable] {
+            assert_eq!(
+                resolve_omp_cached(&cache, key.clone(), policy, || panic!("positive hit")),
+                resolution("omp")
+            );
+        }
+    }
+
+    #[test]
+    fn failed_manual_runtime_recheck_cannot_overwrite_a_concurrent_success() {
+        use super::ResolutionCachePolicy::{RetryUnavailable, UseCached};
+        let cache = std::sync::Mutex::new(OmpResolutionCache::default());
+        let key = OmpResolutionKey::default();
+        let mut missing = resolution("omp");
+        missing.version = None;
+        resolve_omp_cached(&cache, key.clone(), UseCached, || missing.clone());
+        let result = resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || {
+            let found =
+                resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || resolution("omp"));
+            assert_eq!(found, resolution("omp"));
+            missing
+        });
+        assert_eq!(result, resolution("omp"));
+        assert_eq!(
+            resolve_omp_cached(&cache, key, UseCached, || panic!("positive preserved")),
+            result
+        );
+    }
+
+    #[test]
     fn resolution_cache_releases_lock_before_uncached_work() {
         let cache = std::sync::Mutex::new(OmpResolutionCache::default());
         let value = resolve_omp_cached(
@@ -1864,6 +1952,7 @@ mod tests {
                 configured: Some("omp-slow".to_owned()),
                 ..OmpResolutionKey::default()
             },
+            super::ResolutionCachePolicy::UseCached,
             || {
                 assert!(
                     cache.try_lock().is_ok(),

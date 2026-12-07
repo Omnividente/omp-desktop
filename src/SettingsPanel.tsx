@@ -211,6 +211,9 @@ interface SettingsPanelProps {
   runtime: RuntimeInfo
   initialOmpConfig: OmpConfigSnapshot | null
   onClose: () => void
+  onRecheckRuntime?: () => Promise<void>
+  recheckingRuntime?: boolean
+  runtimeRefreshPending?: boolean
   onSaveStarted?: () => number
   onSaved: (payload: SettingsSavePayload, generation?: number) => void
   onReconciled?: (payload: BootstrapPayload, generation?: number) => void
@@ -463,6 +466,9 @@ export function SettingsPanel({
   initialOmpConfig,
   onClose,
   onSaveStarted,
+  onRecheckRuntime,
+  recheckingRuntime = false,
+  runtimeRefreshPending = false,
   onReconciled,
   onSaved,
   onConfigLoaded,
@@ -1037,9 +1043,13 @@ export function SettingsPanel({
     customProviderId.trim() !== "" &&
     customProviderUrl.trim() !== "" &&
     customProviderKey.trim() !== ""
+  const executableDraft = executable.trim() ? executable : null
+  const savedExecutable = settings.ompExecutable?.trim() ? settings.ompExecutable : null
+  const waitForExecutableSave =
+    !runtime.ompAvailable && !!onRecheckRuntime && executableDraft !== savedExecutable
   const { hasChanges, generalDraftFields, providerEnvChanged, ompConfigChanged } = useMemo(() => {
     const generalComparisons = [
-      ["executableLabel", (executable.trim() ? executable : null) !== settings.ompExecutable],
+      ["executableLabel", executableDraft !== settings.ompExecutable],
       ["sessionRootLabel", (sessionRoot.trim() ? sessionRoot : null) !== settings.sessionRoot],
       ["language", language !== settings.language],
       ["desktopTheme", desktopTheme !== (settings.desktopTheme ?? "dark")],
@@ -1116,7 +1126,7 @@ export function SettingsPanel({
     appFontFamily,
     appFontSize,
     autoResume,
-    executable,
+    executableDraft,
     fallbackChains,
     language,
     modelFallbackEnabled,
@@ -1237,7 +1247,7 @@ export function SettingsPanel({
       submitted = true
       const result = await saveSettingsBundle({
         update: {
-          ompExecutable: executable.trim() ? executable : null,
+          ompExecutable: executableDraft,
           sessionRoot: sessionRoot.trim() ? sessionRoot : null,
           language,
           desktopTheme,
@@ -1736,12 +1746,18 @@ export function SettingsPanel({
                 <Icon name={runtime.ompAvailable ? "check" : "alert"} />
               </span>
               <div>
-                <strong>
-                  {runtime.ompAvailable
-                    ? t(language, "ompConnected")
-                    : t(language, "ompUnavailable")}
+                <strong role="status">
+                  {recheckingRuntime
+                    ? t(language, "ompRechecking")
+                    : runtime.ompAvailable
+                      ? t(language, "ompConnected")
+                      : t(language, "ompUnavailable")}
                 </strong>
-                <span>{runtime.ompVersion ?? t(language, "ompPathHelp")}</span>
+                {waitForExecutableSave ? (
+                  <small>{t(language, "ompRecheckSavePathFirst")}</small>
+                ) : (
+                  <span>{runtime.ompVersion ?? t(language, "ompPathHelp")}</span>
+                )}
                 {!runtime.ompAvailable &&
                   Array.isArray(runtime.ompProbeFailures) &&
                   runtime.ompProbeFailures.length > 0 && (
@@ -1774,14 +1790,23 @@ export function SettingsPanel({
                   </div>
                 )}
               </div>
-              {runtime.ompAvailable && (
+              {(runtime.ompAvailable || onRecheckRuntime) && (
                 <button
                   className="button secondary"
-                  onClick={() => void refreshConfig(true)}
-                  disabled={saving || loadingConfig || refreshCooldownSeconds > 0}
+                  onClick={() =>
+                    void (runtime.ompAvailable ? refreshConfig(true) : onRecheckRuntime?.())
+                  }
+                  disabled={
+                    saving ||
+                    (runtime.ompAvailable
+                      ? loadingConfig || refreshCooldownSeconds > 0
+                      : recheckingRuntime || runtimeRefreshPending || waitForExecutableSave)
+                  }
                   type="button"
                 >
-                  {loadingConfig ? (
+                  {!runtime.ompAvailable ? (
+                    t(language, "ompRecheck")
+                  ) : loadingConfig ? (
                     <>
                       <span aria-hidden="true" className="mini-loader" />
                       {t(language, "refreshingModels")}

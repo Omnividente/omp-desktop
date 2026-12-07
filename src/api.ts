@@ -154,6 +154,10 @@ export function addProjectWorktree(
   })
 }
 
+export function recheckOmpRuntime(): Promise<RuntimeInfo> {
+  return invoke("recheck_omp_runtime")
+}
+
 export function resolveStartupWorkspace(
   requestedPath: string,
   action: "retry" | "continue",

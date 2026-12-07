@@ -36,6 +36,7 @@ import {
   OMP_CONFIG_STALE_MS,
   type OmpConfigRuntime,
   openSettingsFolder,
+  recheckOmpRuntime,
   removeWorkspace as removeWorkspaceFromList,
   renameWorkspace,
   sampleResourceHealth,
@@ -412,6 +413,9 @@ function App() {
     sequence: number
   } | null>(null)
   const [refreshing, setRefreshing] = useState(true)
+  const [recheckingRuntime, setRecheckingRuntime] = useState(false)
+  const runtimeRecheckInFlight = useRef(false)
+  const acceptedRuntimeRecheckRef = useRef<BootstrapPayload["runtime"] | null>(null)
   const [toastState, setToastState] = useState(createToastState)
   const [launching, setLaunching] = useState<string | null>(null)
   const launchingRef = useRef(false)
@@ -870,20 +874,24 @@ function App() {
     [sendPendingInitialInput],
   )
 
+  const acceptRuntimeIdentity = useCallback((runtime: BootstrapPayload["runtime"]) => {
+    const runtimeKey = JSON.stringify([
+      runtime.ompAvailable,
+      runtime.ompExecutable,
+      runtime.ompVersion,
+    ])
+    if (runtimeKey !== updateRuntimeKeyRef.current) {
+      // Invalidate before React commits this payload, including batched IPC replies.
+      ++updateCheckRequestRef.current
+      updateRuntimeKeyRef.current = runtimeKey
+      setCheckingUpdate(false)
+    }
+  }, [])
+
   const applyPayload = useCallback(
     (next: BootstrapPayload, preferredWorkspace?: string) => {
       ++payloadRevisionRef.current
-      const runtimeKey = JSON.stringify([
-        next.runtime.ompAvailable,
-        next.runtime.ompExecutable,
-        next.runtime.ompVersion,
-      ])
-      if (runtimeKey !== updateRuntimeKeyRef.current) {
-        // Invalidate before React commits this payload, including batched IPC replies.
-        ++updateCheckRequestRef.current
-        updateRuntimeKeyRef.current = runtimeKey
-        setCheckingUpdate(false)
-      }
+      acceptRuntimeIdentity(next.runtime)
       setPayload(next)
       // Ordinary mutations may omit this add-only field; they cannot dismiss the launch intent.
       if (next.startupWorkspaceWarning) acceptStartupWorkspaceWarning(next.startupWorkspaceWarning)
@@ -939,8 +947,32 @@ function App() {
           : null,
       )
     },
-    [acceptStartupWorkspaceWarning, showNotice],
+    [acceptRuntimeIdentity, acceptStartupWorkspaceWarning, showNotice],
   )
+
+  const recheckRuntime = useCallback(async () => {
+    if (refreshing || runtimeRecheckInFlight.current) return
+    const revision = payloadRevisionRef.current
+    const refreshRequest = refreshRequestRef.current
+    const current = () =>
+      mountedRef.current &&
+      revision === payloadRevisionRef.current &&
+      refreshRequest === refreshRequestRef.current
+    runtimeRecheckInFlight.current = true
+    setRecheckingRuntime(true)
+    try {
+      const runtime = await recheckOmpRuntime()
+      if (!current()) return
+      acceptedRuntimeRecheckRef.current = runtime
+      acceptRuntimeIdentity(runtime)
+      setPayload((previous) => (previous ? { ...previous, runtime } : previous))
+    } catch (error) {
+      if (current()) showError(errorMessage(error, langRef.current))
+    } finally {
+      runtimeRecheckInFlight.current = false
+      if (mountedRef.current) setRecheckingRuntime(false)
+    }
+  }, [acceptRuntimeIdentity, refreshing, showError])
 
   const handleSettingsSaved = useCallback(
     (result: SettingsSavePayload, generation?: number) => {
@@ -1425,12 +1457,22 @@ function App() {
       )
       const workspaceSelectionRequest = workspaceSelectionRequestRef.current
       const payloadRevision = payloadRevisionRef.current
+      const acceptedRuntimeRecheck = acceptedRuntimeRecheckRef.current
       void loadBootstrap()
         .then((next) => {
           if (disposed || payloadRevision !== payloadRevisionRef.current) return
           const latest = discoveredSessionsRef.current.get(event.terminalId)
           if (latest && latest.id !== session.id) return
-          applyPayload(mergeSessionIntoPayload(next, latest ?? session, next.runtime.platform))
+          // Keep the discovered session, but a snapshot started before a manual check must
+          // not put its older runtime status back in Settings.
+          const rechecked = acceptedRuntimeRecheckRef.current
+          const current =
+            rechecked && rechecked !== acceptedRuntimeRecheck
+              ? { ...next, runtime: rechecked }
+              : next
+          applyPayload(
+            mergeSessionIntoPayload(current, latest ?? session, current.runtime.platform),
+          )
           if (
             sessionSelectionRequest !== null &&
             sessionSelectionRequest === sessionSelectionRequestRef.current &&
@@ -4190,6 +4232,9 @@ function App() {
             handleSettingsSaved({ bootstrap: actual, ompConfig: null }, generation)
           }
           onSaved={handleSettingsSaved}
+          onRecheckRuntime={recheckRuntime}
+          recheckingRuntime={recheckingRuntime}
+          runtimeRefreshPending={refreshing}
           runtime={payload.runtime}
           settings={payload.settings}
         />

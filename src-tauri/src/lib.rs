@@ -30,10 +30,10 @@ pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ProjectDialogueCandidate,
-    ProjectDialogueSearch, ResourceHealthSnapshot, SessionTranscript, SessionTranscriptIdentity,
-    SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning, TranscriptPage, TranscriptPageRequest, WorkspaceLaunchPresetCopy,
-    WorkspaceLaunchPresetUpdate, MAX_WORKSPACE_LAUNCH_PRESETS,
+    ProjectDialogueSearch, ResourceHealthSnapshot, RuntimeInfo, SessionTranscript,
+    SessionTranscriptIdentity, SettingsPatch, SettingsSavePayload, SettingsSaveRequest,
+    SettingsUpdate, StartupWorkspaceWarning, TranscriptPage, TranscriptPageRequest,
+    WorkspaceLaunchPresetCopy, WorkspaceLaunchPresetUpdate, MAX_WORKSPACE_LAUNCH_PRESETS,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -958,6 +958,21 @@ async fn bootstrap(app: AppHandle) -> Result<BootstrapPayload, AppError> {
         "bootstrap_failed",
         "Не удалось загрузить данные OMP",
         move || load_workspace_bootstrap(&app),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn recheck_omp_runtime(app: AppHandle) -> Result<RuntimeInfo, AppError> {
+    run_blocking(
+        "проверки OMP",
+        "omp_runtime_recheck_failed",
+        "Не удалось проверить OMP",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            settings::recheck_omp_runtime(&app, &snapshot)
+        },
     )
     .await
 }
@@ -2153,6 +2168,7 @@ pub fn run() {
         .on_window_event(window_close::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            recheck_omp_runtime,
             resolve_startup_workspace,
             open_settings_folder,
             add_workspace,
