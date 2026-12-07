@@ -23,6 +23,7 @@ mod terminal;
 mod update;
 #[cfg(feature = "updater-e2e")]
 mod updater_e2e;
+mod window_close;
 #[cfg(windows)]
 pub mod windows_terminal_input;
 use models::{
@@ -2148,6 +2149,7 @@ pub fn run() {
             updater_e2e::start(app.handle().clone());
             Ok(())
         })
+        .on_window_event(window_close::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             resolve_startup_workspace,
