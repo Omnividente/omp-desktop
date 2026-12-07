@@ -12,6 +12,7 @@ pub(crate) struct RecordedFileChanges {
     files: Vec<RecordedFileChange>,
     omitted_paths: usize,
     skipped_records: usize,
+    revision: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -29,6 +30,16 @@ struct JournalRecord<'a> {
     #[serde(borrow)]
     path: Option<std::borrow::Cow<'a, str>>,
     at: Option<u64>,
+}
+
+pub(crate) fn exact_change_at(line: &[u8], literal_path: &str) -> Option<u64> {
+    let identity = serde_json::from_slice::<JournalRecord<'_>>(line).ok()?;
+    let at = identity.at?;
+    (identity.kind == "change"
+        && identity.path.as_deref() == Some(literal_path)
+        && at > 0
+        && at <= JS_MAX_DATE_MS)
+        .then_some(at)
 }
 
 fn displayable_path(path: &str) -> bool {
@@ -85,6 +96,7 @@ fn summarize(bytes: &[u8]) -> Option<RecordedFileChanges> {
         files,
         omitted_paths,
         skipped_records,
+        revision: String::new(),
     })
 }
 
@@ -195,10 +207,11 @@ fn exact_header(
     Ok(())
 }
 
-pub(crate) fn read(
+fn read_journal<T>(
     root: &Path,
     request: &RecordedFileChangesRequest,
-) -> std::io::Result<RecordedFileChanges> {
+    decode: impl FnOnce(&[u8]) -> Option<T>,
+) -> std::io::Result<T> {
     use crate::{project_prompts::Directory, sessions::normalize_windows_verbatim_path};
     use std::{io::Read, path::Component};
 
@@ -277,7 +290,9 @@ pub(crate) fn read(
             || !artifact.same_directory(&current_artifact)?
             || !same_file(
                 &after_session,
-                &current_dir.open_regular_bounded(name, u64::MAX)?.metadata()?,
+                &current_dir
+                    .open_regular_bounded(name, u64::MAX)?
+                    .metadata()?,
             )
             || !same_file(
                 &after,
@@ -290,7 +305,53 @@ pub(crate) fn read(
         }
     }
     no_import()?;
-    summarize(&bytes).ok_or_else(unavailable)
+    decode(&bytes).ok_or_else(unavailable)
+}
+
+pub(crate) fn read(
+    root: &Path,
+    request: &RecordedFileChangesRequest,
+) -> std::io::Result<RecordedFileChanges> {
+    read_journal(root, request, |bytes| {
+        let mut result = summarize(bytes)?;
+        result.revision = journal_revision(bytes);
+        Some(result)
+    })
+}
+
+pub(crate) fn read_edits(
+    root: &Path,
+    request: &RecordedFileChangesRequest,
+    literal_path: &str,
+    expected_revision: &str,
+) -> std::io::Result<crate::session_inline_edits::RecordedEdits> {
+    if !displayable_path(literal_path)
+        || expected_revision.len() != 64
+        || !expected_revision.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(unavailable());
+    }
+    read_journal(root, request, |bytes| {
+        if journal_revision(bytes) != expected_revision
+            || !summarize(bytes)?
+                .files
+                .iter()
+                .any(|file| file.path == literal_path)
+        {
+            return None;
+        }
+        crate::session_inline_edits::parse(bytes, literal_path)
+    })
+}
+
+fn journal_revision(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let mut revision = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(&mut revision, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    revision
 }
 
 #[cfg(test)]
@@ -426,6 +487,44 @@ mod tests {
         assert!(!serde_json::to_string(&result).unwrap().contains("CANARY"));
         assert_eq!(std::fs::read(&f.journal).unwrap(), before);
         assert!(read(&f.root.join("different-root"), &f.request).is_err());
+    }
+
+    #[test]
+    fn inline_edits_require_the_same_journal_bytes_and_exact_visible_path() {
+        let f = Fixture::new();
+        let initial = std::fs::read(&f.journal).unwrap();
+        let result = read(&f.root, &f.request).unwrap();
+        let request_path = path("file.md");
+        assert_eq!(result.revision.len(), 64);
+        let edits = read_edits(&f.root, &f.request, &request_path, &result.revision).unwrap();
+        assert!(serde_json::to_string(&edits).unwrap().contains("CANARY"));
+        assert!(read_edits(&f.root, &f.request, &path("other.md"), &result.revision).is_err());
+        assert_eq!(std::fs::read(&f.journal).unwrap(), initial);
+        // Same size, but different contents: refuse rather than showing edits
+        // from a file list that described a different revision.
+        let replacement = String::from_utf8(initial)
+            .unwrap()
+            .replace("CANARY", "OTHER!");
+        std::fs::write(&f.journal, replacement).unwrap();
+        assert!(read_edits(&f.root, &f.request, &request_path, &result.revision).is_err());
+    }
+
+    #[test]
+    fn exact_revision_does_not_authorize_paths_excluded_from_the_file_list() {
+        let f = Fixture::new();
+        let journal = (0..=MAX_VISIBLE_PATHS)
+            .map(|i| {
+                let at = i as u64 + 1;
+                let name = path(&format!("file-{i}.md"));
+                let row = json!({"type":"change","at":at,"path":name,"edit":[[0,0,["fixture"]]]});
+                format!("{row}\n")
+            })
+            .collect::<String>();
+        std::fs::write(&f.journal, journal).unwrap();
+        let result = read(&f.root, &f.request).unwrap();
+        assert_eq!(result.omitted_paths, 1);
+        assert!(read_edits(&f.root, &f.request, &path("file-0.md"), &result.revision).is_err());
+        assert!(read_edits(&f.root, &f.request, &path("file-1.md"), &result.revision).is_ok());
     }
 
     #[test]

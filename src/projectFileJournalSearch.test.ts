@@ -37,6 +37,7 @@ function snapshot(paths: string[], partial = false): RecordedFileChanges {
     files: paths.map((path) => ({ path, changes: 2, lastChangeAt: 10 })),
     omittedPaths: partial ? 1 : 0,
     skippedRecords: 0,
+    revision: "a".repeat(64),
   }
 }
 

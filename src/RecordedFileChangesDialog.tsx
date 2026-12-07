@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react"
 import { readRecordedFileChanges, type RecordedFileChanges } from "./api"
+import { RecordedEditsPreview } from "./RecordedEditsPreview"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { SessionSummary } from "./types"
@@ -19,6 +20,7 @@ export function RecordedFileChangesDialog({
   const ref = useRef<HTMLElement>(null)
   const handleKeys = useModalFocus(ref, onClose, { restoreFocus: false })
   const [result, setResult] = useState<RecordedFileChanges | null>()
+  const [openedPath, setOpenedPath] = useState<string | null>(null)
   useEffect(() => {
     let current = true
     void readRecordedFileChanges(session).then(
@@ -101,6 +103,24 @@ export function RecordedFileChangesDialog({
                           {date.format(file.lastChangeAt)}
                         </time>
                       </span>
+                      <button
+                        aria-expanded={openedPath === file.path}
+                        aria-label={`${t(lang, "recordedEditsButton")}: ${file.path}`}
+                        className="button secondary recorded-edits-button"
+                        onClick={() => setOpenedPath(openedPath === file.path ? null : file.path)}
+                        type="button"
+                      >
+                        {t(lang, "recordedEditsButton")}
+                      </button>
+                      {openedPath === file.path && (
+                        <RecordedEditsPreview
+                          date={date}
+                          lang={lang}
+                          path={file.path}
+                          revision={result.revision}
+                          session={session}
+                        />
+                      )}
                     </li>
                   ))}
                 </ul>

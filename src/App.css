@@ -7169,7 +7169,7 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   list-style: none;
 }
 
-.recorded-files-list li {
+.recorded-files-list > li {
   display: grid;
   gap: 6px;
   padding: 10px 12px;
@@ -7177,12 +7177,12 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   border-radius: 8px;
 }
 
-.recorded-files-list li code {
+.recorded-files-list > li > code {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.recorded-files-list li span {
+.recorded-files-list > li > span {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -7199,6 +7199,35 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   display: grid;
   gap: 8px;
   grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.recorded-edits-button {
+  justify-self: start;
+}
+
+.recorded-edits-preview {
+  min-width: 0;
+  color: var(--text-soft);
+}
+
+.recorded-edits-writes {
+  display: grid;
+  padding-inline-start: 1.4rem;
+  gap: 0.6rem;
+}
+
+.recorded-edits-writes > li {
+  border-top: 1px solid var(--line);
+  padding-block-start: 0.55rem;
+}
+
+.recorded-edits-hunk pre {
+  padding: 0.4rem 0.65rem;
+  border-inline-start: 2px solid var(--success);
+  background: var(--panel-soft);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .project-file-journal .recorded-files-list li {

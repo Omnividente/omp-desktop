@@ -326,6 +326,7 @@ it("searches existing file journals only on submit, exposes the path and drops o
     files: [{ path: "/synthetic/src/a.ts", changes: 2, lastChangeAt: 123 }],
     omittedPaths: 1,
     skippedRecords: 0,
+    revision: "a".repeat(64),
   })
   const props = {
     primaryActionRef: { current: null },

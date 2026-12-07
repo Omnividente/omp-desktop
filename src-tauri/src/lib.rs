@@ -17,6 +17,7 @@ mod resource_health;
 mod secrets;
 mod session_deletion;
 mod session_file_changes;
+mod session_inline_edits;
 mod session_lease;
 mod sessions;
 mod settings;
@@ -2172,6 +2173,37 @@ async fn read_recorded_file_changes(
 }
 
 #[tauri::command]
+async fn read_recorded_file_edits(
+    request: session_file_changes::RecordedFileChangesRequest,
+    literal_path: String,
+    expected_revision: String,
+    app: AppHandle,
+) -> Result<Option<session_inline_edits::RecordedEdits>, AppError> {
+    run_blocking(
+        "чтения записанных правок",
+        "session_file_edits_read_failed",
+        "Записанные правки недоступны",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if check_dialogue_workspace_visible(&snapshot, &request.cwd).is_err() {
+                return Ok(None);
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            let result = sessions::with_session_import_guard(|| {
+                session_file_changes::read_edits(&root, &request, &literal_path, &expected_revision)
+                    .ok()
+            });
+            check_dialogue_workspace_visible(&settings_snapshot(&app, &settings)?, &request.cwd)?;
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTranscript, AppError> {
     run_blocking(
         "чтения завершённых ответов",
@@ -2359,6 +2391,7 @@ pub fn run() {
             read_session_transcript,
             dialogue_export::save_loaded_dialogue,
             read_recorded_file_changes,
+            read_recorded_file_edits,
             read_session_answers,
             read_project_instructions,
             read_transcript_page,
