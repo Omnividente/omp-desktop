@@ -1034,6 +1034,59 @@ it("returns to the latest output only while scrolled back", async () => {
   expect(terminalState.focus).toHaveBeenCalled()
 })
 
+it("follows new output from a formerly scrolled tab in preview without focusing its terminal", async () => {
+  const buffer = terminalState.instance!.buffer.active
+  act(() => {
+    buffer.baseY = 26
+    buffer.viewportY = 8
+    terminalState.scrollChanged?.()
+  })
+  expect(container.querySelector(".terminal-scroll-bottom")).not.toBeNull()
+  const frames: FrameRequestCallback[] = []
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback))
+  await act(async () =>
+    root.render(
+      <TerminalView
+        tab={tab}
+        active={false}
+        monitoring
+        focusRequestSequence={0}
+        language="en"
+        terminalFontFamily="monospace"
+        terminalFontSize={14}
+        platform="linux"
+        onExit={() => undefined}
+        onError={() => undefined}
+        onReady={() => undefined}
+      />,
+    ),
+  )
+  act(() => frames.splice(0).forEach((frame) => frame(0)))
+  expect(buffer.viewportY).toBe(26)
+  act(() => {
+    terminalState.dataHandler?.("preview should not send")
+    terminalState.binaryHandler?.("x")
+  })
+  expect(writeTerminal).not.toHaveBeenCalled()
+  expect(writeTerminalBinary).not.toHaveBeenCalled()
+  expect(terminalState.focus).not.toHaveBeenCalled()
+  expect(container.querySelector(".terminal-scroll-bottom")).toBeNull()
+
+  act(() => {
+    terminalState.outputListener?.({
+      payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("newest\r\n") },
+    })
+    buffer.baseY = 35
+    buffer.viewportY = 13
+    terminalState.scrollChanged?.()
+    terminalState.writeCallbacks.shift()?.()
+  })
+  expect(buffer.viewportY).toBe(35)
+  expect(terminalState.instance!.buffer.active).toBe(buffer)
+  expect(terminalState.focus).not.toHaveBeenCalled()
+  expect(attachTerminal).toHaveBeenCalledOnce()
+})
+
 it("recovers an output-induced viewport jump when following live output", () => {
   const buffer = terminalState.instance!.buffer.active
   const sendOutput = (seq: number) => {

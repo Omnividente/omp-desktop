@@ -203,7 +203,8 @@ export function TerminalWorkspace({
     })
   }, [activeVisit, tabsById])
 
-  const [tabPickerOpen, setTabPickerOpen] = useState(false)
+  const [tabPicker, setTabPicker] = useState<"focus" | "monitor" | null>(null)
+  const tabPickerOpen = tabPicker !== null
   const tabPickerTriggerRef = useRef<HTMLButtonElement>(null)
   const outputReaders = useRef(new Map<string, TerminalOutputReader>())
   const registerOutputReader = useCallback((id: string, reader: TerminalOutputReader | null) => {
@@ -223,6 +224,12 @@ export function TerminalWorkspace({
       setEditingTabId(null)
     }
   }, [editingTab, editingTabId, installingDesktopUpdate, launching])
+  const [monitoredTabId, setMonitoredTabId] = useState<string | null>(null)
+  // Keep the existing terminal and attachment mounted. A monitor is just another view state.
+  const monitoredTab = tabs.find((tab) => tab.id === monitoredTabId) ?? null
+  const activeTab = activeTabId ? (tabsById.get(activeTabId) ?? null) : null
+  const monitoring = activeTab !== null && monitoredTab !== null && activeTab.id !== monitoredTab.id
+  const monitorCandidates = tabs.filter((tab) => tab.id !== activeTabId)
   const successfulTabCount = tabs.filter(isSuccessfulTerminalTab).length
   const cleanupButtonRef = useRef<HTMLButtonElement>(null)
   const cleanupFocusRef = useRef(false)
@@ -315,8 +322,9 @@ export function TerminalWorkspace({
   const lastRevealSequenceRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (tabs.length === 0) setTabPickerOpen(false)
-  }, [tabs.length])
+    if (tabs.length === 0) setTabPicker(null)
+    if (!monitoredTab && monitoredTabId !== null) setMonitoredTabId(null)
+  }, [tabs.length, monitoredTab, monitoredTabId])
 
   useLayoutEffect(() => {
     const requested = cleanupFocusRef.current
@@ -465,7 +473,6 @@ export function TerminalWorkspace({
     )
   }
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const activeRuntimeStatus = activeTab
     ? (runtimeStatusByTerminal[activeTab.id] ?? "normal")
     : "normal"
@@ -728,13 +735,13 @@ export function TerminalWorkspace({
               </button>
             )}
             <button
-              aria-expanded={tabPickerOpen}
+              aria-expanded={tabPicker === "focus"}
               aria-keyshortcuts="Control+Shift+F6"
               ref={tabPickerTriggerRef}
               aria-haspopup="dialog"
               aria-label={t(language, "terminalTabPickerTitle")}
               className="terminal-tab-picker-trigger"
-              onClick={() => setTabPickerOpen(true)}
+              onClick={() => setTabPicker("focus")}
               title={t(language, "terminalTabPickerTitle")}
               type="button"
             >
@@ -762,6 +769,30 @@ export function TerminalWorkspace({
                 <Icon name="edit" size={15} />
               </button>
             )}
+            <button
+              aria-expanded={monitoredTab ? undefined : tabPicker === "monitor"}
+              aria-haspopup={monitoredTab ? undefined : "dialog"}
+              aria-label={t(language, monitoredTab ? "terminalMonitorClear" : "terminalMonitorPick")}
+              className={`terminal-tab-picker-trigger terminal-monitor-trigger${monitoredTab ? " is-set" : ""}`}
+              disabled={
+                launching !== null ||
+                installingDesktopUpdate ||
+                (!monitoredTab && (!activeTab || monitorCandidates.length === 0))
+              }
+              onClick={(event) => {
+                if (document.querySelector('[aria-modal="true"]')) return
+                if (monitoredTab) setMonitoredTabId(null)
+                else {
+                  // Native pointer activation doesn't always focus a button (e.g. WebKit).
+                  event.currentTarget.focus({ preventScroll: true })
+                  setTabPicker("monitor")
+                }
+              }}
+              title={t(language, monitoredTab ? "terminalMonitorClear" : "terminalMonitorPick")}
+              type="button"
+            >
+              <Icon name="split" size={15} />
+            </button>
             {onCloseSuccessfulTabs && (
               <button
                 aria-label={t(language, "closeSuccessfulTabs").replace(
@@ -851,43 +882,61 @@ export function TerminalWorkspace({
             {activeTab?.processId && <span>PID {activeTab.processId}</span>}
           </div>
         </div>
-        <div className="terminal-stack">
-          {tabs.map((tab) => (
-            <div
-              className={`terminal-pane${tab.id === activeTabId ? " is-active" : ""}`}
-              key={tab.id}
-            >
-              {tab.kind === "agent" && tab.sessionPath && (
-                <CompletedAnswers
-                  key={tab.sessionPath}
-                  active={tab.id === activeTabId}
-                  busy={tab.status === "running" && (tab.activity === "thinking" || tab.switching)}
-                  version={tab.completedResponseVersion ?? 0}
-                  sessionPath={tab.sessionPath}
-                  expandFill={completedAnswersExpandFill}
-                  lang={language}
-                  onError={onError}
-                />
-              )}
-              <div className="terminal-pane-console">
-                <TerminalView
-                  active={tab.id === activeTabId}
-                  focusRequestSequence={
-                    focusRequest?.terminalId === tab.id ? focusRequest.sequence : 0
-                  }
-                  language={language}
-                  platform={runtime.platform}
-                  terminalFontFamily={terminalFontFamily}
-                  terminalFontSize={tab.textSizeOverride ?? terminalFontSize}
-                  onError={onError}
-                  onExit={onExit}
-                  onReady={onReady}
-                  registerOutputReader={registerOutputReader}
-                  tab={tab}
-                />
+        <div className={`terminal-stack${monitoring ? " is-monitoring" : ""}`}>
+          {tabs.map((tab) => {
+            const isMonitored = monitoring && tab.id === monitoredTabId
+            return (
+              <div
+                className={`terminal-pane${tab.id === activeTabId ? " is-active" : ""}${isMonitored ? " is-monitor" : ""}`}
+                key={tab.id}
+                role={isMonitored ? "region" : undefined}
+                aria-label={
+                  isMonitored
+                    ? `${t(language, "terminalMonitorReadOnly")}: ${terminalTabLabel(tab)}`
+                    : undefined
+                }
+              >
+                {isMonitored && (
+                  <div className="terminal-monitor-caption" title={tab.cwd}>
+                    <span>{t(language, "terminalMonitorReadOnly")}</span>
+                    <strong>{terminalTabLabel(tab)}</strong>
+                  </div>
+                )}
+                {tab.kind === "agent" && tab.sessionPath && (
+                  <CompletedAnswers
+                    key={tab.sessionPath}
+                    active={tab.id === activeTabId}
+                    busy={
+                      tab.status === "running" && (tab.activity === "thinking" || tab.switching)
+                    }
+                    version={tab.completedResponseVersion ?? 0}
+                    expandFill={completedAnswersExpandFill}
+                    sessionPath={tab.sessionPath}
+                    lang={language}
+                    onError={onError}
+                  />
+                )}
+                <div className="terminal-pane-console" inert={isMonitored || undefined}>
+                  <TerminalView
+                    active={tab.id === activeTabId}
+                    monitoring={isMonitored}
+                    focusRequestSequence={
+                      focusRequest?.terminalId === tab.id ? focusRequest.sequence : 0
+                    }
+                    language={language}
+                    platform={runtime.platform}
+                    terminalFontFamily={terminalFontFamily}
+                    terminalFontSize={tab.textSizeOverride ?? terminalFontSize}
+                    onError={onError}
+                    onExit={onExit}
+                    onReady={onReady}
+                    registerOutputReader={registerOutputReader}
+                    tab={tab}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
           {activeTabId === null && (
             <WorkspaceHome
               lang={language}
@@ -931,16 +980,19 @@ export function TerminalWorkspace({
         <TerminalTabPicker
           activeTabId={activeTabId}
           language={language}
-          onClose={() => setTabPickerOpen(false)}
+          monitoring={tabPicker === "monitor"}
+          onClose={() => setTabPicker(null)}
           onSelect={(terminalId) => {
-            setTabPickerOpen(false)
-            onFocusTerminal(terminalId)
+            setTabPicker(null)
+            if (tabPicker === "focus") onFocusTerminal(terminalId)
+            else if (activeTab && monitorCandidates.some((tab) => tab.id === terminalId))
+              setMonitoredTabId(terminalId)
           }}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
           readTerminalOutput={(id, needle, locale) =>
             outputReaders.current.get(id)?.(needle, locale) ?? "unavailable"
           }
-          tabs={tabs}
+          tabs={tabPicker === "monitor" ? monitorCandidates : tabs}
         />
       )}
     </main>
