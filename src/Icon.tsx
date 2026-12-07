@@ -3,6 +3,7 @@ import type { SVGProps } from "react"
 export type IconName =
   | "alert"
   | "arrow"
+  | "at"
   | "check"
   | "chevron"
   | "clock"
@@ -41,6 +42,7 @@ const paths: Record<Exclude<IconName, "logo">, string[]> = {
     "M10.3 3.9 2.5 17.5A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.5L13.7 3.9a2 2 0 0 0-3.4 0Z",
   ],
   arrow: ["m9 18 6-6-6-6"],
+  at: ["M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z", "M16 8v6a3 3 0 0 0 6 0v-2a10 10 0 1 0-6 9.2"],
   check: ["m5 12 4 4L19 6"],
   chevron: ["m9 18 6-6-6-6"],
   clock: ["M12 6v6l4 2", "M22 12a10 10 0 1 1-10-10 10 10 0 0 1 10 10Z"],

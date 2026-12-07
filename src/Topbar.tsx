@@ -25,6 +25,7 @@ interface TopbarProps {
   selectedWorkspace: WorkspaceSummary | null
   updateInfo: OmpUpdateInfo | null
   onOpenIncidentCenter: () => void
+  onOpenFileReferences?: () => void
   onOpenResourceHealth: () => void
   navigationAvailable: boolean
   onOpenNavigation: () => void
@@ -56,6 +57,7 @@ export function Topbar({
   selectedWorkspace,
   updateInfo,
   onOpenIncidentCenter,
+  onOpenFileReferences,
   onOpenResourceHealth,
   navigationAvailable,
   onOpenNavigation,
@@ -148,6 +150,21 @@ export function Topbar({
             <Icon name="spark" size={14} />
             {t(language, "updateNow")}
             {updateInfo.latestVersion ? ` ${updateInfo.latestVersion}` : ""}
+          </button>
+        )}
+        {onOpenFileReferences && (
+          <button
+            aria-haspopup="dialog"
+            aria-label={t(language, "fileRefsTitle")}
+            className="icon-button"
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true })
+              onOpenFileReferences()
+            }}
+            title={t(language, "fileRefsTitle")}
+            type="button"
+          >
+            <Icon name="at" />
           </button>
         )}
         <button

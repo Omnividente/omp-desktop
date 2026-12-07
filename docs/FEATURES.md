@@ -34,6 +34,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - From Home, **Request model in a new session** requests the model recorded in the same project’s selected or latest saved OMP session. Desktop requires one exact, available match in the loaded catalog. OMP resolves the request at launch; the toolbar distinguishes requested from confirmed. This is a new session: it does not carry over history, scheduled prompts, reasoning, or a session’s pin.
 
+- In a selected project, the `@` button opens a file picker and previews quoted Oh My Pi file references. Copy them explicitly, then paste after a space or on a new line in an OMP prompt. Desktop does not read the file contents, save the selection, or write to the terminal. Submitting the prompt can send file contents to the model. Select files again after moving or renaming them. The preview rejects names it cannot represent faithfully and currently accepts Linux absolute paths and Windows drive paths, not UNC paths. Relative references are optional and use the displayed project root. Use them from that root or a checkout containing the same files. Paths not written under the displayed root or with ambiguous spelling prevent the entire relative preview. Desktop does not resolve symbolic links or switch to absolute paths automatically.
+
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.

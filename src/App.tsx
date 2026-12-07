@@ -61,6 +61,7 @@ import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
 import { SessionCopyModal } from "./SessionCopyModal"
 import { DesktopNavigation, type NavigationDestination } from "./DesktopNavigation"
+import { FileReferenceDialog } from "./FileReferenceDialog"
 import { ImportSessionModal } from "./ImportSessionModal"
 import { Icon } from "./Icon"
 import { thinkingOptionsForModel } from "./ModelPicker"
@@ -544,6 +545,7 @@ function App() {
   const [resourceHealth, setResourceHealth] = useState<ResourceHealthSnapshot | null>(null)
   const [resourceHealthError, setResourceHealthError] = useState<string | null>(null)
   const [resourceHealthOpen, setResourceHealthOpen] = useState(false)
+  const [fileReferencesPath, setFileReferencesPath] = useState<string | null>(null)
   const [resourceHealthRefresh, setResourceHealthRefresh] = useState(0)
   const resourceHealthTriggerRef = useRef<HTMLButtonElement>(null)
   const resourceHealthSamplingRef = useRef(false)
@@ -3527,6 +3529,7 @@ function App() {
     !transcriptSession &&
     !dialogueSearchOpen &&
     !projectSwitcherOpen &&
+    fileReferencesPath === null &&
     !showInstructions &&
     !presetEditorWorkspace &&
     !navigationTabPickerOpen,
@@ -3592,6 +3595,7 @@ function App() {
         presetEditorWorkspace ||
         dialogueSearchOpen ||
         projectSwitcherOpen ||
+        fileReferencesPath !== null ||
         resourceHealthOpen ||
         settingsOpen ||
         codexOpen ||
@@ -3648,6 +3652,7 @@ function App() {
     closeTranscript,
     codexOpen,
     focusPersistentRailControl,
+    fileReferencesPath,
     incidentCenterOpen,
     presetEditorWorkspace,
     isInstallingClientUpdate,
@@ -3762,6 +3767,14 @@ function App() {
         navigationAvailable={navigationAvailable || navigationOpen || navigationTabPickerOpen}
         onOpenNavigation={openDesktopNavigation}
         onOpenIncidentCenter={openIncidentCenter}
+        onOpenFileReferences={
+          selectedWorkspace && ["linux", "windows"].includes(payload.runtime.platform)
+            ? () => {
+                if (document.querySelector('[aria-modal="true"]') || launchingRef.current || isInstallingClientUpdate()) return
+                setFileReferencesPath(selectedWorkspace.path)
+              }
+            : undefined
+        }
         onOpenResourceHealth={openResourceHealth}
         onOpenSettings={() => {
           closeTranscript()
@@ -3909,6 +3922,7 @@ function App() {
             dialogueSearchOpen ||
             projectSwitcherOpen ||
             codexOpen ||
+            fileReferencesPath !== null ||
             ompFilePickerOpen ||
             copySession !== null ||
             pendingOmpImportPath !== null ||
@@ -4200,6 +4214,14 @@ function App() {
           }}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
           tabs={tabs}
+        />
+      )}
+      {fileReferencesPath !== null && (
+        <FileReferenceDialog
+          language={lang}
+          onClose={() => setFileReferencesPath(null)}
+          platform={payload.runtime.platform}
+          projectPath={fileReferencesPath}
         />
       )}
       {resourceHealthOpen && (
