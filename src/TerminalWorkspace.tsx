@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import type { AddWorktree } from "./ProjectWorktrees"
 import { CompletedAnswers } from "./CompletedAnswers"
 import { Icon } from "./Icon"
@@ -43,6 +51,7 @@ interface TerminalWorkspaceProps {
   tabs: TerminalTab[]
   workspaceSessions: SessionSummary[]
   onSetTabWorkingLabel?: (terminalId: string, value: string | null) => void
+  otherProjectHistory?: ReactNode
   onReorderTabs?: (draggedId: string, targetId: string) => void
   onDiscardSwitchRecovery: (terminalId: string) => void
   onCloseTab: (terminalId: string) => void
@@ -130,6 +139,7 @@ export function TerminalWorkspace({
   selectedWorkspace,
   tabs,
   workspaceSessions,
+  otherProjectHistory,
   onDiscardSwitchRecovery,
   onCloseTab,
   onCloseSuccessfulTabs,
@@ -441,6 +451,7 @@ export function TerminalWorkspace({
           runtime={runtime}
           selectedSession={selectedSession}
           sessions={homeSessions}
+          otherProjectHistory={otherProjectHistory}
           workspace={selectedWorkspace}
         />
       </main>
@@ -861,6 +872,7 @@ export function TerminalWorkspace({
               runtime={runtime}
               selectedSession={selectedSession}
               sessions={homeSessions}
+              otherProjectHistory={otherProjectHistory}
               workspace={selectedWorkspace}
             />
           )}

@@ -1,4 +1,4 @@
-import { useId, type RefObject } from "react"
+import { useId, type ReactNode, type RefObject } from "react"
 import type { AddWorktree } from "./ProjectWorktrees"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
@@ -29,6 +29,7 @@ interface WorkspaceHomeProps {
   onError: (message: string) => void
   onReveal: (path: string) => void
   onAddWorktree?: AddWorktree
+  otherProjectHistory?: ReactNode
   onOpenFolder: () => void
 }
 
@@ -57,6 +58,7 @@ export function WorkspaceHome({
   onReveal,
   onAddWorktree,
   onOpenFolder,
+  otherProjectHistory,
 }: WorkspaceHomeProps) {
   const savedModelDescriptionId = useId()
   if (!workspace) {
@@ -281,6 +283,7 @@ export function WorkspaceHome({
             onError={onError}
           />
         )}
+        {otherProjectHistory}
       </div>
     </div>
   )

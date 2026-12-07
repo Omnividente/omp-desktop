@@ -8,6 +8,8 @@ import type { SessionTranscript } from "./types"
 
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
+  backendErrorCode: (error: unknown) =>
+    error && typeof error === "object" && "code" in error ? error.code : null,
   errorMessage: (error: unknown) => String(error),
 }))
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -224,4 +226,134 @@ it("never opens after a pending bookmark reader is closed", async () => {
   expect(state.transcriptSession).toBeNull()
   expect(state.transcriptBookmarkEntryId).toBeNull()
   expect(state.transcriptBookmarkReader).toBe(false)
+})
+
+it("does not display a cross-project read of a replaced file and can retry the same choice", async () => {
+  const saved = transcript("/shared.jsonl")
+  const replacement = transcript("/shared.jsonl")
+  replacement.session.id = "different-id"
+  replacement.session.title = "Wrong history"
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replacement)
+  await act(async () => state.loadTranscript(saved.session, true))
+  expect(state.otherProjectRead).toBe(true)
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("Could not verify the selected session")
+  expect(container.textContent).not.toContain("Wrong history")
+
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(saved)
+  await act(async () => state.loadTranscript(saved.session, true))
+  expect(state.otherProjectRead).toBe(true)
+  expect(state.transcript).toEqual(saved)
+
+  act(() => state.closeTranscript())
+  expect(state.otherProjectRead).toBe(false)
+})
+
+it("opens scoped hits in raw dialogue mode and suppresses a replaced session, including on refresh", async () => {
+  const expected = transcript("/a.jsonl")
+  const replaced = {
+    ...expected,
+    session: { ...expected.session, id: "different-id", cwd: "/other", projectKey: "other" },
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replaced)
+  await act(async () =>
+    state.loadDialogueMatch(expected.session, "literal phrase", {
+      byteOffset: "42",
+      rowSha256: "a".repeat(64),
+    }),
+  )
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptSession?.id).toBe(expected.session.id)
+  expect(state.transcriptError).toContain("The session changed")
+  expect(state.transcriptMode).toBe("dialogue")
+  expect(state.transcriptSearch).toBe("literal phrase")
+  expect(state.transcriptInitialSourceMode).toBe(true)
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replaced)
+  await act(async () => state.refreshTranscript(expected.session))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("The session changed")
+  act(() => state.closeTranscript())
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(expected)
+  await act(async () => state.loadTranscript(expected.session))
+  expect(state.transcript).toEqual(expected)
+  expect(state.transcriptInitialSourceMode).toBe(false)
+})
+
+it("does not reopen or refresh a project hit at a different occurrence when its record changed", async () => {
+  const snapshot = transcript("/one.jsonl")
+  snapshot.entries = [
+    {
+      id: "repeat",
+      timestamp: "",
+      role: "user",
+      category: "dialogue",
+      text: "needle early",
+      dialogueText: "needle early",
+    },
+    {
+      id: "repeat",
+      timestamp: "",
+      role: "assistant",
+      category: "dialogue",
+      text: "needle latest",
+      dialogueText: "needle latest",
+    },
+  ]
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({ ...snapshot, matchedEntryIndex: 1 })
+  await act(async () => state.loadDialogueMatch(snapshot.session, "needle", anchor))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor)
+  expect(state.transcriptDialogueTarget).toEqual({ index: 1, query: "needle" })
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(snapshot)
+  await act(async () => state.refreshTranscript(snapshot.session))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor)
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("matched message is no longer")
+  expect(state.transcriptDialogueTarget).toBeNull()
+})
+
+it("asks to search again only when a scoped anchor became stale", async () => {
+  const snapshot = transcript("/one.jsonl")
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(readSessionTranscript).mockRejectedValueOnce({ code: "project_dialogue_match_stale" })
+  await act(async () =>
+    state.loadDialogueMatch(snapshot.session, "needle", anchor, snapshot.session.cwd),
+  )
+  expect(state.transcriptError).toContain("search again")
+  expect(state.transcriptMatchMissing).toBe(true)
+  expect(state.transcript).toBeNull()
+
+  vi.mocked(readSessionTranscript).mockRejectedValueOnce(new Error("Temporary read failure"))
+  await act(async () =>
+    state.loadDialogueMatch(snapshot.session, "needle", anchor, snapshot.session.cwd),
+  )
+  expect(state.transcriptError).toContain("Temporary read failure")
+  expect(state.transcriptMatchMissing).toBe(false)
+})
+
+it("retains the selected project scope when refreshing after a new phrase", async () => {
+  const snapshot = transcript("/one.jsonl")
+  const workspace = snapshot.session.cwd
+  const expectedScope = {
+    workspacePath: workspace,
+    sessionId: snapshot.session.id,
+    cwd: snapshot.session.cwd,
+    createdAt: snapshot.session.createdAt,
+  }
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(snapshot)
+  await act(async () => state.loadDialogueMatch(snapshot.session, "first", anchor, workspace))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor, expectedScope)
+  expect(state.transcriptSearchWorkspacePath).toBe(workspace)
+  act(() => state.setSearch("second"))
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...snapshot,
+    session: { ...snapshot.session, createdAt: "replaced" },
+  })
+  await act(async () => state.refreshTranscript(snapshot.session))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", undefined, expectedScope)
+  expect(state.transcriptError).toContain("The session changed")
+  expect(state.transcript).toBeNull()
+  act(() => state.closeTranscript())
+  expect(state.transcriptSearchWorkspacePath).toBeNull()
 })

@@ -311,3 +311,36 @@
   font-size: 0.6875rem;
   overflow-wrap: anywhere;
 }
+
+.other-project-history summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 620;
+}
+
+.other-project-history p,
+.other-project-history-read {
+  color: var(--chrome-text-soft, #9ea9a3);
+  font-size: 0.75rem;
+}
+
+.other-project-title-search {
+  margin-bottom: 8px;
+}
+
+.other-project-history-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.other-project-history-list button {
+  width: 100%;
+}
+
+.other-project-history-read {
+  flex: none;
+  margin-left: auto;
+}

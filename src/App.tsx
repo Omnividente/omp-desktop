@@ -67,6 +67,7 @@ import { catalogModelForSelector } from "./modelPassportMetadata"
 import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
+import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectRail } from "./ProjectRail"
 import {
   hasMatchingProjectPresetEvidence,
@@ -96,6 +97,7 @@ import {
   runtimeHealthStatus,
   type RuntimeHealthStatus,
 } from "./runtimeIncidents"
+import { OtherProjectHistory } from "./OtherProjectHistory"
 import { ResourceHealthPanel } from "./ResourceHealthPanel"
 import { SettingsPanel } from "./SettingsPanel"
 import { SettingsRecoveryScreen } from "./SettingsRecoveryScreen"
@@ -272,6 +274,26 @@ async function notifyTerminalCompletion(
     // Notifications are optional and must never interfere with terminal cleanup.
   }
 }
+function visibleDialogueSession(
+  payload: BootstrapPayload | null,
+  workspacePath: string,
+  session: SessionSummary,
+): boolean {
+  return Boolean(
+    payload?.workspaces.some(
+      (item) => item.key === session.projectKey && item.path === workspacePath,
+    ) &&
+    payload.sessions.some(
+      (item) =>
+        item.projectKey === session.projectKey &&
+        item.filePath === session.filePath &&
+        item.id === session.id &&
+        item.cwd === session.cwd &&
+        item.createdAt === session.createdAt,
+    ),
+  )
+}
+
 function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null)
   const mountedRef = useRef(false)
@@ -293,6 +315,7 @@ function App() {
     key: string
     path: string
   } | null>(null)
+  const [dialogueSearchWorkspaceKey, setDialogueSearchWorkspaceKey] = useState<string | null>(null)
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string | null>(null)
   const selectedWorkspace = useMemo(() => {
     if (!payload || !selectedWorkspaceKey) return null
@@ -610,19 +633,25 @@ function App() {
   const railMode = payload?.settings.railMode ?? "expanded"
   const {
     transcriptSession,
+    otherProjectRead,
     transcript,
     transcriptLoading,
     transcriptError,
+    transcriptMatchMissing,
     transcriptSearch,
     transcriptMode,
     transcriptInitialPosition,
     transcriptBookmarkReader,
     transcriptBookmarkEntryId,
+    transcriptInitialSourceMode,
+    transcriptSearchWorkspacePath,
+    transcriptDialogueTarget,
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
+    loadDialogueMatch,
+    refreshTranscript,
     loadTranscriptPath,
     loadTranscriptBookmark,
-    refreshTranscript,
     closeTranscript,
     prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
@@ -632,6 +661,28 @@ function App() {
     workspacePath: string
     bookmark: TranscriptBookmark
   } | null>(null)
+  const otherProjectReadHidden =
+    otherProjectRead &&
+    transcriptSession !== null &&
+    !payload?.workspaces.some((workspace) => workspace.key === transcriptSession.projectKey)
+  useEffect(() => {
+    if (otherProjectReadHidden) closeTranscript()
+  }, [otherProjectReadHidden, closeTranscript])
+  const dialogueSearchOpen = dialogueSearchWorkspaceKey === selectedWorkspace?.key
+  useLayoutEffect(() => {
+    if (dialogueSearchWorkspaceKey !== null && !dialogueSearchOpen) {
+      setDialogueSearchWorkspaceKey(null)
+    }
+  }, [dialogueSearchWorkspaceKey, dialogueSearchOpen])
+  const scopedTranscriptVisible =
+    transcriptSearchWorkspacePath === null ||
+    (transcriptSession !== null &&
+      visibleDialogueSession(payload, transcriptSearchWorkspacePath, transcriptSession))
+  useLayoutEffect(() => {
+    if (!scopedTranscriptVisible) closeTranscript()
+  }, [closeTranscript, scopedTranscriptVisible])
+  const transcriptReadOnly =
+    transcriptBookmarkReader || otherProjectRead || transcriptSearchWorkspacePath !== null
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!payload) return
@@ -3427,6 +3478,7 @@ function App() {
     !copySession &&
     !pendingOmpImportPath &&
     !transcriptSession &&
+    !dialogueSearchOpen &&
     !showInstructions &&
     !presetEditorWorkspace &&
     !navigationTabPickerOpen,
@@ -3490,6 +3542,7 @@ function App() {
       if (
         incidentCenterOpen ||
         presetEditorWorkspace ||
+        dialogueSearchOpen ||
         resourceHealthOpen ||
         settingsOpen ||
         codexOpen ||
@@ -3552,6 +3605,7 @@ function App() {
     navigationAvailable,
     navigationOpen,
     navigationTabPickerOpen,
+    dialogueSearchOpen,
     launchSession,
     openFolder,
     ompFilePickerOpen,
@@ -3760,6 +3814,7 @@ function App() {
       <div className={`workbench rail-${railMode === "autoHide" ? "auto-hide" : railMode}`}>
         <ProjectRail
           autoHidePaused={
+            dialogueSearchOpen ||
             codexOpen ||
             ompFilePickerOpen ||
             copySession !== null ||
@@ -3922,6 +3977,13 @@ function App() {
             onRenameValueChange: changeRenameValue,
             onRevealWorkspace: reveal,
             onSearchChange: setSearch,
+            onSearchDialogue: selectedWorkspace
+              ? () => {
+                  if (!document.querySelector('[aria-modal="true"]')) {
+                    setDialogueSearchWorkspaceKey(selectedWorkspace.key)
+                  }
+                }
+              : undefined,
             onSelectSession: selectSession,
             onStartRename: startRenameSession,
             onSubmitRename: submitRenameSession,
@@ -4005,6 +4067,18 @@ function App() {
           selectedWorkspace={selectedWorkspace}
           tabs={tabs}
           workspaceSessions={workspaceSessions}
+          otherProjectHistory={
+            selectedWorkspace && (
+              <OtherProjectHistory
+                key={selectedWorkspace.key}
+                lang={lang}
+                onRead={(session) => void loadTranscript(session, true)}
+                projectKey={selectedWorkspace.key}
+                sessions={payload.sessions}
+                workspaces={payload.workspaces}
+              />
+            )
+          }
         />
       </div>
 
@@ -4127,10 +4201,29 @@ function App() {
         />
       )}
 
-      {transcriptSession && (
+      {dialogueSearchOpen && selectedWorkspace && (
+        <ProjectDialogueSearchDialog
+          key={selectedWorkspace.key}
+          language={lang}
+          workspace={selectedWorkspace}
+          workspaces={payload.workspaces}
+          sessions={payload.sessions}
+          onClose={() => setDialogueSearchWorkspaceKey(null)}
+          onRead={(workspace, session, query, anchor) => {
+            if (!visibleDialogueSession(payload, workspace.path, session)) return
+            setDialogueSearchWorkspaceKey(null)
+            void loadDialogueMatch(session, query, anchor, workspace.path)
+          }}
+        />
+      )}
+
+      {transcriptSession && !otherProjectReadHidden && scopedTranscriptVisible && (
         <TranscriptModal
           initialPosition={transcriptInitialPosition}
+          initialSourceMode={transcriptInitialSourceMode}
+          dialogueTarget={transcriptDialogueTarget}
           resumeModels={
+            !transcriptReadOnly &&
             !ompConfigLoading &&
             !ompConfigError &&
             !tabs.some(
@@ -4144,6 +4237,7 @@ function App() {
           onResumeWithModel={(model) => {
             if (
               transcriptBookmarkReader ||
+              transcriptReadOnly ||
               launchingRef.current ||
               isInstallingClientUpdate() ||
               startupWorkspaceWarningRef.current
@@ -4173,10 +4267,16 @@ function App() {
           onClose={closeTranscript}
           onError={showError}
           onModeChange={setTranscriptMode}
-          onRefresh={() => void refreshTranscript()}
-          onReread={() => void openAndRereadSession(transcriptSession)}
+          onRefresh={
+            transcriptMatchMissing ? undefined : () => void refreshTranscript(transcriptSession)
+          }
+          onReread={
+            transcriptReadOnly ? undefined : () => void openAndRereadSession(transcriptSession)
+          }
           onSearchChange={setTranscriptSearch}
-          runtimeAvailable={payload.runtime.ompAvailable && !installingClientUpdate}
+          runtimeAvailable={
+            payload.runtime.ompAvailable && !installingClientUpdate && !transcriptReadOnly
+          }
           transcript={transcript}
           transcriptError={transcriptError}
           transcriptLoading={transcriptLoading}

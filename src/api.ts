@@ -8,7 +8,13 @@ import type {
   OmpConfigSnapshot,
   OmpUpdateInfo,
   ProjectInstructionFile,
+  ProjectDialogueAnchor,
+  ProjectDialogueReadScope,
+  ProjectDialogueSearch,
+  SessionSummary,
   SessionTranscript,
+  TranscriptPage,
+  TranscriptPageCursor,
   ResourceHealthSnapshot,
   RuntimeInfo,
   SettingsSavePayload,
@@ -348,8 +354,47 @@ export function deleteSession(path: string, forceSessionLease = false): Promise<
   return invokeBootstrap("delete_session", { path, forceSessionLease })
 }
 
-export function readSessionTranscript(path: string): Promise<SessionTranscript> {
-  return invoke("read_session_transcript", { path })
+export function readSessionTranscript(
+  path: string,
+  selector?: Pick<SessionSummary, "id" | "cwd" | "createdAt"> | ProjectDialogueAnchor,
+  projectDialogueScope?: ProjectDialogueReadScope,
+): Promise<SessionTranscript> {
+  const identity = selector && !("byteOffset" in selector) ? selector : undefined
+  const anchor = selector && "byteOffset" in selector ? selector : undefined
+  if (identity && projectDialogueScope) {
+    return Promise.reject(
+      new Error("Cannot combine transcript identity with a project search scope"),
+    )
+  }
+  return invoke("read_session_transcript", {
+    path,
+    ...(identity ? { expectedIdentity: identity } : {}),
+    ...(anchor ? { dialogueAnchor: anchor } : {}),
+    ...(projectDialogueScope ? { projectDialogueScope } : {}),
+  })
+}
+
+export function readTranscriptPage(
+  transcript: SessionTranscript,
+  continuation: TranscriptPageCursor | null,
+): Promise<TranscriptPage> {
+  const { filePath, id, cwd, createdAt } = transcript.session
+  return invoke("read_transcript_page", {
+    request: {
+      path: filePath,
+      overviewUpdatedAt: transcript.updatedAt,
+      expectedIdentity: { id, cwd, createdAt },
+      continuation,
+    },
+  })
+}
+
+export function searchProjectDialogue(
+  workspacePath: string,
+  candidates: { path: string; sessionId: string }[],
+  query: string,
+): Promise<ProjectDialogueSearch> {
+  return invoke("search_project_dialogue", { workspacePath, candidates, query })
 }
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
