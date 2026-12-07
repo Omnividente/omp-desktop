@@ -342,6 +342,86 @@ describe("SettingsPanel Save state", () => {
     expect(document.activeElement).toBe(tab)
   })
 
+  function searchSetting(value: string) {
+    const field = container.querySelector<HTMLInputElement>('.settings-jump [role="searchbox"]')!
+    field.focus()
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    return field
+  }
+
+  it("jumps between exact controls and preserves the unsaved draft without saving", async () => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    editExecutableDraft()
+    const field = searchSetting("terminal SIZE")
+    const press = (key: string) =>
+      act(() =>
+        field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
+      )
+    expect(container.querySelector(".settings-jump-results")?.textContent).toContain(
+      "Terminal font size",
+    )
+    press("Enter")
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-behavior")
+    expect(document.activeElement?.id).toBe("terminal-font-size")
+    expect(field.value).toBe("")
+    searchSetting("TERMINAL font family")
+    press("Enter")
+    expect(document.activeElement?.id).toBe("terminal-font-family")
+    searchSetting("prerelease")
+    act(() => container.querySelector<HTMLButtonElement>(".settings-jump-results button")!.click())
+    expect(document.activeElement?.id).toBe("desktop-update-prereleases")
+    expect(container.querySelector<HTMLInputElement>("#omp-executable")!.value).toBe(
+      "synthetic-unsubmitted-runtime.exe",
+    )
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["primary roles", "settings-panel-models", "settings-model-roles-label"],
+    ["accounts and limits", "settings-panel-providers", "settings-accounts-label"],
+  ])("lets Tab continue within the dialog after jumping to %s", async (query, panel, anchor) => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    const field = searchSetting(query)
+    expect(container.querySelectorAll(".settings-jump-results button")).toHaveLength(1)
+    act(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe(panel)
+    const heading = container.querySelector<HTMLElement>(`#${anchor}`)!
+    expect(document.activeElement).toBe(heading)
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })
+    act(() => heading.dispatchEvent(tab))
+    expect(tab.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(heading)
+  })
+
+  it("keeps local search on Escape, handles IME, and does not search draft values", async () => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    editExecutableDraft()
+    const field = searchSetting("synthetic-unsubmitted-runtime.exe")
+    expect(container.querySelector(".settings-jump-empty")?.textContent).toContain("No matches")
+    const escaping = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => field.dispatchEvent(escaping))
+    expect(escaping.defaultPrevented).toBe(true)
+    expect(field.value).toBe("")
+    expect(document.activeElement).toBe(field)
+    expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    searchSetting("reasoning")
+    act(() =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      ),
+    )
+    expect(document.activeElement).toBe(field)
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-general")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
   it("preserves an unsaved draft across keyboard category changes without handling editor arrows", async () => {
     await renderRuntime(runtime, { ...settings, language: "en" })
     const input = editExecutableDraft()
@@ -952,6 +1032,81 @@ describe("SettingsPanel configuration generations", () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+  })
+
+  it("reviews changed Desktop fields across tabs without exposing their values or saving", async () => {
+    await renderPanel(runtime, settings, false, ompConfig)
+    const review = () => container.querySelector<HTMLDivElement>(".settings-draft-review")
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    expect(review()).toBeNull()
+    expect(save.disabled).toBe(true)
+    changeField("#omp-executable", "/synthetic/private-executable-value")
+    changeField("#desktop-theme-select", "light")
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-behavior")!.click())
+    changeField("#terminal-font-size", "20")
+    const toggle = review()!.querySelector("button")!
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(review()!.querySelector("ul")!.hidden).toBe(true)
+    act(() => toggle.click())
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(review()!.querySelector("ul")!.hidden).toBe(false)
+    const labels = () => [...review()!.querySelectorAll("li")].map((item) => item.textContent)
+    expect(labels()).toEqual([
+      t("ru", "executableLabel"),
+      t("ru", "desktopTheme"),
+      t("ru", "terminalFontSize"),
+    ])
+    expect(review()?.textContent).not.toContain("private-executable-value")
+    changeField("#terminal-font-size", "14")
+    expect(labels()).toEqual([t("ru", "executableLabel"), t("ru", "desktopTheme")])
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-general")!.click())
+    changeField("#omp-executable", "")
+    changeField("#desktop-theme-select", "dark")
+    expect(review()).toBeNull()
+    expect(save.disabled).toBe(true)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it("lists the answer fill preference as the only changed field and clears it on revert", async () => {
+    await renderPanel(runtime, settings, false, ompConfig)
+    const fill = container.querySelector<HTMLInputElement>("#completed-answers-expand-fill")!
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    const review = () => container.querySelector<HTMLDivElement>(".settings-draft-review")
+    expect(fill.checked).toBe(false)
+    expect(save.disabled).toBe(true)
+    act(() => fill.click())
+    expect(fill.checked).toBe(true)
+    expect(save.disabled).toBe(false)
+    act(() => review()!.querySelector("button")!.click())
+    expect([...review()!.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
+      t("ru", "completedAnswerExpandFill"),
+    ])
+    act(() => fill.click())
+    expect(review()).toBeNull()
+    expect(save.disabled).toBe(true)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it("shows unadded and staged key states separately without rendering secret fields", async () => {
+    await renderPanel(runtime, settings, false, ompConfig)
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
+    const name = "SYNTHETIC_PRIVATE_KEY_NAME"
+    const value = "synthetic-secret-draft-never-display"
+    changeField(".provider-add-row input:first-child", name)
+    changeField(".provider-add-row input[type=password]", value)
+    const review = container.querySelector<HTMLDivElement>(".settings-draft-review")!
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    expect(save.disabled).toBe(true)
+    expect(review.textContent).toContain(t("ru", "settingsDraftUnaddedKey"))
+    expect(review.outerHTML).not.toContain(name)
+    expect(review.outerHTML).not.toContain(value)
+    act(() => container.querySelector<HTMLButtonElement>(".provider-add-row button")!.click())
+    expect(save.disabled).toBe(false)
+    expect(review.textContent).toContain(t("ru", "providerKeys"))
+    expect(review.textContent).not.toContain(t("ru", "settingsDraftUnaddedKey"))
+    expect(review.outerHTML).not.toContain(name)
+    expect(review.outerHTML).not.toContain(value)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
   })
 
   it.each([" ", "\u00a0"])(
@@ -3154,6 +3309,75 @@ describe("SettingsPanel configuration generations", () => {
       "retry.maxRetries": { expectedValue: value, value: null, reset: true },
     })
     expect(saveSettingsBundleMock.mock.lastCall![0].update).not.toHaveProperty("providerEnv")
+  })
+
+  it("finds localized OMP input confirmations and only saves the chosen control", async () => {
+    const snapshot: OmpConfigSnapshot = {
+      ...ompConfig,
+      operationalSettings: [
+        {
+          key: "input.confirmClear",
+          category: "terminal",
+          type: "enum",
+          description: "Synthetic original setting description",
+          value: "off",
+          choices: ["off", "double", "confirm"],
+        },
+        {
+          key: "input.confirmInterrupt",
+          category: "terminal",
+          type: "boolean",
+          description: "",
+          value: false,
+          choices: [],
+        },
+      ],
+    }
+    await renderPanel(runtime, { ...settings, language: "ru" }, false, snapshot)
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-operations")!.click())
+    const field = container.querySelector<HTMLSelectElement>('[id="operation-input.confirmClear"]')!
+    expect(field.labels?.[0]?.textContent).toContain("Очистка черновика")
+    expect(field.labels?.[0]?.textContent).toContain("input.confirmClear")
+    expect([...field.options].map((option) => [option.value, option.text])).toEqual([
+      ["off", "Без подтверждения"],
+      ["double", "Повторное нажатие"],
+      ["confirm", "Запросить подтверждение"],
+    ])
+    expect(container.querySelector('[id="operation-input.confirmExit"]')).toBeNull()
+    changeField('.settings-operation-filters input[type="search"]', "очистка черновика")
+    expect(container.querySelectorAll(".settings-operation-row")).toHaveLength(1)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    const operations = container.querySelectorAll<HTMLButtonElement>(
+      ".settings-operation-actions button",
+    )
+    const reset = operations[0]
+    expect(reset.textContent).toBe("Сбросить в OMP")
+    expect(reset.title).toContain("другого уровня настроек")
+    expect(container.querySelector(".settings-operations")?.textContent).not.toContain(
+      "Записывает значение по умолчанию",
+    )
+    act(() => reset.click())
+    expect(container.querySelector(".settings-operation-effective")?.textContent).toContain(
+      "Запланирован сброс в OMP",
+    )
+    expect(field.disabled).toBe(true)
+    act(() =>
+      container
+        .querySelectorAll<HTMLButtonElement>(".settings-operation-actions button")[1]
+        .click(),
+    )
+    changeField('[id="operation-input.confirmClear"]', "confirm")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    expect(container.querySelector("[class=settings-operation-effective]")?.textContent).toContain(
+      "Без подтверждения",
+    )
+    saveSettingsBundleMock.mockResolvedValueOnce(saveResult(snapshot))
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".settings-actions .primary")!.click(),
+    )
+    expect(saveSettingsBundleMock.mock.lastCall![0].ompConfig.operationalChanges).toEqual({
+      "input.confirmClear": { expectedValue: "off", value: "confirm", reset: false },
+    })
   })
 
   it("seeds fresh drafts after switching away from a fully loaded runtime", async () => {

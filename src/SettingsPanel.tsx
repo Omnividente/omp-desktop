@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { confirm, open } from "@tauri-apps/plugin-dialog"
 import {
   bootstrap,
@@ -12,6 +12,7 @@ import {
 } from "./api"
 import { Icon } from "./Icon"
 import { KeyboardShortcuts } from "./KeyboardShortcuts"
+import { SettingsJump, type SettingDestination, type SettingsSection } from "./SettingsJump"
 import {
   resolveLang,
   roleDescription,
@@ -21,11 +22,13 @@ import {
   t,
   thinkingLevelLabel,
   type Lang,
+  type UiKey,
 } from "./i18n"
 import { localeTag } from "./uiUtils"
 import { AgentDefinitionPassport } from "./AgentDefinitionPassport"
 import { ModelPicker } from "./ModelPicker"
 import { useModalFocus } from "./useModalFocus"
+import { SupportEnvironmentReport } from "./SupportEnvironmentReport"
 import type {
   AppSettings,
   BootstrapPayload,
@@ -43,6 +46,60 @@ import type {
   OmpOperationalSetting,
   RuntimeInfo,
 } from "./types"
+
+function inputConfirmationLabels(key: string): [UiKey, UiKey] | undefined {
+  switch (key) {
+    case "input.confirmClear":
+      return ["operationConfirmClear", "operationConfirmClearHelp"]
+    case "input.confirmExit":
+      return ["operationConfirmExit", "operationConfirmExitHelp"]
+    case "input.confirmInterrupt":
+      return ["operationConfirmInterrupt", "operationConfirmInterruptHelp"]
+  }
+}
+
+function inputConfirmationChoice(language: Lang, choice: string): string {
+  switch (choice) {
+    case "off":
+      return t(language, "operationConfirmOff")
+    case "double":
+      return t(language, "operationConfirmDouble")
+    case "confirm":
+      return t(language, "operationConfirmAsk")
+    default:
+      return choice
+  }
+}
+
+function SettingsDraftReview({
+  language,
+  fields,
+}: {
+  language: Lang
+  fields: readonly Parameters<typeof t>[1][]
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const listId = useId()
+  const label = t(language, "settingsDraftReview")
+  return (
+    <div className="settings-draft-review">
+      <button
+        type="button"
+        className="button secondary"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        {label}
+      </button>
+      <ul id={listId} aria-label={label} hidden={!expanded} tabIndex={0}>
+        {fields.map((field) => (
+          <li key={field}>{t(language, field)}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 function SettingsDiscardConfirmation({
   language,
@@ -147,6 +204,7 @@ function ompProbeFailureMessage(value: unknown, language: Lang): string {
 }
 
 interface SettingsPanelProps {
+  appVersion?: string
   settings: AppSettings
   runtime: RuntimeInfo
   initialOmpConfig: OmpConfigSnapshot | null
@@ -212,8 +270,6 @@ function reconcileProviderList(
     )
     .sort()
 }
-
-type SettingsSection = "general" | "behavior" | "operations" | "models" | "providers"
 
 type OperationalDraft = { value: string; reset: boolean }
 const OPERATION_CATEGORIES = ["agent", "context", "retry", "tools", "terminal", "tasks"] as const
@@ -399,6 +455,7 @@ function accountReasonLabel(language: Lang, reason: string): string {
 }
 
 export function SettingsPanel({
+  appVersion,
   settings,
   runtime,
   initialOmpConfig,
@@ -495,6 +552,7 @@ export function SettingsPanel({
   const [newKeyValue, setNewKeyValue] = useState("")
   const [addedKeyName, setAddedKeyName] = useState("OPENAI_API_KEY")
   const [activeSection, setActiveSection] = useState<SettingsSection>("general")
+  const [settingDestination, setSettingDestination] = useState<SettingDestination | null>(null)
   const [operationDrafts, setOperationDrafts] = useState<Record<string, OperationalDraft>>({})
   const [operationSearch, setOperationSearch] = useState("")
   const [operationCategory, setOperationCategory] = useState("all")
@@ -813,15 +871,19 @@ export function SettingsPanel({
 
   const operationGroups = useMemo(() => {
     const query = operationSearch.trim().toLocaleLowerCase()
-    const visible = (ompConfig?.operationalSettings ?? []).filter(
-      (setting) =>
+    const visible = (ompConfig?.operationalSettings ?? []).filter((setting) => {
+      const localized = inputConfirmationLabels(setting.key)
+        ?.map((key) => t(language, key))
+        .join(" ")
+      return (
         (operationCategory === "all" || setting.category === operationCategory) &&
         (!operationsModifiedOnly || operationDrafts[setting.key] !== undefined) &&
         (!query ||
-          `${setting.key} ${setting.description} ${t(language, OPERATION_LABELS[setting.category])}`
+          `${setting.key} ${setting.description} ${localized ?? ""} ${t(language, OPERATION_LABELS[setting.category])}`
             .toLocaleLowerCase()
-            .includes(query)),
-    )
+            .includes(query))
+      )
+    })
     return OPERATION_CATEGORIES.map((category) => ({
       category,
       settings: visible.filter((setting) => setting.category === category),
@@ -972,18 +1034,25 @@ export function SettingsPanel({
     customProviderId.trim() !== "" &&
     customProviderUrl.trim() !== "" &&
     customProviderKey.trim() !== ""
-  const { hasChanges, providerEnvChanged, ompConfigChanged } = useMemo(() => {
-    const generalChanged =
-      (executable.trim() ? executable : null) !== settings.ompExecutable ||
-      (sessionRoot.trim() ? sessionRoot : null) !== settings.sessionRoot ||
-      language !== settings.language ||
-      desktopTheme !== (settings.desktopTheme ?? "dark") ||
-      desktopUpdatePrereleases !== settings.desktopUpdatePrereleases ||
-      completedAnswersExpandFill !== settings.completedAnswersExpandFill ||
-      appFontFamily !== settings.appFontFamily ||
-      appFontSize !== settings.appFontSize ||
-      terminalFontFamily !== settings.terminalFontFamily ||
-      Number(terminalFontSize) !== settings.terminalFontSize
+  const { hasChanges, generalDraftFields, providerEnvChanged, ompConfigChanged } = useMemo(() => {
+    const generalComparisons = [
+      ["executableLabel", (executable.trim() ? executable : null) !== settings.ompExecutable],
+      ["sessionRootLabel", (sessionRoot.trim() ? sessionRoot : null) !== settings.sessionRoot],
+      ["language", language !== settings.language],
+      ["desktopTheme", desktopTheme !== (settings.desktopTheme ?? "dark")],
+      ["desktopUpdatePrereleases", desktopUpdatePrereleases !== settings.desktopUpdatePrereleases],
+      [
+        "completedAnswerExpandFill",
+        completedAnswersExpandFill !== settings.completedAnswersExpandFill,
+      ],
+      ["appFontFamily", appFontFamily !== settings.appFontFamily],
+      ["appFontSize", appFontSize !== settings.appFontSize],
+      ["terminalFontFamily", terminalFontFamily !== settings.terminalFontFamily],
+      ["terminalFontSize", Number(terminalFontSize) !== settings.terminalFontSize],
+    ] as const satisfies readonly (readonly [Parameters<typeof t>[1], boolean])[]
+    const generalDraftFields = generalComparisons
+      .filter(([, changed]) => changed)
+      .map(([field]) => field)
 
     const initialProviderEnvKeys = settings.providerEnvKeys
     const currentProviderEnvKeys = Object.keys(providerEnv)
@@ -1023,8 +1092,9 @@ export function SettingsPanel({
     }
 
     return {
+      generalDraftFields,
       hasChanges:
-        generalChanged ||
+        generalDraftFields.length > 0 ||
         providerEnvChanged ||
         ompConfigChanged ||
         removedCustomProviders.length > 0 ||
@@ -1062,11 +1132,19 @@ export function SettingsPanel({
   ])
 
   // Save eligibility does not include a provider-key entry until Add is pressed.
-  // Protect that meaningful input too, without changing the save payload or button.
-  const hasUnsavedDraft =
-    hasChanges ||
-    newKeyValue.trim() !== "" ||
-    (newKeyName.trim() !== "" && newKeyName.trim() !== addedKeyName)
+  // Protect and report that meaningful input without changing the save payload or button.
+  const unaddedKeyDraft =
+    newKeyValue.trim() !== "" || (newKeyName.trim() !== "" && newKeyName.trim() !== addedKeyName)
+  const hasUnsavedDraft = hasChanges || unaddedKeyDraft
+  const draftReview: Parameters<typeof t>[1][] = [...generalDraftFields]
+  if (ompConfigChanged) draftReview.push("settingsDraftRuntime")
+  if (providerEnvChanged) draftReview.push("providerKeys")
+  if (removedCustomProviders.length > 0) draftReview.push("settingsDraftProviderRemoval")
+  if (customProviderStarted)
+    draftReview.push(
+      customProviderReady ? "customProviderTitle" : "settingsDraftProviderIncomplete",
+    )
+  if (unaddedKeyDraft) draftReview.push("settingsDraftUnaddedKey")
   const requestDismiss = () => {
     // An in-flight write is not cancelled by closing. Never queue a close for its ACK.
     if (saving || discardOpen) return
@@ -1081,6 +1159,22 @@ export function SettingsPanel({
   // Keep the original opener for this entire panel lifetime. The confirmation is
   // a sibling, so its events never reach this hidden/inert section's handler.
   const handleModalKeyDown = useModalFocus(panelRef, requestDismiss)
+  useLayoutEffect(() => {
+    if (!settingDestination) return
+    const scroller = panelRef.current?.querySelector<HTMLElement>(".settings-scroll")
+    const target = scroller?.querySelector<HTMLElement>(`#${settingDestination.id}`)
+    if (scroller) {
+      const focus = target && !target.matches(":disabled") ? target : scroller
+      focus.focus({ preventScroll: true })
+      if (target) {
+        scroller.scrollTop +=
+          target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 14
+      } else {
+        scroller.scrollTop = 0
+      }
+    }
+    setSettingDestination(null)
+  }, [settingDestination])
   useLayoutEffect(() => {
     if (discardOpen) return
     const trigger = dismissTriggerRef.current
@@ -1350,6 +1444,15 @@ export function SettingsPanel({
           </button>
         </header>
 
+        <SettingsJump
+          language={language}
+          onChoose={(destination) => {
+            setOpenRole(null)
+            setActiveSection(destination.section)
+            setSettingDestination(destination)
+          }}
+        />
+
         <div className="settings-body">
           <nav
             aria-label={t(language, "settingsCategories")}
@@ -1545,6 +1648,28 @@ export function SettingsPanel({
                 </button>
               )}
             </div>
+
+            {activeSection === "general" && (
+              <SupportEnvironmentReport
+                facts={{
+                  desktopVersion: appVersion,
+                  platform: runtime.platform,
+                  arch: runtime.arch,
+                  ompAvailable: runtime.ompAvailable,
+                  ompVersion: runtime.ompVersion,
+                  prereleases: settings.desktopUpdatePrereleases,
+                  configState: loadingConfig
+                    ? "loading"
+                    : configError
+                      ? "failed"
+                      : ompConfig
+                        ? "ready"
+                        : "unknown",
+                }}
+                language={language}
+                onError={onError}
+              />
+            )}
 
             {configError && ompConfig && !loadingConfig && (
               <div className="settings-secret-warning" role="alert">
@@ -1859,6 +1984,7 @@ export function SettingsPanel({
                   <div className="settings-operation-filters">
                     <input
                       aria-label={t(language, "operationsSearch")}
+                      id="settings-operation-search"
                       onChange={(event) => setOperationSearch(event.target.value)}
                       placeholder={t(language, "operationsSearch")}
                       type="search"
@@ -1901,6 +2027,7 @@ export function SettingsPanel({
                         </legend>
                         {group.settings.map((setting) => {
                           const draft = operationDrafts[setting.key]
+                          const confirmation = inputConfirmationLabels(setting.key)
                           const value =
                             draft && !draft.reset
                               ? draft.value
@@ -1916,7 +2043,9 @@ export function SettingsPanel({
                               key={setting.key}
                             >
                               <label className="field-label" htmlFor={inputId}>
-                                {setting.key}
+                                {confirmation
+                                  ? `${t(language, confirmation[0])} (${setting.key})`
+                                  : setting.key}
                               </label>
                               {setting.type === "number" ? (
                                 <input
@@ -1954,20 +2083,24 @@ export function SettingsPanel({
                                   ) : (
                                     setting.choices.map((choice) => (
                                       <option key={choice} value={choice}>
-                                        {choice}
+                                        {confirmation
+                                          ? inputConfirmationChoice(language, choice)
+                                          : choice}
                                       </option>
                                     ))
                                   )}
                                 </select>
                               )}
                               <p className="field-help" id={descriptionId}>
-                                {setting.description}
+                                {confirmation ? t(language, confirmation[1]) : setting.description}
                               </p>
                               <small className="settings-operation-effective">
                                 {t(language, "operationsEffective")}:{" "}
                                 {setting.value === null
                                   ? t(language, "operationsUnset")
-                                  : String(setting.value)}
+                                  : confirmation && setting.type === "enum"
+                                    ? inputConfirmationChoice(language, String(setting.value))
+                                    : String(setting.value)}
                                 {draft?.reset && ` · ${t(language, "operationsResetPending")}`}
                               </small>
                               <div className="settings-operation-actions">
@@ -2014,7 +2147,13 @@ export function SettingsPanel({
                   <section className="settings-section settings-models-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "primaryModelRoles")}</span>
+                        <h3
+                          className="eyebrow settings-jump-heading"
+                          id="settings-model-roles-label"
+                          tabIndex={0}
+                        >
+                          {t(language, "primaryModelRoles")}
+                        </h3>
                         <p>{t(language, "modelRolesHelp")}</p>
                       </div>
                       {ompConfig && (
@@ -2445,7 +2584,13 @@ export function SettingsPanel({
                   <section className="settings-section settings-accounts-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "connectedAccounts")}</span>
+                        <h3
+                          className="eyebrow settings-jump-heading"
+                          id="settings-accounts-label"
+                          tabIndex={0}
+                        >
+                          {t(language, "connectedAccounts")}
+                        </h3>
                         <p>{t(language, "connectedAccountsHelp")}</p>
                       </div>
                       {ompConfig && (
@@ -2942,6 +3087,7 @@ export function SettingsPanel({
               : ""}
         </div>
 
+        {hasUnsavedDraft && <SettingsDraftReview language={language} fields={draftReview} />}
         <footer className="settings-actions">
           <button className="button secondary" onClick={onClose} type="button">
             {t(language, "cancel")}

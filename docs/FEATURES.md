@@ -73,6 +73,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Settings reuses the loaded OMP snapshot for up to 10 minutes for the same runtime; simultaneous main-window and Settings loads share one request. Expiry, a runtime change, or a save without a returned snapshot triggers a new read; explicit refresh remains available. Saves submit only changed roles, while untouched assignments are preserved from the fresh OMP configuration rather than the window's older snapshot. An empty selector clears only the specified role assignment.
 
+- Settings → OMP operation → Terminal and output exposes the installed OMP’s confirmation controls for clearing a draft, stopping a response, and exiting. Only controls provided by that OMP version appear; verify changed behavior in a new OMP session.
 - Settings → Models separates primary roles (`default`, `smol`, `slow`, `plan`), fallback chains and auxiliary roles. All 15 current builtin OMP roles and custom names from `modelRoles`, `cycleOrder` and `modelTags` are shown, even if unassigned. Model kinds are preserved: sessions select chat models, while image/tts/stt and other kinds remain available for corresponding roles. The CLI does not expose web-search capability, so OMP determines final compatibility for `web`.
 
 
@@ -181,6 +182,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Settings, transcripts and OMP/Codex import dialogs contain keyboard focus: `Tab` / `Shift+Tab` cycle through available controls, `Escape` respects nested controls, and closing restores focus to the available opener. While a native select has focus, `Escape` does not close the dialog, even when its popup is already closed: first `Tab` to a different control type or use the close button. An import cannot be dismissed while it is running.
 
 - Opening the model picker focuses search immediately. `Enter` in search selects the highlighted model; arrow keys enter the options. Background settings updates retain the active model by selector instead of resetting keyboard navigation. Model selection, `Escape`, and Done return focus to the trigger. Moving to another control is respected, and supported thinking modifiers are preserved.
+
+- **Find a setting** searches common field and section names; choose a result to go there without saving or discarding edits. It does not search saved values or the runtime settings schema.
 
 - Settings → General includes a keyboard shortcut reference with each action's scope; it does not rebind OMP keys.
 

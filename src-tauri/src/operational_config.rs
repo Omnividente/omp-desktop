@@ -14,7 +14,18 @@ use std::{
 
 // Only these operational namespaces and scalar types cross the generic UI boundary.
 // Credentials, endpoints, arbitrary strings, records and arrays stay in their dedicated editors.
+fn input_confirmation_type(key: &str) -> Option<&'static str> {
+    match key {
+        "input.confirmClear" | "input.confirmExit" => Some("enum"),
+        "input.confirmInterrupt" => Some("boolean"),
+        _ => None,
+    }
+}
+
 fn category(key: &str) -> Option<&'static str> {
+    if input_confirmation_type(key).is_some() {
+        return Some("terminal");
+    }
     if matches!(key, "advisor.enabled" | "retry.modelFallback") {
         return None;
     }
@@ -161,6 +172,17 @@ fn build_catalog(raw: &Value, listing: &str) -> Vec<OmpOperationalSetting> {
             } else {
                 Vec::new()
             };
+            if let Some(expected_type) = input_confirmation_type(key) {
+                if kind != expected_type
+                    || value.is_null()
+                    || (kind == "enum"
+                        && !choices
+                            .iter()
+                            .all(|choice| matches!(choice.as_str(), "off" | "double" | "confirm")))
+                {
+                    return None;
+                }
+            }
             let valid = match kind {
                 "boolean" => value.is_boolean() || value.is_null(),
                 "number" => value.is_number() || value.is_null(),
@@ -934,6 +956,48 @@ mod tests {
         mask_owned_entries(&mut before, "task.disabledAgents", &owned);
         mask_owned_entries(&mut after, "task.disabledAgents", &owned);
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn catalog_exposes_only_schema_supported_terminal_input_confirmations() {
+        let listing = "  input.confirmClear = off (off|double|confirm)\n  input.confirmExit = off (off|double|confirm)";
+        let raw = json!({
+            "input.confirmClear": {"type":"enum","value":"off"},
+            "input.confirmExit": {"type":"enum","value":"double"},
+            "input.confirmInterrupt": {"type":"boolean","value":false},
+            "input.other": {"type":"boolean","value":true},
+            "input.confirmClear.secret": {"type":"boolean","value":true}
+        });
+        let catalog = build_catalog(&raw, listing);
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|setting| setting.key.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "input.confirmClear",
+                "input.confirmExit",
+                "input.confirmInterrupt"
+            ]
+        );
+        assert!(catalog.iter().all(|setting| setting.category == "terminal"));
+        let changes = BTreeMap::from([(
+            "input.confirmClear".to_owned(),
+            OmpOperationalChange {
+                expected_value: json!("off"),
+                value: json!("confirm"),
+                reset: false,
+            },
+        )]);
+        assert!(validate_changes(&catalog, &changes).is_ok());
+        assert!(validate_changes(&catalog[1..], &changes).is_err());
+        let unsupported = json!({
+            "input.confirmClear": {"type":"boolean","value":false},
+            "input.confirmExit": {"type":"enum","value":"always"},
+            "input.confirmInterrupt": {"type":"boolean","value":null}
+        });
+        assert!(build_catalog(&unsupported, "input.confirmExit = always (off|always)").is_empty());
+        assert_eq!(build_catalog(&raw, "").len(), 1);
     }
 
     #[test]
