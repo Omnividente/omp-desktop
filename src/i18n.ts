@@ -586,6 +586,15 @@ export const UI_TEXT = {
       "Диалог слишком велик для копирования или сохранения целиком. Копируйте отдельные сообщения.",
     transcriptCopyScope:
       "Загруженный диалог: исходный Markdown сообщений пользователя и ассистента в отдельных блоках. Это не полный экспорт сессии. Служебные записи и вложения не включены; поиск и вид отображения не ограничивают содержимое.",
+    transcriptSelectExcerpt: "Выбрать сообщения",
+    transcriptExcerptCount: "Сообщений выбрано: {count}",
+    transcriptCopyExcerpt: "Копировать выбранное (Markdown)",
+    transcriptExcerptHint:
+      "Выбранное попадёт в системный буфер, в том числе личные данные. Счётчик включает сообщения вне экрана.",
+    transcriptExcerptTooLarge: "Фрагмент слишком велик. Снимите отметку с части сообщений.",
+    transcriptExcerptMessage: "Выбрать сообщение {index}: {role}",
+    transcriptExcerptScope:
+      "Выбранные сообщения: исходный Markdown в порядке переписки. Служебные записи и вложения не включены. Это не полный диалог.",
     copying: "Копируем…",
     clipboardCopied: "Скопировано",
     completedAnswer: "Готовый ответ",
@@ -1686,6 +1695,15 @@ export const UI_TEXT = {
       "The dialogue is too large to copy or save at once. Copy individual messages instead.",
     transcriptCopyScope:
       "Loaded dialogue: original user and assistant Markdown in separate source blocks. This is not a complete session export. Service records and attachments are excluded; search and appearance do not limit the contents.",
+    transcriptSelectExcerpt: "Select messages",
+    transcriptExcerptCount: "Messages selected: {count}",
+    transcriptCopyExcerpt: "Copy selected (Markdown)",
+    transcriptExcerptHint:
+      "Copies the selected messages to the system clipboard, including any private data. The count includes messages offscreen.",
+    transcriptExcerptTooLarge: "The selection is too large to copy. Deselect some messages.",
+    transcriptExcerptMessage: "Select message {index}: {role}",
+    transcriptExcerptScope:
+      "Selected messages: original Markdown in transcript order. Service records and attachments are excluded. This is not the full dialogue.",
     copying: "Copying…",
     clipboardCopied: "Copied",
     completedAnswer: "Completed answer",
@@ -2778,6 +2796,15 @@ export const UI_TEXT = {
     transcriptCopyTooLarge: "对话过大，无法整体复制或保存。请逐条复制消息。",
     transcriptCopyScope:
       "已加载对话：用户和助手消息的原始 Markdown，分块保留原文。这不是完整的会话导出。不包含服务记录和附件；搜索和显示方式不会限制内容。",
+    transcriptSelectExcerpt: "选择消息",
+    transcriptExcerptCount: "已选消息：{count}",
+    transcriptCopyExcerpt: "复制所选内容（Markdown）",
+    transcriptExcerptHint:
+      "所选消息将复制到系统剪贴板，包括其中的隐私数据。计数包含屏幕外已选的消息。",
+    transcriptExcerptTooLarge: "所选内容过大，请取消选择部分消息。",
+    transcriptExcerptMessage: "选择第 {index} 条消息：{role}",
+    transcriptExcerptScope:
+      "所选消息：按对话顺序保留原始 Markdown。不包含服务记录和附件。这并非完整对话。",
     copying: "正在复制…",
     clipboardCopied: "已复制",
     completedAnswer: "已完成回答",

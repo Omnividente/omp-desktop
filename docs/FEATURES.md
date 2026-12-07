@@ -142,6 +142,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Resizing the window preserves the visible message and its intra-message offset, clamping the offset if the message becomes shorter. Both explicit Clear search buttons return focus to the search field; latest-message navigation reaches the bottom even for an oversized message and does not steal focus.
 
+- **Select messages** copies only the explicitly checked user and assistant messages to the system clipboard as Markdown, in transcript order. Selections outside the viewport stay counted. Rereading or changing the transcript clears the selection; no empty or oversized excerpt is copied.
+
 ## Terminals and rendering
 
 - The terminal toolbar can set a different text size in each open tab (8–32 px). The Default option follows Settings; a tab override is not saved and does not change other tabs or restart Oh My Pi.

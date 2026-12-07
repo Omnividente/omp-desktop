@@ -2280,3 +2280,70 @@ it("opens only explicitly and navigates independent history parts without retain
   await scrollTo(3000)
   expect(readingRow().dataset.virtualIndex).not.toBe(before)
 })
+
+function excerptCheckbox(index: number) {
+  return container.querySelector<HTMLInputElement>(
+    `article[data-virtual-index="${index}"] input[type="checkbox"]`,
+  )
+}
+
+it("copies only checked messages in transcript order, including beyond the mounted rows", async () => {
+  await click("Select messages")
+  expect(container.textContent).toContain("Messages selected: 0")
+  expect(container.querySelector('[aria-label="Copy selected (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  await scrollTo(65 * 102)
+  const later = excerptCheckbox(65)!
+  expect(later.getAttribute("aria-label")).toBe("Select message 66: Assistant")
+  await act(async () => later.click())
+  await scrollTo(0)
+  expect(excerptCheckbox(65)).toBeNull()
+  await act(async () => excerptCheckbox(0)!.click())
+  expect(container.textContent).toContain("Messages selected: 2")
+  expect(writeText).not.toHaveBeenCalled()
+  await click("Copy selected (Markdown)")
+  const copied = vi.mocked(writeText).mock.calls.at(-1)![0]
+  expect(copied.indexOf("  selected\ntext  ")).toBeGreaterThan(-1)
+  expect(copied.indexOf("  selected\ntext  ")).toBeLessThan(copied.indexOf("Message 65"))
+  expect(copied).not.toMatch(/Message 64|Message 66|Message 179/)
+  expect(readSessionTranscript).toHaveBeenCalledTimes(1)
+  await act(async () => excerptCheckbox(0)!.click())
+  await click("Copy selected (Markdown)")
+  expect(vi.mocked(writeText).mock.calls.at(-1)![0]).not.toContain("  selected\ntext  ")
+  await click("Select messages")
+  expect(container.querySelector('[aria-label="Copy selected (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).not.toBeNull()
+})
+
+it("resets selection on reread, even when the new snapshot contains the same row ids", async () => {
+  await click("Select messages")
+  await act(async () => excerptCheckbox(0)!.click())
+  let complete!: (snapshot: SessionTranscript) => void
+  vi.mocked(readSessionTranscript).mockReturnValueOnce(
+    new Promise((resolve) => {
+      complete = resolve
+    }),
+  )
+  await click("Reread file")
+  expect(container.querySelector('[aria-label="Copy selected (Markdown)"]')).toBeNull()
+  const changed: SessionTranscript = {
+    ...transcript,
+    entries: transcript.entries.map((entry) => ({ ...entry })),
+  }
+  await act(async () => complete(changed))
+  await flushFrames()
+  await click("Select messages")
+  expect(excerptCheckbox(0)?.checked).toBe(false)
+  expect(container.textContent).toContain("Messages selected: 0")
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("does not offer excerpt selection for non-dialogue text in the service view", async () => {
+  await click("Dialogue + service")
+  await click("Select messages")
+  await scrollTo(120 * 102)
+  expect(container.querySelector('article[data-virtual-index="120"]')).not.toBeNull()
+  expect(excerptCheckbox(120)).toBeNull()
+  expect(excerptCheckbox(121)).not.toBeNull()
+  expect(writeText).not.toHaveBeenCalled()
+})
