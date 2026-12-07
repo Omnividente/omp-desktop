@@ -64,6 +64,31 @@ export interface SessionListProps {
 }
 
 export function SessionList({
+  revealed = true,
+  ...props
+}: SessionListProps & { revealed?: boolean }) {
+  const workspace = props.selectedWorkspacePath
+  const [modelFilter, setModelFilter] = useState<{
+    workspace: string | null
+    model: string | null
+  }>({ workspace, model: null })
+  const selectedModel = modelFilter.workspace === workspace ? modelFilter.model : null
+
+  useEffect(() => {
+    setModelFilter({ workspace, model: null })
+  }, [workspace])
+
+  // Keep the filter across an automatic hide without mounting the virtualized list.
+  return revealed ? (
+    <SessionListContent
+      {...props}
+      selectedModel={selectedModel}
+      onModelFilterChange={(model) => setModelFilter({ workspace, model })}
+    />
+  ) : null
+}
+
+function SessionListContent({
   allSessions,
   lang,
   visibleSessions,
@@ -98,7 +123,12 @@ export function SessionList({
   selectedWorkspacePath,
   selectedWorkspaceName,
   canLaunch,
-}: SessionListProps) {
+  selectedModel,
+  onModelFilterChange,
+}: SessionListProps & {
+  selectedModel: string | null
+  onModelFilterChange: (model: string | null) => void
+}) {
   const listRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const sessionRowsRef = useRef(new Map<string, HTMLDivElement>())
@@ -115,11 +145,6 @@ export function SessionList({
     origin: Element
     target: HTMLElement | null
   } | null>(null)
-  const [modelFilter, setModelFilter] = useState<{
-    workspace: string | null
-    model: string | null
-  }>({ workspace: selectedWorkspacePath, model: null })
-  const selectedModel = modelFilter.workspace === selectedWorkspacePath ? modelFilter.model : null
   const models = useMemo(
     () => sessionModelOptions(allSessions, selectedModel),
     [allSessions, selectedModel],
@@ -162,7 +187,6 @@ export function SessionList({
   useEffect(() => {
     selectionExpansionRef.current = null
     setExpandedSessionIds(new Set())
-    setModelFilter({ workspace: selectedWorkspacePath, model: null })
   }, [selectedWorkspacePath])
 
   useEffect(() => {
@@ -296,7 +320,7 @@ export function SessionList({
       const ancestors = sessionGroupExpansionIds(sessionTree, session.id)
       setExpandedSessionIds((current) => new Set([...current, ...ancestors]))
     }
-    setModelFilter({ workspace: selectedWorkspacePath, model: null })
+    onModelFilterChange(null)
     onSelectSession(session)
   }
 
@@ -453,10 +477,9 @@ export function SessionList({
             value={selectedModel === null ? "all" : JSON.stringify(selectedModel)}
             onChange={(event) => {
               searchSelectionRef.current = null
-              setModelFilter({
-                workspace: selectedWorkspacePath,
-                model: event.target.value === "all" ? null : JSON.parse(event.target.value),
-              })
+              onModelFilterChange(
+                event.target.value === "all" ? null : JSON.parse(event.target.value),
+              )
             }}
           >
             <option value="all">{t(lang, "sessionAllModels")}</option>

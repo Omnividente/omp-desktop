@@ -2417,6 +2417,73 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("preserves combined search across auto-hide and clears filters on history selection", async () => {
+    const one = { ...bootstrap.sessions[0], title: "Shared history Alpha", model: "alpha/model" }
+    const two = {
+      ...one,
+      id: "session-2",
+      title: "Shared history Bravo",
+      model: "bravo/model",
+      filePath: "C:/fixture/sessions/session-2.jsonl",
+      updatedAt: 2,
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      runtime: { ...bootstrap.runtime, language: "en" },
+      settings: {
+        ...bootstrap.settings,
+        language: "en",
+        railMode: "autoHide",
+        lastWorkspace: one.cwd,
+      },
+      sessions: [one, two],
+    })
+    await act(async () => root.render(<App />))
+    const openRail = () => act(() => element(".rail-open-folder").focus())
+    const hits = () =>
+      [...container.querySelectorAll(".session-select")]
+        .map((x) => x.getAttribute("aria-label"))
+        .sort()
+    const model = () => element<HTMLSelectElement>(".session-model-filter select")
+    const search = () => element<HTMLInputElement>('input[placeholder="Search sessions"]')
+    openRail()
+    expect(hits()).toEqual([one.title, two.title])
+    const input = search()
+    act(() => {
+      input.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "Shared history",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    const selector = model()
+    act(() => {
+      selector.focus()
+      selector.value = JSON.stringify(one.model)
+      selector.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(search().value).toBe("Shared history")
+    expect(model().value).toBe(JSON.stringify(one.model))
+    expect(hits()).toEqual([one.title])
+    const stage = element("#workspace-main")
+    act(() => stage.focus())
+    expect(document.activeElement).toBe(stage)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 380))
+    })
+    expect(container.querySelector(".session-model-filter")).toBeNull()
+    openRail()
+    expect(search().value).toBe("Shared history")
+    expect(model().value).toBe(JSON.stringify(one.model))
+    expect(hits()).toEqual([one.title])
+    await act(async () => element<HTMLButtonElement>(".session-select").click())
+    expect(search().value).toBe("")
+    expect(model().value).toBe("all")
+    expect(hits()).toEqual([one.title, two.title])
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
   it.each(["expanded", "collapsed", "autoHide"] as const)(
     "skips to an empty workspace with a %s project rail",
     async (railMode) => {

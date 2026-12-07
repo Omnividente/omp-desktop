@@ -730,7 +730,7 @@ export function ProjectRail({
         })}
       </nav>
 
-      {revealed && <SessionList {...sessionList} />}
+      <SessionList {...sessionList} revealed={revealed} />
     </aside>
   )
 }
