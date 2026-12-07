@@ -1222,6 +1222,33 @@ pub struct ProjectDialogueSearch {
     pub skipped_sessions: usize,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnswerPreview {
+    pub body: String,
+    pub timestamp: Option<String>,
+    pub author_model: Option<SavedAnswerModel>,
+    pub recorded_tokens: Option<SavedAnswerTokens>,
+    pub partial: bool,
+    pub cropped: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnswerModel {
+    pub id: String,
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnswerTokens {
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

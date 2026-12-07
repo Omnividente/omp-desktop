@@ -12,6 +12,7 @@ import type {
   ProjectDialogueReadScope,
   ProjectDialogueSearch,
   SessionSummary,
+  SavedAnswerPreview,
   SessionTranscript,
   TranscriptPage,
   TranscriptPageCursor,
@@ -411,6 +412,15 @@ export function readSessionAnswers(path: string): Promise<SessionTranscript> {
 
 export function saveLoadedDialogue(markdown: string, language: Lang): Promise<string | null> {
   return invoke("save_loaded_dialogue", { markdown, language })
+}
+
+export function readSavedAnswerPreview(
+  path: string,
+  expectedId: string,
+  expectedProjectKey: string,
+  expectedCreatedAt: string,
+): Promise<SavedAnswerPreview> {
+  return invoke("read_saved_answer_preview", { path, expectedId, expectedProjectKey, expectedCreatedAt })
 }
 
 export function openContentLink(

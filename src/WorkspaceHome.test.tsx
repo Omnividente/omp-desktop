@@ -33,7 +33,8 @@ it("keeps four other sessions with separate read and resume actions", () => {
   document.body.append(container)
   const root = createRoot(container)
   const read = vi.fn(),
-    launch = vi.fn()
+    launch = vi.fn(),
+    openComparison = vi.fn(() => document.activeElement)
   const sessions = ["one", "two", "three", "four", "five"].map(session)
   const props = {
     primaryActionRef: { current: null },
@@ -59,6 +60,7 @@ it("keeps four other sessions with separate read and resume actions", () => {
     launching: null,
     lang: "en" as const,
     onLaunch: launch,
+    onCompareSavedAnswers: openComparison,
     onError: vi.fn(),
     onReadTranscript: read,
     onReveal: vi.fn(),
@@ -66,6 +68,12 @@ it("keeps four other sessions with separate read and resume actions", () => {
   }
   try {
     act(() => root.render(<WorkspaceHome {...props} />))
+    const compare = container.querySelector<HTMLButtonElement>('.workspace-recent-heading [aria-haspopup="dialog"]')!
+    act(() => compare.click())
+    expect(openComparison).toHaveBeenCalledTimes(1)
+    expect(openComparison.mock.results[0].value).toBe(compare)
+    expect(launch).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
     const expected = [sessions[0], ...sessions.slice(2)]
     const reads = container.querySelectorAll<HTMLButtonElement>(".recent-read")
     expect(reads).toHaveLength(4)

@@ -25,6 +25,7 @@ interface WorkspaceHomeProps {
   bookmarkSessions?: SessionSummary[]
   transcriptReaderOpen?: boolean
   onOpenBookmark?: OpenProjectBookmark
+  onCompareSavedAnswers?: () => void
   onReadTranscript: (path: string) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
@@ -53,6 +54,7 @@ export function WorkspaceHome({
   bookmarkSessions,
   transcriptReaderOpen = false,
   onOpenBookmark,
+  onCompareSavedAnswers,
   onReadTranscript,
   onError,
   onReveal,
@@ -224,7 +226,17 @@ export function WorkspaceHome({
 
         {(recentSessions.length > 0 || !focusSession) && (
           <section className="workspace-recent">
-            <h2>{t(lang, "recent")}</h2>
+            <div className="workspace-recent-heading">
+              <h2>{t(lang, "recent")}</h2>
+              {onCompareSavedAnswers && (
+                <button aria-haspopup="dialog" className="button secondary" onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true })
+                  onCompareSavedAnswers()
+                }} type="button">
+                  {t(lang, "answerCompareTitle")}
+                </button>
+              )}
+            </div>
             {recentSessions.length === 0 ? (
               <div className="inline-empty">
                 <Icon name="history" />

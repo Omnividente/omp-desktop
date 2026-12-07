@@ -30,10 +30,11 @@ pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ProjectDialogueCandidate,
-    ProjectDialogueSearch, ResourceHealthSnapshot, RuntimeInfo, SessionTranscript,
-    SessionTranscriptIdentity, SettingsPatch, SettingsSavePayload, SettingsSaveRequest,
-    SettingsUpdate, StartupWorkspaceWarning, TranscriptPage, TranscriptPageRequest,
-    WorkspaceLaunchPresetCopy, WorkspaceLaunchPresetUpdate, MAX_WORKSPACE_LAUNCH_PRESETS,
+    ProjectDialogueSearch, ResourceHealthSnapshot, RuntimeInfo, SavedAnswerPreview,
+    SessionTranscript, SessionTranscriptIdentity, SettingsPatch, SettingsSavePayload,
+    SettingsSaveRequest, SettingsUpdate, StartupWorkspaceWarning, TranscriptPage,
+    TranscriptPageRequest, WorkspaceLaunchPresetCopy, WorkspaceLaunchPresetUpdate,
+    MAX_WORKSPACE_LAUNCH_PRESETS,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -2167,6 +2168,34 @@ async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTra
 }
 
 #[tauri::command]
+async fn read_saved_answer_preview(
+    path: String,
+    expected_id: String,
+    expected_project_key: String,
+    expected_created_at: String,
+    app: AppHandle,
+) -> Result<SavedAnswerPreview, AppError> {
+    run_blocking(
+        "сравнения сохранённых ответов",
+        "session_answers_read_failed",
+        "Не удалось прочитать сохранённый ответ",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            let root = settings::session_root(&app, &snapshot)?;
+            sessions::read_saved_answer_preview(
+                &path,
+                &root,
+                &expected_id,
+                &expected_project_key,
+                &expected_created_at,
+            )
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn load_omp_config(app: AppHandle) -> Result<OmpConfigSnapshot, AppError> {
     run_blocking(
         "загрузки настроек OMP",
@@ -2304,6 +2333,7 @@ pub fn run() {
             read_project_instructions,
             read_transcript_page,
             search_project_dialogue,
+            read_saved_answer_preview,
             content_links::open_content_link,
             project_prompts::list_project_prompts,
             project_worktrees::list_project_worktrees,

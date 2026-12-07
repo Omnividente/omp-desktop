@@ -263,6 +263,20 @@ export interface ProjectInstructionFile {
     | { status: "missing" | "unavailable" | "too_large" | "not_utf8" }
 }
 
+export interface SavedAnswerPreview {
+  body: string
+  timestamp: string | null
+  authorModel: { id: string; provider: string | null } | null
+  recordedTokens: {
+    input: number
+    cacheRead: number
+    cacheWrite: number
+    output: number
+  } | null
+  partial: boolean
+  cropped: boolean
+}
+
 export interface WorkspaceSummary {
   key: string
   path: string
