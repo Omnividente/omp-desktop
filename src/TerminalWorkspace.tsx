@@ -446,6 +446,7 @@ export function TerminalWorkspace({
             type="button"
           >
             <Icon name="folder" size={15} />
+            <span>{t(language, "workspaceOverview")}</span>
           </button>
           <div className="terminal-tabs-navigation">
             <button
@@ -605,7 +606,7 @@ export function TerminalWorkspace({
               })}
               <button
                 className="new-tab-button"
-                disabled={!selectedWorkspace || launching !== null}
+                disabled={!selectedWorkspace || !runtime.ompAvailable || launching !== null}
                 onClick={() => onLaunch()}
                 title={t(language, "btnNewSession")}
                 type="button"
@@ -624,7 +625,7 @@ export function TerminalWorkspace({
               <Icon name="chevron" size={14} />
             </button>
           </div>
-          <div className="terminal-tab-tools">
+          <div className="terminal-tabs-actions terminal-tab-tools">
             {tabs.length > 1 && (
               <button
                 aria-label={t(language, "terminalPreviousTab")}
@@ -661,8 +662,6 @@ export function TerminalWorkspace({
             >
               <Icon name="search" size={15} />
             </button>
-          </div>
-          <div className="terminal-meta">
             {onCloseSuccessfulTabs && (
               <button
                 aria-label={t(language, "closeSuccessfulTabs").replace(
@@ -690,6 +689,8 @@ export function TerminalWorkspace({
                 <span aria-hidden="true">{successfulTabCount}</span>
               </button>
             )}
+          </div>
+          <div className="terminal-meta">
             {activeTab && (
               <SessionControls
                 lang={language}

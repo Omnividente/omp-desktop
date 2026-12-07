@@ -61,17 +61,16 @@ export function Topbar({
   ).replace("{count}", String(incidentActiveTerminalCount))
   const resourceCount = resourceWarningCount(resourceHealth)
   const resourceLabel = resourceHealth
-    ? `${resourceSeverityLabel(language, resourceHealth.severity)} · ${formatBytes(resourceHealth.memory.availableBytes)}`
-    : t(language, "resourceDetails")
+    ? `${t(language, "resourceHealth")}: ${resourceSeverityLabel(language, resourceHealth.severity)}, ${formatBytes(resourceHealth.memory.availableBytes)}`
+    : t(language, "resourceHealth")
 
   return (
     <header className="topbar">
       <div className="brand">
         <span className="brand-mark">
-          <Icon name="logo" size={26} />
+          <Icon name="logo" size={24} />
         </span>
-        <strong>OMP</strong>
-        <span className="brand-product">Desktop</span>
+        <strong>OMP Desktop</strong>
         <button
           aria-label={t(language, "desktopUpdateCheck")}
           className="app-version"
@@ -90,7 +89,7 @@ export function Topbar({
       </div>
       <div className="topbar-context">
         <Icon name="folder" size={15} />
-        <span title={selectedWorkspace?.name}>
+        <span title={selectedWorkspace?.path}>
           {selectedWorkspace?.name ?? t(language, "projectNotSelected")}
         </span>
         {selectedWorkspace && <small>{selectedWorkspace.path}</small>}
@@ -99,10 +98,11 @@ export function Topbar({
         <button
           className={`runtime-pill ${runtime.ompAvailable ? "is-ready" : "is-error"}`}
           onClick={onOpenSettings}
+          title={t(language, runtime.ompAvailable ? "settings" : "workspaceOmpHint")}
           type="button"
         >
-          <span />
-          {runtime.ompVersion ?? t(language, "ompUnavailable")}
+          <span aria-hidden="true" />
+          <strong>{runtime.ompVersion ?? t(language, "ompUnavailable")}</strong>
         </button>
         {checkingUpdate && (
           <span aria-live="polite" className="update-check-pill">
@@ -126,13 +126,14 @@ export function Topbar({
           aria-expanded={resourceHealthOpen}
           aria-haspopup="dialog"
           aria-label={resourceLabel}
-          className={`icon-button resource-health-trigger is-${resourceHealth?.severity ?? "unknown"}`}
+          className={`topbar-tool resource-health-trigger is-${resourceHealth?.severity ?? "unknown"}`}
           onClick={onOpenResourceHealth}
           ref={resourceTriggerRef}
           title={resourceLabel}
           type="button"
         >
           <Icon name={resourceHealth?.severity === "ok" ? "check" : "alert"} />
+          <span className="topbar-tool-label">{t(language, "resourceNav")}</span>
           {resourceCount > 0 && (
             <span aria-hidden="true" className="resource-health-badge">
               {resourceCount}
@@ -143,13 +144,14 @@ export function Topbar({
           aria-expanded={incidentCenterOpen}
           aria-haspopup="dialog"
           aria-label={incidentLabel}
-          className={`icon-button incident-center-trigger${incidentActiveTerminalCount > 0 ? " has-active" : ""}`}
+          className={`topbar-tool incident-center-trigger${incidentActiveTerminalCount > 0 ? " has-active" : ""}`}
           onClick={onOpenIncidentCenter}
           ref={incidentTriggerRef}
           title={incidentLabel}
           type="button"
         >
           <Icon name="history" />
+          <span className="topbar-tool-label">{t(language, "runtimeLogNav")}</span>
           {incidentActiveTerminalCount > 0 && (
             <span aria-hidden="true" className="incident-center-badge">
               {incidentActiveTerminalCount > 99 ? "99+" : incidentActiveTerminalCount}
@@ -183,12 +185,13 @@ export function Topbar({
           <Icon name="refresh" />
         </button>
         <button
-          className="icon-button"
+          className="topbar-tool topbar-settings"
           onClick={onOpenSettings}
           title={t(language, "settings")}
           type="button"
         >
           <Icon name="settings" />
+          <span>{t(language, "settings")}</span>
         </button>
       </div>
     </header>

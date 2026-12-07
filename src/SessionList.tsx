@@ -22,6 +22,7 @@ import {
   sessionGroupExpansionIds,
   tabMatchesSession,
 } from "./uiUtils"
+import "./WorkspaceNavigation.css"
 
 const sessionItemKey = (item: FlattenedSessionTreeItem): string => item.session.id
 
@@ -264,7 +265,7 @@ export function SessionList({
     })
   }, [selectedSessionId, selectedWorkspacePath, sessionTree])
 
-  // Session cards are fixed-height in App.css: 55px row + 2px separation.
+  // Fixed archive row height: 55px plus 2px separation in WorkspaceNavigation.css.
   const { virtualItems, totalHeight, scrollToIndex } = useVirtualList(flattenedSessions, listRef, {
     estimatedRowHeight: 57,
     overscan: 8,
@@ -340,15 +341,13 @@ export function SessionList({
   })
 
   const showEmpty = Boolean(selectedWorkspacePath) && flattenedSessions.length === 0
+  const newSessionLabel = t(lang, launching === "new" ? "launching" : "btnNewSession")
 
   return (
-    <section className="project-sessions">
+    <section className="project-sessions workspace-navigation-sessions">
       <div className="session-header">
-        <div className="session-project-row">
-          <div>
-            <span className="eyebrow">{t(lang, "sessions")}</span>
-            <h2>{selectedWorkspaceName ?? t(lang, "noProject")}</h2>
-          </div>
+        <div className="workspace-session-heading">
+          <h2 title={selectedWorkspaceName ?? undefined}>{t(lang, "sessions")}</h2>
           <div className="session-header-actions">
             {selectedWorkspacePath && (
               <>
@@ -366,7 +365,7 @@ export function SessionList({
                   title={t(lang, "importSession")}
                   type="button"
                 >
-                  <Icon name="plus" size={15} />
+                  <Icon name="download" size={15} />
                 </button>
                 <button
                   className="icon-button compact"
@@ -379,21 +378,24 @@ export function SessionList({
               </>
             )}
           </div>
+          <button
+            aria-label={newSessionLabel}
+            className="button new-session-button"
+            disabled={!selectedWorkspacePath || launching !== null || !canLaunch}
+            onClick={onNewSession}
+            title={newSessionLabel}
+            type="button"
+          >
+            <Icon name="plus" size={16} />
+            <span>{newSessionLabel}</span>
+          </button>
         </div>
-        <button
-          className="button primary new-session-button"
-          disabled={!selectedWorkspacePath || launching !== null || !canLaunch}
-          onClick={onNewSession}
-          type="button"
-        >
-          <Icon name="plus" size={16} />
-          {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
-        </button>
         {projectPresetActions}
-        <label className="search-box">
+        <div className="search-box" role="search">
           <Icon name="search" size={15} />
           <input
             ref={searchInputRef}
+            aria-label={t(lang, "searchSessions")}
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder={t(lang, "searchSessions")}
             value={search}
@@ -410,7 +412,7 @@ export function SessionList({
               <Icon name="close" size={13} />
             </button>
           )}
-        </label>
+        </div>
         <label className="session-model-filter">
           <span>{t(lang, "sessionModelFilter")}</span>
           <select
@@ -619,8 +621,14 @@ export function SessionList({
           </>
         )}
 
-        {showEmpty && (
+        {!selectedWorkspacePath && (
           <div className="sidebar-empty">
+            <Icon name="folder" />
+            <strong>{t(lang, "noProject")}</strong>
+          </div>
+        )}
+        {showEmpty && (
+          <div className="sidebar-empty" role="status">
             <Icon name={filtersActive ? "search" : "history"} />
             <strong>{filtersActive ? t(lang, "nothingFound") : t(lang, "historyEmpty")}</strong>
             <span>
@@ -635,10 +643,7 @@ export function SessionList({
       </div>
 
       <div className="session-footer">
-        <span>
-          {workspaceSessionsCount} {t(lang, "sessions").toLowerCase()}
-        </span>
-        <small>{t(lang, "jsonlNative")}</small>
+        {t(lang, "sessionCountSummary").replace("{count}", String(workspaceSessionsCount))}
       </div>
     </section>
   )

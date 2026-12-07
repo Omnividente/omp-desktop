@@ -26,6 +26,7 @@ import { localeTag } from "./uiUtils"
 import { AgentDefinitionPassport } from "./AgentDefinitionPassport"
 import { ModelPicker } from "./ModelPicker"
 import { useModalFocus } from "./useModalFocus"
+import "./WorkspaceDialogs.css"
 import type {
   AppSettings,
   BootstrapPayload,
@@ -1327,7 +1328,7 @@ export function SettingsPanel({
         style={discardOpen ? { display: "none" } : undefined}
         aria-labelledby="settings-title"
         aria-modal="true"
-        className="settings-panel"
+        className="settings-panel workspace-settings"
         lang={language}
         ref={panelRef}
         tabIndex={-1}
@@ -1337,7 +1338,6 @@ export function SettingsPanel({
       >
         <header className="settings-header">
           <div>
-            <span className="eyebrow">{t(language, "configuration")}</span>
             <h2 id="settings-title">{t(language, "settingsTitle")}</h2>
           </div>
           <button
@@ -1353,7 +1353,7 @@ export function SettingsPanel({
         <div className="settings-body">
           <nav
             aria-label={t(language, "settingsCategories")}
-            aria-orientation="vertical"
+            aria-orientation="horizontal"
             className="settings-nav"
             onKeyDown={(event) => {
               if (
@@ -1372,9 +1372,9 @@ export function SettingsPanel({
               const index = tabs.indexOf(event.target as HTMLButtonElement)
               if (index < 0) return
               const next =
-                event.key === "ArrowDown"
+                event.key === "ArrowRight" || event.key === "ArrowDown"
                   ? (index + 1) % tabs.length
-                  : event.key === "ArrowUp"
+                  : event.key === "ArrowLeft" || event.key === "ArrowUp"
                     ? (index + tabs.length - 1) % tabs.length
                     : event.key === "Home"
                       ? 0
@@ -1504,6 +1504,128 @@ export function SettingsPanel({
             role="tabpanel"
             tabIndex={0}
           >
+            {activeSection === "general" && (
+              <div className="settings-fields workspace-interface">
+                <section className="settings-section">
+                  <div className="settings-section-heading">
+                    <div>
+                      <h3>{t(language, "interfaceSection")}</h3>
+                      <p>{t(language, "interfaceSectionHelp")}</p>
+                    </div>
+                  </div>
+                  <div className="workspace-interface-field">
+                    <label className="field-label" htmlFor="language-select">
+                      {t(language, "language")}
+                    </label>
+                    <div className="path-field select-field">
+                      <select
+                        id="language-select"
+                        onChange={(event) => setLanguage(event.target.value as Lang)}
+                        value={language}
+                      >
+                        <option value="ru">Русский</option>
+                        <option value="en">English</option>
+                        <option value="zh">简体中文</option>
+                      </select>
+                      <Icon className="select-chevron" name="chevron" size={14} />
+                    </div>
+                    <p className="field-help">{t(language, "languageHelp")}</p>
+                  </div>
+                  <div className="workspace-interface-field">
+                    <label className="field-label" htmlFor="desktop-theme-select">
+                      {t(language, "desktopTheme")}
+                    </label>
+                    <div className="path-field select-field">
+                      <select
+                        id="desktop-theme-select"
+                        aria-describedby="desktop-theme-help"
+                        onChange={(event) => setDesktopTheme(event.target.value as DesktopTheme)}
+                        value={desktopTheme}
+                      >
+                        <option value="dark">{t(language, "desktopThemeDark")}</option>
+                        <option value="light">{t(language, "desktopThemeLight")}</option>
+                        <option value="system">{t(language, "desktopThemeSystem")}</option>
+                      </select>
+                      <Icon className="select-chevron" name="chevron" size={14} />
+                    </div>
+                    <p className="field-help" id="desktop-theme-help">
+                      {t(language, "desktopThemeHelp")}
+                    </p>
+                  </div>
+                  <div className="workspace-interface-field">
+                    <label className="field-label" htmlFor="app-font-family">
+                      {t(language, "appFontFamily")}
+                    </label>
+                    <div className="path-field">
+                      <input
+                        id="app-font-family"
+                        onChange={(event) => setAppFontFamily(event.target.value)}
+                        spellCheck={false}
+                        value={appFontFamily}
+                      />
+                    </div>
+                    <p className="field-help">{t(language, "appFontFamilyHelp")}</p>
+                  </div>
+                  <div className="workspace-interface-field">
+                    <label className="field-label" htmlFor="app-font-size">
+                      {t(language, "appFontSize")}
+                    </label>
+                    <div className="path-field select-field">
+                      <select
+                        aria-describedby="app-font-size-help"
+                        id="app-font-size"
+                        onChange={(event) => setAppFontSize(Number(event.target.value))}
+                        value={appFontSize}
+                      >
+                        {Array.from({ length: 17 }, (_, index) => index + 16).map((size) => (
+                          <option key={size} value={size}>
+                            {Math.round((size / 16) * 100)}%
+                          </option>
+                        ))}
+                      </select>
+                      <Icon className="select-chevron" name="chevron" size={14} />
+                    </div>
+                    <p className="field-help" id="app-font-size-help">
+                      {t(language, "appFontSizeHelp")}
+                    </p>
+                  </div>
+                  <p className="app-font-preview" style={{ fontSize: `${appFontSize}px` }}>
+                    {t(language, "appFontPreview")}
+                  </p>
+
+                  <label className="toggle-row" htmlFor="completed-answers-expand-fill">
+                    <input
+                      id="completed-answers-expand-fill"
+                      type="checkbox"
+                      checked={completedAnswersExpandFill}
+                      onChange={(event) => setCompletedAnswersExpandFill(event.target.checked)}
+                      aria-describedby="completed-answers-expand-fill-help"
+                    />
+                    <span>
+                      <strong>{t(language, "completedAnswerExpandFill")}</strong>
+                      <small id="completed-answers-expand-fill-help">
+                        {t(language, "completedAnswerExpandFillHelp")}
+                      </small>
+                    </span>
+                  </label>
+                  <label className="toggle-row" htmlFor="desktop-update-prereleases">
+                    <input
+                      id="desktop-update-prereleases"
+                      type="checkbox"
+                      checked={desktopUpdatePrereleases}
+                      onChange={(event) => setDesktopUpdatePrereleases(event.target.checked)}
+                      aria-describedby="desktop-update-prereleases-help"
+                    />
+                    <span>
+                      <strong>{t(language, "desktopUpdatePrereleases")}</strong>
+                      <small id="desktop-update-prereleases-help">
+                        {t(language, "desktopUpdatePrereleasesHelp")}
+                      </small>
+                    </span>
+                  </label>
+                </section>
+              </div>
+            )}
             <div className={`runtime-card ${runtime.ompAvailable ? "is-ready" : "is-error"}`}>
               <span className="runtime-card-icon">
                 <Icon name={runtime.ompAvailable ? "check" : "alert"} />
@@ -1598,122 +1720,7 @@ export function SettingsPanel({
                   <section className="settings-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "interfaceSection")}</span>
-                        <p>{t(language, "interfaceSectionHelp")}</p>
-                      </div>
-                    </div>
-                    <label className="field-label" htmlFor="language-select">
-                      {t(language, "language")}
-                    </label>
-                    <div className="path-field select-field">
-                      <select
-                        id="language-select"
-                        onChange={(event) => setLanguage(event.target.value as Lang)}
-                        value={language}
-                      >
-                        <option value="ru">Русский</option>
-                        <option value="en">English</option>
-                        <option value="zh">简体中文</option>
-                      </select>
-                      <Icon className="select-chevron" name="chevron" size={14} />
-                    </div>
-                    <p className="field-help">{t(language, "languageHelp")}</p>
-
-                    <label className="field-label" htmlFor="desktop-theme-select">
-                      {t(language, "desktopTheme")}
-                    </label>
-                    <div className="path-field select-field">
-                      <select
-                        id="desktop-theme-select"
-                        aria-describedby="desktop-theme-help"
-                        onChange={(event) => setDesktopTheme(event.target.value as DesktopTheme)}
-                        value={desktopTheme}
-                      >
-                        <option value="dark">{t(language, "desktopThemeDark")}</option>
-                        <option value="light">{t(language, "desktopThemeLight")}</option>
-                        <option value="system">{t(language, "desktopThemeSystem")}</option>
-                      </select>
-                      <Icon className="select-chevron" name="chevron" size={14} />
-                    </div>
-                    <p className="field-help" id="desktop-theme-help">
-                      {t(language, "desktopThemeHelp")}
-                    </p>
-
-                    <label className="toggle-row" htmlFor="desktop-update-prereleases">
-                      <input
-                        id="desktop-update-prereleases"
-                        type="checkbox"
-                        checked={desktopUpdatePrereleases}
-                        onChange={(event) => setDesktopUpdatePrereleases(event.target.checked)}
-                        aria-describedby="desktop-update-prereleases-help"
-                      />
-                      <span>
-                        <strong>{t(language, "desktopUpdatePrereleases")}</strong>
-                        <small id="desktop-update-prereleases-help">
-                          {t(language, "desktopUpdatePrereleasesHelp")}
-                        </small>
-                      </span>
-                    </label>
-
-                    <label className="field-label" htmlFor="app-font-family">
-                      {t(language, "appFontFamily")}
-                    </label>
-                    <div className="path-field">
-                      <input
-                        id="app-font-family"
-                        onChange={(event) => setAppFontFamily(event.target.value)}
-                        spellCheck={false}
-                        value={appFontFamily}
-                      />
-                    </div>
-                    <p className="field-help">{t(language, "appFontFamilyHelp")}</p>
-
-                    <label className="field-label" htmlFor="app-font-size">
-                      {t(language, "appFontSize")}
-                    </label>
-                    <div className="path-field select-field">
-                      <select
-                        aria-describedby="app-font-size-help"
-                        id="app-font-size"
-                        onChange={(event) => setAppFontSize(Number(event.target.value))}
-                        value={appFontSize}
-                      >
-                        {Array.from({ length: 17 }, (_, index) => index + 16).map((size) => (
-                          <option key={size} value={size}>
-                            {Math.round((size / 16) * 100)}%
-                          </option>
-                        ))}
-                      </select>
-                      <Icon className="select-chevron" name="chevron" size={14} />
-                    </div>
-                    <p className="field-help" id="app-font-size-help">
-                      {t(language, "appFontSizeHelp")}
-                    </p>
-                    <p className="app-font-preview" style={{ fontSize: `${appFontSize}px` }}>
-                      {t(language, "appFontPreview")}
-                    </p>
-
-                    <label className="toggle-row" htmlFor="completed-answers-expand-fill">
-                      <input
-                        id="completed-answers-expand-fill"
-                        type="checkbox"
-                        checked={completedAnswersExpandFill}
-                        onChange={(event) => setCompletedAnswersExpandFill(event.target.checked)}
-                        aria-describedby="completed-answers-expand-fill-help"
-                      />
-                      <span>
-                        <strong>{t(language, "completedAnswerExpandFill")}</strong>
-                        <small id="completed-answers-expand-fill-help">
-                          {t(language, "completedAnswerExpandFillHelp")}
-                        </small>
-                      </span>
-                    </label>
-                  </section>
-
-                  <section className="settings-section">
-                    <div className="settings-section-heading">
-                      <div>
-                        <span className="eyebrow">{t(language, "pathsSection")}</span>
+                        <h3>{t(language, "pathsSection")}</h3>
                         <p>{t(language, "pathsSectionHelp")}</p>
                       </div>
                     </div>
@@ -1764,7 +1771,7 @@ export function SettingsPanel({
                 <section className="settings-section">
                   <div className="settings-section-heading">
                     <div>
-                      <span className="eyebrow">{t(language, "behaviorSection")}</span>
+                      <h3>{t(language, "behaviorSection")}</h3>
                       <p>{t(language, "behaviorSectionHelp")}</p>
                     </div>
                   </div>
@@ -1849,7 +1856,7 @@ export function SettingsPanel({
                 <section className="settings-section settings-operations">
                   <div className="settings-section-heading">
                     <div>
-                      <span className="eyebrow">{t(language, "operationsTab")}</span>
+                      <h3>{t(language, "operationsTab")}</h3>
                       <p>{t(language, "operationsHelp")}</p>
                     </div>
                     <span className="settings-count">
@@ -2014,7 +2021,7 @@ export function SettingsPanel({
                   <section className="settings-section settings-models-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "primaryModelRoles")}</span>
+                        <h3>{t(language, "primaryModelRoles")}</h3>
                         <p>{t(language, "modelRolesHelp")}</p>
                       </div>
                       {ompConfig && (
@@ -2056,7 +2063,7 @@ export function SettingsPanel({
                     <section className="settings-section settings-fallbacks-section">
                       <div className="settings-section-heading">
                         <div>
-                          <span className="eyebrow">{t(language, "fallbackChains")}</span>
+                          <h3>{t(language, "fallbackChains")}</h3>
                           <p>{t(language, "fallbackChainsHelp")}</p>
                         </div>
                         <button
@@ -2224,7 +2231,7 @@ export function SettingsPanel({
                     <section className="settings-section settings-auxiliary-section">
                       <div className="settings-section-heading">
                         <div>
-                          <span className="eyebrow">{t(language, "auxiliaryModelRoles")}</span>
+                          <h3>{t(language, "auxiliaryModelRoles")}</h3>
                           <p>{t(language, "auxiliaryModelRolesHelp")}</p>
                         </div>
                       </div>
@@ -2445,7 +2452,7 @@ export function SettingsPanel({
                   <section className="settings-section settings-accounts-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "connectedAccounts")}</span>
+                        <h3>{t(language, "connectedAccounts")}</h3>
                         <p>{t(language, "connectedAccountsHelp")}</p>
                       </div>
                       {ompConfig && (
@@ -2646,7 +2653,7 @@ export function SettingsPanel({
                   <section className="settings-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "connectedProviders")}</span>
+                        <h3>{t(language, "connectedProviders")}</h3>
                         <p>{t(language, "connectedProvidersHelp")}</p>
                       </div>
                     </div>
@@ -2769,7 +2776,7 @@ export function SettingsPanel({
                   <section className="settings-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "customProviderTitle")}</span>
+                        <h3>{t(language, "customProviderTitle")}</h3>
                         <p>{t(language, "customProviderHelp")}</p>
                       </div>
                     </div>
@@ -2854,7 +2861,7 @@ export function SettingsPanel({
                   <section className="settings-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "providerKeys")}</span>
+                        <h3>{t(language, "providerKeys")}</h3>
                         <p>{t(language, "providerKeysHelp")}</p>
                       </div>
                     </div>
@@ -2917,43 +2924,45 @@ export function SettingsPanel({
           </div>
         </div>
 
-        <div className="settings-meta">
-          <span>{t(language, "platform")}</span>
-          <strong>
-            {runtime.platform} · {runtime.arch}
-          </strong>
-        </div>
-
-        {saveError && (
-          <div className="settings-state is-error settings-save-error" role="alert">
-            {saveError}
+        <footer className="workspace-settings-footer">
+          <div className="settings-meta">
+            <span>{t(language, "platform")}</span>
+            <strong>
+              {runtime.platform} · {runtime.arch}
+            </strong>
           </div>
-        )}
 
-        <div
-          className={`settings-save-status${saving || saveSucceeded ? " settings-state" : ""}`}
-          role="status"
-          aria-atomic="true"
-        >
-          {saving
-            ? t(language, "saving")
-            : saveSucceeded
-              ? t(language, "settingsSaveSucceeded")
-              : ""}
-        </div>
+          {saveError && (
+            <div className="settings-state is-error settings-save-error" role="alert">
+              {saveError}
+            </div>
+          )}
 
-        <footer className="settings-actions">
-          <button className="button secondary" onClick={onClose} type="button">
-            {t(language, "cancel")}
-          </button>
-          <button
-            className="button primary"
-            disabled={saving || !hasChanges}
-            onClick={() => void save()}
-            type="button"
+          <div
+            className={`settings-save-status${saving || saveSucceeded ? " settings-state" : ""}`}
+            role="status"
+            aria-atomic="true"
           >
-            {saving ? t(language, "saving") : t(language, "save")}
-          </button>
+            {saving
+              ? t(language, "saving")
+              : saveSucceeded
+                ? t(language, "settingsSaveSucceeded")
+                : ""}
+          </div>
+
+          <div className="settings-actions">
+            <button className="button secondary" onClick={onClose} type="button">
+              {t(language, "cancel")}
+            </button>
+            <button
+              className="button primary"
+              disabled={saving || !hasChanges}
+              onClick={() => void save()}
+              type="button"
+            >
+              {saving ? t(language, "saving") : t(language, "save")}
+            </button>
+          </div>
         </footer>
       </section>
       {discardOpen && (

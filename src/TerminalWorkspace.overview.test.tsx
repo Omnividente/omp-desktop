@@ -233,7 +233,7 @@ describe("TerminalWorkspace project overview", () => {
     document.body.append(outside)
     outside.focus()
     act(() => root.render(<Harness language="ru" />))
-    expect(overview().getAttribute("aria-label")).toBe("Обзор выбранного проекта")
+    expect(overview().getAttribute("aria-label")).toBe("Обзор проекта")
     expect(document.activeElement).toBe(outside)
     expect(container.querySelector(".workspace-home")).not.toBeNull()
     outside.remove()

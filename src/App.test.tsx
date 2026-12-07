@@ -451,7 +451,7 @@ describe("App lifecycle serialization", () => {
     await externalRefresh()
     expect(container.querySelector(".session-item.is-selected")).toBeNull()
     expect(container.querySelector(`[aria-label="${older.title}"]`)).toBeNull()
-    expect(element(".hero-actions .secondary").textContent).toBe("Продолжить последнюю")
+    expect(element(".workspace-resume").textContent).toBe("Продолжить последнюю")
     expect(element(".app-session-warnings").textContent).toContain(
       "Synthetic temporary read failure",
     )
@@ -475,14 +475,14 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
     if (mode === "authoritative-missing" || mode === "project-override") {
       expect(container.querySelector(".session-item.is-selected")).toBeNull()
-      expect(element(".hero-actions .secondary").textContent).toBe("Продолжить последнюю")
+      expect(element(".workspace-resume").textContent).toBe("Продолжить последнюю")
     } else {
       const expected = mode === "manual-selection" ? latest : older
       expect(element(".session-item.is-selected").textContent).toContain(expected.title)
-      expect(element(".hero-actions .secondary").textContent).toBe(
+      expect(element(".workspace-resume").textContent).toBe(
         mode === "manual-selection" ? "Продолжить последнюю" : "Продолжить выбранную",
       )
-      await act(async () => element<HTMLButtonElement>(".hero-actions .secondary").click())
+      await act(async () => element<HTMLButtonElement>(".workspace-resume").click())
       expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
         expected.cwd,
         expected.filePath,
@@ -674,7 +674,7 @@ describe("App lifecycle serialization", () => {
       const refresh = deferred<BootstrapPayload>()
       vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
       await act(async () => root.render(<App />))
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
 
       const receiveSession = vi
         .mocked(listen)
@@ -881,7 +881,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
     await act(async () => root.render(<App />))
     await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
-    await act(async () => element(".hero-actions .primary").click())
+    await act(async () => element(".workspace-new").click())
     const scheduler = runtimeScheduler()
     const send = runtimeInput()
     await act(async () => element('.project-item[aria-label^="Beta,"]').click())
@@ -1385,7 +1385,7 @@ describe("App lifecycle serialization", () => {
         sessions: [latest, older],
       })
       await act(async () => root.render(<App />))
-      expect(element(".hero-actions .secondary").textContent).toBe(
+      expect(element(".workspace-resume").textContent).toBe(
         language === "en" ? "Resume last" : "Продолжить последнюю",
       )
       const olderRow = [...container.querySelectorAll<HTMLElement>(".session-select")].find((row) =>
@@ -1394,7 +1394,7 @@ describe("App lifecycle serialization", () => {
       expect(olderRow).toBeDefined()
       await act(async () => olderRow!.click())
       expect(api.startTerminal).not.toHaveBeenCalled()
-      const resume = element(".hero-actions .secondary")
+      const resume = element(".workspace-resume")
       const label = resume.textContent
       await act(async () => resume.click())
       expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
@@ -1504,7 +1504,7 @@ describe("App lifecycle serialization", () => {
       vi.mocked(api.bootstrap).mockResolvedValue(projects)
       await act(async () => root.render(<App />))
       await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
-      await act(async () => element(".hero-actions .secondary").click())
+      await act(async () => element(".workspace-continuation .workspace-resume").click())
       await act(async () => element(".tab-close").click())
       const pending = deferred<TerminalStarted>()
       vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
@@ -1536,7 +1536,7 @@ describe("App lifecycle serialization", () => {
         Promise.resolve(command === "close_saved_terminal"),
       )
       await act(async () => root.render(<App />))
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-heading .workspace-new").click())
       await act(async () => element(".tab-close").click())
       expect(container.querySelector(control)).toBeNull()
     })
@@ -1565,7 +1565,7 @@ describe("App lifecycle serialization", () => {
   it("resumes the existing session from overview without starting a second process", async () => {
     await mountAndResume()
     await act(async () => element(".workspace-overview-button").click())
-    await act(async () => element(".hero-actions .secondary").click())
+    await act(async () => element(".workspace-resume").click())
     expect(container.querySelector(".workspace-home")).toBeNull()
     expect(container.querySelectorAll(".terminal-tab")).toHaveLength(1)
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
@@ -1576,7 +1576,7 @@ describe("App lifecycle serialization", () => {
     await act(async () => element(".workspace-overview-button").click())
     const pending = deferred<TerminalStarted>()
     vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
-    await act(async () => element(".hero-actions .primary").click())
+    await act(async () => element(".workspace-new").click())
     expect(element(".workspace-overview-button").disabled).toBe(true)
     await act(async () =>
       pending.resolve({ ...started, terminalId: "terminal-overview-new", processId: 202 }),
@@ -1586,21 +1586,25 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).toHaveBeenCalledTimes(2)
   })
 
-  it("blocks recent resumes during launch and restores them after a failed launch", async () => {
+  it("blocks Home resume during launch and restores it after a failed launch", async () => {
     const pending = deferred<TerminalStarted>()
     vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
     await act(async () => root.render(<App />))
-    await act(async () => element(".recent-resume").click())
+    await act(async () => element(".workspace-resume").click())
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
-    expect(element<HTMLButtonElement>(".recent-resume").disabled).toBe(true)
-    expect(element<HTMLButtonElement>(".recent-read").disabled).toBe(false)
-    await act(async () => element(".recent-resume").click())
+    expect(element<HTMLButtonElement>(".workspace-resume").disabled).toBe(true)
+    expect(element<HTMLButtonElement>(".workspace-continuation button[aria-label]").disabled).toBe(
+      false,
+    )
+    await act(async () => element(".workspace-resume").click())
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
     await act(async () => pending.reject(new Error("Synthetic launch failure")))
-    expect(element<HTMLButtonElement>(".recent-resume").disabled).toBe(false)
-    expect(element<HTMLButtonElement>(".recent-read").disabled).toBe(false)
+    expect(element<HTMLButtonElement>(".workspace-resume").disabled).toBe(false)
+    expect(element<HTMLButtonElement>(".workspace-continuation button[aria-label]").disabled).toBe(
+      false,
+    )
     expect(container.querySelector(".terminal-tab")).toBeNull()
-    await act(async () => element(".recent-resume").click())
+    await act(async () => element(".workspace-resume").click())
     expect(api.startTerminal).toHaveBeenCalledTimes(2)
     expect(container.querySelectorAll(".terminal-tab")).toHaveLength(1)
   })
@@ -1682,7 +1686,7 @@ describe("App lifecycle serialization", () => {
       vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
       await act(async () => root.render(<App />))
       await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
       expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
         "C:/fixture/Alpha",
         null,
@@ -1743,7 +1747,7 @@ describe("App lifecycle serialization", () => {
         .mockResolvedValueOnce({ ...started, terminalId: "active-Alpha", cwd: "C:/fixture/Alpha" })
       await act(async () => root.render(<App />))
       await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
       await act(async () => element(".new-tab-button").click())
       if (navigation === "rail") {
         await act(async () => element('.project-item[aria-label^="Beta,"]').click())
@@ -1839,7 +1843,7 @@ describe("App lifecycle serialization", () => {
         cwd: "C:/fixture/Alpha",
       })
       await act(async () => root.render(<App />))
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
       const refresh = deferred<BootstrapPayload>()
       vi.mocked(api.bootstrap).mockReturnValueOnce(refresh.promise)
       const receive = vi
@@ -1904,7 +1908,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.bootstrap).mockResolvedValue(projects)
     vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: "C:/fixture/Alpha" })
     await act(async () => root.render(<App />))
-    await act(async () => element(".hero-actions .primary").click())
+    await act(async () => element(".workspace-new").click())
     const refresh = deferred<BootstrapPayload>()
     vi.mocked(api.bootstrap).mockReturnValueOnce(refresh.promise)
     const receive = vi
@@ -1980,7 +1984,7 @@ describe("App lifecycle serialization", () => {
       vi.mocked(api.bootstrap).mockResolvedValue(projects)
       vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: "C:/fixture/Alpha" })
       await act(async () => root.render(<App />))
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
       const refresh = deferred<BootstrapPayload>()
       vi.mocked(api.bootstrap).mockReturnValueOnce(refresh.promise)
       const receive = vi
@@ -2020,7 +2024,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.addWorkspace).mockResolvedValue(added)
     vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: "C:/fixture/Alpha" })
     await act(async () => root.render(<App />))
-    await act(async () => element(".hero-actions .primary").click())
+    await act(async () => element(".workspace-new").click())
     const discovery = deferred<BootstrapPayload>()
     vi.mocked(api.bootstrap).mockReturnValueOnce(discovery.promise)
     const receiveSession = vi
@@ -5267,7 +5271,7 @@ describe("App lifecycle serialization", () => {
   })
 
   it.each(["en", "ru"] as const)(
-    "reads a recent session from Home without launching OMP (%s)",
+    "reads the highlighted session from Home without launching OMP (%s)",
     async (language) => {
       vi.mocked(api.bootstrap).mockResolvedValue({
         ...bootstrap,
@@ -5288,8 +5292,8 @@ describe("App lifecycle serialization", () => {
         throw new Error(`Unexpected Home reader command: ${command}`)
       })
       await act(async () => root.render(<App />))
-      const read = element<HTMLButtonElement>(".recent-read")
-      expect(element<HTMLButtonElement>(".recent-resume").disabled).toBe(true)
+      const read = element<HTMLButtonElement>(".workspace-continuation button[aria-label]")
+      expect(element<HTMLButtonElement>(".workspace-resume").disabled).toBe(true)
       expect(read.textContent).toContain(t(language, "transcriptRead"))
       expect(read.getAttribute("aria-label")).toBe(
         `${t(language, "openTranscript")}: ${bootstrap.sessions[0].title}`,
@@ -5330,7 +5334,7 @@ describe("App lifecycle serialization", () => {
         throw new Error(`Unexpected Home reader command: ${command}`)
       })
       await act(async () => root.render(<App />))
-      await act(async () => element(".recent-read").click())
+      await act(async () => element(".workspace-continuation button[aria-label]").click())
       expect(container.querySelector(".transcript-panel")).toBeNull()
       expect(invokeMock).toHaveBeenCalledWith(
         "read_session_transcript",
@@ -5380,7 +5384,7 @@ describe("App lifecycle serialization", () => {
       throw new Error(`Unexpected Home reader command: ${command}`)
     })
     await act(async () => root.render(<App />))
-    const read = element(".recent-read")
+    const read = element(".workspace-continuation-actions button:not(.workspace-resume)")
     await act(async () => read.click())
     await act(async () => element(".runtime-pill").click())
     await act(async () => element(".settings-actions .secondary").click())
@@ -5446,7 +5450,9 @@ describe("App lifecycle serialization", () => {
         throw new Error(`Unexpected explicit session resume command: ${command}`)
       })
       await act(async () => root.render(<App />))
-      await act(async () => element(".recent-read").click())
+      await act(async () =>
+        element(".workspace-continuation-actions button:not(.workspace-resume)").click(),
+      )
       const panel = element<HTMLDetailsElement>(".transcript-resume-model")
       panel.open = true
       const select = element<HTMLSelectElement>(".transcript-resume-model select")
@@ -5626,7 +5632,7 @@ describe("App lifecycle serialization", () => {
         terminalReady.clear()
         await act(async () => root.render(<App />))
         if (lifecycle !== "new") {
-          await act(async () => element(".recent-resume").click())
+          await act(async () => element(".workspace-continuation .workspace-resume").click())
           if (lifecycle === "ready") {
             await act(async () => terminalReady.get(started.terminalId)!(started.terminalId))
           }

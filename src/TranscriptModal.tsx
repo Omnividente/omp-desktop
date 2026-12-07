@@ -16,6 +16,7 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import "./WorkspaceDialogs.css"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -544,7 +545,6 @@ export function TranscriptModal({
       >
         <header className="settings-header transcript-header">
           <div>
-            <span className="eyebrow">{t(lang, "transcript")}</span>
             <h2 id="transcript-title">{transcript?.session.title ?? transcriptSession.title}</h2>
             <small title={transcript?.session.filePath ?? transcriptSession.filePath}>
               {transcript?.session.filePath ?? transcriptSession.filePath}
@@ -681,166 +681,180 @@ export function TranscriptModal({
 
         {transcript && transcript.entries.length > 0 && (
           <div className="transcript-toolbar">
-            <div className="transcript-search-field" role="search">
-              <Icon name="search" size={14} />
-              <input
-                aria-label={t(lang, "transcriptSearch")}
-                ref={searchRef}
-                onKeyDown={(event) => {
-                  if (event.keyCode === 229) return
-                  if (
-                    event.key === "Escape" &&
-                    transcriptSearch &&
-                    !event.nativeEvent.isComposing
-                  ) {
+            <div className="transcript-search-row">
+              <div className="transcript-search-field" role="search">
+                <Icon name="search" size={14} />
+                <input
+                  aria-label={t(lang, "transcriptSearch")}
+                  ref={searchRef}
+                  onKeyDown={(event) => {
+                    if (event.keyCode === 229) return
+                    if (
+                      event.key === "Escape" &&
+                      transcriptSearch &&
+                      !event.nativeEvent.isComposing
+                    ) {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      clearSearch()
+                      return
+                    }
+                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return
                     event.preventDefault()
                     event.stopPropagation()
-                    clearSearch()
-                    return
-                  }
-                  if (event.key !== "Enter" || event.nativeEvent.isComposing) return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  navigate(event.shiftKey ? -1 : 1)
-                }}
-                onChange={(event) => onSearchChange(event.target.value)}
-                placeholder={t(lang, "transcriptSearch")}
-                spellCheck={false}
-                type="search"
-                value={transcriptSearch}
-              />
-              {transcriptSearch && (
+                    navigate(event.shiftKey ? -1 : 1)
+                  }}
+                  onChange={(event) => onSearchChange(event.target.value)}
+                  placeholder={t(lang, "transcriptSearch")}
+                  spellCheck={false}
+                  type="search"
+                  value={transcriptSearch}
+                />
+                {transcriptSearch && (
+                  <button
+                    aria-label={t(lang, "clearSearch")}
+                    onClick={clearSearch}
+                    title={t(lang, "clearSearch")}
+                    type="button"
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                )}
+              </div>
+              <div className="transcript-find-navigation">
                 <button
-                  aria-label={t(lang, "clearSearch")}
-                  onClick={clearSearch}
-                  title={t(lang, "clearSearch")}
+                  type="button"
+                  aria-label={t(lang, "transcriptMatchCase")}
+                  title={t(lang, "transcriptMatchCase")}
+                  aria-pressed={matchCase}
+                  onClick={toggleMatchCase}
+                >
+                  Aa
+                </button>
+                {search ? (
+                  <span
+                    aria-live="polite"
+                    role="status"
+                    aria-label={t(lang, "transcriptMatchCount")}
+                  >
+                    {currentIndex + 1} / {search.count}
+                  </span>
+                ) : (
+                  <span role="alert">{t(lang, "transcriptSearchUnavailable")}</span>
+                )}
+                <button
+                  type="button"
+                  disabled={!search?.count}
+                  onClick={() => navigate(-1)}
+                  aria-label={t(lang, "transcriptPreviousMatch")}
+                  title={t(lang, "transcriptPreviousMatch")}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  disabled={!search?.count}
+                  onClick={() => navigate(1)}
+                  aria-label={t(lang, "transcriptNextMatch")}
+                  title={t(lang, "transcriptNextMatch")}
+                >
+                  ↓
+                </button>
+                {transcriptSearch && search?.count === 0 && (
+                  <span>{t(lang, "transcriptNoMatches")}</span>
+                )}
+              </div>
+            </div>
+            <div className="transcript-mode-row">
+              <div
+                aria-label={t(lang, "transcriptFilter")}
+                className="transcript-filter"
+                role="group"
+              >
+                <button
+                  aria-pressed={transcriptMode === "dialogue"}
+                  onClick={() => onModeChange("dialogue")}
                   type="button"
                 >
-                  <Icon name="close" size={12} />
+                  {t(lang, "transcriptDialogueOnly")}
                 </button>
-              )}
+                <button
+                  aria-pressed={transcriptMode === "all"}
+                  onClick={() => onModeChange("all")}
+                  type="button"
+                >
+                  {t(lang, "transcriptWithService")}
+                </button>
+              </div>
+              <div
+                aria-label={t(lang, "transcriptAppearance")}
+                className="transcript-filter"
+                role="group"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!sourceMode}
+                  onClick={() => changeAppearance(false)}
+                >
+                  {t(lang, "transcriptRendered")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={sourceMode}
+                  onClick={() => changeAppearance(true)}
+                >
+                  {t(lang, "transcriptSource")}
+                </button>
+              </div>
             </div>
-            <div className="transcript-find-navigation">
-              <button
-                type="button"
-                aria-label={t(lang, "transcriptMatchCase")}
-                title={t(lang, "transcriptMatchCase")}
-                aria-pressed={matchCase}
-                onClick={toggleMatchCase}
+            <div className="transcript-jump-row">
+              <select
+                aria-label={t(lang, "transcriptSelectUserMessage")}
+                title={t(lang, "transcriptSelectUserMessage")}
+                value={selectedMessage}
+                disabled={outlineUnavailable}
+                onChange={(event) => {
+                  setMessageSelection({
+                    path: transcriptSession.filePath,
+                    entryId: event.target.value,
+                  })
+                }}
               >
-                Aa
-              </button>
-              {search ? (
-                <span aria-live="polite" role="status" aria-label={t(lang, "transcriptMatchCount")}>
-                  {currentIndex + 1} / {search.count}
-                </span>
-              ) : (
-                <span role="alert">{t(lang, "transcriptSearchUnavailable")}</span>
-              )}
-              <button
-                type="button"
-                disabled={!search?.count}
-                onClick={() => navigate(-1)}
-                aria-label={t(lang, "transcriptPreviousMatch")}
-                title={t(lang, "transcriptPreviousMatch")}
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                disabled={!search?.count}
-                onClick={() => navigate(1)}
-                aria-label={t(lang, "transcriptNextMatch")}
-                title={t(lang, "transcriptNextMatch")}
-              >
-                ↓
-              </button>
-              {transcriptSearch && search?.count === 0 && (
-                <span>{t(lang, "transcriptNoMatches")}</span>
-              )}
-            </div>
-            <div
-              aria-label={t(lang, "transcriptFilter")}
-              className="transcript-filter"
-              role="group"
-            >
-              <button
-                aria-pressed={transcriptMode === "dialogue"}
-                className={transcriptMode === "dialogue" ? "is-active" : undefined}
-                onClick={() => onModeChange("dialogue")}
-                type="button"
-              >
-                {t(lang, "transcriptDialogueOnly")}
-              </button>
-              <button
-                aria-pressed={transcriptMode === "all"}
-                className={transcriptMode === "all" ? "is-active" : undefined}
-                onClick={() => onModeChange("all")}
-                type="button"
-              >
-                {t(lang, "transcriptWithService")}
-              </button>
-            </div>
-            <div
-              aria-label={t(lang, "transcriptAppearance")}
-              className="transcript-filter"
-              role="group"
-            >
-              <button
-                type="button"
-                aria-pressed={!sourceMode}
-                className={!sourceMode ? "is-active" : undefined}
-                onClick={() => changeAppearance(false)}
-              >
-                {t(lang, "transcriptRendered")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={sourceMode}
-                className={sourceMode ? "is-active" : undefined}
-                onClick={() => changeAppearance(true)}
-              >
-                {t(lang, "transcriptSource")}
-              </button>
-            </div>
-            <select
-              aria-label={t(lang, "transcriptSelectUserMessage")}
-              title={t(lang, "transcriptSelectUserMessage")}
-              style={{ maxWidth: "min(100%, 18rem)" }}
-              value={selectedMessage}
-              disabled={outlineUnavailable}
-              onChange={(event) => {
-                setMessageSelection({
-                  path: transcriptSession.filePath,
-                  entryId: event.target.value,
-                })
-              }}
-            >
-              <option value="" disabled>
-                {t(lang, "transcriptSelectUserMessage")}
-              </option>
-              {userMessages.map((message, index) => (
-                <option key={message.id} value={message.id}>
-                  {index + 1}. {message.preview || t(lang, "transcriptEmptyUserMessage")}
+                <option value="" disabled>
+                  {t(lang, "transcriptSelectUserMessage")}
                 </option>
-              ))}
-            </select>
-            <button
-              className="button secondary"
-              type="button"
-              disabled={outlineUnavailable || !selectedMessage}
-              onClick={() => {
-                if (outlineUnavailable || !selectedMessage || !transcript) return
-                onClearSearch()
-                setMessageRequest({
-                  path: transcriptSession.filePath,
-                  entryId: selectedMessage,
-                  token: transcriptToken,
-                })
-              }}
-            >
-              {t(lang, "transcriptJumpToUserMessage")}
-            </button>
+                {userMessages.map((message, index) => (
+                  <option key={message.id} value={message.id}>
+                    {index + 1}. {message.preview || t(lang, "transcriptEmptyUserMessage")}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={outlineUnavailable || !selectedMessage}
+                onClick={() => {
+                  if (outlineUnavailable || !selectedMessage || !transcript) return
+                  onClearSearch()
+                  setMessageRequest({
+                    path: transcriptSession.filePath,
+                    entryId: selectedMessage,
+                    token: transcriptToken,
+                  })
+                }}
+              >
+                {t(lang, "transcriptJumpToUserMessage")}
+              </button>
+              <button
+                type="button"
+                className="button secondary transcript-latest-button"
+                aria-label={t(lang, "transcriptLatest")}
+                disabled={visibleEntries.length === 0}
+                onClick={showLatest}
+              >
+                ↓ {t(lang, "transcriptLatest")}
+              </button>
+            </div>
             {userOutline.limited && <span>{t(lang, "transcriptUserOutlineLimited")}</span>}
             {(dialogueCopyText || dialogueCopyText === null) && (
               <div className="transcript-copy-action">
@@ -861,15 +875,6 @@ export function TranscriptModal({
                 )}
               </div>
             )}
-            <button
-              type="button"
-              className="button secondary transcript-latest-button"
-              aria-label={t(lang, "transcriptLatest")}
-              disabled={visibleEntries.length === 0}
-              onClick={showLatest}
-            >
-              ↓ {t(lang, "transcriptLatest")}
-            </button>
           </div>
         )}
 
@@ -975,8 +980,8 @@ export function TranscriptModal({
                     <header>
                       <strong>{transcriptRoleLabelLocal(entry.role, lang)}</strong>
                       <div className="transcript-entry-meta">
-                        {entry.kind && <span>{entry.kind}</span>}
-                        {entry.model && <span>{entry.model}</span>}
+                        {entry.kind && <span title={entry.kind}>{entry.kind}</span>}
+                        {entry.model && <span title={entry.model}>{entry.model}</span>}
                         <time dateTime={entry.timestamp}>
                           {formatTimestampLocal(entry.timestamp, lang)}
                         </time>
