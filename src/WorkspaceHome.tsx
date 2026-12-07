@@ -32,6 +32,7 @@ interface WorkspaceHomeProps {
   onAddWorktree?: AddWorktree
   otherProjectHistory?: ReactNode
   onOpenFolder: () => void
+  onOpenProjectPromptDraft?: () => void
 }
 
 function sessionDetails(session: SessionSummary, lang: Lang) {
@@ -61,6 +62,7 @@ export function WorkspaceHome({
   onAddWorktree,
   onOpenFolder,
   otherProjectHistory,
+  onOpenProjectPromptDraft,
 }: WorkspaceHomeProps) {
   const savedModelDescriptionId = useId()
   if (!workspace) {
@@ -121,6 +123,19 @@ export function WorkspaceHome({
             <Icon name="plus" />
             {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
           </button>
+          {onOpenProjectPromptDraft && (
+            <button
+              aria-haspopup="dialog"
+              className="button secondary workspace-prompt-draft"
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true })
+                onOpenProjectPromptDraft()
+              }}
+              type="button"
+            >
+              {t(lang, "projectPromptDraft")}
+            </button>
+          )}
           <div className="workspace-path-actions">
             <button
               aria-label={`${t(lang, "showInExplorer")}: ${workspace.path}`}

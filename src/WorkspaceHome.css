@@ -36,7 +36,8 @@
   overflow-wrap: anywhere;
 }
 
-.workspace-heading .workspace-new {
+.workspace-heading .workspace-new,
+.workspace-heading .workspace-prompt-draft {
   justify-self: start;
 }
 

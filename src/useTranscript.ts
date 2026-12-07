@@ -15,6 +15,7 @@ interface ProjectDialogueTarget {
 export interface TranscriptState {
   transcriptSession: SessionSummary | null
   transcript: SessionTranscript | null
+  transcriptRequestedPath: string | null
   transcriptLoading: boolean
   transcriptError: string | null
   transcriptMatchMissing: boolean
@@ -52,6 +53,7 @@ export function useTranscript(language: Lang): TranscriptState {
   const restrictedReadRef = useRef(false)
   const [otherProjectRead, setOtherProjectRead] = useState(false)
   const [transcriptSession, setTranscriptSession] = useState<SessionSummary | null>(null)
+  const [transcriptRequestedPath, setTranscriptRequestedPath] = useState<string | null>(null)
   const [transcript, setTranscript] = useState<SessionTranscript | null>(null)
   const [transcriptLoading, setTranscriptLoading] = useState(false)
   const [transcriptError, setTranscriptError] = useState<string | null>(null)
@@ -119,6 +121,7 @@ export function useTranscript(language: Lang): TranscriptState {
       restrictedReadRef.current = restricted
       setOtherProjectRead(restricted)
       setTranscriptSession(session ?? null)
+      setTranscriptRequestedPath(path)
       setTranscript(null)
       setTranscriptError(null)
       setTranscriptMatchMissing(false)
@@ -283,6 +286,7 @@ export function useTranscript(language: Lang): TranscriptState {
     setTranscriptDialogueTarget(null)
     setTranscriptInitialSourceMode(false)
     setTranscriptSession(null)
+    setTranscriptRequestedPath(null)
     setTranscript(null)
     setTranscriptError(null)
     setTranscriptMatchMissing(false)
@@ -323,6 +327,7 @@ export function useTranscript(language: Lang): TranscriptState {
   return {
     transcriptSession,
     transcript,
+    transcriptRequestedPath,
     transcriptLoading,
     transcriptError,
     transcriptMatchMissing,

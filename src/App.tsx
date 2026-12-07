@@ -75,6 +75,8 @@ import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectSwitcher } from "./ProjectSwitcher"
 import { ProjectRail } from "./ProjectRail"
+import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
+import { projectDraftMessageText } from "./projectPromptDraft"
 import {
   hasMatchingProjectPresetEvidence,
   launchPresetIsAvailable,
@@ -509,6 +511,9 @@ function App() {
   const [importTargetPath, setImportTargetPath] = useState<string | null>(null)
   const [importMode, setImportMode] = useState<ImportMode>("skip")
   const [ompFilePickerOpen, setOmpFilePickerOpen] = useState(false)
+  const [projectPromptDraft, setProjectPromptDraft] = useState<ProjectPromptDraftTarget | null>(
+    null,
+  )
   const copyCloseFocusRef = useRef<{ workspace: number; session: number } | null>(null)
   const [copySession, setCopySession] = useState<{
     session: SessionSummary
@@ -653,6 +658,7 @@ function App() {
     transcriptSession,
     otherProjectRead,
     transcript,
+    transcriptRequestedPath,
     transcriptLoading,
     transcriptError,
     transcriptMatchMissing,
@@ -3616,6 +3622,7 @@ function App() {
     !transcriptSession &&
     !dialogueSearchOpen &&
     !scheduleDialogOpen &&
+    !projectPromptDraft &&
     !answerComparisonOpen &&
     !projectSwitcherOpen &&
     fileReferencesPath === null &&
@@ -3691,6 +3698,7 @@ function App() {
         settingsOpen ||
         codexOpen ||
         ompFilePickerOpen ||
+        projectPromptDraft ||
         copySession ||
         pendingOmpImportPath ||
         transcriptSession ||
@@ -3756,6 +3764,7 @@ function App() {
     launchSession,
     openFolder,
     ompFilePickerOpen,
+    projectPromptDraft,
     pendingOmpImportPath,
     copySession,
     railMode,
@@ -4018,6 +4027,7 @@ function App() {
             codexOpen ||
             fileReferencesPath !== null ||
             ompFilePickerOpen ||
+            projectPromptDraft !== null ||
             copySession !== null ||
             scheduleDialogOpen ||
             pendingOmpImportPath !== null ||
@@ -4268,6 +4278,11 @@ function App() {
             void loadTranscriptBookmark(session, bookmark)
           }}
           transcriptReaderOpen={transcriptSession !== null}
+          onOpenProjectPromptDraft={() => {
+            if (selectedWorkspace && !installingClientUpdate && !document.querySelector('[aria-modal="true"]')) {
+              setProjectPromptDraft({ path: selectedWorkspace.path, name: selectedWorkspace.name })
+            }
+          }}
           onReorderTabs={handleReorderTabs}
           onReady={handleTerminalReady}
           onSendSwitchRecovery={(terminalId) => void sendRecoveredSwitchInput(terminalId)}
@@ -4421,6 +4436,16 @@ function App() {
         />
       )}
 
+      {projectPromptDraft && (
+        <ProjectPromptDraftDialog
+          key={projectPromptDraft.path}
+          project={projectPromptDraft}
+          lang={lang}
+          onClose={() => setProjectPromptDraft(null)}
+          onError={showError}
+        />
+      )}
+
       {answerComparisonOpen && selectedWorkspace && (
         <SavedAnswerComparison
           key={selectedWorkspace.key}
@@ -4469,6 +4494,7 @@ function App() {
 
       {transcriptSession && !otherProjectReadHidden && scopedTranscriptVisible && (
         <TranscriptModal
+          suspended={projectPromptDraft !== null}
           initialPosition={transcriptInitialPosition}
           initialSourceMode={transcriptInitialSourceMode}
           dialogueTarget={transcriptDialogueTarget}
@@ -4524,6 +4550,35 @@ function App() {
             transcriptReadOnly ? undefined : () => void openAndRereadSession(transcriptSession)
           }
           onSearchChange={setTranscriptSearch}
+          onUsePromptDraft={
+            selectedWorkspace &&
+            !transcriptReadOnly &&
+            !installingClientUpdate &&
+            transcript?.sourceIdentityVerified === true &&
+            !transcriptLoading &&
+            !transcriptError &&
+            transcriptRequestedPath === transcript.session.filePath &&
+            transcript.session.cwd === selectedWorkspace.path &&
+            payload.sessions.some(
+              (known) =>
+                known.filePath === transcriptRequestedPath &&
+                known.id === transcript.session.id &&
+                known.cwd === transcript.session.cwd &&
+                known.createdAt === transcript.session.createdAt,
+            )
+              ? (entry) => {
+                  if (!transcript.entries.includes(entry)) return
+                  const proposedText = projectDraftMessageText(entry)
+                  if (proposedText !== null) {
+                    setProjectPromptDraft({
+                      path: selectedWorkspace.path,
+                      name: selectedWorkspace.name,
+                      proposedText,
+                    })
+                  }
+                }
+              : undefined
+          }
           runtimeAvailable={
             payload.runtime.ompAvailable && !installingClientUpdate && !transcriptReadOnly
           }

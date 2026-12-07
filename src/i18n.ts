@@ -178,6 +178,27 @@ export const UI_TEXT = {
       "Не удалось запомнить выбор проекта для следующего запуска. Текущий выбор не изменён.",
     showInExplorer: "Показать в проводнике",
     copyWorkspacePath: "Копировать путь проекта",
+    projectPromptDraft: "Черновик запроса",
+    projectPromptDraftScope:
+      "Сохраняется в этом профиле Desktop, отдельно для каждого проекта. Ничего не отправляется. Не сохраняйте пароли и ключи.",
+    projectPromptDraftText: "Текст запроса",
+    projectPromptDraftSave: "Сохранить черновик",
+    projectPromptDraftCopy: "Копировать текст",
+    projectPromptDraftSaved: "Черновик сохранён.",
+    projectPromptDraftCleared: "Черновик удалён.",
+    projectPromptDraftUnavailable:
+      "Не удалось сохранить черновик в этом профиле. Текст можно скопировать.",
+    projectPromptDraftChanged:
+      "Сохранённый черновик изменился. Текущий текст можно скопировать, не перезаписывая новый.",
+    projectPromptDraftTooLong:
+      "Текст слишком длинный для сохранения. Сократите его или скопируйте.",
+    projectPromptDraftCloseQuestion: "Закрыть без сохранения изменений?",
+    projectPromptDraftKeep: "Продолжить редактирование",
+    projectPromptDraftDiscard: "Закрыть без сохранения",
+    transcriptUsePromptDraft: "В черновик проекта",
+    projectDraftReplaceEditor: "В редактор вместо черновика",
+    projectDraftReplaceHint:
+      "Есть сохранённый черновик. Можно поставить в редактор текст из истории вместо него. Сохранённый черновик изменится только по кнопке «Сохранить».",
     btnNewSession: "Новая сессия",
     newWithSavedModel: "Запросить модель в новой сессии",
     newWithSavedModelHint:
@@ -1405,6 +1426,26 @@ export const UI_TEXT = {
       "Could not remember the project selection for the next launch. The current selection is unchanged.",
     showInExplorer: "Show in explorer",
     copyWorkspacePath: "Copy project path",
+    projectPromptDraft: "Prompt draft",
+    projectPromptDraftScope:
+      "Saved in this Desktop profile, separately for each project. Nothing is sent. Do not save passwords or keys.",
+    projectPromptDraftText: "Prompt text",
+    projectPromptDraftSave: "Save draft",
+    projectPromptDraftCopy: "Copy prompt text",
+    projectPromptDraftSaved: "Draft saved.",
+    projectPromptDraftCleared: "Draft cleared.",
+    projectPromptDraftUnavailable:
+      "Could not save your draft in this profile. You can still copy the text.",
+    projectPromptDraftChanged:
+      "The saved draft has changed. You can copy your text without overwriting it.",
+    projectPromptDraftTooLong: "This text is too long to save. Shorten it or copy it.",
+    projectPromptDraftCloseQuestion: "Close without saving changes?",
+    projectPromptDraftKeep: "Keep editing",
+    projectPromptDraftDiscard: "Close without saving",
+    transcriptUsePromptDraft: "Use text as project draft",
+    projectDraftReplaceEditor: "Use the message in the editor",
+    projectDraftReplaceHint:
+      "You have a saved draft. You can replace the editor text with the message from history. The saved draft changes only when you save.",
     btnNewSession: "New session",
     newWithSavedModel: "Request model in a new session",
     newWithSavedModelHint:
@@ -2659,6 +2700,23 @@ export const UI_TEXT = {
     workspaceSelectionNotSaved: "无法记住下次启动时使用的项目选择。当前选择未改变。",
     showInExplorer: "在资源管理器中显示",
     copyWorkspacePath: "复制项目路径",
+    projectPromptDraft: "提示词草稿",
+    projectPromptDraftScope: "草稿按项目保存在此 Desktop 配置中，不会发送。请勿保存密码或密钥。",
+    projectPromptDraftText: "提示词文本",
+    projectPromptDraftSave: "保存草稿",
+    projectPromptDraftCopy: "复制提示词文本",
+    projectPromptDraftSaved: "草稿已保存。",
+    projectPromptDraftCleared: "草稿已清除。",
+    projectPromptDraftUnavailable: "无法在此配置中保存草稿，但仍可复制文本。",
+    projectPromptDraftChanged: "已保存的草稿发生变化。可以复制当前文本而不覆盖它。",
+    projectPromptDraftTooLong: "文本太长，无法保存。请缩短或复制文本。",
+    projectPromptDraftCloseQuestion: "不保存更改并关闭？",
+    projectPromptDraftKeep: "继续编辑",
+    projectPromptDraftDiscard: "不保存并关闭",
+    transcriptUsePromptDraft: "用作项目草稿",
+    projectDraftReplaceEditor: "在编辑器中使用此消息",
+    projectDraftReplaceHint:
+      "已有保存的草稿。你可以用历史消息替换编辑器中的文本。只有保存后，已保存的草稿才会改变。",
     btnNewSession: "新建会话",
     newWithSavedModel: "在新会话中请求此模型",
     newWithSavedModelHint: "OMP 在启动时解析模型。不带入旧对话或定时提示。",

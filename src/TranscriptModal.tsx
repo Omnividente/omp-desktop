@@ -27,6 +27,7 @@ import "./WorkspaceDialogs.css"
 import { TranscriptPages } from "./TranscriptPages"
 import { HistoryReadReport } from "./HistoryReadReport"
 import { TranscriptAnswerTimings } from "./TranscriptAnswerTimings"
+import { projectDraftMessageText } from "./projectPromptDraft"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -53,6 +54,8 @@ interface TranscriptModalProps {
   onSearchChange: (value: string) => void
   onClearSearch: () => void
   onModeChange: (mode: "dialogue" | "all") => void
+  onUsePromptDraft?: (entry: TranscriptEntry) => void
+  suspended?: boolean
 }
 
 // Some archived JSONL repeats an event ID. Keys must still identify distinct
@@ -115,6 +118,8 @@ export function TranscriptModal({
   onSearchChange,
   onClearSearch,
   onModeChange,
+  onUsePromptDraft,
+  suspended = false,
 }: TranscriptModalProps) {
   const resumeHelpId = useId()
   const resumeScheduleWarningId = useId()
@@ -123,7 +128,14 @@ export function TranscriptModal({
   const searchRef = useRef<HTMLInputElement>(null)
   const boundedWarningId = useId()
   const sessionDetailsRef = useRef<HTMLDetailsElement>(null)
-  const handleModalKeyDown = useModalFocus(panelRef, onClose)
+  const returnToDraftSource = useRef<HTMLButtonElement | null>(null)
+  const handleModalKeyDown = useModalFocus(panelRef, onClose, { enabled: !suspended })
+  useLayoutEffect(() => {
+    if (suspended) return
+    const action = returnToDraftSource.current
+    returnToDraftSource.current = null
+    if (action?.isConnected && !action.disabled) action.focus({ preventScroll: true })
+  }, [suspended])
   const [resumeSelection, setResumeSelection] = useState<{ path: string; selector: string } | null>(
     null,
   )
@@ -791,7 +803,13 @@ export function TranscriptModal({
   }
 
   return (
-    <div className="settings-backdrop" onMouseDown={onClose} role="presentation">
+    <div
+      className="settings-backdrop"
+      inert={suspended || undefined}
+      onMouseDown={suspended ? undefined : onClose}
+      role="presentation"
+      style={suspended ? { visibility: "hidden" } : undefined}
+    >
       <section
         aria-labelledby="transcript-title"
         aria-modal="true"
@@ -1503,6 +1521,20 @@ export function TranscriptModal({
                         <time dateTime={entry.timestamp}>
                           {formatTimestampLocal(entry.timestamp, lang)}
                         </time>
+                        {onUsePromptDraft && projectDraftMessageText(entry) && (
+                          <button
+                            type="button"
+                            className="icon-button compact"
+                            aria-label={t(lang, "transcriptUsePromptDraft")}
+                            title={t(lang, "transcriptUsePromptDraft")}
+                            onClick={(event) => {
+                              returnToDraftSource.current = event.currentTarget
+                              onUsePromptDraft(entry)
+                            }}
+                          >
+                            <Icon name="edit" size={14} />
+                          </button>
+                        )}
                         {entry.bookmarkable && (
                           <button
                             aria-label={t(lang, "transcriptBookmark")}

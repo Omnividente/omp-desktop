@@ -35,6 +35,7 @@ it("keeps four other sessions with separate read and resume actions", () => {
   const read = vi.fn(),
     launch = vi.fn(),
     openComparison = vi.fn(() => document.activeElement)
+  const prompt = vi.fn()
   const sessions = ["one", "two", "three", "four", "five"].map(session)
   const props = {
     primaryActionRef: { current: null },
@@ -64,10 +65,19 @@ it("keeps four other sessions with separate read and resume actions", () => {
     onError: vi.fn(),
     onReadTranscript: read,
     onReveal: vi.fn(),
+    onOpenProjectPromptDraft: prompt,
     onOpenFolder: vi.fn(),
   }
   try {
     act(() => root.render(<WorkspaceHome {...props} />))
+    const promptButton = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Prompt draft",
+    )!
+    expect(document.activeElement).not.toBe(promptButton)
+    act(() => promptButton.click())
+    expect(document.activeElement).toBe(promptButton)
+    expect(prompt).toHaveBeenCalledOnce()
+    expect(launch).not.toHaveBeenCalled()
     const compare = container.querySelector<HTMLButtonElement>('.workspace-recent-heading [aria-haspopup="dialog"]')!
     act(() => compare.click())
     expect(openComparison).toHaveBeenCalledTimes(1)

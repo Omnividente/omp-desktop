@@ -2280,19 +2280,18 @@ fn read_session_transcript_with_filter(
     let path = validated_session_file(path, session_root)?;
     let session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
-    let regions = read_transcript_regions(
-        &path,
-        prefix_limit,
-        tail_limit,
-        entry_filter == TranscriptEntryFilter::All,
-    )?;
-    Ok(assemble_session_transcript(
-        &path,
-        session,
-        regions,
-        entry_filter,
-        anchor,
-    ))
+    let (regions, source_binding) = if entry_filter == TranscriptEntryFilter::All {
+        read_transcript_with_source_binding(&path, prefix_limit, tail_limit, &session)?
+    } else {
+        (
+            read_transcript_regions(&path, prefix_limit, tail_limit, false)?,
+            false,
+        )
+    };
+    let mut result = assemble_session_transcript(&path, session, regions, entry_filter, anchor);
+    result.source_identity_verified =
+        source_binding && result.malformed_records == 0 && !result.incomplete_last_record;
+    Ok(result)
 }
 
 fn assemble_session_transcript(
@@ -2398,6 +2397,7 @@ fn assemble_session_transcript(
     SessionTranscript {
         session,
         entries,
+        source_identity_verified: false,
         omp_labels,
         updated_at: modified_millis(path),
         truncated: regions.truncated,
@@ -2540,6 +2540,80 @@ fn recorded_session_exit(snapshot: &[u8], session: &SessionSummary) -> Option<Re
         kind,
         recorded_at: recorded_at.to_owned(),
     })
+}
+
+const TRANSCRIPT_SOURCE_HEADER_BYTES: u64 = 32 * 1024;
+
+fn check_open_transcript_header(file: &mut fs::File, session: &SessionSummary) -> bool {
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    Read::by_ref(file)
+        .take(TRANSCRIPT_SOURCE_HEADER_BYTES)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && transcript_snapshot_header_matches(&bytes, session)
+}
+
+fn transcript_source_still_matches(
+    file: &mut fs::File,
+    before: SessionFileStamp,
+    regions: &TranscriptRegions,
+    session: &SessionSummary,
+) -> bool {
+    !regions.truncated
+        && regions.prefix.len() as u64 == before.size
+        && transcript_snapshot_header_matches(&regions.prefix, session)
+        && check_open_transcript_header(file, session)
+        && open_transcript_stamp(file) == Some(before)
+}
+
+fn read_transcript_with_source_binding(
+    path: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+    session: &SessionSummary,
+) -> Result<(TranscriptRegions, bool), String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let Ok(mut file) = options.open(path) else {
+        // Ordinary history keeps its existing reader. That result cannot stage a prompt.
+        return read_transcript_regions(path, prefix_limit, tail_limit, true)
+            .map(|regions| (regions, false));
+    };
+    let Some(stamp) = open_transcript_stamp(&file) else {
+        return read_transcript_regions(path, prefix_limit, tail_limit, true)
+            .map(|regions| (regions, false));
+    };
+    let can_read_whole = prefix_limit
+        .checked_add(tail_limit)
+        .is_some_and(|budget| stamp.size <= budget as u64);
+    let before_matches = can_read_whole && check_open_transcript_header(&mut file, session);
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| format!("Не удалось перейти к началу {}: {error}", path.display()))?;
+    let regions =
+        read_transcript_regions_from_file(&mut file, path, prefix_limit, tail_limit, true)?;
+    // Bind to the header in the captured body and to the same descriptor before
+    // and after the read. An ordinary in-place rewrite must not stage another
+    // project's text even when the descriptor remains open.
+    let verified =
+        before_matches && transcript_source_still_matches(&mut file, stamp, &regions, session);
+    Ok((regions, verified))
+}
+
+fn transcript_snapshot_header_matches(bytes: &[u8], session: &SessionSummary) -> bool {
+    session.created_at.len() <= 128 && bookmark_header_matches(bytes, session)
 }
 
 fn read_transcript_regions(
@@ -7837,6 +7911,89 @@ mod tests {
         );
         value["firstKeptEntryId"] = json!(null);
         assert!(super::transcript_entry_from_value(&value, 6).is_none());
+    }
+
+    #[test]
+    fn draft_source_requires_a_complete_snapshot_of_the_same_header() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-draft-source-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("source.jsonl");
+        let header = r#"{"type":"session","id":"source-id","cwd":"/synthetic/source","timestamp":"2026-11-30T00:00:00Z"}"#;
+        let message =
+            r#"{"type":"message","id":"a","message":{"role":"user","content":"Synthetic prompt"}}"#;
+        let full = format!("{header}\n{message}\n");
+        let path_arg = path.to_string_lossy();
+        fs::write(&path, &full).unwrap();
+        let legacy = read_session_transcript(&path_arg, &root).unwrap();
+        assert!(legacy.source_identity_verified);
+        let reviewed_summary = legacy.session;
+        let slot = serialize_title_slot("Synthetic", Some("user"), "").unwrap();
+        fs::write(&path, format!("{slot}{full}")).unwrap();
+        assert!(
+            read_session_transcript(&path_arg, &root)
+                .unwrap()
+                .source_identity_verified
+        );
+        assert!(
+            !read_session_answers(&path_arg, &root)
+                .unwrap()
+                .source_identity_verified
+        );
+        let partial = read_session_transcript_with_limits(&path_arg, &root, 36, 36).unwrap();
+        assert!(partial.truncated && !partial.source_identity_verified);
+        for changed in [
+            full.replace("source-id", "replacement"),
+            full.replace("/synthetic/source", "/synthetic/other"),
+            full.replace("00:00:00Z", "00:00:01Z"),
+            format!("{slot}\n{full}"),
+        ] {
+            assert!(!super::transcript_snapshot_header_matches(
+                changed.as_bytes(),
+                &reviewed_summary
+            ));
+        }
+        // A simulated mixed capture with the old header cannot inherit its source
+        // binding after the same opened file is rewritten in place.
+        fs::write(&path, &full).unwrap();
+        let mut open = fs::File::open(&path).unwrap();
+        let stamp = super::open_transcript_stamp(&open).unwrap();
+        assert!(super::check_open_transcript_header(
+            &mut open,
+            &reviewed_summary
+        ));
+        let mixed = super::TranscriptRegions {
+            prefix: full
+                .replace("Synthetic prompt", "Changed contents")
+                .into_bytes(),
+            tail: Vec::new(),
+            tail_record_start: 0,
+            whole_file_stamp_stable: true,
+            truncated: false,
+            tail_reaches_end: false,
+        };
+        assert_eq!(mixed.prefix.len(), full.len());
+        fs::write(&path, full.replace("source-id", "other--id")).unwrap();
+        assert!(!super::transcript_source_still_matches(
+            &mut open,
+            stamp,
+            &mixed,
+            &reviewed_summary
+        ));
+        drop(open);
+        fs::write(&path, format!("{full}{{partial")).unwrap();
+        assert!(
+            !read_session_transcript(&path_arg, &root)
+                .unwrap()
+                .source_identity_verified
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

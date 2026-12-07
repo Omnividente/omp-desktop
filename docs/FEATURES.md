@@ -14,6 +14,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - From **Git worktrees**, add a linked folder to Projects without switching projects or starting a terminal. Desktop rechecks the link before saving.
 - In **Git worktrees**, check and refresh the Git branch recorded for the selected folder. Detached HEAD shows a short commit. This reads local metadata without launching Git or OMP; a linked folder requires its main checkout to also be added to Desktop.
+- On the project overview, **Prompt draft** keeps one explicitly saved text per project in the current Desktop profile. Copy is separate: opening, editing or saving the draft does not launch OMP, send text, or modify project files. Clear the editor and save to remove the saved draft. This is local storage, not a backup or a place for secrets.
+- In a verified saved history of the selected project, **Use text as project draft** opens the loaded user-message text in the editor without using the clipboard or starting OMP. An existing saved draft stays in the editor until you choose to replace it, and storage changes only on Save. Incomplete or unrecognized histories and another project's sessions do not offer the action.
 
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
 

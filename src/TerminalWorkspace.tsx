@@ -69,6 +69,7 @@ interface TerminalWorkspaceProps {
   onOpenBookmark?: OpenProjectBookmark
   transcriptReaderOpen?: boolean
   onCompareSavedAnswers?: () => void
+  onOpenProjectPromptDraft?: () => void
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void
   onReveal: (path: string) => void
@@ -157,6 +158,7 @@ export function TerminalWorkspace({
   onOpenBookmark,
   transcriptReaderOpen,
   onCompareSavedAnswers,
+  onOpenProjectPromptDraft,
   onReadTranscript,
   onReady,
   onReorderTabs,
@@ -447,6 +449,7 @@ export function TerminalWorkspace({
           onAddWorktree={onAddWorktree}
           onOpenFolder={onOpenFolder}
           onCompareSavedAnswers={onCompareSavedAnswers}
+          onOpenProjectPromptDraft={onOpenProjectPromptDraft}
           onReadTranscript={onReadTranscript}
           onOpenBookmark={onOpenBookmark}
           transcriptReaderOpen={transcriptReaderOpen}
@@ -896,6 +899,7 @@ export function TerminalWorkspace({
               onAddWorktree={onAddWorktree}
               onOpenFolder={onOpenFolder}
               onCompareSavedAnswers={onCompareSavedAnswers}
+              onOpenProjectPromptDraft={onOpenProjectPromptDraft}
               onReadTranscript={onReadTranscript}
               onOpenBookmark={onOpenBookmark}
               transcriptReaderOpen={transcriptReaderOpen}
