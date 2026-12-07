@@ -1,11 +1,23 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
+import type { AddWorktree } from "./ProjectWorktrees"
+import { isWaitingForToolApproval } from "./runtimeEvents"
 import { CompletedAnswers } from "./CompletedAnswers"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import { SessionControls } from "./SessionControls"
 import { TerminalView } from "./TerminalView"
+import { TerminalTabLabelDialog } from "./TerminalTabLabelDialog"
 import { TerminalTabPicker } from "./TerminalTabPicker"
+import type { TerminalOutputReader } from "./terminalOutputSearch"
 import type {
   OmpConfigSnapshot,
   PtyExitEvent,
@@ -15,12 +27,19 @@ import type {
   WorkspaceSummary,
 } from "./types"
 import { WorkspaceHome } from "./WorkspaceHome"
-import { buildSessionTree, isSuccessfulTerminalTab, latestSessionInTree } from "./uiUtils"
+import type { OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
+import {
+  buildSessionTree,
+  isSuccessfulTerminalTab,
+  latestSessionInTree,
+  terminalTabLabel,
+} from "./uiUtils"
 
 interface TerminalWorkspaceProps {
   activeTabId: string | null
   focusRequest: { terminalId: string; sequence: number } | null
   language: Lang
+  completedAnswersExpandFill: boolean
   terminalFontFamily: string
   terminalFontSize: number
   launching: string | null
@@ -31,7 +50,11 @@ interface TerminalWorkspaceProps {
   selectedSession: SessionSummary | null
   selectedWorkspace: WorkspaceSummary | null
   tabs: TerminalTab[]
+  tabsWithNewAnswers?: ReadonlySet<string>
   workspaceSessions: SessionSummary[]
+  onSetTabWorkingLabel?: (terminalId: string, value: string | null) => void
+  otherProjectHistory?: ReactNode
+  fileJournalSessions?: readonly SessionSummary[]
   onReorderTabs?: (draggedId: string, targetId: string) => void
   onDiscardSwitchRecovery: (terminalId: string) => void
   onCloseTab: (terminalId: string) => void
@@ -42,7 +65,15 @@ interface TerminalWorkspaceProps {
   onFocusTerminal: (terminalId: string) => void
   onShowWorkspace: () => void
   onLaunch: (session?: SessionSummary) => void
+  onLaunchWithSavedModel?: (session: SessionSummary) => void
+  onAddWorktree?: AddWorktree
   onOpenFolder: () => void
+  bookmarkSessions?: SessionSummary[]
+  onOpenBookmark?: OpenProjectBookmark
+  transcriptReaderOpen?: boolean
+  onCompareSavedAnswers?: () => void
+  onOpenProjectPromptDraft?: () => void
+  onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void
   onReveal: (path: string) => void
@@ -50,6 +81,7 @@ interface TerminalWorkspaceProps {
   onSwitch: (terminalId: string, model: string, thinking: string | null) => void
   onTogglePrimaryProviderPin: (terminalId: string, pinned: boolean) => void
   onToggleTitlePin: (tab: TerminalTab) => void
+  onSetTabTextSize?: (tabId: string, size: number | undefined) => void
 }
 
 function revealTabHeader(strip: HTMLDivElement, header: HTMLElement) {
@@ -97,10 +129,13 @@ function setTabStripScroll(strip: HTMLDivElement, left: number) {
   strip.scrollLeft = left
 }
 
+const NO_NEW_ANSWER_TABS: ReadonlySet<string> = new Set()
+
 export function TerminalWorkspace({
   activeTabId,
   focusRequest,
   language,
+  completedAnswersExpandFill,
   terminalFontFamily,
   terminalFontSize,
   launching,
@@ -111,7 +146,10 @@ export function TerminalWorkspace({
   selectedSession,
   selectedWorkspace,
   tabs,
+  tabsWithNewAnswers = NO_NEW_ANSWER_TABS,
   workspaceSessions,
+  otherProjectHistory,
+  fileJournalSessions,
   onDiscardSwitchRecovery,
   onCloseTab,
   onCloseSuccessfulTabs,
@@ -121,15 +159,25 @@ export function TerminalWorkspace({
   onFocusTerminal,
   onShowWorkspace,
   onLaunch,
+  onLaunchWithSavedModel,
+  onAddWorktree,
   onOpenFolder,
+  bookmarkSessions,
+  onOpenBookmark,
+  transcriptReaderOpen,
+  onCompareSavedAnswers,
+  onOpenProjectPromptDraft,
+  onReconnectWorkspace,
   onReadTranscript,
   onReady,
   onReorderTabs,
+  onSetTabWorkingLabel,
   onReveal,
   onSendSwitchRecovery,
   onSwitch,
   onTogglePrimaryProviderPin,
   onToggleTitlePin,
+  onSetTabTextSize,
 }: TerminalWorkspaceProps) {
   const [reorderAnnouncement, setReorderAnnouncement] = useState("")
   const keyboardReorderFocusRef = useRef<HTMLButtonElement | null>(null)
@@ -148,7 +196,49 @@ export function TerminalWorkspace({
     if (strip && header) revealTabHeader(strip, header)
   }, [tabs])
 
-  const [tabPickerOpen, setTabPickerOpen] = useState(false)
+  // Track committed visits, never infer them from the tab strip's visual order.
+  // The workspace overview does not count as a visit.
+  const [tabVisits, setTabVisits] = useState<readonly string[]>([])
+  const tabsById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs])
+  const activeVisit = activeTabId && tabsById.has(activeTabId) ? activeTabId : null
+  const previousVisit = tabVisits.find((id) => id !== activeVisit && tabsById.has(id))
+  const previousTab = previousVisit ? tabsById.get(previousVisit) : undefined
+  useLayoutEffect(() => {
+    setTabVisits((current) => {
+      if ((!activeVisit || current[0] === activeVisit) && current.every((id) => tabsById.has(id)))
+        return current
+      const remaining = current.filter((id) => id !== activeVisit && tabsById.has(id))
+      return activeVisit ? [activeVisit, ...remaining] : remaining
+    })
+  }, [activeVisit, tabsById])
+
+  const [tabPicker, setTabPicker] = useState<"focus" | "monitor" | null>(null)
+  const tabPickerOpen = tabPicker !== null
+  const tabPickerTriggerRef = useRef<HTMLButtonElement>(null)
+  const outputReaders = useRef(new Map<string, TerminalOutputReader>())
+  const registerOutputReader = useCallback((id: string, reader: TerminalOutputReader | null) => {
+    if (reader) outputReaders.current.set(id, reader)
+    else outputReaders.current.delete(id)
+  }, [])
+
+  const [editingTabId, setEditingTabId] = useState<string | null>(null)
+  const editingTab =
+    editingTabId === activeTabId
+      ? tabs.find(
+          (tab) => tab.id === editingTabId && !tab.switching && !tab.primaryProviderPinPending,
+        )
+      : undefined
+  useLayoutEffect(() => {
+    if (editingTabId !== null && (!editingTab || launching !== null || installingDesktopUpdate)) {
+      setEditingTabId(null)
+    }
+  }, [editingTab, editingTabId, installingDesktopUpdate, launching])
+  const [monitoredTabId, setMonitoredTabId] = useState<string | null>(null)
+  // Keep the existing terminal and attachment mounted. A monitor is just another view state.
+  const monitoredTab = tabs.find((tab) => tab.id === monitoredTabId) ?? null
+  const activeTab = activeTabId ? (tabsById.get(activeTabId) ?? null) : null
+  const monitoring = activeTab !== null && monitoredTab !== null && activeTab.id !== monitoredTab.id
+  const monitorCandidates = tabs.filter((tab) => tab.id !== activeTabId)
   const successfulTabCount = tabs.filter(isSuccessfulTerminalTab).length
   const cleanupButtonRef = useRef<HTMLButtonElement>(null)
   const cleanupFocusRef = useRef(false)
@@ -241,8 +331,9 @@ export function TerminalWorkspace({
   const lastRevealSequenceRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (tabs.length === 0) setTabPickerOpen(false)
-  }, [tabs.length])
+    if (tabs.length === 0) setTabPicker(null)
+    if (!monitoredTab && monitoredTabId !== null) setMonitoredTabId(null)
+  }, [tabs.length, monitoredTab, monitoredTabId])
 
   useLayoutEffect(() => {
     const requested = cleanupFocusRef.current
@@ -370,19 +461,29 @@ export function TerminalWorkspace({
           primaryActionRef={homePrimaryActionRef}
           launching={launching}
           onLaunch={onLaunch}
+          models={ompConfig?.models}
+          onLaunchWithSavedModel={onLaunchWithSavedModel}
+          onAddWorktree={onAddWorktree}
           onOpenFolder={onOpenFolder}
+          onCompareSavedAnswers={onCompareSavedAnswers}
+          onOpenProjectPromptDraft={onOpenProjectPromptDraft}
+          onReconnectWorkspace={onReconnectWorkspace}
           onReadTranscript={onReadTranscript}
+          onOpenBookmark={onOpenBookmark}
+          transcriptReaderOpen={transcriptReaderOpen}
+          bookmarkSessions={bookmarkSessions}
           onReveal={onReveal}
           runtime={runtime}
           selectedSession={selectedSession}
+          fileJournalSessions={fileJournalSessions}
           sessions={homeSessions}
+          otherProjectHistory={otherProjectHistory}
           workspace={selectedWorkspace}
         />
       </main>
     )
   }
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const activeRuntimeStatus = activeTab
     ? (runtimeStatusByTerminal[activeTab.id] ?? "normal")
     : "normal"
@@ -397,7 +498,33 @@ export function TerminalWorkspace({
       }}
       ref={stageRef}
     >
-      <div className="terminal-workspace">
+      <div
+        className="terminal-workspace"
+        onKeyDownCapture={(event) => {
+          const trigger = tabPickerTriggerRef.current
+          if (
+            !trigger ||
+            tabPickerOpen ||
+            event.defaultPrevented ||
+            event.nativeEvent.isComposing ||
+            event.keyCode === 229 ||
+            event.key !== "F6" ||
+            !event.ctrlKey ||
+            !event.shiftKey ||
+            event.altKey ||
+            event.metaKey ||
+            !(event.target as HTMLElement).matches(
+              ".terminal-pane.is-active textarea.xterm-helper-textarea",
+            ) ||
+            document.querySelector('[aria-modal="true"]')
+          ) {
+            return
+          }
+          event.preventDefault()
+          event.stopPropagation()
+          trigger.focus()
+        }}
+      >
         <div className="terminal-tabs">
           <span aria-live="polite" aria-atomic="true" className="sr-only">
             {reorderAnnouncement}
@@ -412,6 +539,7 @@ export function TerminalWorkspace({
             type="button"
           >
             <Icon name="folder" size={15} />
+            <span>{t(language, "workspaceOverview")}</span>
           </button>
           <div className="terminal-tabs-navigation">
             <button
@@ -437,14 +565,18 @@ export function TerminalWorkspace({
             >
               {tabs.map((tab, index) => {
                 const runtimeStatus = runtimeStatusByTerminal[tab.id] ?? "normal"
-                const visualStatus =
-                  runtimeStatus !== "normal"
+                const hasNewAnswer = tabsWithNewAnswers.has(tab.id)
+                const awaitingApproval = isWaitingForToolApproval(tab)
+                const visualStatus = awaitingApproval
+                  ? "approval"
+                  : runtimeStatus !== "normal"
                     ? runtimeStatus
                     : tab.activity === "thinking"
                       ? "thinking"
                       : "normal"
-                const accessibleStatus =
-                  runtimeStatus === "error"
+                const accessibleStatus = awaitingApproval
+                  ? t(language, "sessionApprovalPending")
+                  : runtimeStatus === "error"
                     ? t(language, "sessionErrorTitle")
                     : runtimeStatus === "fallback"
                       ? t(language, "sessionFallbackTitle")
@@ -473,7 +605,7 @@ export function TerminalWorkspace({
                     }}
                   >
                     <button
-                      aria-label={`${tab.label} — ${accessibleStatus}`}
+                      aria-label={`${terminalTabLabel(tab)} — ${accessibleStatus}${hasNewAnswer ? ` · ${t(language, "terminalNewAnswer")}` : ""}`}
                       aria-keyshortcuts={
                         onReorderTabs ? "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight" : undefined
                       }
@@ -502,7 +634,7 @@ export function TerminalWorkspace({
                           t(language, "tabReordered")
                             .replace("{position}", String(nextIndex + 1))
                             .replace("{count}", String(tabs.length))
-                            .replace("{title}", () => tab.label),
+                            .replace("{title}", () => terminalTabLabel(tab)),
                         )
                       }}
                       title={
@@ -514,19 +646,37 @@ export function TerminalWorkspace({
                     >
                       <span className={`status-dot is-${tab.status} is-${visualStatus}`} />
                       <Icon name="terminal" size={14} />
-                      <span className="terminal-tab-label">{tab.label}</span>
-                      {runtimeStatus === "normal" && tab.activity === "thinking" && (
-                        <span aria-live="polite" className="terminal-tab-thinking">
-                          <span className="thinking-pulse" />
-                          {t(language, "thinkingShort")}
+                      <span className="terminal-tab-label" title={tab.workingLabel}>
+                        {terminalTabLabel(tab)}
+                      </span>
+                      {hasNewAnswer && (
+                        <span
+                          aria-hidden="true"
+                          className="terminal-tab-new-answer"
+                          title={t(language, "terminalNewAnswer")}
+                        >
+                          <Icon name="check" size={11} />
                         </span>
                       )}
-                      {runtimeStatus === "error" && (
+                      {awaitingApproval && (
+                        <span aria-live="polite" className="terminal-tab-approval">
+                          {t(language, "sessionApprovalShort")}
+                        </span>
+                      )}
+                      {!awaitingApproval &&
+                        runtimeStatus === "normal" &&
+                        tab.activity === "thinking" && (
+                          <span aria-live="polite" className="terminal-tab-thinking">
+                            <span className="thinking-pulse" />
+                            {t(language, "thinkingShort")}
+                          </span>
+                        )}
+                      {!awaitingApproval && runtimeStatus === "error" && (
                         <span aria-live="assertive" className="terminal-tab-error">
                           {t(language, "sessionErrorShort")}
                         </span>
                       )}
-                      {runtimeStatus === "fallback" && (
+                      {!awaitingApproval && runtimeStatus === "fallback" && (
                         <span aria-live="polite" className="terminal-tab-fallback">
                           {t(language, "fallbackActive")}
                         </span>
@@ -571,7 +721,7 @@ export function TerminalWorkspace({
               })}
               <button
                 className="new-tab-button"
-                disabled={!selectedWorkspace || launching !== null}
+                disabled={!selectedWorkspace || !runtime.ompAvailable || launching !== null}
                 onClick={() => onLaunch()}
                 title={t(language, "btnNewSession")}
                 type="button"
@@ -590,18 +740,100 @@ export function TerminalWorkspace({
               <Icon name="chevron" size={14} />
             </button>
           </div>
-          <button
-            aria-expanded={tabPickerOpen}
-            aria-haspopup="dialog"
-            aria-label={t(language, "terminalTabPickerTitle")}
-            className="terminal-tab-picker-trigger"
-            onClick={() => setTabPickerOpen(true)}
-            title={t(language, "terminalTabPickerTitle")}
-            type="button"
-          >
-            <Icon name="search" size={15} />
-          </button>
-          <div className="terminal-meta">
+          <div className="terminal-tabs-actions terminal-tab-tools">
+            {tabs.length > 1 && (
+              <button
+                aria-label={t(language, "terminalPreviousTab")}
+                className="terminal-previous-tab"
+                disabled={!previousTab || launching !== null || installingDesktopUpdate}
+                onClick={(event) => {
+                  if (!previousTab) return
+                  // Some WebViews do not focus buttons on pointer activation.
+                  // Keep subsequent Enter/Space on this toggle, not in the PTY.
+                  event.currentTarget.focus({ preventScroll: true })
+                  onFocusTab(previousTab.id)
+                }}
+                title={
+                  previousTab
+                    ? t(language, "terminalPreviousTabTarget").replace("{title}", () =>
+                        terminalTabLabel(previousTab),
+                      )
+                    : t(language, "terminalPreviousTab")
+                }
+                type="button"
+              >
+                <Icon name="history" size={15} />
+              </button>
+            )}
+            <button
+              aria-expanded={tabPicker === "focus"}
+              aria-keyshortcuts="Control+Shift+F6"
+              ref={tabPickerTriggerRef}
+              aria-haspopup="dialog"
+              aria-label={
+                tabsWithNewAnswers.size > 0
+                  ? `${t(language, "terminalTabPickerTitle")} · ${t(language, "terminalNewAnswerTabs").replace("{count}", String(tabsWithNewAnswers.size))}`
+                  : t(language, "terminalTabPickerTitle")
+              }
+              className={`terminal-tab-picker-trigger${tabsWithNewAnswers.size ? " has-new-answers" : ""}`}
+              onClick={() => setTabPicker("focus")}
+              title={t(language, "terminalTabPickerTitle")}
+              type="button"
+            >
+              <Icon name="search" size={15} />
+              {tabsWithNewAnswers.size > 0 && (
+                <span aria-hidden="true" className="new-answer-dot" />
+              )}
+            </button>
+            {activeTab && onSetTabWorkingLabel && (
+              <button
+                aria-label={t(language, "terminalTabWorkingLabelTitle")}
+                aria-haspopup="dialog"
+                className="terminal-tab-label-trigger"
+                disabled={Boolean(
+                  launching !== null ||
+                  installingDesktopUpdate ||
+                  activeTab.switching ||
+                  activeTab.primaryProviderPinPending,
+                )}
+                onClick={(event) => {
+                  if (document.querySelector('[aria-modal="true"]')) return
+                  event.currentTarget.focus({ preventScroll: true })
+                  setEditingTabId(activeTab.id)
+                }}
+                title={t(language, "terminalTabWorkingLabelTitle")}
+                type="button"
+              >
+                <Icon name="edit" size={15} />
+              </button>
+            )}
+            <button
+              aria-expanded={monitoredTab ? undefined : tabPicker === "monitor"}
+              aria-haspopup={monitoredTab ? undefined : "dialog"}
+              aria-label={t(
+                language,
+                monitoredTab ? "terminalMonitorClear" : "terminalMonitorPick",
+              )}
+              className={`terminal-tab-picker-trigger terminal-monitor-trigger${monitoredTab ? " is-set" : ""}`}
+              disabled={
+                launching !== null ||
+                installingDesktopUpdate ||
+                (!monitoredTab && (!activeTab || monitorCandidates.length === 0))
+              }
+              onClick={(event) => {
+                if (document.querySelector('[aria-modal="true"]')) return
+                if (monitoredTab) setMonitoredTabId(null)
+                else {
+                  // Native pointer activation doesn't always focus a button (e.g. WebKit).
+                  event.currentTarget.focus({ preventScroll: true })
+                  setTabPicker("monitor")
+                }
+              }}
+              title={t(language, monitoredTab ? "terminalMonitorClear" : "terminalMonitorPick")}
+              type="button"
+            >
+              <Icon name="split" size={15} />
+            </button>
             {onCloseSuccessfulTabs && (
               <button
                 aria-label={t(language, "closeSuccessfulTabs").replace(
@@ -629,6 +861,8 @@ export function TerminalWorkspace({
                 <span aria-hidden="true">{successfulTabCount}</span>
               </button>
             )}
+          </div>
+          <div className="terminal-meta">
             {activeTab && (
               <SessionControls
                 lang={language}
@@ -656,73 +890,153 @@ export function TerminalWorkspace({
                 {t(language, "transcriptRead")}
               </button>
             )}
+            {activeTab && onSetTabTextSize && (
+              <select
+                aria-label={t(language, "terminalTabTextSize")}
+                className="terminal-tab-text-size"
+                disabled={
+                  launching !== null || activeTab.switching || activeTab.primaryProviderPinPending
+                }
+                key={activeTab.id}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  const size = Number(value)
+                  if (value !== "" && (!Number.isInteger(size) || size < 8 || size > 32)) return
+                  onSetTabTextSize(activeTab.id, value === "" ? undefined : size)
+                }}
+                title={t(language, "terminalTabTextSize")}
+                value={activeTab.textSizeOverride ?? ""}
+              >
+                <option value="">
+                  {t(language, "terminalTabTextDefault").replace(
+                    "{size}",
+                    String(terminalFontSize),
+                  )}
+                </option>
+                {Array.from({ length: 25 }, (_, index) => index + 8).map((size) => (
+                  <option key={size} value={size}>
+                    {size} px
+                  </option>
+                ))}
+              </select>
+            )}
             {activeTab?.processId && <span>PID {activeTab.processId}</span>}
           </div>
         </div>
-        <div className="terminal-stack">
-          {tabs.map((tab) => (
-            <div
-              className={`terminal-pane${tab.id === activeTabId ? " is-active" : ""}`}
-              key={tab.id}
-            >
-              {tab.kind === "agent" && tab.sessionPath && (
-                <CompletedAnswers
-                  key={tab.sessionPath}
-                  active={tab.id === activeTabId}
-                  busy={tab.status === "running" && (tab.activity === "thinking" || tab.switching)}
-                  version={tab.completedResponseVersion ?? 0}
-                  sessionPath={tab.sessionPath}
-                  lang={language}
-                  onError={onError}
-                />
-              )}
-              <div className="terminal-pane-console">
-                <TerminalView
-                  active={tab.id === activeTabId}
-                  focusRequestSequence={
-                    focusRequest?.terminalId === tab.id ? focusRequest.sequence : 0
-                  }
-                  language={language}
-                  platform={runtime.platform}
-                  terminalFontFamily={terminalFontFamily}
-                  terminalFontSize={terminalFontSize}
-                  onError={onError}
-                  onExit={onExit}
-                  onReady={onReady}
-                  tab={tab}
-                />
+        <div className={`terminal-stack${monitoring ? " is-monitoring" : ""}`}>
+          {tabs.map((tab) => {
+            const isMonitored = monitoring && tab.id === monitoredTabId
+            return (
+              <div
+                className={`terminal-pane${tab.id === activeTabId ? " is-active" : ""}${isMonitored ? " is-monitor" : ""}`}
+                key={tab.id}
+                role={isMonitored ? "region" : undefined}
+                aria-label={
+                  isMonitored
+                    ? `${t(language, "terminalMonitorReadOnly")}: ${terminalTabLabel(tab)}`
+                    : undefined
+                }
+              >
+                {isMonitored && (
+                  <div className="terminal-monitor-caption" title={tab.cwd}>
+                    <span>{t(language, "terminalMonitorReadOnly")}</span>
+                    <strong>{terminalTabLabel(tab)}</strong>
+                  </div>
+                )}
+                {tab.kind === "agent" && tab.sessionPath && (
+                  <CompletedAnswers
+                    key={tab.sessionPath}
+                    active={tab.id === activeTabId}
+                    busy={
+                      tab.status === "running" && (tab.activity === "thinking" || tab.switching)
+                    }
+                    version={tab.completedResponseVersion ?? 0}
+                    expandFill={completedAnswersExpandFill}
+                    sessionPath={tab.sessionPath}
+                    lang={language}
+                    onError={onError}
+                  />
+                )}
+                <div className="terminal-pane-console" inert={isMonitored || undefined}>
+                  <TerminalView
+                    active={tab.id === activeTabId}
+                    monitoring={isMonitored}
+                    focusRequestSequence={
+                      focusRequest?.terminalId === tab.id ? focusRequest.sequence : 0
+                    }
+                    language={language}
+                    platform={runtime.platform}
+                    terminalFontFamily={terminalFontFamily}
+                    terminalFontSize={tab.textSizeOverride ?? terminalFontSize}
+                    onError={onError}
+                    onExit={onExit}
+                    onReady={onReady}
+                    registerOutputReader={registerOutputReader}
+                    tab={tab}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
           {activeTabId === null && (
             <WorkspaceHome
               lang={language}
               primaryActionRef={homePrimaryActionRef}
               launching={launching}
               onLaunch={onLaunch}
+              models={ompConfig?.models}
+              onLaunchWithSavedModel={onLaunchWithSavedModel}
+              onAddWorktree={onAddWorktree}
               onOpenFolder={onOpenFolder}
+              onCompareSavedAnswers={onCompareSavedAnswers}
+              onOpenProjectPromptDraft={onOpenProjectPromptDraft}
+              onReconnectWorkspace={onReconnectWorkspace}
               onReadTranscript={onReadTranscript}
+              onOpenBookmark={onOpenBookmark}
+              transcriptReaderOpen={transcriptReaderOpen}
+              bookmarkSessions={bookmarkSessions}
               onError={onError}
               onReveal={onReveal}
               runtime={runtime}
               selectedSession={selectedSession}
+              fileJournalSessions={fileJournalSessions}
               sessions={homeSessions}
+              otherProjectHistory={otherProjectHistory}
               workspace={selectedWorkspace}
             />
           )}
         </div>
       </div>
+      {editingTab && launching === null && !installingDesktopUpdate && onSetTabWorkingLabel && (
+        <TerminalTabLabelDialog
+          key={editingTab.id}
+          language={language}
+          onClose={() => setEditingTabId(null)}
+          onSave={(value) => {
+            onSetTabWorkingLabel(editingTab.id, value)
+            setEditingTabId(null)
+          }}
+          tab={editingTab}
+        />
+      )}
       {tabPickerOpen && (
         <TerminalTabPicker
           activeTabId={activeTabId}
           language={language}
-          onClose={() => setTabPickerOpen(false)}
+          monitoring={tabPicker === "monitor"}
+          onClose={() => setTabPicker(null)}
           onSelect={(terminalId) => {
-            setTabPickerOpen(false)
-            onFocusTerminal(terminalId)
+            setTabPicker(null)
+            if (tabPicker === "focus") onFocusTerminal(terminalId)
+            else if (activeTab && monitorCandidates.some((tab) => tab.id === terminalId))
+              setMonitoredTabId(terminalId)
           }}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
-          tabs={tabs}
+          readTerminalOutput={(id, needle, locale) =>
+            outputReaders.current.get(id)?.(needle, locale) ?? "unavailable"
+          }
+          tabs={tabPicker === "monitor" ? monitorCandidates : tabs}
+          tabsWithNewAnswers={tabsWithNewAnswers}
         />
       )}
     </main>

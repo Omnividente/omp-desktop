@@ -29,6 +29,8 @@ vi.mock("./api", async (importOriginal) => ({
 }))
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: confirmMock, open: openMock }))
+const openRuntimeHelpMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: openRuntimeHelpMock }))
 
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -48,6 +50,7 @@ const settings: AppSettings = {
   language: "ru",
   desktopTheme: "dark",
   desktopUpdatePrereleases: false,
+  completedAnswersExpandFill: false,
   appFontFamily: "Inter",
   appFontSize: 16,
   terminalFontFamily: "Cascadia Mono",
@@ -295,7 +298,8 @@ describe("SettingsPanel Save state", () => {
     tabs[0].focus()
     press("ArrowUp", 4)
     press("ArrowDown", 0)
-    press("ArrowDown", 1)
+    press("ArrowRight", 1)
+    press("ArrowLeft", 0)
     press("End", 4)
     press("Home", 0)
     act(() => tabs[3].click())
@@ -315,8 +319,8 @@ describe("SettingsPanel Save state", () => {
       { key: "ArrowDown", shiftKey: true },
       { key: "ArrowDown", isComposing: true },
       { key: "ArrowDown", keyCode: 229 },
-      { key: "ArrowLeft" },
-      { key: "ArrowRight" },
+      { key: "ArrowLeft", ctrlKey: true },
+      { key: "ArrowRight", shiftKey: true },
       { key: "Tab" },
       { key: "a" },
     ]
@@ -339,6 +343,86 @@ describe("SettingsPanel Save state", () => {
     handled.preventDefault()
     act(() => tab.dispatchEvent(handled))
     expect(document.activeElement).toBe(tab)
+  })
+
+  function searchSetting(value: string) {
+    const field = container.querySelector<HTMLInputElement>('.settings-jump [role="searchbox"]')!
+    field.focus()
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    return field
+  }
+
+  it("jumps between exact controls and preserves the unsaved draft without saving", async () => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    editExecutableDraft()
+    const field = searchSetting("terminal SIZE")
+    const press = (key: string) =>
+      act(() =>
+        field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
+      )
+    expect(container.querySelector(".settings-jump-results")?.textContent).toContain(
+      "Terminal font size",
+    )
+    press("Enter")
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-behavior")
+    expect(document.activeElement?.id).toBe("terminal-font-size")
+    expect(field.value).toBe("")
+    searchSetting("TERMINAL font family")
+    press("Enter")
+    expect(document.activeElement?.id).toBe("terminal-font-family")
+    searchSetting("prerelease")
+    act(() => container.querySelector<HTMLButtonElement>(".settings-jump-results button")!.click())
+    expect(document.activeElement?.id).toBe("desktop-update-prereleases")
+    expect(container.querySelector<HTMLInputElement>("#omp-executable")!.value).toBe(
+      "synthetic-unsubmitted-runtime.exe",
+    )
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["primary roles", "settings-panel-models", "settings-model-roles-label"],
+    ["accounts and limits", "settings-panel-providers", "settings-accounts-label"],
+  ])("lets Tab continue within the dialog after jumping to %s", async (query, panel, anchor) => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    const field = searchSetting(query)
+    expect(container.querySelectorAll(".settings-jump-results button")).toHaveLength(1)
+    act(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe(panel)
+    const heading = container.querySelector<HTMLElement>(`#${anchor}`)!
+    expect(document.activeElement).toBe(heading)
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })
+    act(() => heading.dispatchEvent(tab))
+    expect(tab.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(heading)
+  })
+
+  it("keeps local search on Escape, handles IME, and does not search draft values", async () => {
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    editExecutableDraft()
+    const field = searchSetting("synthetic-unsubmitted-runtime.exe")
+    expect(container.querySelector(".settings-jump-empty")?.textContent).toContain("No matches")
+    const escaping = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => field.dispatchEvent(escaping))
+    expect(escaping.defaultPrevented).toBe(true)
+    expect(field.value).toBe("")
+    expect(document.activeElement).toBe(field)
+    expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    searchSetting("reasoning")
+    act(() =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      ),
+    )
+    expect(document.activeElement).toBe(field)
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-general")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
   })
 
   it("preserves an unsaved draft across keyboard category changes without handling editor arrows", async () => {
@@ -432,6 +516,33 @@ describe("SettingsPanel Save state", () => {
     })
     return input
   }
+
+  it("offers missing-runtime recovery without opening or saving anything automatically", async () => {
+    openRuntimeHelpMock.mockClear()
+    await renderRuntime(failedRuntime, { ...settings, language: "en" })
+    const card = container.querySelector(".runtime-card")!
+    const action = (name: string) =>
+      [...card.querySelectorAll("button")].find((button) => button.textContent === name)!
+    const install = action("How to install OMP")
+    const choosePath = action("Set OMP executable path")
+    expect(install).toBeTruthy()
+    expect(choosePath).toBeTruthy()
+    expect(openRuntimeHelpMock).not.toHaveBeenCalled()
+
+    const executable = editExecutableDraft()
+    await act(async () => choosePath.click())
+    expect(document.activeElement).toBe(executable)
+    expect(executable.value).toBe("synthetic-unsubmitted-runtime.exe")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    expect(openRuntimeHelpMock).not.toHaveBeenCalled()
+
+    await act(async () => install.click())
+    expect(openRuntimeHelpMock).toHaveBeenCalledExactlyOnceWith(
+      "https://github.com/can1357/oh-my-pi#install",
+    )
+    await renderRuntime({ ...runtime, ompProbeFailures: failedRuntime.ompProbeFailures })
+    expect(container.querySelector(".runtime-setup-actions")).toBeNull()
+  })
 
   it("updates probe guidance with the settings language without losing the executable draft", async () => {
     await renderRuntime(failedRuntime)
@@ -953,6 +1064,81 @@ describe("SettingsPanel configuration generations", () => {
     container.remove()
   })
 
+  it("reviews changed Desktop fields across tabs without exposing their values or saving", async () => {
+    await renderPanel(runtime, settings, false, ompConfig)
+    const review = () => container.querySelector<HTMLDivElement>(".settings-draft-review")
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    expect(review()).toBeNull()
+    expect(save.disabled).toBe(true)
+    changeField("#omp-executable", "/synthetic/private-executable-value")
+    changeField("#desktop-theme-select", "light")
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-behavior")!.click())
+    changeField("#terminal-font-size", "20")
+    const toggle = review()!.querySelector("button")!
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(review()!.querySelector("ul")!.hidden).toBe(true)
+    act(() => toggle.click())
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(review()!.querySelector("ul")!.hidden).toBe(false)
+    const labels = () => [...review()!.querySelectorAll("li")].map((item) => item.textContent)
+    expect(labels()).toEqual([
+      t("ru", "executableLabel"),
+      t("ru", "desktopTheme"),
+      t("ru", "terminalFontSize"),
+    ])
+    expect(review()?.textContent).not.toContain("private-executable-value")
+    changeField("#terminal-font-size", "14")
+    expect(labels()).toEqual([t("ru", "executableLabel"), t("ru", "desktopTheme")])
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-general")!.click())
+    changeField("#omp-executable", "")
+    changeField("#desktop-theme-select", "dark")
+    expect(review()).toBeNull()
+    expect(save.disabled).toBe(true)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it("lists the answer fill preference as the only changed field and clears it on revert", async () => {
+    await renderPanel(runtime, settings, false, ompConfig)
+    const fill = container.querySelector<HTMLInputElement>("#completed-answers-expand-fill")!
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    const review = () => container.querySelector<HTMLDivElement>(".settings-draft-review")
+    expect(fill.checked).toBe(false)
+    expect(save.disabled).toBe(true)
+    act(() => fill.click())
+    expect(fill.checked).toBe(true)
+    expect(save.disabled).toBe(false)
+    act(() => review()!.querySelector("button")!.click())
+    expect([...review()!.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
+      t("ru", "completedAnswerExpandFill"),
+    ])
+    act(() => fill.click())
+    expect(review()).toBeNull()
+    expect(save.disabled).toBe(true)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it("shows unadded and staged key states separately without rendering secret fields", async () => {
+    await renderPanel(runtime, settings, false, ompConfig)
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
+    const name = "SYNTHETIC_PRIVATE_KEY_NAME"
+    const value = "synthetic-secret-draft-never-display"
+    changeField(".provider-add-row input:first-child", name)
+    changeField(".provider-add-row input[type=password]", value)
+    const review = container.querySelector<HTMLDivElement>(".settings-draft-review")!
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    expect(save.disabled).toBe(true)
+    expect(review.textContent).toContain(t("ru", "settingsDraftUnaddedKey"))
+    expect(review.outerHTML).not.toContain(name)
+    expect(review.outerHTML).not.toContain(value)
+    act(() => container.querySelector<HTMLButtonElement>(".provider-add-row button")!.click())
+    expect(save.disabled).toBe(false)
+    expect(review.textContent).toContain(t("ru", "providerKeys"))
+    expect(review.textContent).not.toContain(t("ru", "settingsDraftUnaddedKey"))
+    expect(review.outerHTML).not.toContain(name)
+    expect(review.outerHTML).not.toContain(value)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
   it.each([" ", "\u00a0"])(
     "keeps literal saved paths clean and preserves them during an unrelated save (%j)",
     async (suffix) => {
@@ -1067,7 +1253,7 @@ describe("SettingsPanel configuration generations", () => {
     act(() => container.querySelector<HTMLButtonElement>("#settings-tab-general")!.click())
     changeField("#language-select", "zh")
     expect(saveSettingsBundleMock).not.toHaveBeenCalled()
-    expect(container.querySelector(".settings-header")?.textContent).toContain("OMP 设置")
+    expect(container.querySelector("#settings-title")?.textContent).toBe("设置")
     act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
     const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
     saveSettingsBundleMock.mockResolvedValueOnce(
@@ -2483,6 +2669,58 @@ describe("SettingsPanel configuration generations", () => {
     },
   )
 
+  it.each([
+    "clean",
+    "usage-warning",
+    "cached",
+    "cooldown",
+    "diagnostics",
+    "model-failure",
+    "error",
+  ] as const)(
+    "reports a clean manual models refresh only when the catalog result is fresh: %s",
+    async (result) => {
+      const pending = deferred<OmpConfigSnapshot>()
+      refreshOmpConfigMock.mockReturnValueOnce(pending.promise)
+      await renderPanel()
+      const feedback = () =>
+        container.querySelector(".settings-model-refresh-feedback")?.textContent ?? ""
+      expect(feedback()).toBe("")
+      const button = container.querySelector<HTMLButtonElement>(".runtime-card button")!
+      await act(async () => button.click())
+      expect(feedback()).toBe("")
+      const code = {
+        clean: null,
+        "usage-warning": "omp_usage_failed",
+        cached: "omp_models_refresh_failed",
+        cooldown: null,
+        diagnostics: "omp_models_diagnostics",
+        "model-failure": "omp_models_failed",
+        error: null,
+      }[result]
+      await act(async () => {
+        if (result === "error") pending.reject(new Error("Synthetic refresh failure"))
+        else
+          pending.resolve({
+            ...ompConfig,
+            modelCatalogRefreshed: result === "clean" || result === "usage-warning",
+            warnings: code
+              ? [
+                  {
+                    source: result === "usage-warning" ? "usage" : "models",
+                    code,
+                    message: "Synthetic warning",
+                  },
+                ]
+              : [],
+          })
+      })
+      const successful = result === "clean" || result === "usage-warning"
+      expect(feedback()).toBe(successful ? "Список моделей обновлён" : "")
+      expect(button.disabled).toBe(true)
+    },
+  )
+
   it("reloads an initial config cancelled by a failed save without losing the Desktop draft", async () => {
     const initial = deferred<OmpConfigSnapshot>()
     const replacement = deferred<OmpConfigSnapshot>()
@@ -3153,6 +3391,75 @@ describe("SettingsPanel configuration generations", () => {
       "retry.maxRetries": { expectedValue: value, value: null, reset: true },
     })
     expect(saveSettingsBundleMock.mock.lastCall![0].update).not.toHaveProperty("providerEnv")
+  })
+
+  it("finds localized OMP input confirmations and only saves the chosen control", async () => {
+    const snapshot: OmpConfigSnapshot = {
+      ...ompConfig,
+      operationalSettings: [
+        {
+          key: "input.confirmClear",
+          category: "terminal",
+          type: "enum",
+          description: "Synthetic original setting description",
+          value: "off",
+          choices: ["off", "double", "confirm"],
+        },
+        {
+          key: "input.confirmInterrupt",
+          category: "terminal",
+          type: "boolean",
+          description: "",
+          value: false,
+          choices: [],
+        },
+      ],
+    }
+    await renderPanel(runtime, { ...settings, language: "ru" }, false, snapshot)
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-operations")!.click())
+    const field = container.querySelector<HTMLSelectElement>('[id="operation-input.confirmClear"]')!
+    expect(field.labels?.[0]?.textContent).toContain("Очистка черновика")
+    expect(field.labels?.[0]?.textContent).toContain("input.confirmClear")
+    expect([...field.options].map((option) => [option.value, option.text])).toEqual([
+      ["off", "Без подтверждения"],
+      ["double", "Повторное нажатие"],
+      ["confirm", "Запросить подтверждение"],
+    ])
+    expect(container.querySelector('[id="operation-input.confirmExit"]')).toBeNull()
+    changeField('.settings-operation-filters input[type="search"]', "очистка черновика")
+    expect(container.querySelectorAll(".settings-operation-row")).toHaveLength(1)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    const operations = container.querySelectorAll<HTMLButtonElement>(
+      ".settings-operation-actions button",
+    )
+    const reset = operations[0]
+    expect(reset.textContent).toBe("Сбросить в OMP")
+    expect(reset.title).toContain("другого уровня настроек")
+    expect(container.querySelector(".settings-operations")?.textContent).not.toContain(
+      "Записывает значение по умолчанию",
+    )
+    act(() => reset.click())
+    expect(container.querySelector(".settings-operation-effective")?.textContent).toContain(
+      "Запланирован сброс в OMP",
+    )
+    expect(field.disabled).toBe(true)
+    act(() =>
+      container
+        .querySelectorAll<HTMLButtonElement>(".settings-operation-actions button")[1]
+        .click(),
+    )
+    changeField('[id="operation-input.confirmClear"]', "confirm")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    expect(container.querySelector("[class=settings-operation-effective]")?.textContent).toContain(
+      "Без подтверждения",
+    )
+    saveSettingsBundleMock.mockResolvedValueOnce(saveResult(snapshot))
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".settings-actions .primary")!.click(),
+    )
+    expect(saveSettingsBundleMock.mock.lastCall![0].ompConfig.operationalChanges).toEqual({
+      "input.confirmClear": { expectedValue: "off", value: "confirm", reset: false },
+    })
   })
 
   it("seeds fresh drafts after switching away from a fully loaded runtime", async () => {

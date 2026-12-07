@@ -93,7 +93,7 @@ async function inputs() {
     schemaVersion: 1,
     targetSource: process.env.PRODUCTION_TARGET_SHA,
     probeSource: process.env.PRODUCTION_HARNESS_SHA,
-    probeVersion: "0.9.12",
+    probeVersion: "0.9.16",
     targetVersion: TARGET_VERSION,
     releaseId: process.env.PRODUCTION_TARGET_RELEASE_ID,
     trust: "unchanged-production",
@@ -132,7 +132,7 @@ try {
     // Only the diagnostic version floor, unsigned diagnostic packaging, and an
     // about:blank PROBE window. No plugins/key/identity/endpoints/security overlay.
     const value = {
-      version: "0.9.12",
+      version: "0.9.16",
       bundle: { createUpdaterArtifacts: false },
       app: {
         windows: [

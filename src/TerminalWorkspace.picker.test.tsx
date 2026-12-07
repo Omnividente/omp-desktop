@@ -7,16 +7,30 @@ import { TerminalWorkspace } from "./TerminalWorkspace"
 import type { TerminalTab } from "./types"
 import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
+import type { TerminalOutputReader } from "./terminalOutputSearch"
 
 const mounted = vi.hoisted(() => vi.fn())
 const unmounted = vi.hoisted(() => vi.fn())
+const readBuffer = vi.hoisted(() =>
+  vi.fn<(id: string, needle: string, locale: string) => ReturnType<TerminalOutputReader>>(),
+)
 vi.mock("./TerminalView", () => ({
-  TerminalView: ({ tab }: { tab: TerminalTab }) => {
+  TerminalView: ({
+    tab,
+    registerOutputReader,
+  }: {
+    tab: TerminalTab
+    registerOutputReader: (id: string, reader: TerminalOutputReader | null) => void
+  }) => {
     useEffect(() => {
       mounted(tab.id)
-      return () => unmounted(tab.id)
-    }, [tab.id])
-    return <div data-terminal-view={tab.id} />
+      registerOutputReader(tab.id, (needle, locale) => readBuffer(tab.id, needle, locale))
+      return () => {
+        registerOutputReader(tab.id, null)
+        unmounted(tab.id)
+      }
+    }, [registerOutputReader, tab.id])
+    return <textarea className="xterm-helper-textarea" data-terminal-view={tab.id} />
   },
 }))
 vi.mock("./SessionControls", () => ({ SessionControls: () => null }))
@@ -53,10 +67,12 @@ const initialTabs = Array.from({ length: 30 }, (_, index) => tab(index))
 
 function Harness({
   tabs = initialTabs,
+  tabsWithNewAnswers,
   language = "en",
   runtimeStatusByTerminal = {},
 }: {
   tabs?: TerminalTab[]
+  tabsWithNewAnswers?: ReadonlySet<string>
   language?: Lang
   runtimeStatusByTerminal?: Record<string, RuntimeHealthStatus>
 }) {
@@ -66,6 +82,7 @@ function Harness({
       activeTabId={activeId}
       focusRequest={null}
       language={language}
+      completedAnswersExpandFill={false}
       terminalFontFamily="monospace"
       terminalFontSize={14}
       launching={null}
@@ -84,6 +101,7 @@ function Harness({
       selectedSession={null}
       selectedWorkspace={null}
       tabs={tabs}
+      tabsWithNewAnswers={tabsWithNewAnswers}
       workspaceSessions={[]}
       onCloseTab={effect}
       onDiscardSwitchRecovery={effect}
@@ -151,7 +169,7 @@ describe("open terminal tab search", () => {
   }
 
   function filterProcessState(value: "all" | "running" | "exited") {
-    const select = container.querySelector<HTMLSelectElement>(".terminal-tab-picker-state select")
+    const select = container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")
     expect(select).not.toBeNull()
     act(() => {
       select!.value = value
@@ -174,6 +192,194 @@ describe("open terminal tab search", () => {
     act(() => root.unmount())
     container.remove()
     outside.remove()
+  })
+
+  function setOutputMode() {
+    const select = dialog()!.querySelector<HTMLSelectElement>("select")!
+    act(() => {
+      select.value = "output"
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+  }
+
+  it("only checks terminal text on demand, then activates an exact result on Enter release", () => {
+    readBuffer.mockImplementation((id, needle) =>
+      id === "terminal-29" && needle === "ошибка"
+        ? "match"
+        : id === "terminal-28"
+          ? "unavailable"
+          : "none",
+    )
+    open()
+    setOutputMode()
+    search(" ОшИбКа ")
+    expect(readBuffer).not.toHaveBeenCalled()
+    expect(results()).toHaveLength(0)
+    key(input(), "Enter")
+    expect(readBuffer).toHaveBeenCalledTimes(12)
+    expect(readBuffer.mock.calls[0]).toEqual(["terminal-0", "ошибка", "en"])
+    expect(results()).toHaveLength(1)
+    expect(dialog()?.textContent).toContain(
+      "Tabs checked: 11, unavailable: 1, beyond the limit: 18",
+    )
+    expect(results()[0].textContent).not.toContain("ошибка")
+    expect(focus).not.toHaveBeenCalled()
+    const result = results()[0]
+    result.focus()
+    expect(key(result, "Enter").defaultPrevented).toBe(true)
+    expect(key(result, "Enter", { repeat: true }).defaultPrevented).toBe(true)
+    expect(focus).not.toHaveBeenCalled()
+    act(() =>
+      result.dispatchEvent(
+        new KeyboardEvent("keyup", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+    expect(dialog()).toBeNull()
+    expect(mounted).toHaveBeenCalledTimes(30)
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it("does not activate a stale output match or reuse it after the search changes", () => {
+    readBuffer.mockImplementation((id) => (id === "terminal-29" ? "match" : "none"))
+    open()
+    setOutputMode()
+    search("example")
+    const check = dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!
+    expect(key(check, "Enter", { repeat: true }).defaultPrevented).toBe(true)
+    expect(readBuffer).not.toHaveBeenCalled()
+    act(() => check.click())
+    expect(results()).toHaveLength(1)
+    readBuffer.mockReturnValue("none")
+    act(() => results()[0].click())
+    expect(results()).toHaveLength(0)
+    expect(dialog()?.textContent).toContain("The output or tabs have changed")
+    expect(document.activeElement).toBe(input())
+    expect(focus).not.toHaveBeenCalled()
+    search("different")
+    expect(dialog()?.textContent).not.toContain("The output or tabs have changed")
+    expect(readBuffer).toHaveBeenCalledTimes(13)
+  })
+
+  it("moves focus out of the active terminal only on the exact reserved chord", () => {
+    const active = container.querySelector<HTMLTextAreaElement>(
+      '[data-terminal-view="terminal-0"]',
+    )!
+    const inactive = container.querySelector<HTMLTextAreaElement>(
+      '[data-terminal-view="terminal-1"]',
+    )!
+    const chord = { code: "F6", ctrlKey: true, shiftKey: true }
+    active.focus()
+    expect(key(active, "Tab").defaultPrevented).toBe(false)
+    expect(key(active, "Tab", { shiftKey: true }).defaultPrevented).toBe(false)
+    expect(key(active, "F6", { code: "F6" }).defaultPrevented).toBe(false)
+    expect(key(active, "F6", { ...chord, altKey: true }).defaultPrevented).toBe(false)
+    expect(key(inactive, "F6", chord).defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(active)
+    expect(key(active, "F6", chord).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+    expect(dialog()).toBeNull()
+    expect(effect).not.toHaveBeenCalled()
+    expect(unmounted).not.toHaveBeenCalled()
+    open()
+    expect(key(input(), "F6", chord).defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(input())
+  })
+
+  it("previews another terminal without focusing or remounting it", () => {
+    const monitorButton = container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!
+    expect(document.activeElement).toBe(outside)
+    act(() => monitorButton.click())
+    expect(dialog()?.querySelector("h2")?.textContent).toBe("Show another tab alongside")
+    expect(document.activeElement).toBe(input())
+    expect(results()).toHaveLength(29)
+    expect(
+      results().some((button) => button.querySelector("strong")?.textContent === "Task 0"),
+    ).toBe(false)
+    search("project-29")
+    key(input(), "Enter")
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(monitorButton)
+    expect(focus).not.toHaveBeenCalled()
+    expect(
+      container.querySelector(".terminal-pane.is-active [data-terminal-view='terminal-0']"),
+    ).not.toBeNull()
+    expect(
+      container.querySelector(
+        ".terminal-pane.is-monitor [inert] [data-terminal-view='terminal-29']",
+      ),
+    ).not.toBeNull()
+    expect(container.querySelector(".terminal-pane.is-monitor")?.getAttribute("aria-label")).toBe(
+      "Preview · no input: Task 29",
+    )
+    act(() => monitorButton.click())
+    expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
+    expect(document.activeElement).toBe(monitorButton)
+  })
+
+  it("shows only marked results when filtering saved background answers", () => {
+    act(() => root.render(<Harness tabsWithNewAnswers={new Set(["terminal-29"])} />))
+    expect(trigger().getAttribute("aria-label")).toContain("Tabs with new answers: 1")
+    expect(container.querySelectorAll(".terminal-tab-new-answer")).toHaveLength(1)
+    expect(focus).not.toHaveBeenCalled()
+    open()
+    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(checkbox.parentElement?.textContent).toContain("Only tabs with new answers")
+    act(() => checkbox.click())
+    expect(results()).toHaveLength(1)
+    expect(results()[0].textContent).toContain("Task 29")
+    expect(results()[0].textContent).toContain("New answer")
+    search("project-0")
+    expect(results()).toHaveLength(0)
+    search("project-29")
+    act(() => results()[0].click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+    expect(mounted).toHaveBeenCalledTimes(30)
+    expect(unmounted).not.toHaveBeenCalled()
+  })
+
+  it("shows a pinned tab only once when active, restores the preview on return and clears it on close", () => {
+    const monitor = container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!
+    act(() => monitor.click())
+    act(() => results()[0].click())
+    expect(
+      container.querySelector(".terminal-pane.is-monitor [data-terminal-view='terminal-1']"),
+    ).not.toBeNull()
+
+    const headers = container.querySelectorAll<HTMLButtonElement>(
+      ".terminal-tab > button:first-child",
+    )
+    act(() => headers[1].click())
+    expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
+    expect(
+      container.querySelector(".terminal-pane.is-active [data-terminal-view='terminal-1']"),
+    ).not.toBeNull()
+    expect(
+      container.querySelector("[data-terminal-view='terminal-1']")?.closest("[inert]"),
+    ).toBeNull()
+    act(() => headers[2].click())
+    expect(
+      container.querySelector(".terminal-pane.is-monitor [data-terminal-view='terminal-1']"),
+    ).not.toBeNull()
+
+    act(() =>
+      root.render(<Harness tabs={initialTabs.filter((item) => item.id !== "terminal-1")} />),
+    )
+    expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
+    expect(monitor.getAttribute("aria-label")).toBe("Show another tab alongside")
+    expect(unmounted.mock.calls).toEqual([["terminal-1"]])
+  })
+
+  it("cancels the preview picker with Escape and returns keyboard focus to the button", () => {
+    const monitor = container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!
+    monitor.focus()
+    act(() => monitor.click())
+    search("PROJECT-29")
+    key(input(), "Escape")
+    expect(dialog()).toBeNull()
+    expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
+    expect(document.activeElement).toBe(monitor)
+    expect(focus).not.toHaveBeenCalled()
   })
 
   it("finds and activates an off-strip tab without filtering or remounting terminals", () => {
@@ -271,7 +477,7 @@ describe("open terminal tab search", () => {
     expect(document.activeElement).toBe(dialog())
     expect(input().value).toBe(" CAFE\u0301 ")
     expect(
-      container.querySelector<HTMLSelectElement>(".terminal-tab-picker-state select")?.value,
+      container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")?.value,
     ).toBe("running")
     expect(dialog()?.textContent).toContain("Tabs: 0 of 3")
     key(input(), "Enter")
@@ -311,13 +517,51 @@ describe("open terminal tab search", () => {
     expect(effect).not.toHaveBeenCalled()
   })
 
-  it("traps focus after an empty filter and resets both controls only on reopening", () => {
+  it("clears an empty tab search without changing the active terminal or remounting panes", () => {
+    const tabs = [tab(0, "Alpha"), { ...tab(1, "Beta"), status: "exited" as const }]
+    act(() => root.render(<Harness tabs={tabs} />))
+    const mounts = mounted.mock.calls.length
+    const unmounts = unmounted.mock.calls.length
+    const reset = () =>
+      [...dialog()!.querySelectorAll("button")].find(
+        (button) => button.textContent === "Reset filters",
+      )
+    open()
+    expect(reset()).toBeUndefined()
+    const select = filterProcessState("exited")
+    search("Alpha")
+    expect(results()).toHaveLength(0)
+    const button = reset()
+    expect(button).toBeDefined()
+    button!.focus()
+    act(() => button!.click())
+    expect(input().value).toBe("")
+    expect(select.value).toBe("all")
+    expect(document.activeElement).toBe(input())
+    expect(results()).toHaveLength(2)
+    expect(results()[0].getAttribute("aria-current")).toBe("true")
+    expect(reset()).toBeUndefined()
+    expect(mounted).toHaveBeenCalledTimes(mounts)
+    expect(unmounted).toHaveBeenCalledTimes(unmounts)
+    expect(focus).not.toHaveBeenCalled()
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it("traps focus after an empty filter and starts unfiltered on reopening", () => {
     open()
     const select = filterProcessState("exited")
+    const onlyNew = dialog()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    act(() => onlyNew.click())
+    expect(onlyNew.checked).toBe(true)
     search("missing")
     expect(results()).toHaveLength(0)
+    const reset = [...dialog()!.querySelectorAll("button")].find(
+      (button) => button.textContent === "Reset filters",
+    )!
     select.focus()
-    expect(key(select, "Tab").defaultPrevented).toBe(true)
+    expect(key(select, "Tab").defaultPrevented).toBe(false)
+    reset.focus()
+    expect(key(reset, "Tab").defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(dialog()?.querySelector("button"))
     input().focus()
     key(input(), "Escape")
@@ -325,8 +569,9 @@ describe("open terminal tab search", () => {
     expect(document.activeElement).toBe(trigger())
     open()
     expect(input().value).toBe("")
+    expect(dialog()!.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false)
     expect(
-      container.querySelector<HTMLSelectElement>(".terminal-tab-picker-state select")?.value,
+      container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")?.value,
     ).toBe("all")
     expect(results()).toHaveLength(30)
     expect(focus).not.toHaveBeenCalled()
@@ -410,7 +655,7 @@ describe("open terminal tab search", () => {
       )
       expect(input().value).toBe("project-29")
       expect(
-        container.querySelector<HTMLSelectElement>(".terminal-tab-picker-state select")?.value,
+        container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")?.value,
       ).toBe("running")
     }
     act(() => root.render(<Harness tabs={initialTabs} />))

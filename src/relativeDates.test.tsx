@@ -224,8 +224,10 @@ describe("relative date calendar presentation", () => {
           }
           const expected = calendarLabel(timestamp, lang)
           expect(container.querySelector(".session-select small")?.textContent).toContain(expected)
-          expect(container.querySelector(".recent-copy small")?.textContent).toContain(expected)
-          expect(container.querySelector(".stats-grid .stat-text")?.textContent).toBe(expected)
+          expect(container.querySelector(".workspace-continuation small")?.textContent).toContain(
+            expected,
+          )
+          expect(container.querySelector(".workspace-last-active")?.textContent).toBe(expected)
           const importDate = [...container.querySelectorAll(".codex-import-panel small")].find(
             (element) => element.textContent?.includes(renderedSession.cwd),
           )

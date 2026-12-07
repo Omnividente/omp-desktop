@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 
-// This harness admits only the exact maintenance candidate above the pinned base.
-export const TARGET_VERSION = "0.9.16"
+// This harness admits only the exact release candidate above the pinned base.
+export const TARGET_VERSION = "0.10.0"
 export const TARGET_TAG = `v${TARGET_VERSION}`
 
 // Treat a response as data until both its byte budget and pinned digest pass.

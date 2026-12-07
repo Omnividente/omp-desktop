@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T00:00:00Z",
+  "title": "OMP Desktop",
+  "extensions": {
+    "shadows": [
+      {
+        "name": "side-dialog",
+        "value": "-18px 0 48px rgb(0 0 0 / 28%)",
+        "purpose": "Отделяет боковой диалог от рабочего окна."
+      }
+    ],
+    "breakpoints": [
+      { "name": "compact-toolbar", "value": "54rem" },
+      { "name": "stacked-workbench", "value": "600px" }
+    ]
+  },
+  "narrative": {
+    "northStar": "Проект, история и терминал в одном окне."
+  }
+}

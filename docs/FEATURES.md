@@ -6,14 +6,25 @@ This reference describes the current source tree. Check an installed version aga
 
 Start with [installation](../README.md#installation). See also [privacy and providers](PRIVACY.md#english), [release preparation](RELEASES.md), and the [proposal register](PROPOSALS.md).
 
-
 ## Projects and session selection
 
-- Project sidebar with persisted recent workspaces.
+- Assign an optional group to an added project in the Projects rail to filter the list without switching projects or opening sessions.
+- Project sidebar with persisted recent workspaces. Use the star next to a project to keep it at the top, even after it leaves the recent list and if it has no session history. Up to 24 favorites are stored on this device. An unavailable folder listed only because it is a favorite stays visible so you can remove its star without opening it. Removing a project from the sidebar also clears its favorite. Toggling the star does not start OMP.
+- The **Quick navigation** button searches built-in screens: project overview, open-tab search, settings, resource details and runtime incidents. Use Ctrl/Cmd+Shift+P outside text fields and the terminal, then use Up/Down and Enter. It does not launch a new terminal or send input.
+
+- From **Git worktrees**, add a linked folder to Projects without switching projects or starting a terminal. Desktop rechecks the link before saving.
+- In **Git worktrees**, check and refresh the Git branch recorded for the selected folder. Detached HEAD shows a short commit. This reads local metadata without launching Git or OMP; a linked folder requires its main checkout to also be added to Desktop.
+- On the project overview, **Prompt draft** keeps one explicitly saved text per project in the current Desktop profile. Copy is separate: opening, editing or saving the draft does not launch OMP, send text, or modify project files. Clear the editor and save to remove the saved draft. This is local storage, not a backup or a place for secrets.
+- In a verified saved history of the selected project, **Use text as project draft** opens the loaded user-message text in the editor without using the clipboard or starting OMP. An existing saved draft stays in the editor until you choose to replace it, and storage changes only on Save. Incomplete or unrecognized histories and another project's sessions do not offer the action.
+
+- If a remembered project folder is missing after an external move, select the old project and choose its new folder. Review both paths before confirming. Desktop updates its recent-project entry and retains a custom name saved against the exact old path. It may not recover a name saved through a previous link. Choose the directory itself, not a path through a link. Files and saved history are never moved by this action. Existing independently saved project entries are not overwritten.
 
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
 
 - On Home, the separate Read button beside each recent session opens its saved history without launching OMP. Resuming a session remains a separate action.
+- Project overview can compare the last completed text answer found in two saved sessions of that project. Filter by title, model or path, choose two sessions and click Read answers. Each side shows the exact file, answer timestamp and the model recorded on that answer, when known. A later session model change is not used for attribution. If OMP saved usable token counts on that exact answer, the panel also shows recorded input including cache, cache reads/writes, and output. Desktop displays OMP’s recorded counters without summing the turn. Depending on the adapter, they may already include work across several steps. They are not a provider quota or billing data. It shows notices for partial history or a shortened long answer. This is a local plain-text snapshot, not a diff or a full history export. No terminal starts and no session file is modified.
+
+- On a project’s Home, **Recent history in other projects** lists up to eight already discovered sessions from other visible projects. Opening one reads its saved history without switching projects or starting OMP. Type part of a session title to find an older entry in the existing snapshot. Only the eight most recent matching entries are shown. Message contents are not searched.
 
 - Home distinguishes the latest session from an explicitly selected resume target. Recent-session launch actions are disabled when OMP is unavailable or another launch is pending; the independent Read action remains available.
 
@@ -23,10 +34,19 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Project paths retain their exact spelling, including valid leading or trailing whitespace; display-name normalization does not change directory identity. Empty or whitespace-only paths are rejected.
 
+- A project can keep up to eight named launch presets, each with a chat model and optional reasoning setting. In the Sessions panel, open **Launch preset** to add, edit or remove a preset; when there are several, choose one before clicking its named launch button. Desktop does not substitute a model absent from its loaded catalog. OMP resolves the selected model at launch. **New session** still uses normal OMP defaults; reopening history is unchanged. Launching a preset sends no message and does not edit global OMP configuration.
+- To reuse a saved launch preset, choose **Copy to project** in the preset editor, select another added project by name and path, and confirm. This copies only the name, requested model and optional reasoning setting. The source preset and active project stay unchanged; no session starts. A matching name is not overwritten, and the same eight-preset limit applies.
+
+- From Home, **Request model in a new session** requests the model recorded in the same project’s selected or latest saved OMP session. Desktop requires one exact, available match in the loaded catalog. OMP resolves the request at launch; the toolbar distinguishes requested from confirmed. This is a new session: it does not carry over history, scheduled prompts, reasoning, or a session’s pin.
+
+- In a selected project, the `@` button opens a file picker and previews quoted Oh My Pi file references. Copy them explicitly, then paste after a space or on a new line in an OMP prompt. Desktop does not read the file contents, save the selection, or write to the terminal. Submitting the prompt can send file contents to the model. Select files again after moving or renaming them. The preview rejects names it cannot represent faithfully and currently accepts Linux absolute paths and Windows drive paths, not UNC paths. Relative references are optional and use the displayed project root. Use them from that root or a checkout containing the same files. Paths not written under the displayed root or with ambiguous spelling prevent the entire relative preview. Desktop does not resolve symbolic links or switch to absolute paths automatically.
+
+- In a project overview, **Where was a file changed?** matches the exact filename or project-relative path in up to eight already discovered native session journals. Some journals or rows can be missing. It reads recorded paths, counts and dates, not the file contents, and never starts a session.
 
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.
+- **Project instructions** previews the selected added project's local `AGENTS.md`, `CLAUDE.md`, `.omp/AGENTS.md` and `.omp/RULES.md` as plain text, up to 64 KiB per UTF-8 file. It does not show the effective OMP prompt, follow references, open links, change settings, or start a session. Missing, unreadable and oversized files are distinguished.
 
 - A scan warning does not dismiss an open reader whose history is absent from the result. Removal is reconciled on the next warning-free scan, even when the warning concerns another file; loaded text is not reread automatically.
 
@@ -46,7 +66,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Handoff transitions are tracked without restarting: the current session stays at the root of an expandable group, archived predecessors are nested below it, and search preserves the full lineage. Deep chains use iterative processing rather than recursive traversals.
 
-
 ## Providers and models
 
 - Primary-provider pinning is stored per session: toggling it while idle restarts the exact `--session` target with a local no-model/usage-fallback overlay and transfers the pin to the active continuation after handoff. Focus returns to the switch after restart unless the user chose another control; attaching the replacement terminal does not override that choice.
@@ -65,8 +84,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Settings reuses the loaded OMP snapshot for up to 10 minutes for the same runtime; simultaneous main-window and Settings loads share one request. Expiry, a runtime change, or a save without a returned snapshot triggers a new read; explicit refresh remains available. Saves submit only changed roles, while untouched assignments are preserved from the fresh OMP configuration rather than the window's older snapshot. An empty selector clears only the specified role assignment.
 
+- Settings → OMP operation → Terminal and output exposes the installed OMP’s confirmation controls for clearing a draft, stopping a response, and exiting. Only controls provided by that OMP version appear; verify changed behavior in a new OMP session.
 - Settings → Models separates primary roles (`default`, `smol`, `slow`, `plan`), fallback chains and auxiliary roles. All 15 current builtin OMP roles and custom names from `modelRoles`, `cycleOrder` and `modelTags` are shown, even if unassigned. Model kinds are preserved: sessions select chat models, while image/tts/stt and other kinds remain available for corresponding roles. The CLI does not expose web-search capability, so OMP determines final compatibility for `web`.
-
 
 ## Agent definitions
 
@@ -79,7 +98,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Agent discovery covers the public bundled export, the OMP user agents directory, nearest `.omp/agents` for Desktop's last workspace and accessible absolute `extensions` roots. Relative extensions, installed/marketplace plugins and transient session definitions are not exhaustively enumerated; this limit is explained as help in the agents section rather than an OMP status warning. Actual catalog read failures remain warnings. A `configured` row represents saved settings without a known definition, and the runtime ultimately resolves inheritance in session cwd. Catalog refresh adds newly discovered rows without discarding drafts.
 
 - Agent search filters the loaded catalog by name, description, and source without changing assignments or delegation flags.
-
 
 ## Import, copy and deletion
 
@@ -95,18 +113,31 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Session copy accepts a known project or the system folder picker and writes only after explicit confirmation. Invalid UTF-8 is rejected before creating a result, without lossy conversion. A post-write list refresh failure preserves known per-item outcomes with a separate warning rather than inviting a blind repeat of a confirmed success.
 
+- After creating a new copy, Open new copy starts the exact new file only on a separate click. Existing skipped destinations and copies missing from the refreshed list are never opened from this dialog. Desktop sends no prompt. This action is unavailable for copies that contain scheduler records, are too large to verify, or contain malformed records.
 
 ## History and completed answers
+
+- In saved history, **Dialogue + service** marks compactions found in the loaded portion. Use **Go to last compaction** to jump to the last such record in file order. The method is shown only when OMP records a recognized value, not inferred from warnings or settings. The after value is an estimate, not the size of the next request. The marker does not expose the summary or show which boundary the current model replays. **Dialogue only**, search and message copying do not include it.
+
+- When opening a saved transcript, Desktop can show the count and earliest local due time from a complete, readable OMP 19.4 `/schedule` snapshot. OMP may send those prompts after resume. This is not live or delivery status; an absent notice does not establish an empty queue. Unsent prompt bodies in scheduler snapshots are omitted from service rows, search and transcript copies. Desktop does not change the queue or start OMP to read it.
+- In a fully loaded history, bookmark one user or assistant message per session. **Go to bookmark** returns to it after restarting Desktop. Desktop keeps up to 128 recently set bookmarks on this device, without storing message text or changing the history file. Messages without a verifiable source ID cannot be bookmarked; Desktop refuses to jump from a partial snapshot or when the source session path, ID, creation time, or working folder no longer matches.
+- OMP labels created with `/tree` are available as read-only shortcuts in a complete saved dialogue. Pick a label and use **Go to OMP label** to jump to its message without starting OMP or changing the active branch. The list excludes labels on non-dialogue entries and is separate from the local Desktop bookmark.
+- Open **Message bookmarks** in the project overview to jump to a marked message in that project, even in a session outside the recent cards. It reads only the selected history; OMP does not start.
+- The search button in the project sessions header searches message text in up to 20 recent sessions, only after explicit submission. The current project is the default; choose another visible project by name and path without switching the workspace. Each search covers one project. It searches user and assistant dialogue; tool output and thinking are omitted. It reads small bounded windows at the start and end of long files and reports partial/skipped coverage. Open a match to filter its transcript by the same phrase without starting OMP.
+- In a project's history, open **Scheduled prompts** to see matching sessions ordered by their earliest saved due time. It uses complete file summaries of up to 4 MiB each, as last read; an omitted session does not prove that its queue is empty. This read-only panel doesn't start OMP, switch tabs, or display unsent text. It omits ambiguous IDs and requires the exact recorded project path.
 
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 
 - Large transcripts use bounded reads: the UI shows the beginning and latest entries and explicitly marks the omitted middle. Malformed records in the read portion and an incomplete final line are reported separately; reading never changes the source file.
+- A complete saved OMP transcript can show the process exit recorded as its last entry, with local time. No marker is inferred from missing output, and this is not live terminal status. Reading never resumes the session.
 
-- After an answer finishes, a collapsed panel appears above the terminal: Show answer reveals Markdown, tables and code blocks, with code-block copy, whole-message text/Markdown copy, previous-answer navigation and collapse controls. New and restored answers do not force expansion; no Escape or focus interception is added. The full terminal is shown while the next request runs; its process, input and draft stay intact. The panel reads persisted answers from the current session's JSONL rather than parsing terminal output, and excludes tool calls, reasoning and aborted answers. Saved answers are available again when the session is resumed after a Desktop restart.
+- Show answer reveals a saved answer above the terminal, with Markdown, tables, code-block and whole-message copy controls, and answer navigation. New and restored answers start collapsed. The panel only appears once there is a saved answer or a read error. You can open a saved answer while OMP is running without losing the terminal or its draft; Reread file is unavailable during a run. The panel reads persisted answers from the current session’s JSONL, not terminal output, and excludes tool calls, reasoning and aborted answers. Saved answers are available when you resume a session after restarting Desktop.
+
+- When “Expand completed answers to fill the pane” is on, opening or selecting an answer while OMP is idle can hide the terminal. Escape within the full-pane answer collapses it and returns focus to the terminal. A new request brings the terminal back; the answer only fills the pane again after you open or select it while OMP is idle.
 
 - Latest loaded answer jumps to the end of the current completed-answer snapshot and expands the panel. It does not reread the file, acknowledge reading or promise the last answer of a live branch.
 
-- Completed-answer reads validate JSON without materializing user messages, tool results or service records as JSON trees. Unrelated window updates do not rerender an unchanged answer's Markdown; switching tabs preserves the selected answer, collapse state and panel scroll position.
+- Completed-answer reads validate JSON without materializing user messages, tool results or service records as JSON trees. Unrelated window updates do not rerender an unchanged answer's Markdown; switching between idle tabs preserves the selected answer, display mode and scroll position.
 
 - Read above the current terminal opens the latest saved messages in Dialogue only mode without stopping OMP or changing the input draft. This is a JSONL snapshot: new records appear after Reread file, without sending a model request.
 
@@ -114,24 +145,48 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Code-fence handling matches the installed Markdown lexer: a tab-suffixed fence remains in the body when the lexer does not recognize it as a close. The following text remains available for display, search and code-block copy.
 
+- In a large saved transcript, **Browse in parts** opens a section near the omitted middle. Earlier and Later read 1 MiB blocks with bounded boundary lookahead and display only plain-text questions and answers. Unreadable and oversized records are disclosed; the limited view does not run search, Desktop copy/export actions, or OMP. If the file changes between parts, return to the overview and refresh it. No session files are edited.
+
+- **Wrap code lines** makes long code lines fit the formatted transcript. It is off when the reader opens, and never alters source Markdown or copied text. Switching it keeps the visible active search match, or the reading message if the match is out of view.
+
 - Transcript search scans all loaded visible text in the selected mode, not just onscreen rows: `Ctrl+F`, an occurrence counter, next/previous navigation and highlights across Markdown formatting and link labels. Queries are literal and Unicode case-insensitive; occurrence counts and navigation are not capped. A compact index stores UTF-16 offsets. Each mounted entry materializes at most 512 highlight ranges, centered around the current match in its entry; each entry renders at most 512 `mark` elements, including match fragments across Markdown nodes. The current match retains a highlight anchor; full text and copying are never truncated. `Escape` clears a nonempty query without closing the reader; with an empty query it closes the reader. The middle omitted by bounded file reads is not searched.
 
-- Aa optionally makes transcript search case-sensitive; case-insensitive matching remains the default. Session details describe the loaded snapshot rather than live OMP. Jump to one of the first 100 loaded user messages, or copy the loaded dialogue as Markdown independently of search/display filters. Copy is bounded to 4 Mi UTF-16 code units, refuses overflow rather than silently truncating, and is not a complete session export; inspect private data before sharing.
+- Aa optionally makes transcript search case-sensitive; case-insensitive matching remains the default. Session details describe the loaded snapshot rather than live OMP. Jump to one of the first 100 loaded user messages. In ordinary modes, copy the loaded dialogue as Markdown independently of search/display filters. Copy is bounded to 4 Mi UTF-16 code units, refuses overflow rather than silently truncating, and is not a complete session export; inspect private data before sharing.
+
+- Use **Saved branch** in the transcript reader to view only the dialogue on the last branch saved by Oh My Pi. It is not necessarily the branch selected in a running terminal. Search, Source view and individual message copy stay in this branch; bulk dialogue copy and Open and reread are not available in this mode. If Desktop cannot verify the branch, it shows no branch dialogue and does not fall back to the full history. Choose an ordinary mode to return explicitly. Nothing is written to the session and no OMP process is started.
+
+- **Save loaded dialogue (.md)** writes the same bounded Markdown excerpt to a new file in a folder you choose. It does not use the clipboard, reread history, or include tools or attachments. Search and display filters do not limit the excerpt. Existing files are not replaced: if `omp-dialogue.md` already exists, the app chooses the next available numbered name. Cancelling does not create a file. The excerpt can contain private data; it is not a backup.
+- If saved answers have usable OMP measurements, **Answer timings** lists up to 20 of the longest requests in the loaded reader view. The two columns show time to the first model token and the recorded duration of the request, not elapsed time for the whole turn. OMP's first-token measurement depends on the provider and can precede the first visible text. A missing first-token measurement is shown as missing, not estimated. Select an answer preview to find its message in the transcript. Reading timings does not start OMP, contact the provider or change history.
+- Session details → Models and thinking lists at most the last 100 recognized model and thinking-level events in the loaded history, in recorded order. It distinguishes the recorded selector from the recorded effective thinking level. Role markers for session-level switches are not presented as roles. It flags an explicit runtime fallback without showing raw failures. Rows can come from different branches; this is not current runtime state or per-answer model attribution. No session is launched or changed.
+- Session files shows a read-only list of paths from the saved native Oh My Pi file-change journal for the selected history. Literal paths, the number of recorded changes, and the last recorded time do not describe the current Git diff, undo an operation, or account for all edits. The panel never opens those files or reads journal blobs. A journal has no independent session ID: it is selected by Oh My Pi’s native sidecar location, not treated as an authenticated audit log. An absent, redirected, busy, incomplete, or oversized journal is reported as unavailable.
+- In **Session files**, **View edits** shows the text and removed-line counts that Oh My Pi stored inline for the selected path. It reads no project files, original contents or external blobs, does not apply or revert any edit, and is not a current Git diff. If the journal changed after the file list opened, reopen Session files to read the new snapshot.
 
 - Opening a transcript from the sidebar remembers the message and offset during the current Desktop run; sessions keep independent positions and nothing is written to JSONL. Rereading preserves the position, and switching source/formatted views keeps the current message. `Tab` focuses the transcript viewport for arrows, `PageUp` / `PageDown`, `Home`, and `End`.
 
 - Resizing the window preserves the visible message and its intra-message offset, clamping the offset if the message becomes shorter. Both explicit Clear search buttons return focus to the search field; latest-message navigation reaches the bottom even for an oversized message and does not steal focus.
 
+- **Select messages** copies only the explicitly checked user and assistant messages to the system clipboard as Markdown, in transcript order. Selections outside the viewport stay counted. Rereading or changing the transcript clears the selection; no empty or oversized excerpt is copied.
 
 ## Terminals and rendering
+
+- The terminal toolbar can set a different text size in each open tab (8–32 px). The Default option follows Settings; a tab override is not saved and does not change other tabs or restart Oh My Pi.
+- The top bar can reopen the last individually closed, known saved OMP session during the current Desktop run. Reopen starts a normal new terminal for the same saved history; earlier terminal output and unsent input are not restored. An unavailable or changed history is not replaced with another session.
+- The pencil button gives the active terminal a temporary working name, even before a session is saved. The name is searchable alongside the automatic title, and Reset restores the automatic name. This changes neither the saved session title nor the running process; closing the tab discards its working name.
 
 - Multiple concurrent terminal tabs.
 
 - Alt+Shift+Left/Right on a header reorders its tab. Open-tab search matches title/path and explicitly focuses the selected terminal. Close successfully exited tabs selects only exit-success tabs without a model switch or input recovery. Running/failed/unknown tabs remain. Closed terminal output is discarded, including utility output not stored in JSONL; saved session history is retained.
+- Open-tab search also offers a terminal-text mode. Check up to 256 recent display rows in the current xterm buffer of up to 12 filtered tabs (current first, then from the end of the strip), without visiting each tab. In a fullscreen alternate buffer it cannot find scrollback outside that buffer. A match is within one display row. The picker shows only the matching tabs, not terminal snippets, and rechecks the match before focusing the tab. It does not read saved transcripts, store output, or send or launch anything.
 
 - Open-tab search can also filter observed process state: all, running or exited. The filter intersects title/path search without stopping, restarting or automatically selecting terminals.
 
+- The split-view button previews the live terminal of another open tab without moving input or tab selection. Click its normal tab to interact; the preview removes itself when that tab closes. The preview jumps to the latest output and fits the existing PTY to the smaller pane; it does not restart the process. A narrow workspace stacks the panes. The preview is not saved across Desktop restarts.
+- An open background tab is marked when Desktop observes new saved answer text. The tab picker can show only those tabs. Selecting a marked tab clears its marker; old history, tool steps and errors alone do not count. Markers do not persist after restart.
+- When the running OMP session records an outstanding tool confirmation, Desktop marks that terminal tab and its entry in open-tab search. OMP 19.4.0 was checked. The cue is based on readable records for the current run; if they are unavailable, it may be absent. Open the terminal to review and respond directly in OMP. Desktop does not confirm, decline, or change the runtime settings.
+
 - Closing the final terminal tab restores lost focus to Home's New session action, to Open folder when no workspace is selected, or to another enabled Home action when launching is unavailable. Restoration requires focus to have belonged to the removed interface; canceled closes and a newer focus choice outside it are respected. An initially empty workspace is not autofocused.
+
+- Closing the main window asks before stopping active terminals. **Keep open** or dismissing the dialog leaves them running; Desktop does not save unsubmitted terminal input when closing. If a terminal is starting or switching, wait for that operation and try again. An idle window closes normally. This applies to the window close action, not an operating-system shutdown or updater relaunch.
 
 - The Selected project overview button to the left of the terminal tabs opens Home without closing terminals. Selecting a tab or resuming a session returns to the terminal; overview navigation is disabled during launch and Desktop update installation.
 
@@ -151,10 +206,9 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - On Linux, Settings does not blur the terminal behind it; rotating indicators and refresh buttons, the moving progress bar, and shimmer placeholders are disabled. Loading status, warnings, data, and refresh controls remain available without continuous animation.
 
-
 ## Settings and recovery
 
-- Configurable OMP executable, session root, models, language, and fonts. Settings → General → Interface text scale enlarges application text from 100% to 200%, persists across restarts, and does not change the independent terminal font size.
+- Configurable OMP executable, session root, models, language, and fonts. Settings → General → Interface text scale enlarges application text from 100% to 200%, persists across restarts, and does not change the independent terminal font size. Settings → General also offers the «Expand completed answers to fill the pane» option, which is off by default.
 
 - Every integer terminal font size from 8–32 px is selectable. Settings categories support Up/Down, Home/End and one tab stop. Prefers-reduced-motion disables subsequent xterm smooth scrolling without recreating the terminal; Linux still uses zero duration.
 
@@ -165,6 +219,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Settings, transcripts and OMP/Codex import dialogs contain keyboard focus: `Tab` / `Shift+Tab` cycle through available controls, `Escape` respects nested controls, and closing restores focus to the available opener. While a native select has focus, `Escape` does not close the dialog, even when its popup is already closed: first `Tab` to a different control type or use the close button. An import cannot be dismissed while it is running.
 
 - Opening the model picker focuses search immediately. `Enter` in search selects the highlighted model; arrow keys enter the options. Background settings updates retain the active model by selector instead of resetting keyboard navigation. Model selection, `Escape`, and Done return focus to the trigger. Moving to another control is respected, and supported thinking modifiers are preserved.
+
+- **Find a setting** searches common field and section names; choose a result to go there without saving or discarding edits. It does not search saved values or the runtime settings schema.
 
 - Settings → General includes a keyboard shortcut reference with each action's scope; it does not rebind OMP keys.
 
@@ -192,7 +248,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - OMP operation exposes numeric, boolean and enum settings supported by the installed runtime: search, categories, changed-only filtering and reset to the OMP schema default. Saving checks conflicts; project settings retain precedence and running processes are not restarted.
 
-
 ## Resources and diagnostics
 
 - The resource monitor reports available RAM, swap pressure, free space for sessions, the workspace and temporary files, plus RSS for Desktop and direct OMP processes. A project change or visibility return during a sample queues one catch-up for the current state; periodic ticks do not accumulate a backlog. It never terminates processes or deletes data automatically.
@@ -211,12 +266,13 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - An unavailable path does not abort other resource measurements: the panel shows a partial result with the path and reason. The next sample clears the warning after recovery; missing paths are never replaced by an ancestor disk. An error without a snapshot displays a warning rather than a successful check.
 
-
 ## Navigation, links and keyboard
 
 - The project sidebar has persisted expanded, compact and auto-hide modes (`Ctrl+B`). Auto-hide and global shortcuts do not interfere with import or transcript dialogs; after removing a workspace, lost focus returns to Open folder without stealing focus from another control the user selected.
 
 - The first keyboard navigation link, Skip to workspace, focuses the main landmark, including Home without terminals. It does not select a session or move focus outside a modal or startup-recovery guard.
+
+- Click the current project in the top bar to search all known projects by name or full path, even with the rail hidden. Enter opens a single match; Escape returns to the top bar. Switching opens the project overview without launching or closing a terminal.
 
 - The expanded project rail supports name/path search and local Default/Name ordering with natural numeric comparison. Search does not select a project, and a nonempty query reveals full paths. Ordering is not persisted between launches. Home can explicitly copy the selected project path verbatim without normalization.
 
@@ -234,7 +290,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - In agent tabs, non-composing Backspace/Delete keydown with an xterm screen selection is consumed instead of calculating deletion from screen cells. Selection remains available for Copy/Reply; ordinary typing and Ctrl+A then Backspace without a selection retain existing behavior. This is a narrow guard, not an OMP semantic editor or a general IME guarantee.
 
-
 ## Session ownership and launch
 
 - Cross-process ownership of session JSONL uses an OS lease: active resume/discovered/delete/import operations hold the lock through Update-import atomic replacement and transaction recovery. An active session is not overwritten; first-path publication agrees with the lease and UI tab. Stale metadata requires explicit reclaim. Crash remnants are retained in bounded quarantine; silent automatic takeover is not performed.
@@ -242,7 +297,6 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - A second launch with `--project <path>`, `-p <path>`, or a positional path forwards the workspace to the existing window and restores its focus. Relative paths resolve against the second process's working directory, not the first window's. Ambiguous Windows paths relative to another drive (for example, `C:repo` when launched from `D:`) are explicitly rejected: supply an absolute path instead.
 
 - The `--` delimiter ends project-flag parsing: the next argument is a literal path, even if it looks like `--project=repo`. Explicit flags before the delimiter retain their precedence.
-
 
 ## Update channels
 
@@ -257,3 +311,9 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - If the SDK confirmed installation but a relaunch call returning to the app failed, the next explicit retry performs relaunch only, without downloading or installing again; active-terminal confirmation is checked again. State lives in the current native process, not a durable installation journal. On Windows the SDK exits after launching the external installer; that transition alone is not proof of successful installation.
 
 - One codebase and installable packages for Windows and Linux.
+
+Use the magnifier in the Oh My Pi terminal, or **Ctrl+Shift+F** when it has focus, to find literal, case-sensitive text in that tab’s current terminal buffer. Enter selects the next match; Shift+Enter selects the previous one. Escape closes the search and returns to the terminal. The search does not send its query to Oh My Pi or search saved session history. If Oh My Pi switches to its fullscreen screen, its current buffer does not include the normal scrollback. Very large buffers can exceed the search limit, especially when lines wrap.
+
+### Saved side questions
+
+In the saved transcript, open **Side questions (/btw)** to read the questions, answers and follow-ups that Oh My Pi saved separately from the main dialogue. Desktop never starts or resumes OMP, sends a request, or opens nested agents’ histories for this view. The window shows saved text and saved status, not a live inference indicator. Long text and omitted entries are marked; a missing or blocked archive is not an empty saved history. Attachments, on-disk display title sidecars, and internal errors are not displayed.

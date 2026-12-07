@@ -8,9 +8,26 @@ import { attachTerminal, resizeTerminal, writeTerminal, writeTerminalBinary } fr
 import { TerminalView } from "./TerminalView"
 import type { PtyOutputEvent, PtyExitEvent, TerminalTab } from "./types"
 import { forgetTerminalContinuity } from "./terminalContinuity"
+import type { TerminalOutputReader } from "./terminalOutputSearch"
+
+type MockBuffer = {
+  viewportY: number
+  baseY: number
+  cursorY: number
+  length: number
+  type: "normal" | "alternate"
+}
+type MockMarker = { line: number; isDisposed: boolean; dispose: () => void }
 
 const terminalState = vi.hoisted(() => ({
   selection: "",
+  searchNext: vi.fn(),
+  searchPrevious: vi.fn(),
+  searchClear: vi.fn(),
+  searchDispose: vi.fn(),
+  parsedFind: null as (() => void) | null,
+  mockLineCount: 0,
+  mockWrapGroup: 0,
   keyHandler: null as ((event: KeyboardEvent) => boolean) | null,
   binaryHandler: null as ((data: string) => void) | null,
   dataHandler: null as ((data: string) => void) | null,
@@ -25,13 +42,19 @@ const terminalState = vi.hoisted(() => ({
   outputListener: null as ((event: { payload: PtyOutputEvent }) => void) | null,
   writeCallbacks: [] as Array<() => void>,
   written: [] as string[],
+  searchRows: [] as string[],
   scrollToBottom: vi.fn(),
+  scrollToLine: vi.fn(),
+  markJumpAppliedImmediately: false,
+  registerMarker: vi.fn(),
+  bufferChanged: null as ((buffer?: MockBuffer) => void) | null,
+  marker: null as MockMarker | null,
   fitThrows: false,
   instance: null as {
     cols: number
     rows: number
     options: Record<string, unknown>
-    buffer: { active: { viewportY: number; baseY: number } }
+    buffer: { active: MockBuffer }
   } | null,
 }))
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
@@ -58,13 +81,93 @@ vi.mock("@xterm/addon-fit", () => ({
     }
   },
 }))
+vi.mock("@xterm/addon-search", () => ({
+  SearchAddon: class {
+    findNext(query: string, options: unknown) {
+      return terminalState.searchNext(query, options)
+    }
+    findPrevious(query: string, options: unknown) {
+      return terminalState.searchPrevious(query, options)
+    }
+    dispose() {
+      terminalState.searchDispose()
+    }
+    clearDecorations() {
+      terminalState.searchClear()
+    }
+  },
+}))
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }))
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80
     rows = 24
     modes = { bracketedPasteMode: false, mouseTrackingMode: "none" }
-    buffer = { active: { viewportY: 0, baseY: 0, cursorX: 6, cursorY: 0 } }
+    buffer = {
+      active: {
+        viewportY: 0,
+        baseY: 0,
+        cursorX: 6,
+        cursorY: 0,
+        get length() {
+          return Math.max(
+            this.markLength,
+            terminalState.searchRows.length,
+            terminalState.mockLineCount,
+          )
+        },
+        set length(value: number) {
+          this.markLength = value
+        },
+        markLength: 24,
+        getLine(index: number) {
+          return {
+            isWrapped: terminalState.mockWrapGroup > 0 && index % terminalState.mockWrapGroup !== 0,
+            translateToString: () => terminalState.searchRows[index] ?? "",
+          }
+        },
+        type: "normal",
+      } as MockBuffer & {
+        cursorX: number
+        markLength: number
+        getLine: (index: number) => { isWrapped: boolean; translateToString: () => string }
+      },
+      listeners: new Set<(buffer: MockBuffer) => void>(),
+      onBufferChange(callback: (buffer: MockBuffer) => void) {
+        this.listeners.add(callback)
+        const active = this.active
+        terminalState.bufferChanged = (buffer = active) => {
+          for (const listener of this.listeners) listener(buffer)
+        }
+        return { dispose: () => this.listeners.delete(callback) }
+      },
+    }
+    registerMarker(offset: number) {
+      terminalState.registerMarker(offset)
+      const listeners: Array<() => void> = []
+      const marker = {
+        line: this.buffer.active.baseY + this.buffer.active.cursorY + offset,
+        isDisposed: false,
+        dispose() {
+          if (marker.isDisposed) return
+          marker.isDisposed = true
+          marker.line = -1
+          for (const listener of listeners) listener()
+        },
+        onDispose(listener: () => void) {
+          listeners.push(listener)
+        },
+      }
+      terminalState.marker = marker
+      return marker
+    }
+    scrollToLine(line: number) {
+      terminalState.scrollToLine(line)
+      terminalState.markJumpAppliedImmediately = this.options.smoothScrollDuration === 0
+      if (!terminalState.markJumpAppliedImmediately) return
+      this.buffer.active.viewportY = Math.min(line, this.buffer.active.baseY)
+      terminalState.scrollChanged?.()
+    }
     options: Record<string, unknown>
     private readonly input = document.createElement("textarea")
     constructor(options: Record<string, unknown>) {
@@ -89,6 +192,13 @@ vi.mock("@xterm/xterm", () => ({
       terminalState.selectionChanged = callback
       return { dispose() {} }
     }
+    onWriteParsed(callback: () => void) {
+      terminalState.parsedFind = callback
+      return { dispose() {} }
+    }
+    onResize() {
+      return { dispose() {} }
+    }
     onScroll(callback: () => void) {
       terminalState.scrollChanged = callback
       return { dispose() {} }
@@ -108,7 +218,7 @@ vi.mock("@xterm/xterm", () => ({
       return terminalState.selection
     }
     getSelectionPosition() {
-      return terminalState.selectionRange
+      return terminalState.selection ? terminalState.selectionRange : undefined
     }
     clearSelection() {
       terminalState.clear()
@@ -186,15 +296,20 @@ let root: Root
 beforeEach(async () => {
   vi.clearAllMocks()
   terminalState.selection = ""
+  terminalState.mockLineCount = 0
+  terminalState.mockWrapGroup = 0
   terminalState.keyHandler = null
   terminalState.dataHandler = null
   terminalState.selectionRange = { start: { x: 2, y: 0 }, end: { x: 6, y: 0 } }
   terminalState.fitThrows = false
   terminalState.instance = null
   terminalState.scrollChanged = null
+  terminalState.bufferChanged = null
+  terminalState.marker = null
   terminalState.outputListener = null
   terminalState.writeCallbacks = []
   terminalState.written = []
+  terminalState.searchRows = []
   forgetTerminalContinuity(tab.id)
   vi.stubGlobal(
     "ResizeObserver",
@@ -689,6 +804,58 @@ it("does not take focus from open tab search during attachment, activation or de
   }
 })
 
+it("keeps the previous-tab control focused through passive reactivation and delayed attachment", async () => {
+  const attachment = await vi.mocked(attachTerminal).mock.results[0].value
+  let finishAttachment!: (value: typeof attachment) => void
+  vi.mocked(attachTerminal).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishAttachment = resolve
+    }),
+  )
+  const frames: FrameRequestCallback[] = []
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback))
+  const previous = document.createElement("button")
+  previous.className = "terminal-previous-tab"
+  document.body.appendChild(previous)
+  const pending = { ...tab, id: "previous-tab-pending" }
+  const render = (active: boolean, sequence: number) =>
+    root.render(
+      <TerminalView
+        tab={pending}
+        active={active}
+        focusRequestSequence={sequence}
+        language="en"
+        terminalFontFamily="monospace"
+        terminalFontSize={14}
+        platform="linux"
+        onExit={() => undefined}
+        onError={() => undefined}
+        onReady={() => undefined}
+      />,
+    )
+  const flush = async () => act(async () => frames.splice(0).forEach((frame) => frame(0)))
+  try {
+    await act(async () => render(true, 1))
+    await flush()
+    await act(async () => render(false, 0))
+    previous.focus()
+    terminalState.focus.mockClear()
+    await act(async () => render(true, 0))
+    await flush()
+    expect(document.activeElement).toBe(previous)
+    expect(terminalState.focus).not.toHaveBeenCalled()
+    await act(async () => finishAttachment(attachment))
+    await flush()
+    expect(document.activeElement).toBe(previous)
+    expect(terminalState.focus).not.toHaveBeenCalled()
+    await act(async () => render(true, 3))
+    await flush()
+    expect(document.activeElement).toBe(container.querySelector(".mock-terminal-input"))
+  } finally {
+    previous.remove()
+  }
+})
+
 it.each(["linux", "windows"] as const)(
   "does not take modal input focus when a delayed %s attachment finishes",
   async (platform) => {
@@ -735,6 +902,54 @@ it.each(["linux", "windows"] as const)(
       expect(document.activeElement).toBe(input)
     } finally {
       dialog.remove()
+    }
+  },
+)
+
+it.each(["linux", "windows"] as const)(
+  "does not take tab-search trigger focus when a delayed %s attachment finishes",
+  async (platform) => {
+    const baseline = await vi.mocked(attachTerminal).mock.results[0].value
+    let resolveAttachment!: (value: typeof baseline) => void
+    vi.mocked(attachTerminal).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveAttachment = resolve
+      }),
+    )
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      return frames.push(callback)
+    })
+    const trigger = document.createElement("button")
+    trigger.className = "terminal-tab-picker-trigger"
+    try {
+      await act(async () =>
+        root.render(
+          <TerminalView
+            tab={{ ...tab, id: `trigger-attach-${platform}` }}
+            active
+            focusRequestSequence={0}
+            language="en"
+            terminalFontFamily="monospace"
+            terminalFontSize={14}
+            platform={platform}
+            onExit={() => undefined}
+            onError={() => undefined}
+            onReady={() => undefined}
+          />,
+        ),
+      )
+      await act(async () => frames.splice(0).forEach((frame) => frame(0)))
+      expect(document.activeElement).toBe(container.querySelector(".mock-terminal-input"))
+      document.body.appendChild(trigger)
+      trigger.focus()
+      terminalState.focus.mockClear()
+      await act(async () => resolveAttachment(baseline))
+      await act(async () => frames.splice(0).forEach((frame) => frame(0)))
+      expect(terminalState.focus).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(trigger)
+    } finally {
+      trigger.remove()
     }
   },
 )
@@ -817,6 +1032,59 @@ it("returns to the latest output only while scrolled back", async () => {
   expect(buffer.viewportY).toBe(buffer.baseY)
   expect(container.querySelector(".terminal-scroll-bottom")).toBeNull()
   expect(terminalState.focus).toHaveBeenCalled()
+})
+
+it("follows new output from a formerly scrolled tab in preview without focusing its terminal", async () => {
+  const buffer = terminalState.instance!.buffer.active
+  act(() => {
+    buffer.baseY = 26
+    buffer.viewportY = 8
+    terminalState.scrollChanged?.()
+  })
+  expect(container.querySelector(".terminal-scroll-bottom")).not.toBeNull()
+  const frames: FrameRequestCallback[] = []
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback))
+  await act(async () =>
+    root.render(
+      <TerminalView
+        tab={tab}
+        active={false}
+        monitoring
+        focusRequestSequence={0}
+        language="en"
+        terminalFontFamily="monospace"
+        terminalFontSize={14}
+        platform="linux"
+        onExit={() => undefined}
+        onError={() => undefined}
+        onReady={() => undefined}
+      />,
+    ),
+  )
+  act(() => frames.splice(0).forEach((frame) => frame(0)))
+  expect(buffer.viewportY).toBe(26)
+  act(() => {
+    terminalState.dataHandler?.("preview should not send")
+    terminalState.binaryHandler?.("x")
+  })
+  expect(writeTerminal).not.toHaveBeenCalled()
+  expect(writeTerminalBinary).not.toHaveBeenCalled()
+  expect(terminalState.focus).not.toHaveBeenCalled()
+  expect(container.querySelector(".terminal-scroll-bottom")).toBeNull()
+
+  act(() => {
+    terminalState.outputListener?.({
+      payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("newest\r\n") },
+    })
+    buffer.baseY = 35
+    buffer.viewportY = 13
+    terminalState.scrollChanged?.()
+    terminalState.writeCallbacks.shift()?.()
+  })
+  expect(buffer.viewportY).toBe(35)
+  expect(terminalState.instance!.buffer.active).toBe(buffer)
+  expect(terminalState.focus).not.toHaveBeenCalled()
+  expect(attachTerminal).toHaveBeenCalledOnce()
 })
 
 it("recovers an output-induced viewport jump when following live output", () => {
@@ -915,6 +1183,49 @@ it("replays a new display and de-duplicates live events received while attachmen
   expect(terminalState.written.join("")).toBe(
     "old retained output\r\nduring attach\r\nafter snapshot\r\n",
   )
+})
+
+it("reports buffered terminal text as unavailable until the attachment replay is parsed", async () => {
+  const snapshot = await vi.mocked(attachTerminal).mock.results[0].value
+  await act(async () => root.render(null))
+  vi.mocked(attachTerminal).mockResolvedValueOnce({
+    ...snapshot,
+    data: btoa("snapshot marker"),
+    generation: 1,
+    firstSeq: 1,
+    lastSeq: 1,
+    nextSeq: 2,
+  })
+  const register = vi.fn<(id: string, reader: TerminalOutputReader | null) => void>()
+  await act(async () =>
+    root.render(
+      <TerminalView
+        active={false}
+        focusRequestSequence={0}
+        language="en"
+        platform="windows"
+        terminalFontFamily="monospace"
+        terminalFontSize={14}
+        onError={vi.fn()}
+        onExit={vi.fn()}
+        onReady={vi.fn()}
+        registerOutputReader={register}
+        tab={tab}
+      />,
+    ),
+  )
+  const read = register.mock.lastCall?.[1]
+  expect(terminalState.writeCallbacks).toHaveLength(1)
+  expect(read?.("snapshot marker", "en")).toBe("unavailable")
+  act(() => {
+    terminalState.searchRows = ["snapshot marker"]
+    terminalState.writeCallbacks.shift()?.()
+  })
+  expect(read?.("snapshot marker", "en")).toBe("match")
+  expect(writeTerminal).not.toHaveBeenCalled()
+  await act(async () => root.render(null))
+  expect(register).toHaveBeenLastCalledWith(tab.id, null)
+  expect(read?.("snapshot marker", "en")).toBe("unavailable")
 })
 
 async function renderMotionTerminal(platform = "windows") {
@@ -1244,3 +1555,320 @@ it.each(["exit listener", "attachment"])(
     expect(stopExit).toHaveBeenCalledTimes(stage === "attachment" ? 1 : 0)
   },
 )
+
+it("searches only in the terminal buffer and returns focus without sending the query", async () => {
+  terminalState.searchNext.mockReturnValueOnce(true)
+  terminalState.searchPrevious.mockReturnValueOnce(false)
+  const key = new KeyboardEvent("keydown", {
+    key: "F",
+    code: "KeyF",
+    ctrlKey: true,
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  })
+  act(() => expect(terminalState.keyHandler?.(key)).toBe(false))
+  const panel = container.querySelector<HTMLElement>(".terminal-buffer-find")!
+  const input = panel.querySelector("input")!
+  expect(panel.hidden).toBe(false)
+  expect(document.activeElement).toBe(input)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      "[exact]",
+    )
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const press = (key: string, shiftKey = false, isComposing = false) => {
+    act(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key,
+          shiftKey,
+          isComposing,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+  }
+  press("Enter", false, true)
+  expect(terminalState.searchNext).not.toHaveBeenCalled()
+  press("Enter")
+  expect(terminalState.searchNext).toHaveBeenCalledWith("[exact]", {
+    caseSensitive: true,
+    regex: false,
+  })
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("Match selected.")
+  press("Enter", true)
+  expect(terminalState.searchPrevious).toHaveBeenCalledWith("[exact]", {
+    caseSensitive: true,
+    regex: false,
+  })
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe(
+    "Not found in the current buffer.",
+  )
+  act(() => terminalState.bufferChanged?.())
+  expect(terminalState.searchDispose).toHaveBeenCalledOnce()
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("")
+  press("Escape")
+  expect(panel.hidden).toBe(true)
+  expect(document.activeElement).toBe(container.querySelector(".mock-terminal-input"))
+  expect(input.value).toBe("")
+  expect(writeTerminal).not.toHaveBeenCalled()
+  expect(writeTerminalBinary).not.toHaveBeenCalled()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("removes search and its xterm selection before terminal focus can accept input", async () => {
+  terminalState.searchNext.mockImplementationOnce(() => {
+    terminalState.selection = "fixture match"
+    return true
+  })
+  const trigger = container.querySelector<HTMLButtonElement>(".terminal-buffer-find-trigger")!
+  const panel = container.querySelector<HTMLElement>(".terminal-buffer-find")!
+  const input = panel.querySelector("input")!
+  act(() => trigger.click())
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      "fixture match",
+    )
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  expect(terminalState.selection).toBe("fixture match")
+  const terminal = container.querySelector<HTMLTextAreaElement>(".mock-terminal-input")!
+  act(() => terminal.focus())
+  expect(document.activeElement).toBe(terminal)
+  expect(panel.hidden).toBe(true)
+  expect(terminalState.selection).toBe("")
+  expect(writeTerminal).not.toHaveBeenCalled()
+
+  terminalState.selection = "user selection before search"
+  act(() => trigger.click())
+  act(() => terminal.focus())
+  expect(panel.hidden).toBe(true)
+  expect(terminalState.selection).toBe("user selection before search")
+})
+
+it("invalidates cached text after redraw and bounds a pathological wrapped line", async () => {
+  terminalState.searchNext.mockReturnValue(true)
+  const trigger = container.querySelector<HTMLButtonElement>(".terminal-buffer-find-trigger")!
+  const panel = container.querySelector<HTMLElement>(".terminal-buffer-find")!
+  const input = panel.querySelector("input")!
+  act(() => trigger.click())
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      "literal",
+    )
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const enter = () =>
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  enter()
+  expect(terminalState.searchNext).toHaveBeenCalledOnce()
+  act(() => terminalState.parsedFind?.())
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("")
+  enter()
+  expect(terminalState.searchDispose).toHaveBeenCalledOnce()
+  terminalState.mockLineCount = 600
+  terminalState.mockWrapGroup = 999
+  enter()
+  expect(terminalState.searchNext).toHaveBeenCalledTimes(2)
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe(
+    "The current buffer is too large to search.",
+  )
+  terminalState.mockLineCount = 5000
+  terminalState.mockWrapGroup = 100
+  enter()
+  expect(terminalState.searchNext).toHaveBeenCalledTimes(2)
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe(
+    "The current buffer is too large to search.",
+  )
+  terminalState.mockLineCount = 12000
+  terminalState.mockWrapGroup = 0
+  enter()
+  expect(terminalState.searchNext).toHaveBeenCalledTimes(3)
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("Match selected.")
+  expect(writeTerminal).not.toHaveBeenCalled()
+})
+
+function buttonNamed(label: string) {
+  return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+}
+
+it("marks the visible scrollback and jumps without focusing or writing to the terminal", () => {
+  const b = terminalState.instance!.buffer.active
+  Object.assign(b, { viewportY: 20, baseY: 72, cursorY: 8, length: 96 })
+  const pin = buttonNamed("Mark the top visible line")
+  pin.focus()
+  act(() => pin.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })))
+  act(() => pin.click())
+  expect(terminalState.registerMarker).toHaveBeenCalledWith(-60)
+  expect(document.activeElement).toBe(pin)
+  Object.assign(b, { viewportY: 80, baseY: 80, length: 104 })
+  terminalState.marker!.line = 19
+  const jump = buttonNamed("Jump to mark")
+  jump.focus()
+  act(() => jump.click())
+  expect(terminalState.scrollToLine).toHaveBeenCalledWith(19)
+  expect(b.viewportY).toBe(19)
+  expect(document.activeElement).toBe(jump)
+  expect(terminalState.focus).not.toHaveBeenCalled()
+  expect(writeTerminal).not.toHaveBeenCalled()
+  expect(writeTerminalBinary).not.toHaveBeenCalled()
+})
+
+it("replaces a mark and refuses a jump after its line leaves the buffer", () => {
+  act(() => buttonNamed("Mark the top visible line").click())
+  const original = terminalState.marker!
+  act(() => buttonNamed("Mark the top visible line").click())
+  expect(original.isDisposed).toBe(true)
+  act(() => terminalState.marker!.dispose())
+  const jump = buttonNamed("Jump to mark")
+  expect(jump.getAttribute("aria-disabled")).toBe("true")
+  expect(jump.title).toBe("The mark is no longer available")
+  act(() => jump.click())
+  expect(terminalState.scrollToLine).not.toHaveBeenCalled()
+})
+
+it("invalidates the old mark on full-screen buffer changes and rejects marking there", () => {
+  act(() => buttonNamed("Mark the top visible line").click())
+  const b = terminalState.instance!.buffer.active
+  const marker = terminalState.marker!
+  const jump = buttonNamed("Jump to mark")
+  jump.focus()
+  act(() => {
+    b.type = "alternate"
+    terminalState.bufferChanged?.(b)
+  })
+  expect(marker.isDisposed).toBe(true)
+  const pin = buttonNamed("Mark the top visible line")
+  expect(pin.getAttribute("aria-disabled")).toBe("true")
+  act(() => pin.click())
+  expect(terminalState.registerMarker).toHaveBeenCalledTimes(1)
+  expect(jump.getAttribute("aria-disabled")).toBe("true")
+  expect(document.activeElement).toBe(jump)
+  act(() => {
+    b.type = "normal"
+    terminalState.bufferChanged?.(b)
+  })
+  expect(pin.getAttribute("aria-disabled")).toBe("false")
+  expect(jump.getAttribute("aria-disabled")).toBe("true")
+  expect(document.activeElement).toBe(jump)
+})
+
+it("cannot use an old mark after the output generation changes", () => {
+  act(() => buttonNamed("Mark the top visible line").click())
+  const marker = terminalState.marker!
+  act(() =>
+    terminalState.outputListener?.({
+      payload: { terminalId: tab.id, generation: 2, seq: 1, data: btoa("new output\r\n") },
+    }),
+  )
+  expect(marker.isDisposed).toBe(true)
+  act(() => buttonNamed("Jump to mark").click())
+  expect(terminalState.scrollToLine).not.toHaveBeenCalled()
+})
+
+it("waits for the initial replay and never gives toolbar focus to the delayed attachment", async () => {
+  const attachment = await vi.mocked(attachTerminal).mock.results[0].value
+  await act(async () => root.render(null))
+  const frames = new Map<number, FrameRequestCallback>()
+  let sequence = 0
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++sequence, callback)
+    return sequence
+  })
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id))
+  let resolve!: (value: typeof attachment) => void
+  vi.mocked(attachTerminal).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done
+    }),
+  )
+  await renderMotionTerminal("linux")
+  const pin = buttonNamed("Mark the top visible line")
+  pin.focus()
+  act(() => pin.click())
+  expect(pin.getAttribute("aria-disabled")).toBe("true")
+  expect(terminalState.registerMarker).not.toHaveBeenCalled()
+  await act(async () =>
+    resolve({
+      ...attachment,
+      data: btoa("saved output\r\n"),
+      firstSeq: 1,
+      lastSeq: 1,
+      nextSeq: 2,
+    }),
+  )
+  act(() => {
+    for (const [id, frame] of [...frames]) {
+      frames.delete(id)
+      frame(performance.now())
+    }
+    pin.click()
+  })
+  expect(document.activeElement).toBe(pin)
+  expect(terminalState.focus).not.toHaveBeenCalled()
+  expect(pin.getAttribute("aria-disabled")).toBe("true")
+  expect(terminalState.registerMarker).not.toHaveBeenCalled()
+  act(() => terminalState.writeCallbacks.shift()?.())
+  expect(pin.getAttribute("aria-disabled")).toBe("false")
+  act(() => pin.click())
+  expect(terminalState.registerMarker).toHaveBeenCalledOnce()
+  expect(writeTerminal).not.toHaveBeenCalled()
+})
+
+it("commits an output mark jump immediately under Windows smooth-scroll settings", async () => {
+  mockMotion(false)
+  await renderMotionTerminal()
+  const instance = terminalState.instance!
+  Object.assign(instance.buffer.active, { viewportY: 3, baseY: 24, cursorY: 12, length: 48 })
+  act(() => buttonNamed("Mark the top visible line").click())
+  instance.buffer.active.viewportY = 24
+  expect(instance.options.smoothScrollDuration).toBe(90)
+  act(() => buttonNamed("Jump to mark").click())
+  expect(terminalState.markJumpAppliedImmediately).toBe(true)
+  expect(instance.options.smoothScrollDuration).toBe(90)
+  expect(instance.buffer.active.viewportY).toBe(3)
+  await act(async () =>
+    terminalState.outputListener?.({
+      payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next row\r\n") },
+    }),
+  )
+  expect(instance.buffer.active.viewportY).toBe(3)
+})
+
+it("keeps the normal-buffer mark during find and clears both on a fullscreen transition", async () => {
+  const b = terminalState.instance!.buffer.active
+  Object.assign(b, { viewportY: 3, baseY: 24, cursorY: 12, length: 48 })
+  const pin = buttonNamed("Mark the top visible line")
+  const jump = buttonNamed("Jump to mark")
+  act(() => pin.click())
+  const marker = terminalState.marker!
+  act(() => container.querySelector<HTMLButtonElement>(".terminal-buffer-find-trigger")!.click())
+  const panel = container.querySelector<HTMLElement>(".terminal-buffer-find")!
+  const input = panel.querySelector("input")!
+  expect(document.activeElement).toBe(input)
+  expect(marker.isDisposed).toBe(false)
+  expect(jump.getAttribute("aria-disabled")).toBe("false")
+  terminalState.searchNext.mockReturnValueOnce(true)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "needle")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("Match selected.")
+  act(() => {
+    b.type = "alternate"
+    terminalState.bufferChanged?.(b)
+  })
+  expect(marker.isDisposed).toBe(true)
+  expect(jump.getAttribute("aria-disabled")).toBe("true")
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("")
+  expect(document.activeElement).toBe(input)
+  expect(writeTerminal).not.toHaveBeenCalled()
+})

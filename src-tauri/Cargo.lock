@@ -2875,7 +2875,7 @@ dependencies = [
 
 [[package]]
 name = "omp-desktop"
-version = "0.9.16"
+version = "0.10.0"
 dependencies = [
  "base64 0.23.1",
  "fs2",
@@ -2886,6 +2886,7 @@ dependencies = [
  "rand",
  "reqwest",
  "ring",
+ "rustix",
  "rustls",
  "semver",
  "serde",
@@ -2902,6 +2903,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "time",
  "tracing",
  "tracing-appender",

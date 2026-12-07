@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { confirm, open } from "@tauri-apps/plugin-dialog"
+import { openUrl } from "@tauri-apps/plugin-opener"
 import {
   bootstrap,
   desktopUpdateReconcileSettings,
@@ -12,6 +13,7 @@ import {
 } from "./api"
 import { Icon } from "./Icon"
 import { KeyboardShortcuts } from "./KeyboardShortcuts"
+import { SettingsJump, type SettingDestination, type SettingsSection } from "./SettingsJump"
 import {
   resolveLang,
   roleDescription,
@@ -21,11 +23,14 @@ import {
   t,
   thinkingLevelLabel,
   type Lang,
+  type UiKey,
 } from "./i18n"
 import { localeTag } from "./uiUtils"
 import { AgentDefinitionPassport } from "./AgentDefinitionPassport"
 import { ModelPicker } from "./ModelPicker"
 import { useModalFocus } from "./useModalFocus"
+import { SupportEnvironmentReport } from "./SupportEnvironmentReport"
+import "./WorkspaceDialogs.css"
 import type {
   AppSettings,
   BootstrapPayload,
@@ -43,6 +48,60 @@ import type {
   OmpOperationalSetting,
   RuntimeInfo,
 } from "./types"
+
+function inputConfirmationLabels(key: string): [UiKey, UiKey] | undefined {
+  switch (key) {
+    case "input.confirmClear":
+      return ["operationConfirmClear", "operationConfirmClearHelp"]
+    case "input.confirmExit":
+      return ["operationConfirmExit", "operationConfirmExitHelp"]
+    case "input.confirmInterrupt":
+      return ["operationConfirmInterrupt", "operationConfirmInterruptHelp"]
+  }
+}
+
+function inputConfirmationChoice(language: Lang, choice: string): string {
+  switch (choice) {
+    case "off":
+      return t(language, "operationConfirmOff")
+    case "double":
+      return t(language, "operationConfirmDouble")
+    case "confirm":
+      return t(language, "operationConfirmAsk")
+    default:
+      return choice
+  }
+}
+
+function SettingsDraftReview({
+  language,
+  fields,
+}: {
+  language: Lang
+  fields: readonly Parameters<typeof t>[1][]
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const listId = useId()
+  const label = t(language, "settingsDraftReview")
+  return (
+    <div className="settings-draft-review">
+      <button
+        type="button"
+        className="button secondary"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        {label}
+      </button>
+      <ul id={listId} aria-label={label} hidden={!expanded} tabIndex={0}>
+        {fields.map((field) => (
+          <li key={field}>{t(language, field)}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 function SettingsDiscardConfirmation({
   language,
@@ -147,10 +206,14 @@ function ompProbeFailureMessage(value: unknown, language: Lang): string {
 }
 
 interface SettingsPanelProps {
+  appVersion?: string
   settings: AppSettings
   runtime: RuntimeInfo
   initialOmpConfig: OmpConfigSnapshot | null
   onClose: () => void
+  onRecheckRuntime?: () => Promise<void>
+  recheckingRuntime?: boolean
+  runtimeRefreshPending?: boolean
   onSaveStarted?: () => number
   onSaved: (payload: SettingsSavePayload, generation?: number) => void
   onReconciled?: (payload: BootstrapPayload, generation?: number) => void
@@ -212,8 +275,6 @@ function reconcileProviderList(
     )
     .sort()
 }
-
-type SettingsSection = "general" | "behavior" | "operations" | "models" | "providers"
 
 type OperationalDraft = { value: string; reset: boolean }
 const OPERATION_CATEGORIES = ["agent", "context", "retry", "tools", "terminal", "tasks"] as const
@@ -399,11 +460,15 @@ function accountReasonLabel(language: Lang, reason: string): string {
 }
 
 export function SettingsPanel({
+  appVersion,
   settings,
   runtime,
   initialOmpConfig,
   onClose,
   onSaveStarted,
+  onRecheckRuntime,
+  recheckingRuntime = false,
+  runtimeRefreshPending = false,
   onReconciled,
   onSaved,
   onConfigLoaded,
@@ -416,12 +481,16 @@ export function SettingsPanel({
   const [discardOpen, setDiscardOpen] = useState(false)
   const dismissTriggerRef = useRef<HTMLElement | null>(null)
 
+  const executableInputRef = useRef<HTMLInputElement>(null)
   const [executable, setExecutable] = useState(settings.ompExecutable ?? "")
   const [sessionRoot, setSessionRoot] = useState(settings.sessionRoot ?? "")
   const [language, setLanguage] = useState<Lang>(lang)
   const [desktopTheme, setDesktopTheme] = useState<DesktopTheme>(settings.desktopTheme ?? "dark")
   const [desktopUpdatePrereleases, setDesktopUpdatePrereleases] = useState(
     settings.desktopUpdatePrereleases,
+  )
+  const [completedAnswersExpandFill, setCompletedAnswersExpandFill] = useState(
+    settings.completedAnswersExpandFill,
   )
   const settingsBaselineRef = useRef(settings)
   const generalDraftRevisionsRef = useRef(new Map<string, number>())
@@ -442,6 +511,7 @@ export function SettingsPanel({
   const [configError, setConfigError] = useState<string | null>(null)
   const [clockNow, setClockNow] = useState(() => Date.now())
   const [refreshCooldownUntil, setRefreshCooldownUntil] = useState(0)
+  const [catalogConfirmedGeneration, setCatalogConfirmedGeneration] = useState<number | null>(null)
   const [openRole, setOpenRole] = useState<string | null>(null)
   const [roleDrafts, setRoleDrafts] = useState<Record<string, string>>(() =>
     Object.fromEntries(initialOmpConfig?.roles.map((role) => [role.role, role.selector]) ?? []),
@@ -492,6 +562,7 @@ export function SettingsPanel({
   const [newKeyValue, setNewKeyValue] = useState("")
   const [addedKeyName, setAddedKeyName] = useState("OPENAI_API_KEY")
   const [activeSection, setActiveSection] = useState<SettingsSection>("general")
+  const [settingDestination, setSettingDestination] = useState<SettingDestination | null>(null)
   const [operationDrafts, setOperationDrafts] = useState<Record<string, OperationalDraft>>({})
   const [operationSearch, setOperationSearch] = useState("")
   const [operationCategory, setOperationCategory] = useState("all")
@@ -625,6 +696,9 @@ export function SettingsPanel({
       if (isCurrent()) {
         if (ompConfig && !resetDrafts) acceptCatalog(snapshot)
         else acceptConfig(snapshot)
+        if (forceCatalog && snapshot.modelCatalogRefreshed === true) {
+          setCatalogConfirmedGeneration(generation)
+        }
         onConfigLoaded?.(snapshot)
       }
     } catch (error) {
@@ -699,6 +773,11 @@ export function SettingsPanel({
       previous.desktopUpdatePrereleases !== settings.desktopUpdatePrereleases
     )
       setDesktopUpdatePrereleases(settings.desktopUpdatePrereleases)
+    if (
+      !dirty.has("completed-answers-expand-fill") &&
+      previous.completedAnswersExpandFill !== settings.completedAnswersExpandFill
+    )
+      setCompletedAnswersExpandFill(settings.completedAnswersExpandFill)
     if (!dirty.has("app-font-family") && previous.appFontFamily !== settings.appFontFamily)
       setAppFontFamily(settings.appFontFamily)
     if (!dirty.has("app-font-size") && previous.appFontSize !== settings.appFontSize)
@@ -805,15 +884,19 @@ export function SettingsPanel({
 
   const operationGroups = useMemo(() => {
     const query = operationSearch.trim().toLocaleLowerCase()
-    const visible = (ompConfig?.operationalSettings ?? []).filter(
-      (setting) =>
+    const visible = (ompConfig?.operationalSettings ?? []).filter((setting) => {
+      const localized = inputConfirmationLabels(setting.key)
+        ?.map((key) => t(language, key))
+        .join(" ")
+      return (
         (operationCategory === "all" || setting.category === operationCategory) &&
         (!operationsModifiedOnly || operationDrafts[setting.key] !== undefined) &&
         (!query ||
-          `${setting.key} ${setting.description} ${t(language, OPERATION_LABELS[setting.category])}`
+          `${setting.key} ${setting.description} ${localized ?? ""} ${t(language, OPERATION_LABELS[setting.category])}`
             .toLocaleLowerCase()
-            .includes(query)),
-    )
+            .includes(query))
+      )
+    })
     return OPERATION_CATEGORIES.map((category) => ({
       category,
       settings: visible.filter((setting) => setting.category === category),
@@ -964,17 +1047,29 @@ export function SettingsPanel({
     customProviderId.trim() !== "" &&
     customProviderUrl.trim() !== "" &&
     customProviderKey.trim() !== ""
-  const { hasChanges, providerEnvChanged, ompConfigChanged } = useMemo(() => {
-    const generalChanged =
-      (executable.trim() ? executable : null) !== settings.ompExecutable ||
-      (sessionRoot.trim() ? sessionRoot : null) !== settings.sessionRoot ||
-      language !== settings.language ||
-      desktopTheme !== (settings.desktopTheme ?? "dark") ||
-      desktopUpdatePrereleases !== settings.desktopUpdatePrereleases ||
-      appFontFamily !== settings.appFontFamily ||
-      appFontSize !== settings.appFontSize ||
-      terminalFontFamily !== settings.terminalFontFamily ||
-      Number(terminalFontSize) !== settings.terminalFontSize
+  const executableDraft = executable.trim() ? executable : null
+  const savedExecutable = settings.ompExecutable?.trim() ? settings.ompExecutable : null
+  const waitForExecutableSave =
+    !runtime.ompAvailable && !!onRecheckRuntime && executableDraft !== savedExecutable
+  const { hasChanges, generalDraftFields, providerEnvChanged, ompConfigChanged } = useMemo(() => {
+    const generalComparisons = [
+      ["executableLabel", executableDraft !== settings.ompExecutable],
+      ["sessionRootLabel", (sessionRoot.trim() ? sessionRoot : null) !== settings.sessionRoot],
+      ["language", language !== settings.language],
+      ["desktopTheme", desktopTheme !== (settings.desktopTheme ?? "dark")],
+      ["desktopUpdatePrereleases", desktopUpdatePrereleases !== settings.desktopUpdatePrereleases],
+      [
+        "completedAnswerExpandFill",
+        completedAnswersExpandFill !== settings.completedAnswersExpandFill,
+      ],
+      ["appFontFamily", appFontFamily !== settings.appFontFamily],
+      ["appFontSize", appFontSize !== settings.appFontSize],
+      ["terminalFontFamily", terminalFontFamily !== settings.terminalFontFamily],
+      ["terminalFontSize", Number(terminalFontSize) !== settings.terminalFontSize],
+    ] as const satisfies readonly (readonly [Parameters<typeof t>[1], boolean])[]
+    const generalDraftFields = generalComparisons
+      .filter(([, changed]) => changed)
+      .map(([field]) => field)
 
     const initialProviderEnvKeys = settings.providerEnvKeys
     const currentProviderEnvKeys = Object.keys(providerEnv)
@@ -1014,8 +1109,9 @@ export function SettingsPanel({
     }
 
     return {
+      generalDraftFields,
       hasChanges:
-        generalChanged ||
+        generalDraftFields.length > 0 ||
         providerEnvChanged ||
         ompConfigChanged ||
         removedCustomProviders.length > 0 ||
@@ -1030,10 +1126,11 @@ export function SettingsPanel({
     disabledProviders,
     desktopTheme,
     desktopUpdatePrereleases,
+    completedAnswersExpandFill,
     appFontFamily,
     appFontSize,
     autoResume,
-    executable,
+    executableDraft,
     fallbackChains,
     language,
     modelFallbackEnabled,
@@ -1052,11 +1149,19 @@ export function SettingsPanel({
   ])
 
   // Save eligibility does not include a provider-key entry until Add is pressed.
-  // Protect that meaningful input too, without changing the save payload or button.
-  const hasUnsavedDraft =
-    hasChanges ||
-    newKeyValue.trim() !== "" ||
-    (newKeyName.trim() !== "" && newKeyName.trim() !== addedKeyName)
+  // Protect and report that meaningful input without changing the save payload or button.
+  const unaddedKeyDraft =
+    newKeyValue.trim() !== "" || (newKeyName.trim() !== "" && newKeyName.trim() !== addedKeyName)
+  const hasUnsavedDraft = hasChanges || unaddedKeyDraft
+  const draftReview: Parameters<typeof t>[1][] = [...generalDraftFields]
+  if (ompConfigChanged) draftReview.push("settingsDraftRuntime")
+  if (providerEnvChanged) draftReview.push("providerKeys")
+  if (removedCustomProviders.length > 0) draftReview.push("settingsDraftProviderRemoval")
+  if (customProviderStarted)
+    draftReview.push(
+      customProviderReady ? "customProviderTitle" : "settingsDraftProviderIncomplete",
+    )
+  if (unaddedKeyDraft) draftReview.push("settingsDraftUnaddedKey")
   const requestDismiss = () => {
     // An in-flight write is not cancelled by closing. Never queue a close for its ACK.
     if (saving || discardOpen) return
@@ -1071,6 +1176,22 @@ export function SettingsPanel({
   // Keep the original opener for this entire panel lifetime. The confirmation is
   // a sibling, so its events never reach this hidden/inert section's handler.
   const handleModalKeyDown = useModalFocus(panelRef, requestDismiss)
+  useLayoutEffect(() => {
+    if (!settingDestination) return
+    const scroller = panelRef.current?.querySelector<HTMLElement>(".settings-scroll")
+    const target = scroller?.querySelector<HTMLElement>(`#${settingDestination.id}`)
+    if (scroller) {
+      const focus = target && !target.matches(":disabled") ? target : scroller
+      focus.focus({ preventScroll: true })
+      if (target) {
+        scroller.scrollTop +=
+          target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 14
+      } else {
+        scroller.scrollTop = 0
+      }
+    }
+    setSettingDestination(null)
+  }, [settingDestination])
   useLayoutEffect(() => {
     if (discardOpen) return
     const trigger = dismissTriggerRef.current
@@ -1130,11 +1251,12 @@ export function SettingsPanel({
       submitted = true
       const result = await saveSettingsBundle({
         update: {
-          ompExecutable: executable.trim() ? executable : null,
+          ompExecutable: executableDraft,
           sessionRoot: sessionRoot.trim() ? sessionRoot : null,
           language,
           desktopTheme,
           desktopUpdatePrereleases,
+          completedAnswersExpandFill,
           appFontFamily,
           appFontSize,
           terminalFontFamily,
@@ -1316,7 +1438,7 @@ export function SettingsPanel({
         style={discardOpen ? { display: "none" } : undefined}
         aria-labelledby="settings-title"
         aria-modal="true"
-        className="settings-panel"
+        className="settings-panel workspace-settings"
         lang={language}
         ref={panelRef}
         tabIndex={-1}
@@ -1326,7 +1448,6 @@ export function SettingsPanel({
       >
         <header className="settings-header">
           <div>
-            <span className="eyebrow">{t(language, "configuration")}</span>
             <h2 id="settings-title">{t(language, "settingsTitle")}</h2>
           </div>
           <button
@@ -1339,10 +1460,19 @@ export function SettingsPanel({
           </button>
         </header>
 
+        <SettingsJump
+          language={language}
+          onChoose={(destination) => {
+            setOpenRole(null)
+            setActiveSection(destination.section)
+            setSettingDestination(destination)
+          }}
+        />
+
         <div className="settings-body">
           <nav
             aria-label={t(language, "settingsCategories")}
-            aria-orientation="vertical"
+            aria-orientation="horizontal"
             className="settings-nav"
             onKeyDown={(event) => {
               if (
@@ -1361,9 +1491,9 @@ export function SettingsPanel({
               const index = tabs.indexOf(event.target as HTMLButtonElement)
               if (index < 0) return
               const next =
-                event.key === "ArrowDown"
+                event.key === "ArrowRight" || event.key === "ArrowDown"
                   ? (index + 1) % tabs.length
-                  : event.key === "ArrowUp"
+                  : event.key === "ArrowLeft" || event.key === "ArrowUp"
                     ? (index + tabs.length - 1) % tabs.length
                     : event.key === "Home"
                       ? 0
@@ -1493,17 +1623,145 @@ export function SettingsPanel({
             role="tabpanel"
             tabIndex={0}
           >
+            {activeSection === "general" && (
+              <div className="settings-fields workspace-interface">
+                <section className="settings-section">
+                  <div className="settings-section-heading">
+                    <div>
+                      <h3>{t(language, "interfaceSection")}</h3>
+                      <p>{t(language, "interfaceSectionHelp")}</p>
+                    </div>
+                  </div>
+                  <div className="workspace-interface-field">
+                    <label className="field-label" htmlFor="language-select">
+                      {t(language, "language")}
+                    </label>
+                    <div className="path-field select-field">
+                      <select
+                        id="language-select"
+                        onChange={(event) => setLanguage(event.target.value as Lang)}
+                        value={language}
+                      >
+                        <option value="ru">Русский</option>
+                        <option value="en">English</option>
+                        <option value="zh">简体中文</option>
+                      </select>
+                      <Icon className="select-chevron" name="chevron" size={14} />
+                    </div>
+                    <p className="field-help">{t(language, "languageHelp")}</p>
+                  </div>
+                  <div className="workspace-interface-field">
+                    <label className="field-label" htmlFor="desktop-theme-select">
+                      {t(language, "desktopTheme")}
+                    </label>
+                    <div className="path-field select-field">
+                      <select
+                        id="desktop-theme-select"
+                        aria-describedby="desktop-theme-help"
+                        onChange={(event) => setDesktopTheme(event.target.value as DesktopTheme)}
+                        value={desktopTheme}
+                      >
+                        <option value="dark">{t(language, "desktopThemeDark")}</option>
+                        <option value="light">{t(language, "desktopThemeLight")}</option>
+                        <option value="system">{t(language, "desktopThemeSystem")}</option>
+                      </select>
+                      <Icon className="select-chevron" name="chevron" size={14} />
+                    </div>
+                    <p className="field-help" id="desktop-theme-help">
+                      {t(language, "desktopThemeHelp")}
+                    </p>
+                  </div>
+                  <div className="workspace-interface-field">
+                    <label className="field-label" htmlFor="app-font-family">
+                      {t(language, "appFontFamily")}
+                    </label>
+                    <div className="path-field">
+                      <input
+                        id="app-font-family"
+                        onChange={(event) => setAppFontFamily(event.target.value)}
+                        spellCheck={false}
+                        value={appFontFamily}
+                      />
+                    </div>
+                    <p className="field-help">{t(language, "appFontFamilyHelp")}</p>
+                  </div>
+                  <div className="workspace-interface-field">
+                    <label className="field-label" htmlFor="app-font-size">
+                      {t(language, "appFontSize")}
+                    </label>
+                    <div className="path-field select-field">
+                      <select
+                        aria-describedby="app-font-size-help"
+                        id="app-font-size"
+                        onChange={(event) => setAppFontSize(Number(event.target.value))}
+                        value={appFontSize}
+                      >
+                        {Array.from({ length: 17 }, (_, index) => index + 16).map((size) => (
+                          <option key={size} value={size}>
+                            {Math.round((size / 16) * 100)}%
+                          </option>
+                        ))}
+                      </select>
+                      <Icon className="select-chevron" name="chevron" size={14} />
+                    </div>
+                    <p className="field-help" id="app-font-size-help">
+                      {t(language, "appFontSizeHelp")}
+                    </p>
+                  </div>
+                  <p className="app-font-preview" style={{ fontSize: `${appFontSize}px` }}>
+                    {t(language, "appFontPreview")}
+                  </p>
+
+                  <label className="toggle-row" htmlFor="completed-answers-expand-fill">
+                    <input
+                      id="completed-answers-expand-fill"
+                      type="checkbox"
+                      checked={completedAnswersExpandFill}
+                      onChange={(event) => setCompletedAnswersExpandFill(event.target.checked)}
+                      aria-describedby="completed-answers-expand-fill-help"
+                    />
+                    <span>
+                      <strong>{t(language, "completedAnswerExpandFill")}</strong>
+                      <small id="completed-answers-expand-fill-help">
+                        {t(language, "completedAnswerExpandFillHelp")}
+                      </small>
+                    </span>
+                  </label>
+                  <label className="toggle-row" htmlFor="desktop-update-prereleases">
+                    <input
+                      id="desktop-update-prereleases"
+                      type="checkbox"
+                      checked={desktopUpdatePrereleases}
+                      onChange={(event) => setDesktopUpdatePrereleases(event.target.checked)}
+                      aria-describedby="desktop-update-prereleases-help"
+                    />
+                    <span>
+                      <strong>{t(language, "desktopUpdatePrereleases")}</strong>
+                      <small id="desktop-update-prereleases-help">
+                        {t(language, "desktopUpdatePrereleasesHelp")}
+                      </small>
+                    </span>
+                  </label>
+                </section>
+              </div>
+            )}
             <div className={`runtime-card ${runtime.ompAvailable ? "is-ready" : "is-error"}`}>
               <span className="runtime-card-icon">
                 <Icon name={runtime.ompAvailable ? "check" : "alert"} />
               </span>
               <div>
-                <strong>
-                  {runtime.ompAvailable
-                    ? t(language, "ompConnected")
-                    : t(language, "ompUnavailable")}
+                <strong role="status">
+                  {recheckingRuntime
+                    ? t(language, "ompRechecking")
+                    : runtime.ompAvailable
+                      ? t(language, "ompConnected")
+                      : t(language, "ompUnavailable")}
                 </strong>
-                <span>{runtime.ompVersion ?? t(language, "ompPathHelp")}</span>
+                {waitForExecutableSave ? (
+                  <small>{t(language, "ompRecheckSavePathFirst")}</small>
+                ) : (
+                  <span>{runtime.ompVersion ?? t(language, "ompPathHelp")}</span>
+                )}
                 {!runtime.ompAvailable &&
                   Array.isArray(runtime.ompProbeFailures) &&
                   runtime.ompProbeFailures.length > 0 && (
@@ -1513,15 +1771,46 @@ export function SettingsPanel({
                       ))}
                     </ul>
                   )}
+                {!runtime.ompAvailable && activeSection === "general" && (
+                  <div className="runtime-setup-actions">
+                    <button
+                      className="button secondary"
+                      onClick={() =>
+                        void openUrl("https://github.com/can1357/oh-my-pi#install").catch((error) =>
+                          onError(errorMessage(error, language)),
+                        )
+                      }
+                      type="button"
+                    >
+                      {t(language, "ompInstallInstructions")}
+                    </button>
+                    <button
+                      className="button secondary"
+                      onClick={() => executableInputRef.current?.focus()}
+                      type="button"
+                    >
+                      {t(language, "ompSetExecutablePath")}
+                    </button>
+                  </div>
+                )}
               </div>
-              {runtime.ompAvailable && (
+              {(runtime.ompAvailable || onRecheckRuntime) && (
                 <button
                   className="button secondary"
-                  onClick={() => void refreshConfig(true)}
-                  disabled={saving || loadingConfig || refreshCooldownSeconds > 0}
+                  onClick={() =>
+                    void (runtime.ompAvailable ? refreshConfig(true) : onRecheckRuntime?.())
+                  }
+                  disabled={
+                    saving ||
+                    (runtime.ompAvailable
+                      ? loadingConfig || refreshCooldownSeconds > 0
+                      : recheckingRuntime || runtimeRefreshPending || waitForExecutableSave)
+                  }
                   type="button"
                 >
-                  {loadingConfig ? (
+                  {!runtime.ompAvailable ? (
+                    t(language, "ompRecheck")
+                  ) : loadingConfig ? (
                     <>
                       <span aria-hidden="true" className="mini-loader" />
                       {t(language, "refreshingModels")}
@@ -1534,6 +1823,36 @@ export function SettingsPanel({
                 </button>
               )}
             </div>
+
+            <div className="settings-model-refresh-feedback" role="status">
+              {runtime.ompAvailable &&
+              !loadingConfig &&
+              catalogConfirmedGeneration === configGenerationRef.current
+                ? t(language, "modelsRefreshConfirmed")
+                : ""}
+            </div>
+
+            {activeSection === "general" && (
+              <SupportEnvironmentReport
+                facts={{
+                  desktopVersion: appVersion,
+                  platform: runtime.platform,
+                  arch: runtime.arch,
+                  ompAvailable: runtime.ompAvailable,
+                  ompVersion: runtime.ompVersion,
+                  prereleases: settings.desktopUpdatePrereleases,
+                  configState: loadingConfig
+                    ? "loading"
+                    : configError
+                      ? "failed"
+                      : ompConfig
+                        ? "ready"
+                        : "unknown",
+                }}
+                language={language}
+                onError={onError}
+              />
+            )}
 
             {configError && ompConfig && !loadingConfig && (
               <div className="settings-secret-warning" role="alert">
@@ -1587,106 +1906,7 @@ export function SettingsPanel({
                   <section className="settings-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "interfaceSection")}</span>
-                        <p>{t(language, "interfaceSectionHelp")}</p>
-                      </div>
-                    </div>
-                    <label className="field-label" htmlFor="language-select">
-                      {t(language, "language")}
-                    </label>
-                    <div className="path-field select-field">
-                      <select
-                        id="language-select"
-                        onChange={(event) => setLanguage(event.target.value as Lang)}
-                        value={language}
-                      >
-                        <option value="ru">Русский</option>
-                        <option value="en">English</option>
-                        <option value="zh">简体中文</option>
-                      </select>
-                      <Icon className="select-chevron" name="chevron" size={14} />
-                    </div>
-                    <p className="field-help">{t(language, "languageHelp")}</p>
-
-                    <label className="field-label" htmlFor="desktop-theme-select">
-                      {t(language, "desktopTheme")}
-                    </label>
-                    <div className="path-field select-field">
-                      <select
-                        id="desktop-theme-select"
-                        aria-describedby="desktop-theme-help"
-                        onChange={(event) => setDesktopTheme(event.target.value as DesktopTheme)}
-                        value={desktopTheme}
-                      >
-                        <option value="dark">{t(language, "desktopThemeDark")}</option>
-                        <option value="light">{t(language, "desktopThemeLight")}</option>
-                        <option value="system">{t(language, "desktopThemeSystem")}</option>
-                      </select>
-                      <Icon className="select-chevron" name="chevron" size={14} />
-                    </div>
-                    <p className="field-help" id="desktop-theme-help">
-                      {t(language, "desktopThemeHelp")}
-                    </p>
-
-                    <label className="toggle-row" htmlFor="desktop-update-prereleases">
-                      <input
-                        id="desktop-update-prereleases"
-                        type="checkbox"
-                        checked={desktopUpdatePrereleases}
-                        onChange={(event) => setDesktopUpdatePrereleases(event.target.checked)}
-                        aria-describedby="desktop-update-prereleases-help"
-                      />
-                      <span>
-                        <strong>{t(language, "desktopUpdatePrereleases")}</strong>
-                        <small id="desktop-update-prereleases-help">
-                          {t(language, "desktopUpdatePrereleasesHelp")}
-                        </small>
-                      </span>
-                    </label>
-
-                    <label className="field-label" htmlFor="app-font-family">
-                      {t(language, "appFontFamily")}
-                    </label>
-                    <div className="path-field">
-                      <input
-                        id="app-font-family"
-                        onChange={(event) => setAppFontFamily(event.target.value)}
-                        spellCheck={false}
-                        value={appFontFamily}
-                      />
-                    </div>
-                    <p className="field-help">{t(language, "appFontFamilyHelp")}</p>
-
-                    <label className="field-label" htmlFor="app-font-size">
-                      {t(language, "appFontSize")}
-                    </label>
-                    <div className="path-field select-field">
-                      <select
-                        aria-describedby="app-font-size-help"
-                        id="app-font-size"
-                        onChange={(event) => setAppFontSize(Number(event.target.value))}
-                        value={appFontSize}
-                      >
-                        {Array.from({ length: 17 }, (_, index) => index + 16).map((size) => (
-                          <option key={size} value={size}>
-                            {Math.round((size / 16) * 100)}%
-                          </option>
-                        ))}
-                      </select>
-                      <Icon className="select-chevron" name="chevron" size={14} />
-                    </div>
-                    <p className="field-help" id="app-font-size-help">
-                      {t(language, "appFontSizeHelp")}
-                    </p>
-                    <p className="app-font-preview" style={{ fontSize: `${appFontSize}px` }}>
-                      {t(language, "appFontPreview")}
-                    </p>
-                  </section>
-
-                  <section className="settings-section">
-                    <div className="settings-section-heading">
-                      <div>
-                        <span className="eyebrow">{t(language, "pathsSection")}</span>
+                        <h3>{t(language, "pathsSection")}</h3>
                         <p>{t(language, "pathsSectionHelp")}</p>
                       </div>
                     </div>
@@ -1696,6 +1916,7 @@ export function SettingsPanel({
                     <div className="path-field">
                       <input
                         id="omp-executable"
+                        ref={executableInputRef}
                         onChange={(event) => setExecutable(event.target.value)}
                         placeholder={runtime.ompExecutable}
                         spellCheck={false}
@@ -1737,7 +1958,7 @@ export function SettingsPanel({
                 <section className="settings-section">
                   <div className="settings-section-heading">
                     <div>
-                      <span className="eyebrow">{t(language, "behaviorSection")}</span>
+                      <h3>{t(language, "behaviorSection")}</h3>
                       <p>{t(language, "behaviorSectionHelp")}</p>
                     </div>
                   </div>
@@ -1822,7 +2043,7 @@ export function SettingsPanel({
                 <section className="settings-section settings-operations">
                   <div className="settings-section-heading">
                     <div>
-                      <span className="eyebrow">{t(language, "operationsTab")}</span>
+                      <h3>{t(language, "operationsTab")}</h3>
                       <p>{t(language, "operationsHelp")}</p>
                     </div>
                     <span className="settings-count">
@@ -1832,6 +2053,7 @@ export function SettingsPanel({
                   <div className="settings-operation-filters">
                     <input
                       aria-label={t(language, "operationsSearch")}
+                      id="settings-operation-search"
                       onChange={(event) => setOperationSearch(event.target.value)}
                       placeholder={t(language, "operationsSearch")}
                       type="search"
@@ -1874,6 +2096,7 @@ export function SettingsPanel({
                         </legend>
                         {group.settings.map((setting) => {
                           const draft = operationDrafts[setting.key]
+                          const confirmation = inputConfirmationLabels(setting.key)
                           const value =
                             draft && !draft.reset
                               ? draft.value
@@ -1889,7 +2112,9 @@ export function SettingsPanel({
                               key={setting.key}
                             >
                               <label className="field-label" htmlFor={inputId}>
-                                {setting.key}
+                                {confirmation
+                                  ? `${t(language, confirmation[0])} (${setting.key})`
+                                  : setting.key}
                               </label>
                               {setting.type === "number" ? (
                                 <input
@@ -1927,20 +2152,24 @@ export function SettingsPanel({
                                   ) : (
                                     setting.choices.map((choice) => (
                                       <option key={choice} value={choice}>
-                                        {choice}
+                                        {confirmation
+                                          ? inputConfirmationChoice(language, choice)
+                                          : choice}
                                       </option>
                                     ))
                                   )}
                                 </select>
                               )}
                               <p className="field-help" id={descriptionId}>
-                                {setting.description}
+                                {confirmation ? t(language, confirmation[1]) : setting.description}
                               </p>
                               <small className="settings-operation-effective">
                                 {t(language, "operationsEffective")}:{" "}
                                 {setting.value === null
                                   ? t(language, "operationsUnset")
-                                  : String(setting.value)}
+                                  : confirmation && setting.type === "enum"
+                                    ? inputConfirmationChoice(language, String(setting.value))
+                                    : String(setting.value)}
                                 {draft?.reset && ` · ${t(language, "operationsResetPending")}`}
                               </small>
                               <div className="settings-operation-actions">
@@ -1987,7 +2216,13 @@ export function SettingsPanel({
                   <section className="settings-section settings-models-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "primaryModelRoles")}</span>
+                        <h3
+                          className="settings-jump-heading"
+                          id="settings-model-roles-label"
+                          tabIndex={0}
+                        >
+                          {t(language, "primaryModelRoles")}
+                        </h3>
                         <p>{t(language, "modelRolesHelp")}</p>
                       </div>
                       {ompConfig && (
@@ -2029,7 +2264,7 @@ export function SettingsPanel({
                     <section className="settings-section settings-fallbacks-section">
                       <div className="settings-section-heading">
                         <div>
-                          <span className="eyebrow">{t(language, "fallbackChains")}</span>
+                          <h3>{t(language, "fallbackChains")}</h3>
                           <p>{t(language, "fallbackChainsHelp")}</p>
                         </div>
                         <button
@@ -2197,7 +2432,7 @@ export function SettingsPanel({
                     <section className="settings-section settings-auxiliary-section">
                       <div className="settings-section-heading">
                         <div>
-                          <span className="eyebrow">{t(language, "auxiliaryModelRoles")}</span>
+                          <h3>{t(language, "auxiliaryModelRoles")}</h3>
                           <p>{t(language, "auxiliaryModelRolesHelp")}</p>
                         </div>
                       </div>
@@ -2418,7 +2653,13 @@ export function SettingsPanel({
                   <section className="settings-section settings-accounts-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "connectedAccounts")}</span>
+                        <h3
+                          className="settings-jump-heading"
+                          id="settings-accounts-label"
+                          tabIndex={0}
+                        >
+                          {t(language, "connectedAccounts")}
+                        </h3>
                         <p>{t(language, "connectedAccountsHelp")}</p>
                       </div>
                       {ompConfig && (
@@ -2619,7 +2860,7 @@ export function SettingsPanel({
                   <section className="settings-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "connectedProviders")}</span>
+                        <h3>{t(language, "connectedProviders")}</h3>
                         <p>{t(language, "connectedProvidersHelp")}</p>
                       </div>
                     </div>
@@ -2742,7 +2983,7 @@ export function SettingsPanel({
                   <section className="settings-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "customProviderTitle")}</span>
+                        <h3>{t(language, "customProviderTitle")}</h3>
                         <p>{t(language, "customProviderHelp")}</p>
                       </div>
                     </div>
@@ -2827,7 +3068,7 @@ export function SettingsPanel({
                   <section className="settings-section">
                     <div className="settings-section-heading">
                       <div>
-                        <span className="eyebrow">{t(language, "providerKeys")}</span>
+                        <h3>{t(language, "providerKeys")}</h3>
                         <p>{t(language, "providerKeysHelp")}</p>
                       </div>
                     </div>
@@ -2890,43 +3131,46 @@ export function SettingsPanel({
           </div>
         </div>
 
-        <div className="settings-meta">
-          <span>{t(language, "platform")}</span>
-          <strong>
-            {runtime.platform} · {runtime.arch}
-          </strong>
-        </div>
-
-        {saveError && (
-          <div className="settings-state is-error settings-save-error" role="alert">
-            {saveError}
+        {hasUnsavedDraft && <SettingsDraftReview language={language} fields={draftReview} />}
+        <footer className="workspace-settings-footer">
+          <div className="settings-meta">
+            <span>{t(language, "platform")}</span>
+            <strong>
+              {runtime.platform} · {runtime.arch}
+            </strong>
           </div>
-        )}
 
-        <div
-          className={`settings-save-status${saving || saveSucceeded ? " settings-state" : ""}`}
-          role="status"
-          aria-atomic="true"
-        >
-          {saving
-            ? t(language, "saving")
-            : saveSucceeded
-              ? t(language, "settingsSaveSucceeded")
-              : ""}
-        </div>
+          {saveError && (
+            <div className="settings-state is-error settings-save-error" role="alert">
+              {saveError}
+            </div>
+          )}
 
-        <footer className="settings-actions">
-          <button className="button secondary" onClick={onClose} type="button">
-            {t(language, "cancel")}
-          </button>
-          <button
-            className="button primary"
-            disabled={saving || !hasChanges}
-            onClick={() => void save()}
-            type="button"
+          <div
+            className={`settings-save-status${saving || saveSucceeded ? " settings-state" : ""}`}
+            role="status"
+            aria-atomic="true"
           >
-            {saving ? t(language, "saving") : t(language, "save")}
-          </button>
+            {saving
+              ? t(language, "saving")
+              : saveSucceeded
+                ? t(language, "settingsSaveSucceeded")
+                : ""}
+          </div>
+
+          <div className="settings-actions">
+            <button className="button secondary" onClick={onClose} type="button">
+              {t(language, "cancel")}
+            </button>
+            <button
+              className="button primary"
+              disabled={saving || !hasChanges}
+              onClick={() => void save()}
+              type="button"
+            >
+              {saving ? t(language, "saving") : t(language, "save")}
+            </button>
+          </div>
         </footer>
       </section>
       {discardOpen && (

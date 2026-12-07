@@ -147,7 +147,6 @@ export function ResourceHealthPanel({
       >
         <header className="resource-panel-header">
           <div>
-            <span className="eyebrow">OMP Desktop</span>
             <h2 id="resource-health-title">{t(language, "resourceHealth")}</h2>
           </div>
           <button

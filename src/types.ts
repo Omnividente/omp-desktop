@@ -44,12 +44,25 @@ export interface DesktopUpdateStatus {
   installed: ClientUpdateInfo | null
 }
 
+export interface StartupModelSelection {
+  selector: string
+  thinkingLevel: string | null
+}
+
+export interface WorkspaceLaunchPreset {
+  name: string
+  model: StartupModelSelection
+}
+
 export interface AppSettings {
   ompExecutable: string | null
   sessionRoot: string | null
   recentWorkspaces: string[]
+  favoriteWorkspaces?: string[]
   lastWorkspace: string | null
   workspaceNames: Record<string, string>
+  workspaceLaunchPresets?: Record<string, WorkspaceLaunchPreset[]>
+  workspaceGroups?: Record<string, string>
   hiddenWorkspaces: string[]
   sessionTitlePins: Record<string, string>
   primaryProviderPins: string[]
@@ -58,6 +71,7 @@ export interface AppSettings {
   language: Lang
   desktopTheme: DesktopTheme
   desktopUpdatePrereleases: boolean
+  completedAnswersExpandFill: boolean
   appFontFamily: string
   appFontSize: number
   terminalFontFamily: string
@@ -155,26 +169,113 @@ export interface SessionSummary {
   source: string
   hasMessages: boolean
   primaryProviderPinned: boolean
+  savedSchedule?: SavedScheduleSummary
 }
+
+export interface SavedScheduleSummary {
+  count: number
+  earliestDueAt: number
+}
+
+export interface TranscriptAnswerTiming {
+  requestMs: number
+  firstTokenMs?: number
+}
+
+export type RecordedModelFallback =
+  "request-error" | "agent-loop" | "usage-preflight" | "missing-credential" | "unspecified"
+
+export type RecordedModelEvent =
+  | { type: "model"; role: string | null; fallback: RecordedModelFallback | null }
+  | { type: "thinking"; effective: string | null; configured: string | null }
 
 export interface TranscriptEntry {
   id: string
+  bookmarkable?: boolean
   timestamp: string
   role: string
   text: string
   dialogueText: string | null
-  category: "dialogue" | "service"
+  category: "dialogue" | "service" | "compaction"
+  contextTokensBefore?: number
+  contextTokensAfter?: number
+  compactionMethod?: "remote" | "snapcompact" | "handoff" | "shake" | "soft"
   kind?: string
   model?: string
+  answerOutcome?: "interrupted" | "error" | "limit"
+  answerTiming?: TranscriptAnswerTiming
+  recordedModelEvent?: RecordedModelEvent
 }
 
 export interface SessionTranscript {
   session: SessionSummary
   entries: TranscriptEntry[]
+  ompLabels?: { items: Array<{ entryId: string; label: string }>; limited: boolean }
+  sourceIdentityVerified?: boolean
   updatedAt: number
   truncated: boolean
   malformedRecords: number
   incompleteLastRecord: boolean
+  recordedExit?: { kind: "signal" | "fatal" | "processExit"; recordedAt: string }
+  savedSchedule?: SavedScheduleSummary
+  matchedEntryIndex?: number
+}
+
+export interface TranscriptPageCursor {
+  index: number
+  snapshot: string
+}
+
+export interface TranscriptPage extends TranscriptPageCursor {
+  total: number
+  dialogue: Array<{ role: "user" | "assistant"; text: string }>
+  skippedLongRecord: boolean
+  unreadableRecords: number
+}
+
+export interface ProjectDialogueAnchor {
+  byteOffset: string
+  rowSha256: string
+}
+
+export interface ProjectDialogueReadScope {
+  workspacePath: string
+  sessionId: string
+  cwd: string
+  createdAt: string
+}
+
+export interface ProjectDialogueSearch {
+  hits: {
+    path: string
+    role: "user" | "assistant"
+    excerpt: string
+    anchor: ProjectDialogueAnchor
+  }[]
+  scannedSessions: number
+  partialSessions: number
+  skippedSessions: number
+}
+
+export interface ProjectInstructionFile {
+  name: string
+  preview:
+    | { status: "ready"; text: string }
+    | { status: "missing" | "unavailable" | "too_large" | "not_utf8" }
+}
+
+export interface SavedAnswerPreview {
+  body: string
+  timestamp: string | null
+  authorModel: { id: string; provider: string | null } | null
+  recordedTokens: {
+    input: number
+    cacheRead: number
+    cacheWrite: number
+    output: number
+  } | null
+  partial: boolean
+  cropped: boolean
 }
 
 export interface WorkspaceSummary {
@@ -184,6 +285,9 @@ export interface WorkspaceSummary {
   sessionCount: number
   lastActive: number
   pinned: boolean
+  favorite?: boolean
+  favoriteUnavailable?: boolean
+  directoryMissing?: boolean
 }
 
 export interface SessionScanWarning {
@@ -220,6 +324,11 @@ export interface ImportItemResult {
   destinationPath: string | null
   status: ImportItemStatus
   message: string | null
+  committedCopy?: Omit<SavedSessionIdentity, "filePath"> & {
+    sourceId: string
+    sourceCwd: string
+    writeNonce: string
+  }
 }
 
 export interface ImportRefreshError {
@@ -237,6 +346,7 @@ export interface ImportBatchPayload {
 export interface SettingsUpdate {
   desktopTheme?: DesktopTheme | null
   desktopUpdatePrereleases?: boolean | null
+  completedAnswersExpandFill?: boolean | null
   ompExecutable?: string | null
   appFontFamily?: string | null
   appFontSize?: number | null
@@ -246,6 +356,12 @@ export interface SettingsUpdate {
   sessionRoot?: string | null
   language?: Lang | null
   railMode?: RailMode | null
+  workspaceLaunchPreset?: {
+    workspacePath: string
+    workspaceKey: string
+    previous: WorkspaceLaunchPreset | null
+    preset: WorkspaceLaunchPreset | null
+  }
   providerEnv?: Record<string, string> | null
 }
 
@@ -388,6 +504,7 @@ export interface OmpConfigSnapshot {
   agents: OmpAgentInfo[]
   agentSettingsSupported: boolean
   models: OmpModelInfo[]
+  modelCatalogRefreshed?: boolean
   accounts: OmpAccountUsageInfo[]
   advisorEnabled: boolean
   autoResume: boolean
@@ -457,6 +574,7 @@ export interface CodexSessionSummary {
 
 export interface TerminalStarted {
   terminalId: string
+  toolApprovalScope?: number
   processId: number | null
   cwd: string
 }
@@ -506,6 +624,7 @@ export interface TerminalCapture {
 
 export interface PtySessionEvent {
   terminalId: string
+  toolApprovalScope?: number
   session: SessionSummary
 }
 
@@ -516,6 +635,8 @@ export interface PtySessionTitleEvent {
 
 export type PtyRuntimeEventKind =
   | "activity"
+  | "toolApprovalPending"
+  | "toolApprovalCleared"
   | "runtimeError"
   | "modelChange"
   | "retryFallbackApplied"
@@ -535,6 +656,8 @@ export interface PtyRuntimeEvent {
   fallbackTo: string | null
   fallbackRole: string | null
   resolvedModelIsFallback: boolean | null
+  savedAnswerPath?: string
+  toolApprovalScope?: number
 }
 
 export interface PtyUpdateEvent {
@@ -555,17 +678,21 @@ export interface PtyExitEvent {
   error: string | null
 }
 
+export type SavedSessionIdentity = Pick<SessionSummary, "id" | "filePath" | "cwd" | "createdAt">
+
 export type TerminalStatus = "running" | "exited"
 export type TerminalActivity = "idle" | "thinking" | "error"
 
 export interface TerminalTab {
   id: string
   label: string
+  workingLabel?: string
   pinnedTitle: string | null
   cwd: string
   processId: number | null
   sessionId: string | null
   sessionPath: string | null
+  savedSessionIdentity?: SavedSessionIdentity
   status: TerminalStatus
   activity: TerminalActivity
   exitCode: number | null
@@ -573,12 +700,18 @@ export interface TerminalTab {
   kind: "agent" | "utility"
   switching: boolean
   switchRecovery: SwitchInputRecoveryMetadata | null
+  requestedStartupModel?: StartupModelSelection
+  startupPresetAutoSeen?: boolean
   currentModel?: string
+  resumeModelUnconfirmed?: boolean
   currentModelRole?: string | null
   currentThinking?: string | null
   currentThinkingConfigured?: string | null
   completedResponseVersion?: number
+  toolApprovalScope?: number
+  toolApprovalPendingScope?: number | null
   primaryProviderPinned: boolean
   primaryProviderPinPending: boolean
   preserveFocusOnAttach?: boolean
+  textSizeOverride?: number
 }

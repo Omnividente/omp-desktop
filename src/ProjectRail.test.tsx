@@ -415,6 +415,8 @@ describe("ProjectRail project search", () => {
     lang: "ru" | "en" = "en",
     renaming: string | null = null,
     autoOpen = false,
+    workspaces = projects,
+    platform: SessionListProps["platform"] = "windows",
   ) {
     act(() =>
       root.render(
@@ -423,9 +425,9 @@ describe("ProjectRail project search", () => {
           autoOpen={autoOpen}
           mode={mode}
           modeSaving={false}
-          workspaces={projects}
+          workspaces={workspaces}
           selectedWorkspace={workspace}
-          sessionList={{ ...sessionList(), lang }}
+          sessionList={{ ...sessionList(), lang, platform }}
           renamingWorkspaceKey={renaming}
           workspaceNameValue="App"
           workspaceBusyKey={null}
@@ -461,6 +463,70 @@ describe("ProjectRail project search", () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+  })
+  it("distinguishes same-named projects before search without making unique rows noisier", () => {
+    render()
+    const [current, other, unique] = rows()
+    const count = `2 ${t("en", "sessShort")}`
+    expect(current.getAttribute("aria-label")).toBe(`App, ${count}, D:/Projects/App`)
+    expect(other.getAttribute("aria-label")).toBe(`App, ${count}, D:/Archive/App`)
+    expect(current.textContent).toContain("D:/Projects/App")
+    expect(other.textContent).toContain("D:/Archive/App")
+    expect(other.textContent).toContain(count)
+    expect(unique.textContent).not.toContain("/projects/café")
+    expect(select).not.toHaveBeenCalled()
+
+    type("Archive")
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent?.match(/D:\/Archive\/App/g)).toHaveLength(1)
+    expect(rows()[0].getAttribute("aria-label")).toBe("App, D:/Archive/App")
+
+    render("collapsed")
+    expect(rows()[1].getAttribute("aria-label")).toBe(`App, ${count}, D:/Archive/App`)
+  })
+  it("shortens only the common directory prefix and keeps full paths accessible", () => {
+    const alpha = { ...workspace, path: "D:/Work/Shared/source/App" }
+    const bravo = { ...projects[1], path: "D:/Work/Shared/archive/App" }
+    const charlie = { ...projects[1], key: "third", path: "D:/Work/Shared/archive/nested/App" }
+    render("expanded", "en", null, false, [alpha, bravo, charlie])
+    const paths = rows().map(
+      (row) => row.querySelector(".project-disambiguation-path")?.textContent,
+    )
+    expect(paths).toEqual(["…/source/App", "…/archive/App", "…/archive/nested/App"])
+    expect(rows().map((row) => row.getAttribute("aria-label"))).toEqual(
+      [alpha, bravo, charlie].map((entry) => `App, 2 ${t("en", "sessShort")}, ${entry.path}`),
+    )
+    expect(rows()[1].title).toContain(bravo.path)
+  })
+  it.each([
+    [
+      "linux",
+      "/work/literal\\alpha/App",
+      "/work/literal\\beta/App",
+      "…/literal\\alpha/App",
+      "…/literal\\beta/App",
+    ],
+    ["linux", "/work/App/", "/work/App/nested/App", "…/App/", "…/App/nested/App"],
+    [
+      "windows",
+      "\\\\host\\shareA\\App",
+      "\\\\host\\shareB\\App",
+      "\\\\host\\shareA\\App",
+      "\\\\host\\shareB\\App",
+    ],
+    ["windows", "C:\\work\\alpha\\App", "C:\\work\\beta\\App", "…\\alpha\\App", "…\\beta\\App"],
+  ] as const)("preserves literal path components on %s", (platform, alpha, bravo, a, b) => {
+    const list = [
+      { ...workspace, path: alpha },
+      { ...projects[1], path: bravo },
+    ]
+    render("expanded", "en", null, false, list, platform)
+    expect(
+      rows().map((row) => row.querySelector(".project-disambiguation-path")?.textContent),
+    ).toEqual([a, b])
+    expect(rows().map((row) => row.getAttribute("aria-label"))).toEqual(
+      [alpha, bravo].map((path) => `App, 2 ${t("en", "sessShort")}, ${path}`),
+    )
   })
   it("finds duplicate-named projects by path without switching workspace, then selects the exact key", () => {
     render()
@@ -1018,5 +1084,205 @@ describe("ProjectRail superseded hover timers", () => {
     act(() => root.render(null))
     act(() => vi.advanceTimersByTime(220))
     expect(changed).not.toHaveBeenCalled()
+  })
+})
+
+describe("ProjectRail project groups", () => {
+  let container: HTMLDivElement
+  let root: Root
+  const selectWorkspace = vi.fn()
+  const save = vi.fn<(project: WorkspaceSummary, group: string | null) => Promise<void>>()
+  const other = { ...workspace, key: "archive", path: "D:/Archive/App" }
+  const projects = [workspace, other]
+  const filter = () => container.querySelector<HTMLSelectElement>(".project-group-filter select")
+  const input = () => container.querySelector<HTMLInputElement>(".project-group-editor input")!
+  const buttons = () => [
+    ...container.querySelectorAll<HTMLButtonElement>(".project-group-actions button"),
+  ]
+  const open = (index: number) =>
+    container.querySelectorAll<HTMLButtonElement>('[aria-label="Edit project group"]')[index]
+  const rows = () => [...container.querySelectorAll<HTMLButtonElement>("button.project-item")]
+  function Fixture({
+    collapse = false,
+    replacement = false,
+    favorite = false,
+  }: {
+    collapse?: boolean
+    replacement?: boolean
+    favorite?: boolean
+  }) {
+    const activeProjects = replacement
+      ? [workspace, { ...other, path: "D:/Different/App" }]
+      : favorite
+        ? [workspace, { ...other, favorite: true }]
+        : projects
+    const [groups, setGroups] = useState<Record<string, string>>({ [other.path]: "Work" })
+    return (
+      <ProjectRail
+        autoHidePaused={false}
+        autoOpen={false}
+        mode={collapse ? "collapsed" : "expanded"}
+        modeSaving={false}
+        workspaces={activeProjects}
+        selectedWorkspace={workspace}
+        sessionList={{ ...sessionList(), lang: "en" }}
+        renamingWorkspaceKey={null}
+        workspaceNameValue=""
+        workspaceBusyKey={null}
+        workspaceGroups={groups}
+        onSetWorkspaceGroup={async (project, group) => {
+          await save(project, group)
+          setGroups((previous) => {
+            const next = { ...previous }
+            if (group === null) delete next[project.path]
+            else next[project.path] = group
+            return next
+          })
+        }}
+        onAutoOpenChange={vi.fn()}
+        onModeChange={vi.fn()}
+        onOpenFolder={vi.fn()}
+        onSelectWorkspace={selectWorkspace}
+        onStartWorkspaceRename={vi.fn()}
+        onSubmitWorkspaceRename={vi.fn()}
+        onWorkspaceNameChange={vi.fn()}
+        onWorkspaceRenameKeyDown={vi.fn()}
+        onRemoveWorkspace={vi.fn()}
+      />
+    )
+  }
+  it("keeps the active project and respects group filtering when a favorite sorts first", () => {
+    act(() => root.render(<Fixture favorite />))
+    expect(rows()[0].title).toContain(other.path)
+    expect(rows()[1].classList.contains("is-active")).toBe(true)
+    changeFilter("group:Work")
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].title).toContain(other.path)
+    expect(rows()[0].classList.contains("is-active")).toBe(false)
+    expect(selectWorkspace).not.toHaveBeenCalled()
+  })
+  function changeFilter(value: string) {
+    act(() => {
+      filter()!.value = value
+      filter()!.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+  }
+  function typeInto(field: HTMLInputElement, value: string) {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+  }
+  beforeEach(() => {
+    save.mockReset().mockResolvedValue(undefined)
+    selectWorkspace.mockReset()
+    container = document.createElement("div")
+    document.body.append(container)
+    root = createRoot(container)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    container.remove()
+  })
+
+  it("intersects group and path filters without changing the active project and shows all when collapsed", () => {
+    act(() => root.render(<Fixture />))
+    expect(rows()).toHaveLength(2)
+    changeFilter("group:Work")
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].title).toContain(other.path)
+    expect(rows()[0].classList.contains("is-active")).toBe(false)
+    const search = container.querySelector<HTMLInputElement>(".project-search input")!
+    typeInto(search, "projects")
+    expect(rows()).toHaveLength(0)
+    expect(container.textContent).toContain("No projects match the filter.")
+    changeFilter("ungrouped")
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].classList.contains("is-active")).toBe(true)
+    act(() => root.render(<Fixture collapse />))
+    expect(rows()).toHaveLength(2)
+    expect(filter()).toBeNull()
+    expect(selectWorkspace).not.toHaveBeenCalled()
+  })
+
+  it("saves once for the exact path, keeps failed edits, and returns focus", async () => {
+    let reject!: () => void
+    save.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = () => fail(new Error("synthetic failure"))
+        }),
+    )
+    act(() => root.render(<Fixture />))
+    const button = open(1)
+    act(() => {
+      button.focus()
+      button.click()
+    })
+    expect(input().value).toBe("Work")
+    expect(document.activeElement).toBe(input())
+    expect(container.querySelector(".project-group-editor")?.textContent).toContain(other.path)
+    typeInto(input(), "🗂".repeat(41))
+    act(() => buttons()[1].click())
+    expect(save).not.toHaveBeenCalled()
+    typeInto(input(), "  Новая  ")
+    act(() =>
+      input().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          isComposing: true,
+        }),
+      ),
+    )
+    expect(save).not.toHaveBeenCalled()
+    act(() => {
+      buttons()[1].focus()
+      buttons()[1].click()
+      buttons()[1].click()
+    })
+    expect(save).toHaveBeenCalledExactlyOnceWith(other, "Новая")
+    expect(rows()[1].title).toContain("Work")
+    await act(async () => reject())
+    expect(input().value).toBe("  Новая  ")
+    expect(container.querySelector(".project-group-editor [role=alert]")?.textContent).toContain(
+      "Try again",
+    )
+    await act(async () => {
+      buttons()[1].focus()
+      buttons()[1].click()
+    })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(rows()[1].title).toContain("Новая")
+    expect(document.activeElement).toBe(button)
+    expect(selectWorkspace).not.toHaveBeenCalled()
+  })
+
+  it("does not retarget an open editor and restores focus when the source row is replaced", () => {
+    act(() => root.render(<Fixture />))
+    act(() => open(1).click())
+    typeInto(input(), "Wrong destination")
+    expect(document.activeElement).toBe(input())
+    act(() => root.render(<Fixture replacement />))
+    expect(input()).toBeNull()
+    expect(document.activeElement).toBe(container.querySelector(".project-search input"))
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("cancels without saving, then clears the old group and resets its stale filter", async () => {
+    act(() => root.render(<Fixture />))
+    changeFilter("group:Work")
+    act(() => open(0).click())
+    typeInto(input(), "Unsaved")
+    act(() => input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })))
+    expect(save).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(open(0))
+    act(() => open(0).click())
+    typeInto(input(), "")
+    await act(async () => buttons()[1].click())
+    expect(save).toHaveBeenCalledExactlyOnceWith(other, null)
+    expect(filter()).toBeNull()
+    expect(rows()).toHaveLength(2)
+    expect(selectWorkspace).not.toHaveBeenCalled()
   })
 })

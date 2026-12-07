@@ -1,6 +1,8 @@
 use crate::{
     models::AppError,
-    sessions::{normalize_windows_verbatim_path, validated_session_file},
+    sessions::{
+        normalize_windows_verbatim_path, validated_session_file, windows_session_local_uses_temp,
+    },
     settings::{self, settings_snapshot, SettingsState},
 };
 use serde::Deserialize;
@@ -151,8 +153,7 @@ fn sidecar_root(session: &Path) -> Result<PathBuf, String> {
 }
 
 fn local_root(session: &Path) -> Result<PathBuf, String> {
-    let candidate = session.with_extension("").join("local");
-    let expected = if cfg!(windows) && candidate.to_string_lossy().encode_utf16().count() >= 180 {
+    let expected = if cfg!(windows) && windows_session_local_uses_temp(session) {
         // Match runtime resolveLocalRoot/safeSessionId for Windows long paths.
         let header = session_header(session)?;
         let id: String = header

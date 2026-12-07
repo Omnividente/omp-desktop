@@ -1,3 +1,4 @@
+import { projectPresetEvidence } from "./ProjectLaunchPresetDialog"
 import { type ChangeEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { Icon } from "./Icon"
 import { normalizeThinkingLevel, thinkingOptionsForModel } from "./ModelPicker"
@@ -81,13 +82,22 @@ export function SessionControls({
 
   const defaultSelector = ompConfig.roles.find((role) => role.role === "default")?.selector ?? ""
   const chatModels = ompConfig.models.filter((model) => (model.kind ?? "chat") === "chat")
-  const configured = sessionModelSelection(chatModels, tab.currentModel ?? defaultSelector)
+  const requested = tab.requestedStartupModel
+  const configured = sessionModelSelection(
+    chatModels,
+    tab.currentModel ?? requested?.selector ?? defaultSelector,
+  )
   const selectedModel = configured.model
   const baseModel = configured.base
+  const resumeUnconfirmed = !!tab.resumeModelUnconfirmed
+  const modelLabel = (name: string) =>
+    resumeUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
+  const modelTitle = t(lang, resumeUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
   const thinkingOptions = thinkingOptionsForModel(selectedModel)
   const preferredThinking =
     tab.currentThinkingConfigured ??
     tab.currentThinking ??
+    (!tab.currentModel ? requested?.thinkingLevel : null) ??
     configured.thinking ??
     ompConfig.defaultThinkingLevel
   const currentThinking = normalizeThinkingLevel(
@@ -158,21 +168,48 @@ export function SessionControls({
     lang,
     tab.primaryProviderPinned ? "primaryProviderPinOn" : "primaryProviderPinOff",
   )
-  const providerPinTitle = tab.sessionPath
-    ? tab.activity === "thinking"
-      ? t(lang, "primaryProviderPinBusy")
-      : providerPinAction
-    : t(lang, "primaryProviderPinNotReady")
+  const startupEvidence = projectPresetEvidence(tab)
+  const providerPinTitle = startupEvidence.pending
+    ? t(lang, "projectLaunchPresetPinPending")
+    : resumeUnconfirmed
+      ? t(lang, "requestedSessionModelHint")
+      : tab.sessionPath
+        ? tab.activity === "thinking"
+          ? t(lang, "primaryProviderPinBusy")
+          : providerPinAction
+        : t(lang, "primaryProviderPinNotReady")
 
   const showFallback =
     runtimeStatus === "fallback" && !tab.switching && !tab.primaryProviderPinPending
+  let startupMessage = ""
+  if (requested) {
+    if (startupEvidence.differentModel && tab.currentModel) {
+      const actual = tab.currentModel
+      startupMessage = t(lang, "projectLaunchPresetDifferentModel").replace(
+        /\{(requested|actual)\}/g,
+        (_, tag) => (tag === "requested" ? requested.selector : actual),
+      )
+    } else if (startupEvidence.differentThinking && requested.thinkingLevel) {
+      const wanted = thinkingLevelLabel(lang, requested.thinkingLevel)
+      const actual = thinkingLevelLabel(lang, startupEvidence.differentThinking)
+      startupMessage = t(lang, "projectLaunchPresetDifferentThinking").replace(
+        /\{(requested|actual)\}/g,
+        (_, tag) => (tag === "requested" ? wanted : actual),
+      )
+    } else if (startupEvidence.pending) {
+      startupMessage = t(lang, "projectLaunchPresetRequested").replace(
+        "{model}",
+        () => requested.selector,
+      )
+    }
+  }
   const statusMessage = tab.primaryProviderPinPending
     ? t(lang, "restartingSession")
     : tab.switching
       ? t(lang, "switchingSession")
       : showFallback
         ? t(lang, "fallbackActive")
-        : ""
+        : startupMessage
 
   return (
     <>
@@ -223,16 +260,16 @@ export function SessionControls({
           )}
           <div className="session-model-choice">
             <select
-              aria-label={t(lang, "sessionModel")}
+              aria-label={modelTitle}
               className="session-model-select"
               disabled={modelControlsDisabled}
               onChange={handleModelChange}
-              title={t(lang, "sessionModel")}
+              title={modelTitle}
               value={baseModel}
             >
               {baseModel && (!selectedModel || !matchingModels.includes(selectedModel)) && (
                 <option value={baseModel}>
-                  {selectedModel ? `${selectedModel.name} (${baseModel})` : baseModel}
+                  {modelLabel(selectedModel ? `${selectedModel.name} (${baseModel})` : baseModel)}
                 </option>
               )}
               {matchingModels.length === 0 && normalizedQuery && (
@@ -246,7 +283,7 @@ export function SessionControls({
                     const selector = model.selector
                     return (
                       <option disabled={!model.available} key={model.selector} value={selector}>
-                        {model.name}
+                        {selector === baseModel ? modelLabel(model.name) : model.name}
                       </option>
                     )
                   })}
@@ -301,9 +338,11 @@ export function SessionControls({
           className={`primary-provider-pin${tab.primaryProviderPinned ? " is-active" : ""}${tab.primaryProviderPinPending ? " is-pending" : ""}`}
           disabled={
             installingDesktopUpdate ||
+            startupEvidence.pending ||
             tab.sessionPath === null ||
             tab.activity === "thinking" ||
             tab.switching ||
+            resumeUnconfirmed ||
             recoveryPending ||
             tab.primaryProviderPinPending
           }

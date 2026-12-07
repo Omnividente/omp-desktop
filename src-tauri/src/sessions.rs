@@ -1,14 +1,21 @@
 use crate::{
     diagnostics,
     models::{
-        AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SessionScanWarning, SessionSummary, SessionTranscript,
-        TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        AppSettings, BootstrapPayload, CodexSessionSummary, CommittedSessionCopy, ImportItemResult,
+        ImportItemStatus, ImportMode, ImportSessionRequest, ProjectDialogueAnchor,
+        ProjectDialogueCandidate, ProjectDialogueHit, ProjectDialogueReadScope,
+        ProjectDialogueSearch, RecordedModelEvent, RecordedModelFallback, RecordedSessionExit,
+        RecordedSessionExitKind, SavedAnswerModel, SavedAnswerOutcome, SavedAnswerPreview,
+        SavedAnswerTokens, SavedScheduleSummary, SessionScanWarning, SessionSummary,
+        SessionTranscript, SessionTranscriptIdentity, TranscriptCompactionMethod, TranscriptEntry,
+        TranscriptEntryCategory, TranscriptOmpLabel, TranscriptOmpLabels, TranscriptPage,
+        TranscriptPageMessage, TranscriptPageRequest, TranscriptPageRole, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -22,12 +29,18 @@ use tauri::AppHandle;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-const TITLE_SLOT_BYTES: usize = 256;
+pub(crate) const TITLE_SLOT_BYTES: usize = 256;
 const CODEX_DISCOVERY_MAX_LINES: usize = 80;
 const CODEX_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
 const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;
 const TRANSCRIPT_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 const TRANSCRIPT_TAIL_BYTES: usize = 12 * 1024 * 1024;
+const PROJECT_DIALOGUE_MAX_SESSIONS: usize = 20;
+const PROJECT_DIALOGUE_PREFIX_BYTES: usize = 48 * 1024;
+const PROJECT_DIALOGUE_TAIL_BYTES: usize = 144 * 1024;
+const PROJECT_DIALOGUE_EXCERPT_CHARS: usize = 160;
+const SAVED_ANSWER_PREVIEW_BYTES: usize = 128 * 1024;
+const SAVED_ANSWER_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_ENTRIES: usize = 10_000;
@@ -126,7 +139,22 @@ pub fn build_bootstrap(
     app: &AppHandle,
     settings: &AppSettings,
 ) -> Result<BootstrapPayload, String> {
-    let mut bootstrap = build_bootstrap_excluding(app, settings, None)?;
+    build_project_bootstrap(app, settings, true)
+}
+
+pub(crate) fn build_reconnect_bootstrap(
+    app: &AppHandle,
+    settings: &AppSettings,
+) -> Result<BootstrapPayload, String> {
+    build_project_bootstrap(app, settings, false)
+}
+
+fn build_project_bootstrap(
+    app: &AppHandle,
+    settings: &AppSettings,
+    recover_history: bool,
+) -> Result<BootstrapPayload, String> {
+    let mut bootstrap = build_bootstrap_with_history_mode(app, settings, None, recover_history)?;
     // Remembered selection never adds a workspace or revives one hidden by the user.
     bootstrap.settings.last_workspace = settings.last_workspace.as_ref().and_then(|path| {
         let key = path_key(path);
@@ -144,11 +172,20 @@ pub(crate) fn build_bootstrap_excluding(
     settings: &AppSettings,
     excluded_session_key: Option<&str>,
 ) -> Result<BootstrapPayload, String> {
+    build_bootstrap_with_history_mode(app, settings, excluded_session_key, true)
+}
+
+fn build_bootstrap_with_history_mode(
+    app: &AppHandle,
+    settings: &AppSettings,
+    excluded_session_key: Option<&str>,
+    recover_history: bool,
+) -> Result<BootstrapPayload, String> {
     let runtime = runtime_info(app, settings)?;
     let SessionScan {
         mut sessions,
         mut warnings,
-    } = scan_sessions(Path::new(&runtime.session_root))?;
+    } = scan_sessions_with_mode(Path::new(&runtime.session_root), recover_history)?;
     if let Some(excluded) = excluded_session_key {
         sessions.retain(|session| path_key(&session.file_path) != excluded);
         warnings.retain(|warning| path_key(&warning.path) != excluded);
@@ -178,7 +215,7 @@ pub fn path_key(path: &str) -> String {
     lexical_path_key(&normalized.to_string_lossy())
 }
 
-fn lexical_path_key(path: &str) -> String {
+pub(crate) fn lexical_path_key(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     let normalized = normalized.trim_end_matches('/');
     if cfg!(windows) {
@@ -944,6 +981,7 @@ pub fn import_sessions(
                     destination_path: None,
                     status: ImportItemStatus::Failed,
                     message: Some(message),
+                    committed_copy: None,
                 },
             },
         )
@@ -1008,7 +1046,10 @@ fn import_session_inactive(
         source_path: request.path.clone(),
         destination_path: Some(imported.path.to_string_lossy().into_owned()),
         status: imported.status,
-        message: None,
+        message: imported
+            .local_links_may_not_open
+            .then(|| "session_copy_local_links_may_not_open".to_owned()),
+        committed_copy: imported.committed_copy,
     })
 }
 
@@ -1114,14 +1155,17 @@ fn validated_external_import_source(path: &str) -> Result<PathBuf, String> {
 struct TranscriptRegions {
     prefix: Vec<u8>,
     tail: Vec<u8>,
+    tail_record_start: u64,
     truncated: bool,
     tail_reaches_end: bool,
+    whole_file_stamp_stable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TranscriptEntryFilter {
     All,
     CompletedAnswers,
+    ComparisonAnswers,
 }
 
 #[derive(Default)]
@@ -1284,6 +1328,299 @@ impl<'de> serde::Deserialize<'de> for AnswerRecordHeader {
     }
 }
 
+pub(crate) fn search_project_dialogue(
+    workspace_path: &str,
+    candidates: &[ProjectDialogueCandidate],
+    query: &str,
+    session_root: &Path,
+) -> Result<ProjectDialogueSearch, String> {
+    let query = query.trim();
+    if !(2..=100).contains(&query.chars().count()) || query.chars().any(char::is_control) {
+        return Err("Для поиска нужен текст от 2 до 100 символов".to_owned());
+    }
+    if candidates.len() > PROJECT_DIALOGUE_MAX_SESSIONS
+        || workspace_path.len() > 16_384
+        || !Path::new(workspace_path).is_absolute()
+        || candidates.iter().any(|candidate| {
+            candidate.path.len() > 16_384
+                || !Path::new(&candidate.path).is_absolute()
+                || candidate.session_id.is_empty()
+                || candidate.session_id.len() > 1024
+        })
+    {
+        return Err("Некорректная область поиска по проекту".to_owned());
+    }
+    // No follow-up operation may queue multiple transcript scans at once.
+    static ACTIVE: Mutex<()> = Mutex::new(());
+    let _guard = ACTIVE
+        .try_lock()
+        .map_err(|_| "Поиск по истории уже выполняется".to_owned())?;
+    search_project_dialogue_in_files(workspace_path, candidates, query, session_root)
+}
+
+fn search_project_dialogue_in_files(
+    workspace_path: &str,
+    candidates: &[ProjectDialogueCandidate],
+    query: &str,
+    session_root: &Path,
+) -> Result<ProjectDialogueSearch, String> {
+    let expected_cwd = normalize_windows_verbatim_path(PathBuf::from(workspace_path));
+    let canonical_cwd = canonical_project_path(workspace_path).ok();
+    let canonical_root = session_root
+        .canonicalize()
+        .map(normalize_windows_verbatim_path)
+        .map_err(|_| "Папка сессий недоступна".to_owned())?;
+    let folded_query = fold_dialogue_query(query);
+    let mut result = ProjectDialogueSearch::default();
+    let mut seen = HashSet::new();
+    for candidate in candidates {
+        let requested_path = &candidate.path;
+        let Ok(path) = validated_session_file(requested_path, session_root) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Ok(mut file) = open_regular_session_snapshot(&path, &canonical_root) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        let matches = |bytes: &[u8]| {
+            project_dialogue_header(bytes).is_some_and(|(id, cwd)| {
+                id == candidate.session_id
+                    && (cwd == expected_cwd || canonical_cwd.as_ref() == Some(&cwd))
+            })
+        };
+        // Check the project and session on this descriptor before reading the tail.
+        // Never canonicalize a path that came from untrusted session content.
+        let read_header = |file: &mut fs::File| -> io::Result<Vec<u8>> {
+            file.seek(SeekFrom::Start(0))?;
+            let mut header = Vec::new();
+            Read::by_ref(file)
+                .take(PROJECT_DIALOGUE_PREFIX_BYTES as u64)
+                .read_to_end(&mut header)?;
+            file.seek(SeekFrom::Start(0))?;
+            Ok(header)
+        };
+        if !read_header(&mut file).is_ok_and(|header| matches(&header)) {
+            result.skipped_sessions += 1;
+            continue;
+        }
+        let Ok(regions) = read_transcript_regions_from_file(
+            &mut file,
+            &path,
+            PROJECT_DIALOGUE_PREFIX_BYTES,
+            PROJECT_DIALOGUE_TAIL_BYTES,
+            false,
+        ) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        // A concurrent rewrite between reading the header and the retained
+        // regions must not move a result into a different project.
+        if !matches(&regions.prefix) || !read_header(&mut file).is_ok_and(|header| matches(&header))
+        {
+            result.skipped_sessions += 1;
+            continue;
+        }
+        result.scanned_sessions += 1;
+        if regions.truncated {
+            result.partial_sessions += 1;
+        }
+        if let Some(hit) = recent_dialogue_match(&regions, &folded_query, requested_path) {
+            result.hits.push(hit);
+        }
+    }
+    Ok(result)
+}
+
+fn project_dialogue_header_record(prefix: &[u8]) -> Option<Value> {
+    prefix
+        .split(|byte| *byte == b'\n')
+        .filter(|row| !row.iter().all(u8::is_ascii_whitespace))
+        .take(12)
+        .filter_map(|row| serde_json::from_slice::<Value>(row).ok())
+        .find(|value| value.get("type").and_then(Value::as_str) == Some("session"))
+}
+
+fn project_dialogue_header(prefix: &[u8]) -> Option<(String, PathBuf)> {
+    let value = project_dialogue_header_record(prefix)?;
+    let id = value.get("id")?.as_str()?.to_owned();
+    let cwd = PathBuf::from(value.get("cwd")?.as_str()?);
+    cwd.is_absolute()
+        .then(|| (id, normalize_windows_verbatim_path(cwd)))
+}
+
+fn fold_dialogue_query(query: &str) -> String {
+    query.chars().flat_map(char::to_lowercase).collect()
+}
+
+fn record_fingerprint(row: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(64);
+    for byte in Sha256::digest(row.strip_suffix(b"\n").unwrap_or(row)) {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn reverse_records(region: &[u8], start: u64) -> impl Iterator<Item = (u64, &[u8])> {
+    let mut remaining = region.len();
+    region.rsplit(|byte| *byte == b'\n').map(move |row| {
+        remaining = remaining.saturating_sub(row.len());
+        let offset = start + remaining as u64;
+        remaining = remaining.saturating_sub(1);
+        (offset, row)
+    })
+}
+
+fn recent_dialogue_match(
+    regions: &TranscriptRegions,
+    query: &str,
+    path: &str,
+) -> Option<ProjectDialogueHit> {
+    for (offset, row) in reverse_records(&regions.tail, regions.tail_record_start)
+        .chain(reverse_records(&regions.prefix, 0))
+    {
+        let Ok(value) = serde_json::from_slice::<Value>(row) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let message = value.get("message").unwrap_or(&value);
+        let Some(role) = message
+            .get("role")
+            .and_then(Value::as_str)
+            .map(|role| role.trim().to_ascii_lowercase())
+            .filter(|role| matches!(role.as_str(), "user" | "assistant"))
+        else {
+            continue;
+        };
+        let (_, dialogue) = transcript_content_texts(message.get("content"));
+        if let Some(excerpt) = project_dialogue_excerpt(&dialogue, query) {
+            return Some(ProjectDialogueHit {
+                path: path.to_owned(),
+                role,
+                excerpt,
+                anchor: ProjectDialogueAnchor {
+                    byte_offset: offset.to_string(),
+                    row_sha256: record_fingerprint(row),
+                },
+            });
+        }
+    }
+    None
+}
+
+fn project_dialogue_excerpt(dialogue: &str, query: &str) -> Option<String> {
+    let folded = fold_dialogue_query(dialogue);
+    let byte_offset = folded.find(query)?;
+    let focus = folded[..byte_offset].chars().count();
+    let origin = dialogue
+        .chars()
+        .scan(0, |offset, ch| {
+            *offset += ch.to_lowercase().count();
+            Some(*offset)
+        })
+        .position(|end| focus < end)?;
+    let left = origin.saturating_sub(36);
+    let mut chars = dialogue.chars().skip(left);
+    let text: String = chars
+        .by_ref()
+        .take(PROJECT_DIALOGUE_EXCERPT_CHARS)
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(format!(
+        "{}{}{}",
+        if left != 0 { "…" } else { "" },
+        text,
+        if chars.next().is_some() { "…" } else { "" },
+    ))
+}
+
+fn open_regular_session_snapshot(path: &Path, canonical_root: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular session file",
+        ));
+    }
+    let final_path = opened_session_snapshot_path(&file)?;
+    if final_path != path || !final_path.starts_with(canonical_root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "session file identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn opened_session_snapshot_path(file: &fs::File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(windows)]
+fn opened_session_snapshot_path(file: &fs::File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut units = vec![0_u16; 32_768];
+    // Both the open handle and writable UTF-16 buffer outlive this call.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            units.as_mut_ptr(),
+            units.len() as u32,
+            0,
+        )
+    } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= units.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session path is too long",
+        ));
+    }
+    Ok(normalize_windows_verbatim_path(PathBuf::from(
+        std::ffi::OsString::from_wide(&units[..len]),
+    )))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn opened_session_snapshot_path(_file: &fs::File) -> io::Result<PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "session snapshot platform",
+    ))
+}
+
+pub(crate) fn with_session_import_guard<T>(read: impl FnOnce() -> T) -> T {
+    let _guard = IMPORT_TRANSACTION_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    read()
+}
+
 pub fn read_session_transcript(
     path: &str,
     session_root: &Path,
@@ -1296,6 +1633,97 @@ pub fn read_session_transcript(
     )
 }
 
+pub(crate) fn read_session_transcript_at_match(
+    path: &str,
+    session_root: &Path,
+    anchor: &ProjectDialogueAnchor,
+) -> Result<SessionTranscript, String> {
+    read_session_transcript_with_filter(
+        path,
+        session_root,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        TranscriptEntryFilter::All,
+        Some(anchor),
+    )
+}
+
+pub(crate) fn read_scoped_project_dialogue(
+    requested: &str,
+    session_root: &Path,
+    scope: &ProjectDialogueReadScope,
+    anchor: Option<&ProjectDialogueAnchor>,
+) -> Result<SessionTranscript, String> {
+    let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
+    if scope.session_id.is_empty()
+        || scope.session_id.len() > 1024
+        || scope.created_at.len() > 1024
+        || scope.cwd.len() > 16_384
+        || !Path::new(&scope.cwd).is_absolute()
+        || scope.workspace_path.len() > 16_384
+        || !Path::new(&scope.workspace_path).is_absolute()
+    {
+        return Err(unverified());
+    }
+    let cwd = normalize_windows_verbatim_path(PathBuf::from(&scope.cwd));
+    let workspace = normalize_windows_verbatim_path(PathBuf::from(&scope.workspace_path));
+    if cwd != workspace && canonical_project_path(&scope.workspace_path).ok().as_ref() != Some(&cwd)
+    {
+        return Err(unverified());
+    }
+    let path = validated_session_file(requested, session_root)?;
+    let root = session_root
+        .canonicalize()
+        .map(normalize_windows_verbatim_path)
+        .map_err(|_| unverified())?;
+    let mut file = open_regular_session_snapshot(&path, &root).map_err(|_| unverified())?;
+    let stamp = |file: &fs::File| -> io::Result<SessionFileStamp> {
+        let metadata = file.metadata()?;
+        Ok(SessionFileStamp {
+            size: metadata.len(),
+            modified: metadata.modified()?,
+        })
+    };
+    let before = stamp(&file).map_err(|_| unverified())?;
+    let regions = read_transcript_regions_from_file(
+        &mut file,
+        &path,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        false, // Scoped reads never surface saved launch schedules.
+    )?;
+    let header = project_dialogue_header_record(&regions.prefix).ok_or_else(unverified)?;
+    if stamp(&file).ok() != Some(before)
+        || opened_session_snapshot_path(&file).ok().as_ref() != Some(&path)
+        || header.get("id").and_then(Value::as_str) != Some(scope.session_id.as_str())
+        || header.get("cwd").and_then(Value::as_str) != Some(scope.cwd.as_str())
+        || header
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            != scope.created_at
+    {
+        return Err(unverified());
+    }
+    // Both metadata and dialogue come from the same captured bytes. Never attach
+    // a matching summary read from a previous file to a replacement's messages.
+    let session = parse_session_regions(&path, &load_codex_thread_names(), &regions)?
+        .filter(|session| {
+            session.id == scope.session_id
+                && session.cwd == scope.cwd
+                && session.created_at == scope.created_at
+        })
+        .ok_or_else(unverified)?;
+    let transcript =
+        assemble_session_transcript(&path, session, regions, TranscriptEntryFilter::All, anchor);
+    if anchor.is_some() && transcript.matched_entry_index.is_none() {
+        return Err(
+            "[project_dialogue_match_stale] Исходное совпадение больше недоступно".to_owned(),
+        );
+    }
+    Ok(transcript)
+}
+
 pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTranscript, String> {
     read_session_transcript_with_filter(
         path,
@@ -1303,7 +1731,232 @@ pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTr
         TRANSCRIPT_PREFIX_BYTES,
         TRANSCRIPT_TAIL_BYTES,
         TranscriptEntryFilter::CompletedAnswers,
+        None,
     )
+}
+
+// This reader checks identity against the very same retained bytes that feed answer
+// extraction. Do not take identity from the discovery cache or a separate file open.
+pub(crate) fn read_saved_answer_preview(
+    requested: &str,
+    session_root: &Path,
+    expected_id: &str,
+    expected_project_key: &str,
+    expected_created_at: &str,
+) -> Result<SavedAnswerPreview, String> {
+    let path = validated_session_file(requested, session_root)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
+    let is_regular = file
+        .metadata()
+        .map(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_regular {
+        return Err("Ожидался обычный файл сессии OMP".to_owned());
+    }
+    let check_header = |file: &mut fs::File| -> Result<(), String> {
+        file.seek(SeekFrom::Start(0))
+            .map_err(|_| "Не удалось проверить заголовок сессии OMP".to_owned())?;
+        let mut metadata = Vec::new();
+        Read::by_ref(file)
+            .take(SAVED_ANSWER_HEADER_BYTES)
+            .read_to_end(&mut metadata)
+            .map_err(|_| "Не удалось проверить заголовок сессии OMP".to_owned())?;
+        verify_saved_answer_header(
+            &metadata,
+            expected_id,
+            expected_project_key,
+            expected_created_at,
+        )
+    };
+    let before = open_transcript_stamp(&file)
+        .ok_or_else(|| "Не удалось подтвердить выбранный файл сессии".to_owned())?;
+    check_header(&mut file)?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| "Не удалось перейти к началу сессии OMP".to_owned())?;
+    let regions = read_transcript_regions_from_file(
+        &mut file,
+        &path,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        false,
+    )?;
+    verify_saved_answer_header(
+        &regions.prefix,
+        expected_id,
+        expected_project_key,
+        expected_created_at,
+    )?;
+    // An in-place rewrite can preserve the open descriptor but replace the header
+    // between prefix and tail reads. Check the header again on that descriptor.
+    check_header(&mut file)?;
+    if open_transcript_stamp(&file) != Some(before)
+        || validated_session_file(requested, session_root)? != path
+    {
+        return Err("Сохранённая сессия изменилась во время чтения".to_owned());
+    }
+    Ok(saved_answer_preview_from_regions(regions))
+}
+
+fn verify_saved_answer_header(
+    prefix: &[u8],
+    expected_id: &str,
+    expected_project_key: &str,
+    expected_created_at: &str,
+) -> Result<(), String> {
+    let mismatch = || "Сохранённая сессия больше не соответствует выбранной".to_owned();
+    // OMP may write a title slot before the session record. A random later JSONL
+    // record must not stand in for the header of the captured file.
+    let mut metadata = prefix
+        .split(|byte| *byte == b'\n')
+        .filter(|row| !row.iter().all(u8::is_ascii_whitespace));
+    let mut header: Value =
+        serde_json::from_slice(metadata.next().ok_or_else(mismatch)?).map_err(|_| mismatch())?;
+    if header.get("type").and_then(Value::as_str) == Some("title") {
+        header = serde_json::from_slice(metadata.next().ok_or_else(mismatch)?)
+            .map_err(|_| mismatch())?;
+    }
+    // path_key("/") is empty on Unix; the header cwd, not its normalized key,
+    // is required to be nonempty.
+    if expected_id.is_empty()
+        || expected_created_at.is_empty()
+        || header.get("timestamp").and_then(Value::as_str) != Some(expected_created_at)
+        || header.get("type").and_then(Value::as_str) != Some("session")
+        || header.get("id").and_then(Value::as_str) != Some(expected_id)
+        || header
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|cwd| !cwd.trim().is_empty())
+            .is_none_or(|cwd| path_key(cwd) != expected_project_key)
+    {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerPreview {
+    let mut newest = None;
+    let mut remember_answer = |entry: TranscriptEntry, record: &Value| {
+        newest = Some((
+            entry,
+            saved_answer_model(record),
+            saved_answer_tokens(record),
+        ));
+    };
+    let mut index = 0;
+    let mut accepted_count = 0;
+    let mut schedule = None;
+    let (prefix_malformed, prefix_incomplete, _) = parse_transcript_region(
+        &regions.prefix,
+        0,
+        !regions.truncated,
+        &mut index,
+        &mut accepted_count,
+        &mut remember_answer,
+        TranscriptEntryFilter::ComparisonAnswers,
+        &mut schedule,
+        None,
+        None,
+    );
+    let (tail_malformed, tail_incomplete, _) = parse_transcript_region(
+        &regions.tail,
+        regions.tail_record_start,
+        regions.tail_reaches_end,
+        &mut index,
+        &mut accepted_count,
+        &mut remember_answer,
+        TranscriptEntryFilter::ComparisonAnswers,
+        &mut schedule,
+        None,
+        None,
+    );
+    let (mut body, timestamp, author_model, recorded_tokens) = newest
+        .map(|(item, author_model, recorded_tokens)| {
+            let timestamp = (!item.timestamp.is_empty() && item.timestamp.len() <= 64)
+                .then_some(item.timestamp);
+            (
+                item.dialogue_text.unwrap_or_default(),
+                timestamp,
+                author_model,
+                recorded_tokens,
+            )
+        })
+        .unwrap_or_default();
+    let cropped = body.len() > SAVED_ANSWER_PREVIEW_BYTES;
+    if cropped {
+        let mut boundary = SAVED_ANSWER_PREVIEW_BYTES;
+        while !body.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        body.truncate(boundary);
+    }
+    SavedAnswerPreview {
+        body,
+        timestamp,
+        author_model,
+        recorded_tokens,
+        partial: regions.truncated
+            || prefix_malformed > 0
+            || tail_malformed > 0
+            || prefix_incomplete
+            || tail_incomplete,
+        cropped,
+    }
+}
+
+// Use only attribution on the same message as the returned dialogue.
+fn saved_answer_model(record: &Value) -> Option<SavedAnswerModel> {
+    fn identifier(value: Option<&Value>, max_bytes: usize) -> Option<String> {
+        let text = value?.as_str()?;
+        (!text.is_empty()
+            && text.len() <= max_bytes
+            && text.trim() == text
+            && !text.chars().any(|ch| {
+                ch.is_control()
+                    || matches!(
+                        ch,
+                        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                    )
+            }))
+        .then(|| text.to_owned())
+    }
+
+    let message = record.get("message").unwrap_or(record);
+    Some(SavedAnswerModel {
+        id: identifier(message.get("model"), 256)?,
+        provider: identifier(message.get("provider"), 128),
+    })
+}
+
+// An OMP completion can persist four zeroes if the provider never sent usage.
+fn saved_answer_tokens(record: &Value) -> Option<SavedAnswerTokens> {
+    let stats = record.get("message").unwrap_or(record).get("usage")?;
+    let tokens = SavedAnswerTokens {
+        input: stats.get("input")?.as_u64()?,
+        cache_read: stats.get("cacheRead")?.as_u64()?,
+        cache_write: stats.get("cacheWrite")?.as_u64()?,
+        output: stats.get("output")?.as_u64()?,
+    };
+    let sum = tokens
+        .input
+        .checked_add(tokens.cache_read)?
+        .checked_add(tokens.cache_write)?
+        .checked_add(tokens.output)?;
+    // Keep every number and the sum exact in the frontend.
+    (1..=(1u64 << 53) - 1).contains(&sum).then_some(tokens)
 }
 
 fn read_session_transcript_with_limits(
@@ -1318,7 +1971,333 @@ fn read_session_transcript_with_limits(
         prefix_limit,
         tail_limit,
         TranscriptEntryFilter::All,
+        None,
     )
+}
+
+pub(crate) fn read_verified_session_transcript(
+    requested: &str,
+    session_root: &Path,
+    expected: &SessionTranscriptIdentity,
+) -> Result<SessionTranscript, String> {
+    let (path, mut file) = open_verified_transcript(requested, session_root)?;
+    let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
+    let before = open_transcript_stamp(&file).ok_or_else(unverified)?;
+    let regions = read_transcript_regions_from_file(
+        &mut file,
+        &path,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        false, // Cross-project reading does not surface saved launch schedules.
+    )?;
+    // Bind both the metadata and the returned body to the captured bytes.
+    // Prefix and tail use the same open file; cached discovery is not evidence.
+    if open_transcript_stamp(&file) != Some(before)
+        || !transcript_header_matches(&regions.prefix, expected)
+        || validated_session_file(requested, session_root)? != path
+    {
+        return Err(unverified());
+    }
+    let session = parse_session_regions(&path, &load_codex_thread_names(), &regions)?
+        .filter(|session| {
+            session.id == expected.id
+                && session.cwd == expected.cwd
+                && session.created_at == expected.created_at
+        })
+        .ok_or_else(unverified)?;
+    Ok(assemble_session_transcript(
+        &path,
+        session,
+        regions,
+        TranscriptEntryFilter::All,
+        None,
+    ))
+}
+
+fn open_verified_transcript(
+    requested: &str,
+    session_root: &Path,
+) -> Result<(PathBuf, fs::File), String> {
+    let path = validated_session_file(requested, session_root)?;
+    let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
+    if path.to_str() != Some(requested) {
+        return Err(unverified());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(&path).map_err(|_| unverified())?;
+    Ok((path, file))
+}
+
+fn open_transcript_stamp(file: &fs::File) -> Option<SessionFileStamp> {
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return None;
+        }
+    }
+    Some(SessionFileStamp {
+        size: metadata.len(),
+        modified: metadata.modified().ok()?,
+    })
+}
+
+fn transcript_header_matches(bytes: &[u8], expected: &SessionTranscriptIdentity) -> bool {
+    if expected.id.is_empty() || expected.cwd.is_empty() || expected.created_at.is_empty() {
+        return false;
+    }
+    let parse_header = |row: &[u8]| {
+        (row.len() <= 16 * 1024 && row.last() == Some(&b'\n'))
+            .then(|| serde_json::from_slice::<Value>(row).ok())
+            .flatten()
+    };
+    let mut rows = bytes.split_inclusive(|byte| *byte == b'\n');
+    let Some(row) = rows.next() else {
+        return false;
+    };
+    let Some(first) = parse_header(row) else {
+        return false;
+    };
+    let header = if row.len() == TITLE_SLOT_BYTES
+        && first.get("type").and_then(Value::as_str) == Some("title")
+        && first.get("v").and_then(Value::as_u64) == Some(1)
+        && ["title", "updatedAt", "pad"]
+            .iter()
+            .all(|key| first.get(key).is_some_and(Value::is_string))
+        && first
+            .get("source")
+            .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+    {
+        let Some(header) = rows.next().and_then(parse_header) else {
+            return false;
+        };
+        header
+    } else {
+        first
+    };
+    header.get("type").and_then(Value::as_str) == Some("session")
+        && header.get("id").and_then(Value::as_str) == Some(expected.id.as_str())
+        && header.get("cwd").and_then(Value::as_str) == Some(expected.cwd.as_str())
+        && header.get("timestamp").and_then(Value::as_str) == Some(expected.created_at.as_str())
+}
+
+const TRANSCRIPT_PAGE_BYTES: u64 = 1024 * 1024;
+const TRANSCRIPT_PAGE_ROW_BYTES: usize = 256 * 1024;
+const TRANSCRIPT_PAGE_HEADER_BYTES: u64 = 257 + 16 * 1024;
+
+pub(crate) fn read_transcript_page(
+    request: &TranscriptPageRequest,
+    session_root: &Path,
+) -> Result<TranscriptPage, String> {
+    let changed = || "Не удалось открыть часть истории: файл изменился или недоступен".to_owned();
+    let (path, mut file) = open_verified_transcript(&request.path, session_root)?;
+    let stamp = open_transcript_stamp(&file).ok_or_else(changed)?;
+    let modified = stamp
+        .modified
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| changed())?;
+    if stamp.size <= (TRANSCRIPT_PREFIX_BYTES + TRANSCRIPT_TAIL_BYTES) as u64
+        || modified.as_millis() != u128::from(request.overview_updated_at)
+    {
+        return Err(changed());
+    }
+    let mut header = Vec::new();
+    Read::by_ref(&mut file)
+        .take(TRANSCRIPT_PAGE_HEADER_BYTES)
+        .read_to_end(&mut header)
+        .map_err(|_| changed())?;
+    if !transcript_header_matches(&header, &request.expected_identity) {
+        return Err(changed());
+    }
+    let identity = transcript_page_file_identity(&file).ok_or_else(changed)?;
+    let mut token = Sha256::new();
+    token.update(request.path.as_bytes());
+    token.update([0]);
+    token.update(identity.as_bytes());
+    token.update(stamp.size.to_le_bytes());
+    token.update(modified.as_nanos().to_le_bytes());
+    let mut snapshot = String::with_capacity(64);
+    for byte in token.finalize() {
+        use std::fmt::Write as _;
+        write!(&mut snapshot, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    let index = match &request.continuation {
+        Some(next) if next.snapshot == snapshot => next.index,
+        Some(_) => return Err(changed()),
+        None => TRANSCRIPT_PREFIX_BYTES as u64 / TRANSCRIPT_PAGE_BYTES,
+    };
+    let total = stamp.size.div_ceil(TRANSCRIPT_PAGE_BYTES);
+    if index >= total {
+        return Err(changed());
+    }
+    let start = index * TRANSCRIPT_PAGE_BYTES;
+    let owned = (stamp.size - start).min(TRANSCRIPT_PAGE_BYTES) as usize;
+    let amount = (stamp.size - start).min(TRANSCRIPT_PAGE_BYTES + TRANSCRIPT_PAGE_ROW_BYTES as u64);
+    let aligned = if start == 0 {
+        file.seek(SeekFrom::Start(0)).map_err(|_| changed())?;
+        true
+    } else {
+        file.seek(SeekFrom::Start(start - 1))
+            .map_err(|_| changed())?;
+        let mut preceding = [0];
+        file.read_exact(&mut preceding).map_err(|_| changed())?;
+        preceding[0] == b'\n'
+    };
+    let mut bytes = vec![0; amount as usize];
+    file.read_exact(&mut bytes).map_err(|_| changed())?;
+    let (dialogue, skipped_long_record, unreadable_records) =
+        parse_transcript_page(&bytes, owned, aligned, start + amount == stamp.size);
+    let (same_path, current) = open_verified_transcript(&request.path, session_root)?;
+    if same_path != path
+        || open_transcript_stamp(&file) != Some(stamp)
+        || open_transcript_stamp(&current) != Some(stamp)
+        || transcript_page_file_identity(&file).as_ref() != Some(&identity)
+        || transcript_page_file_identity(&current).as_ref() != Some(&identity)
+    {
+        return Err(changed());
+    }
+    Ok(TranscriptPage {
+        index,
+        total,
+        snapshot,
+        dialogue,
+        skipped_long_record,
+        unreadable_records,
+    })
+}
+
+fn transcript_page_file_identity(file: &fs::File) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata().ok()?;
+        Some(format!(
+            "{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        ))
+    }
+    #[cfg(windows)]
+    {
+        use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) }
+            == 0
+        {
+            return None;
+        }
+        let info = unsafe { information.assume_init() };
+        Some(format!(
+            "{}:{}:{}:{}:{}",
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+            info.ftCreationTime.dwHighDateTime,
+            info.ftCreationTime.dwLowDateTime,
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+fn parse_transcript_page(
+    bytes: &[u8],
+    owned: usize,
+    aligned: bool,
+    reaches_end: bool,
+) -> (Vec<TranscriptPageMessage>, bool, usize) {
+    // Each complete row belongs to the page containing its first byte. Lookahead
+    // completes ordinary boundary rows. A giant row cannot block later pages.
+    let mut entries = Vec::new();
+    let mut offset = if aligned {
+        0
+    } else {
+        let Some(end) = bytes[..owned].iter().position(|byte| *byte == b'\n') else {
+            // A short final fragment may already have been returned by its owner.
+            return (entries, owned > TRANSCRIPT_PAGE_ROW_BYTES, 0);
+        };
+        end + 1
+    };
+    let mut skipped_long = offset > TRANSCRIPT_PAGE_ROW_BYTES;
+    let mut unreadable = 0;
+    while offset < owned {
+        let capped_end = (offset + TRANSCRIPT_PAGE_ROW_BYTES + 1).min(bytes.len());
+        let next = bytes[offset..capped_end]
+            .iter()
+            .position(|byte| *byte == b'\n');
+        let end = match next {
+            Some(end) => offset + end + 1,
+            None if reaches_end && capped_end == bytes.len() => bytes.len(),
+            None => {
+                skipped_long = true;
+                // The remaining owned portion may still contain the end of the giant row.
+                let Some(end) = bytes[capped_end..owned.max(capped_end)]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                else {
+                    break;
+                };
+                offset = capped_end + end + 1;
+                continue;
+            }
+        };
+        let start = offset;
+        offset = end;
+        let row = &bytes[start..end];
+        if row.len() > TRANSCRIPT_PAGE_ROW_BYTES {
+            skipped_long = true;
+        } else if !row.iter().all(u8::is_ascii_whitespace) {
+            match serde_json::from_slice::<Value>(row) {
+                Ok(value) if value.get("type").and_then(Value::as_str) == Some("message") => {
+                    if let Some(message) = transcript_page_message(&value, start) {
+                        entries.push(message);
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+    }
+    (entries, skipped_long, unreadable)
+}
+
+fn transcript_page_message(value: &Value, row_offset: usize) -> Option<TranscriptPageMessage> {
+    let entry = transcript_entry_from_value(value, row_offset)?;
+    let role = match entry.role.trim().to_ascii_lowercase().as_str() {
+        "user" => TranscriptPageRole::User,
+        "assistant" => TranscriptPageRole::Assistant,
+        _ => return None,
+    };
+    Some(TranscriptPageMessage {
+        role,
+        text: entry.dialogue_text?,
+    })
 }
 
 fn read_session_transcript_with_filter(
@@ -1327,42 +2306,472 @@ fn read_session_transcript_with_filter(
     prefix_limit: usize,
     tail_limit: usize,
     entry_filter: TranscriptEntryFilter,
+    anchor: Option<&ProjectDialogueAnchor>,
 ) -> Result<SessionTranscript, String> {
     let path = validated_session_file(path, session_root)?;
     let session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
-    let regions = read_transcript_regions(&path, prefix_limit, tail_limit)?;
+    let (regions, source_binding) = if entry_filter == TranscriptEntryFilter::All {
+        read_transcript_with_source_binding(&path, prefix_limit, tail_limit, &session)?
+    } else {
+        (
+            read_transcript_regions(&path, prefix_limit, tail_limit, false)?,
+            false,
+        )
+    };
+    let mut result = assemble_session_transcript(&path, session, regions, entry_filter, anchor);
+    result.source_identity_verified =
+        source_binding && result.malformed_records == 0 && !result.incomplete_last_record;
+    Ok(result)
+}
+
+pub(crate) fn read_scoped_session_transcript(
+    expected: &crate::models::SavedBranchIdentity,
+    view: crate::models::ScopedTranscriptView,
+    session_root: &Path,
+) -> Result<Option<SessionTranscript>, String> {
+    read_scoped_session_transcript_with_limits(
+        expected,
+        view,
+        session_root,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+    )
+}
+
+fn read_scoped_session_transcript_with_limits(
+    expected: &crate::models::SavedBranchIdentity,
+    view: crate::models::ScopedTranscriptView,
+    session_root: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+) -> Result<Option<SessionTranscript>, String> {
+    use crate::{models::ScopedTranscriptView, saved_branch};
+    let path = validated_session_file(&expected.file_path, session_root)?;
+    let unavailable = || "Could not verify the selected session snapshot".to_owned();
+    let session = parse_session(&path)?.ok_or_else(unavailable)?;
+    if expected.file_path != session.file_path
+        || expected.id != session.id
+        || expected.cwd != session.cwd
+        || expected.created_at != session.created_at
+    {
+        return Err(unavailable());
+    }
+    let (regions, verified) =
+        read_transcript_with_source_binding(&path, prefix_limit, tail_limit, &session)?;
+    if !verified
+        || !regions.whole_file_stamp_stable
+        || regions.truncated
+        || !saved_branch::matches_snapshot_header(&regions.prefix, expected)
+    {
+        return if view == ScopedTranscriptView::Ordinary {
+            Err(unavailable())
+        } else {
+            Ok(None)
+        };
+    }
+    let branch = if view == ScopedTranscriptView::SavedBranch {
+        let mut capture = saved_branch::SavedBranchCapture::default();
+        for (physical_line, row) in regions
+            .prefix
+            .split_inclusive(|byte| *byte == b'\n')
+            .enumerate()
+        {
+            if row.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let Ok(record) = serde_json::from_slice::<saved_branch::BranchRecord>(row) else {
+                return Ok(None);
+            };
+            if !record.unique_fields || capture.observe(&record.value, physical_line, row).is_none()
+            {
+                return Ok(None);
+            }
+        }
+        let Some(ids) = capture.finish(&session.id, &session.cwd, &session.created_at) else {
+            return Ok(None);
+        };
+        Some(ids)
+    } else {
+        None
+    };
+    let mut result =
+        assemble_session_transcript(&path, session, regions, TranscriptEntryFilter::All, None);
+    let complete = result.malformed_records == 0 && !result.incomplete_last_record;
+    if view == ScopedTranscriptView::SavedBranch && !complete {
+        return Ok(None);
+    }
+    if let Some(ids) = branch {
+        result.entries.retain_mut(|entry| {
+            if entry.category != crate::models::TranscriptEntryCategory::Dialogue
+                || !ids.contains(&entry.id)
+            {
+                return false;
+            }
+            let Some(dialogue) = entry.dialogue_text.as_ref() else {
+                return false;
+            };
+            entry.text.clone_from(dialogue);
+            entry.bookmarkable = false;
+            true
+        });
+        if result.entries.is_empty() {
+            return Ok(None);
+        }
+        result.omp_labels = None;
+        result.recorded_exit = None;
+        result.saved_schedule = None;
+    } else {
+        result.source_identity_verified = complete;
+    }
+    Ok(Some(result))
+}
+
+fn assemble_session_transcript(
+    path: &Path,
+    session: SessionSummary,
+    regions: TranscriptRegions,
+    entry_filter: TranscriptEntryFilter,
+    anchor: Option<&ProjectDialogueAnchor>,
+) -> SessionTranscript {
+    let anchor = anchor.and_then(|anchor| {
+        let offset = anchor.byte_offset.parse::<u64>().ok()?;
+        if anchor.byte_offset.len() > 20
+            || anchor.row_sha256.len() != 64
+            || !anchor.row_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        // Verify against the header in the same retained bytes as the match.
+        let (id, cwd) = project_dialogue_header(&regions.prefix)?;
+        (id == session.id && cwd == normalize_windows_verbatim_path(PathBuf::from(&session.cwd)))
+            .then_some((offset, anchor.row_sha256.as_str()))
+    });
+    // Only a complete snapshot can prove that a source ID is unique. Bind it
+    // to the header in the same bytes rather than the earlier summary alone.
+    let mut bookmark_reader = (entry_filter == TranscriptEntryFilter::All
+        && !regions.truncated
+        && regions.whole_file_stamp_stable
+        && bookmark_header_matches(&regions.prefix, &session))
+    .then(TranscriptBookmarkReader::default);
     let mut entries = Vec::new();
+    let mut collect_entry = |entry, _: &Value| entries.push(entry);
+    let mut accepted_count = 0;
     let mut line_index = 0_usize;
-    let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
+    let mut saved_schedule = None;
+    let (prefix_malformed, prefix_incomplete, prefix_match) = parse_transcript_region(
         &regions.prefix,
+        0,
         !regions.truncated,
         &mut line_index,
-        &mut entries,
+        &mut accepted_count,
+        &mut collect_entry,
         entry_filter,
+        &mut saved_schedule,
+        bookmark_reader.as_mut(),
+        anchor,
     );
-    let (tail_malformed, tail_incomplete) = parse_transcript_region(
+    let (tail_malformed, tail_incomplete, tail_match) = parse_transcript_region(
         &regions.tail,
+        regions.tail_record_start,
         regions.tail_reaches_end,
         &mut line_index,
-        &mut entries,
+        &mut accepted_count,
+        &mut collect_entry,
         entry_filter,
+        &mut saved_schedule,
+        None,
+        anchor,
     );
 
-    Ok(SessionTranscript {
+    let malformed_records = prefix_malformed + tail_malformed;
+    let incomplete_last_record = prefix_incomplete || tail_incomplete;
+    if saved_schedule.is_some()
+        && (regions.truncated
+            || !regions.whole_file_stamp_stable
+            || malformed_records != 0
+            || incomplete_last_record
+            || !schedule_capture_matches_session(&regions.prefix, &session))
+    {
+        saved_schedule = None;
+    }
+
+    if let Some(reader) = &bookmark_reader {
+        // A real ID can also collide with another row's generated display ID.
+        let mut display_ids = HashMap::new();
+        for entry in &entries {
+            *display_ids.entry(entry.id.clone()).or_insert(0_usize) += 1;
+        }
+        for entry in &mut entries {
+            entry.bookmarkable = entry.bookmarkable
+                && prefix_malformed == 0
+                && !prefix_incomplete
+                && reader.source_ids.get(&entry.id) == Some(&1)
+                && display_ids.get(&entry.id) == Some(&1);
+        }
+    }
+
+    let omp_labels = bookmark_reader
+        .filter(|_| {
+            prefix_malformed + tail_malformed == 0 && !prefix_incomplete && !tail_incomplete
+        })
+        .and_then(|reader| reader.finish(&entries));
+    let recorded_exit = if matches!(entry_filter, TranscriptEntryFilter::All)
+        && !regions.truncated
+        && regions.whole_file_stamp_stable
+        && malformed_records == 0
+        && !incomplete_last_record
+    {
+        recorded_session_exit(&regions.prefix, &session)
+    } else {
+        None
+    };
+
+    SessionTranscript {
         session,
         entries,
-        updated_at: modified_millis(&path),
+        source_identity_verified: false,
+        omp_labels,
+        updated_at: modified_millis(path),
         truncated: regions.truncated,
-        malformed_records: prefix_malformed + tail_malformed,
-        incomplete_last_record: prefix_incomplete || tail_incomplete,
+        malformed_records,
+        incomplete_last_record,
+        recorded_exit,
+        saved_schedule,
+        matched_entry_index: prefix_match.or(tail_match),
+    }
+}
+
+fn bookmark_header_matches(bytes: &[u8], session: &SessionSummary) -> bool {
+    let parse_header = |row: &[u8]| {
+        (row.len() <= 16 * 1024)
+            .then(|| serde_json::from_slice::<Value>(row).ok())
+            .flatten()
+    };
+    let mut rows = bytes.split_inclusive(|byte| *byte == b'\n').enumerate();
+    let Some((index, row)) = rows.find(|(_, row)| !row.iter().all(u8::is_ascii_whitespace)) else {
+        return false;
+    };
+    let Some(first) = parse_header(row) else {
+        return false;
+    };
+    let value = if index == 0 && is_bookmark_title_slot(row, &first) {
+        let Some(header) = rows.next().and_then(|(_, row)| parse_header(row)) else {
+            return false;
+        };
+        header
+    } else {
+        first
+    };
+    value.get("type").and_then(Value::as_str) == Some("session")
+        && bookmark_source_id(&value) == Some(session.id.as_str())
+        && value.get("cwd").and_then(Value::as_str) == Some(session.cwd.as_str())
+        && !session.created_at.is_empty()
+        && session.created_at.len() <= 128
+        && value.get("timestamp").and_then(Value::as_str) == Some(session.created_at.as_str())
+}
+
+fn is_bookmark_title_slot(row: &[u8], value: &Value) -> bool {
+    // Official OMP places a physical 256-byte slot before the header, even
+    // when the title is empty. Do not skip other preambles or a second slot.
+    row.len() == TITLE_SLOT_BYTES
+        && row.last() == Some(&b'\n')
+        && value.get("type").and_then(Value::as_str) == Some("title")
+        && value.get("v").and_then(Value::as_u64) == Some(1)
+        && ["title", "updatedAt", "pad"]
+            .iter()
+            .all(|key| value.get(key).is_some_and(Value::is_string))
+        && value
+            .get("source")
+            .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+}
+
+fn bookmark_source_id(value: &Value) -> Option<&str> {
+    bookmark_id(value.get("id"))
+}
+
+fn bookmark_id(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str).filter(|id| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     })
+}
+
+// A historical annotation about the final physical record, not about the runtime state or
+// the branch an active process has selected. Require a matching native header in this snapshot;
+// never scan old exits or interpret absent output as a failure.
+fn recorded_session_exit(snapshot: &[u8], session: &SessionSummary) -> Option<RecordedSessionExit> {
+    if session.source != "omp" || snapshot.last() != Some(&b'\n') {
+        return None;
+    }
+    let mut rows = snapshot.split_inclusive(|byte| *byte == b'\n');
+    let first = rows.next()?;
+    if first.len() > 64 * 1024 {
+        return None;
+    }
+    let mut header: Value = serde_json::from_slice(first).ok()?;
+    if header.get("type").and_then(Value::as_str) == Some("title") {
+        if first.len() != TITLE_SLOT_BYTES
+            || header.get("v").and_then(Value::as_u64) != Some(1)
+            || header.get("title").and_then(Value::as_str).is_none()
+            || header.get("updatedAt").and_then(Value::as_str).is_none()
+            || !header
+                .get("pad")
+                .and_then(Value::as_str)
+                .is_some_and(|pad| pad.bytes().all(|byte| byte == b' '))
+            || header
+                .get("source")
+                .is_some_and(|source| !matches!(source.as_str(), Some("auto" | "user")))
+        {
+            return None;
+        }
+        let row = rows.next()?;
+        if row.len() > 64 * 1024 {
+            return None;
+        }
+        header = serde_json::from_slice(row).ok()?;
+    }
+    let tail = rows.rfind(|row| !row.iter().all(u8::is_ascii_whitespace))?;
+    if tail.len() > 64 * 1024 {
+        return None;
+    }
+    if header.get("type").and_then(Value::as_str) != Some("session")
+        || header.get("version").and_then(Value::as_u64) != Some(3)
+        || header.get("id").and_then(Value::as_str) != Some(session.id.as_str())
+        || header.get("cwd").and_then(Value::as_str) != Some(session.cwd.as_str())
+        || header.get("timestamp").and_then(Value::as_str) != Some(session.created_at.as_str())
+        || header
+            .get("parentSession")
+            .and_then(Value::as_str)
+            .is_some_and(|parent| parent.starts_with("codex:"))
+    {
+        return None;
+    }
+    let record: Value = serde_json::from_slice(tail).ok()?;
+    if record.get("type").and_then(Value::as_str) != Some("custom")
+        || record.get("customType").and_then(Value::as_str) != Some("session_exit")
+    {
+        return None;
+    }
+    let data = record.get("data")?;
+    data.get("reason")?.as_str()?;
+    let kind = match data.get("kind")?.as_str()? {
+        "signal" => RecordedSessionExitKind::Signal,
+        "fatal" => RecordedSessionExitKind::Fatal,
+        "process_exit" => RecordedSessionExitKind::ProcessExit,
+        _ => return None,
+    };
+    let recorded_at = data.get("recordedAt")?.as_str()?;
+    if recorded_at.len() > 35 || !recorded_at.ends_with('Z') {
+        return None;
+    }
+    OffsetDateTime::parse(recorded_at, &Rfc3339).ok()?;
+    Some(RecordedSessionExit {
+        kind,
+        recorded_at: recorded_at.to_owned(),
+    })
+}
+
+const TRANSCRIPT_SOURCE_HEADER_BYTES: u64 = 32 * 1024;
+
+fn check_open_transcript_header(file: &mut fs::File, session: &SessionSummary) -> bool {
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    Read::by_ref(file)
+        .take(TRANSCRIPT_SOURCE_HEADER_BYTES)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && transcript_snapshot_header_matches(&bytes, session)
+}
+
+fn transcript_source_still_matches(
+    file: &mut fs::File,
+    before: SessionFileStamp,
+    regions: &TranscriptRegions,
+    session: &SessionSummary,
+) -> bool {
+    !regions.truncated
+        && regions.prefix.len() as u64 == before.size
+        && transcript_snapshot_header_matches(&regions.prefix, session)
+        && check_open_transcript_header(file, session)
+        && open_transcript_stamp(file) == Some(before)
+}
+
+fn read_transcript_with_source_binding(
+    path: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+    session: &SessionSummary,
+) -> Result<(TranscriptRegions, bool), String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let Ok(mut file) = options.open(path) else {
+        // Ordinary history keeps its existing reader. That result cannot stage a prompt.
+        return read_transcript_regions(path, prefix_limit, tail_limit, true)
+            .map(|regions| (regions, false));
+    };
+    let Some(stamp) = open_transcript_stamp(&file) else {
+        return read_transcript_regions(path, prefix_limit, tail_limit, true)
+            .map(|regions| (regions, false));
+    };
+    let can_read_whole = prefix_limit
+        .checked_add(tail_limit)
+        .is_some_and(|budget| stamp.size <= budget as u64);
+    let before_matches = can_read_whole && check_open_transcript_header(&mut file, session);
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| format!("Не удалось перейти к началу {}: {error}", path.display()))?;
+    let regions =
+        read_transcript_regions_from_file(&mut file, path, prefix_limit, tail_limit, true)?;
+    // Bind to the header in the captured body and to the same descriptor before
+    // and after the read. An ordinary in-place rewrite must not stage another
+    // project's text even when the descriptor remains open.
+    let verified =
+        before_matches && transcript_source_still_matches(&mut file, stamp, &regions, session);
+    Ok((regions, verified))
+}
+
+fn transcript_snapshot_header_matches(bytes: &[u8], session: &SessionSummary) -> bool {
+    session.created_at.len() <= 128 && bookmark_header_matches(bytes, session)
 }
 
 fn read_transcript_regions(
     path: &Path,
     prefix_limit: usize,
     tail_limit: usize,
+    observe_whole_stamp: bool,
+) -> Result<TranscriptRegions, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
+    read_transcript_regions_from_file(
+        &mut file,
+        path,
+        prefix_limit,
+        tail_limit,
+        observe_whole_stamp,
+    )
+}
+
+fn read_transcript_regions_from_file(
+    file: &mut fs::File,
+    path: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+    observe_whole_stamp: bool,
 ) -> Result<TranscriptRegions, String> {
     if prefix_limit == 0 || tail_limit == 0 {
         return Err("Лимиты чтения транскрипта должны быть больше нуля".to_owned());
@@ -1370,28 +2779,33 @@ fn read_transcript_regions(
     let total_limit = prefix_limit
         .checked_add(tail_limit)
         .ok_or_else(|| "Лимит чтения транскрипта слишком велик".to_owned())?;
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
-    let declared_size = file
-        .metadata()
-        .map_err(|error| {
-            format!(
-                "Не удалось прочитать метаданные {}: {error}",
-                path.display()
-            )
-        })?
-        .len();
+    let before = file.metadata().map_err(|error| {
+        format!(
+            "Не удалось прочитать метаданные {}: {error}",
+            path.display()
+        )
+    })?;
+    let declared_size = before.len();
 
     if declared_size <= total_limit as u64 {
         let mut full = Vec::new();
-        Read::by_ref(&mut file)
+        Read::by_ref(file)
             .take(total_limit as u64 + 1)
             .read_to_end(&mut full)
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
         if full.len() <= total_limit {
             return Ok(TranscriptRegions {
+                whole_file_stamp_stable: observe_whole_stamp
+                    && full.len() as u64 == declared_size
+                    && before.is_file()
+                    && before.modified().ok().is_some_and(|modified| {
+                        file.metadata().ok().is_some_and(|after| {
+                            after.len() == declared_size && after.modified().ok() == Some(modified)
+                        })
+                    }),
                 prefix: full,
                 tail: Vec::new(),
+                tail_record_start: 0,
                 truncated: false,
                 tail_reaches_end: false,
             });
@@ -1401,7 +2815,7 @@ fn read_transcript_regions(
     file.seek(SeekFrom::Start(0))
         .map_err(|error| format!("Не удалось перейти к началу {}: {error}", path.display()))?;
     let mut prefix = Vec::with_capacity(prefix_limit);
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(prefix_limit as u64)
         .read_to_end(&mut prefix)
         .map_err(|error| format!("Не удалось прочитать начало {}: {error}", path.display()))?;
@@ -1427,7 +2841,7 @@ fn read_transcript_regions(
     let mut tail = Vec::with_capacity(tail_limit + 1);
     // Probe one byte beyond the budget: concurrent append can turn the old EOF into
     // an artificial boundary. Never report the clipped record as file corruption.
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(tail_limit as u64 + 1)
         .read_to_end(&mut tail)
         .map_err(|error| format!("Не удалось прочитать конец {}: {error}", path.display()))?;
@@ -1436,8 +2850,10 @@ fn read_transcript_regions(
         tail.truncate(tail_limit);
         trim_trailing_partial_line(&mut tail);
     }
+    let mut tail_record_start = tail_start;
     if !starts_at_record {
         if let Some(first_newline) = tail.iter().position(|byte| *byte == b'\n') {
+            tail_record_start += first_newline as u64 + 1;
             tail.drain(..=first_newline);
         } else {
             tail.clear();
@@ -1447,8 +2863,10 @@ fn read_transcript_regions(
     Ok(TranscriptRegions {
         prefix,
         tail,
+        tail_record_start,
         truncated: true,
         tail_reaches_end,
+        whole_file_stamp_stable: false,
     })
 }
 
@@ -1463,16 +2881,172 @@ fn trim_trailing_partial_line(bytes: &mut Vec<u8>) {
     }
 }
 
+fn schedule_capture_matches_session(bytes: &[u8], session: &SessionSummary) -> bool {
+    // Match the summary against the header in the same captured bytes as the
+    // schedule. A concurrent ordinary path replacement must not mix two sessions.
+    let parse_header = |row: &[u8]| {
+        (row.len() <= 16 * 1024)
+            .then(|| serde_json::from_slice::<Value>(row).ok())
+            .flatten()
+    };
+    let mut rows = bytes.split_inclusive(|byte| *byte == b'\n').enumerate();
+    let Some((index, row)) = rows.find(|(_, row)| !row.iter().all(u8::is_ascii_whitespace)) else {
+        return false;
+    };
+    let Some(first) = parse_header(row) else {
+        return false;
+    };
+    let value = if index == 0
+        && row.len() == TITLE_SLOT_BYTES
+        && row.last() == Some(&b'\n')
+        && first.get("type").and_then(Value::as_str) == Some("title")
+        && first.get("v").and_then(Value::as_u64) == Some(1)
+        && ["title", "updatedAt", "pad"]
+            .iter()
+            .all(|key| first.get(key).is_some_and(Value::is_string))
+        && first
+            .get("source")
+            .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+    {
+        let Some(header) = rows.next().and_then(|(_, row)| parse_header(row)) else {
+            return false;
+        };
+        header
+    } else {
+        first
+    };
+    value.get("type").and_then(Value::as_str) == Some("session")
+        && !session.id.is_empty()
+        && !session.cwd.is_empty()
+        && !session.created_at.is_empty()
+        && value.get("id").and_then(Value::as_str) == Some(session.id.as_str())
+        && value.get("cwd").and_then(Value::as_str) == Some(session.cwd.as_str())
+        && value.get("timestamp").and_then(Value::as_str) == Some(session.created_at.as_str())
+}
+
+// Copy remains available for larger or unverified journals, but not one-click resume.
+pub(crate) const MAX_VERIFIED_COPY_RESUME_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn is_saved_schedule_snapshot(value: &Value) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("custom")
+        && value.get("customType").and_then(Value::as_str) == Some("scheduled_prompts")
+}
+
+fn saved_schedule_summary(value: &Value) -> Option<SavedScheduleSummary> {
+    // OMP 19.4 writes complete snapshots. Do not carry older metadata past a
+    // cancelled or unrecognized latest snapshot or return private prompt text.
+    const MAX_JS_DATE_MS: u64 = 8_640_000_000_000_000;
+    const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+    let data = value.get("data")?;
+    let next_id = data.get("nextId")?.as_u64()?;
+    if next_id > MAX_JS_SAFE_INTEGER {
+        return None;
+    }
+    let prompts = data.get("prompts")?.as_array()?;
+    let mut earliest_due_at = MAX_JS_DATE_MS;
+    let mut ids = HashSet::new();
+    for prompt in prompts {
+        let id = prompt.get("id")?.as_u64()?;
+        let due_at = prompt.get("dueAt")?.as_u64()?;
+        let created_at = prompt.get("createdAt")?.as_u64()?;
+        if id == 0
+            || id >= next_id
+            || !ids.insert(id)
+            || due_at > MAX_JS_DATE_MS
+            || created_at > MAX_JS_DATE_MS
+            || !prompt.get("text")?.is_string()
+        {
+            return None;
+        }
+        earliest_due_at = earliest_due_at.min(due_at);
+    }
+    (!prompts.is_empty()).then_some(SavedScheduleSummary {
+        count: prompts.len(),
+        earliest_due_at,
+    })
+}
+
+const MAX_TRANSCRIPT_OMP_LABELS: usize = 100;
+const MAX_OMP_LABEL_PREVIEW_CHARS: usize = 120;
+
+#[derive(Default)]
+struct TranscriptBookmarkReader {
+    source_ids: HashMap<String, usize>,
+    labels: HashMap<String, String>,
+}
+
+impl TranscriptBookmarkReader {
+    fn observe_label(&mut self, value: &Value) {
+        if value.get("type").and_then(Value::as_str) != Some("label") {
+            return;
+        }
+        let Some(target) = bookmark_id(value.get("targetId")) else {
+            return;
+        };
+        match value.get("label").and_then(Value::as_str) {
+            Some(label) if !label.is_empty() => {
+                let mut chars = label.chars();
+                let mut preview: String =
+                    chars.by_ref().take(MAX_OMP_LABEL_PREVIEW_CHARS).collect();
+                if chars.next().is_some() {
+                    preview.push('…');
+                }
+                self.labels.insert(target.to_owned(), preview);
+            }
+            // OMP clears with an empty label or an omitted field. Do not retain
+            // an older label after an unrecognizable value for the same target.
+            _ => {
+                self.labels.remove(target);
+            }
+        }
+    }
+
+    fn finish(mut self, entries: &[TranscriptEntry]) -> Option<TranscriptOmpLabels> {
+        if self.labels.is_empty() {
+            return None;
+        }
+        let mut items = Vec::new();
+        for entry in entries.iter().filter(|entry| entry.bookmarkable) {
+            if let Some(label) = self.labels.remove(&entry.id) {
+                if items.len() == MAX_TRANSCRIPT_OMP_LABELS {
+                    return Some(TranscriptOmpLabels {
+                        items,
+                        limited: true,
+                    });
+                }
+                items.push(TranscriptOmpLabel {
+                    entry_id: entry.id.clone(),
+                    label,
+                });
+            }
+        }
+        (!items.is_empty()).then_some(TranscriptOmpLabels {
+            items,
+            limited: false,
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // Shared bounded reader state across prefix and tail.
 fn parse_transcript_region(
     region: &[u8],
+    start: u64,
     reaches_end: bool,
     line_index: &mut usize,
-    entries: &mut Vec<TranscriptEntry>,
+    accepted_count: &mut usize,
+    mut accept_entry: impl FnMut(TranscriptEntry, &Value),
     entry_filter: TranscriptEntryFilter,
-) -> (usize, bool) {
+    saved_schedule: &mut Option<SavedScheduleSummary>,
+    mut bookmark_reader: Option<&mut TranscriptBookmarkReader>,
+    anchor: Option<(u64, &str)>,
+) -> (usize, bool, Option<usize>) {
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
+    let mut matched_entry = None;
+    let mut offset = start;
     for row in region.split_inclusive(|byte| *byte == b'\n') {
+        let row_offset = offset;
+        offset = offset.saturating_add(row.len() as u64);
         let current_index = *line_index;
         *line_index = line_index.saturating_add(1);
         let terminated = row.last() == Some(&b'\n');
@@ -1482,7 +3056,7 @@ fn parse_transcript_region(
         if row.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        if entry_filter == TranscriptEntryFilter::CompletedAnswers {
+        if entry_filter == TranscriptEntryFilter::ComparisonAnswers {
             match serde_json::from_slice::<AnswerRecordHeader>(row) {
                 Ok(header)
                     if header.message_type
@@ -1500,9 +3074,33 @@ fn parse_transcript_region(
         }
         match serde_json::from_slice::<Value>(row) {
             Ok(value) => {
+                let bookmark_id = bookmark_reader.as_mut().and_then(|reader| {
+                    reader.observe_label(&value);
+                    let id = bookmark_source_id(&value)?;
+                    *reader.source_ids.entry(id.to_owned()).or_default() += 1;
+                    Some(id)
+                });
+                if is_saved_schedule_snapshot(&value) {
+                    *saved_schedule = saved_schedule_summary(&value);
+                    continue;
+                }
                 if entry_filter.allows(&value) {
-                    if let Some(entry) = transcript_entry_from_value(&value, current_index) {
-                        entries.push(entry);
+                    if let Some(mut entry) = transcript_entry_with_timing(
+                        &value,
+                        current_index,
+                        entry_filter == TranscriptEntryFilter::All,
+                    ) {
+                        entry.bookmarkable = bookmark_id.is_some()
+                            && entry.category == TranscriptEntryCategory::Dialogue;
+                        if entry.dialogue_text.is_some()
+                            && anchor.is_some_and(|(offset, fingerprint)| {
+                                row_offset == offset && record_fingerprint(row) == fingerprint
+                            })
+                        {
+                            matched_entry = Some(*accepted_count);
+                        }
+                        accept_entry(entry, &value);
+                        *accepted_count += 1;
                     }
                 }
             }
@@ -1510,19 +3108,21 @@ fn parse_transcript_region(
             Err(_) => malformed_records += 1,
         }
     }
-    (malformed_records, incomplete_last_record)
+    (malformed_records, incomplete_last_record, matched_entry)
 }
 
 impl TranscriptEntryFilter {
     fn allows(self, value: &Value) -> bool {
         match self {
             Self::All => true,
-            Self::CompletedAnswers => is_completed_assistant_answer(value),
+            Self::CompletedAnswers | Self::ComparisonAnswers => {
+                is_completed_assistant_answer(value)
+            }
         }
     }
 }
 
-fn is_completed_assistant_answer(value: &Value) -> bool {
+pub(crate) fn is_completed_assistant_answer(value: &Value) -> bool {
     if value.get("type").and_then(Value::as_str) != Some("message") {
         return false;
     }
@@ -1593,7 +3193,113 @@ fn has_dialogue_content(content: Option<&Value>) -> bool {
     })
 }
 
+fn saved_answer_outcome(role: &str, message: &Value) -> Option<SavedAnswerOutcome> {
+    if !role.trim().eq_ignore_ascii_case("assistant") {
+        return None;
+    }
+    let reason = message.get("stopReason")?.as_str()?.trim();
+    if reason.eq_ignore_ascii_case("aborted") || reason.eq_ignore_ascii_case("cancelled") {
+        Some(SavedAnswerOutcome::Interrupted)
+    } else if reason.eq_ignore_ascii_case("error") {
+        Some(SavedAnswerOutcome::Error)
+    } else if reason.eq_ignore_ascii_case("length") {
+        Some(SavedAnswerOutcome::Limit)
+    } else {
+        None
+    }
+}
+
+fn recorded_model_label(value: Option<&Value>, max_bytes: usize) -> Option<&str> {
+    let label = value?.as_str()?;
+    if label.is_empty()
+        || label.len() > max_bytes
+        || label.trim() != label
+        || label.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    Some(label)
+}
+
+fn recorded_model_event(value: &Value, event_type: &str) -> Option<RecordedModelEvent> {
+    match event_type {
+        "model_change" => {
+            recorded_model_label(value.get("model"), 256)?;
+            let role = match value.get("role") {
+                None => "default",
+                role => recorded_model_label(role, 48)?,
+            };
+            let fallback = if value
+                .get("resolvedModelIsFallback")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                Some(
+                    match value
+                        .get("fallback")
+                        .and_then(|fallback| fallback.get("trigger"))
+                        .and_then(Value::as_str)
+                    {
+                        Some("request-error") => RecordedModelFallback::RequestError,
+                        Some("agent-loop") => RecordedModelFallback::AgentLoop,
+                        Some("usage-preflight") => RecordedModelFallback::UsagePreflight,
+                        Some("missing-credential") => RecordedModelFallback::MissingCredential,
+                        _ => RecordedModelFallback::Unspecified,
+                    },
+                )
+            } else {
+                None
+            };
+            // These are runtime transition markers, not model roles; mirror
+            // Oh My Pi's modelRoleOf without inferring which model is now active.
+            let role =
+                (!matches!(role, "fallback" | "prewalk" | "temporary")).then(|| role.to_owned());
+            Some(RecordedModelEvent::Model { role, fallback })
+        }
+        "thinking_level_change" => {
+            let effective = recorded_model_label(value.get("thinkingLevel"), 48).map(str::to_owned);
+            let configured = recorded_model_label(value.get("configured"), 48).map(str::to_owned);
+            (effective.is_some() || configured.is_some()).then_some(RecordedModelEvent::Thinking {
+                effective,
+                configured,
+            })
+        }
+        _ => None,
+    }
+}
+
 fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<TranscriptEntry> {
+    transcript_entry_with_timing(value, line_index, false)
+}
+
+fn recorded_answer_timing(value: &Value) -> Option<crate::models::TranscriptAnswerTiming> {
+    let message = value.get("message")?;
+    let measured_ms = |name| {
+        message
+            .get(name)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0 && *value <= f64::from(u32::MAX))
+    };
+    let request_ms = measured_ms("duration")?;
+    // Only a completed text answer, not the aborted/error/tool turns around it.
+    if message.get("stopReason").and_then(Value::as_str) != Some("stop")
+        || !is_completed_assistant_answer(value)
+    {
+        return None;
+    }
+    Some(crate::models::TranscriptAnswerTiming {
+        request_ms,
+        first_token_ms: measured_ms("ttft").filter(|value| *value <= request_ms),
+    })
+}
+
+fn transcript_entry_with_timing(
+    value: &Value,
+    line_index: usize,
+    include_timing: bool,
+) -> Option<TranscriptEntry> {
     let event_type = value.get("type").and_then(Value::as_str)?;
     let id = value
         .get("id")
@@ -1636,13 +3342,22 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 TranscriptEntryCategory::Service
             };
             Some(TranscriptEntry {
+                answer_outcome: saved_answer_outcome(&role, message),
                 id,
+                bookmarkable: false,
                 timestamp,
                 role,
                 text,
                 dialogue_text,
                 category,
                 kind: Some(event_type.to_owned()),
+                context_tokens_before: None,
+                context_tokens_after: None,
+                compaction_method: None,
+                answer_timing: include_timing
+                    .then(|| recorded_answer_timing(value))
+                    .flatten(),
+                recorded_model_event: None,
                 model: message
                     .get("model")
                     .and_then(Value::as_str)
@@ -1658,14 +3373,58 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
         "model_change" => {
             let model = value.get("model").and_then(Value::as_str)?.to_owned();
             Some(TranscriptEntry {
+                answer_outcome: None,
                 id,
+                bookmarkable: false,
                 timestamp,
                 role: "system".to_owned(),
                 text: format!("Модель: {model}"),
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(event_type.to_owned()),
+                context_tokens_before: None,
+                context_tokens_after: None,
+                compaction_method: None,
+                recorded_model_event: recorded_model_event(value, event_type),
                 model: Some(model),
+                answer_timing: None,
+            })
+        }
+        "compaction" => {
+            // Only the top-level persisted boundary. Never return summary, details,
+            // retained entry IDs or provider replay state to the transcript UI.
+            value.get("summary").and_then(Value::as_str)?;
+            // Native full-tail compaction uses an empty retained-entry ID.
+            value.get("firstKeptEntryId").and_then(Value::as_str)?;
+            let count = |key: &str| {
+                value
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .filter(|n| (1..=(1u64 << 53) - 1).contains(n))
+            };
+            Some(TranscriptEntry {
+                id: format!("compaction-{line_index}-{id}"),
+                bookmarkable: false,
+                answer_outcome: None,
+                timestamp,
+                role: "system".to_owned(),
+                text: String::new(),
+                dialogue_text: None,
+                category: TranscriptEntryCategory::Compaction,
+                kind: None,
+                recorded_model_event: None,
+                answer_timing: None,
+                context_tokens_before: count("tokensBefore"),
+                context_tokens_after: count("tokensAfter"),
+                compaction_method: match value.get("method").and_then(Value::as_str) {
+                    Some("remote") => Some(TranscriptCompactionMethod::Remote),
+                    Some("snapcompact") => Some(TranscriptCompactionMethod::Snapcompact),
+                    Some("handoff") => Some(TranscriptCompactionMethod::Handoff),
+                    Some("shake") => Some(TranscriptCompactionMethod::Shake),
+                    Some("soft") => Some(TranscriptCompactionMethod::Soft),
+                    _ => None,
+                },
+                model: None,
             })
         }
         "thinking_level_change" => {
@@ -1674,14 +3433,21 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 .and_then(Value::as_str)
                 .or_else(|| value.get("configured").and_then(Value::as_str))?;
             Some(TranscriptEntry {
+                answer_outcome: None,
                 id,
+                bookmarkable: false,
                 timestamp,
                 role: "system".to_owned(),
                 text: format!("Уровень рассуждений: {level}"),
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(event_type.to_owned()),
+                context_tokens_before: None,
+                context_tokens_after: None,
+                compaction_method: None,
+                recorded_model_event: recorded_model_event(value, event_type),
                 model: None,
+                answer_timing: None,
             })
         }
         "custom" | "custom_message" => {
@@ -1714,14 +3480,21 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 .or_else(|| value.get("data").map(render_json_value))
                 .filter(|text| !text.trim().is_empty())?;
             Some(TranscriptEntry {
+                answer_outcome: None,
                 id,
+                bookmarkable: false,
                 timestamp,
                 role: "event".to_owned(),
                 text,
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(custom_type.to_owned()),
+                context_tokens_before: None,
+                context_tokens_after: None,
+                compaction_method: None,
+                recorded_model_event: None,
                 model: None,
+                answer_timing: None,
             })
         }
         _ => None,
@@ -1832,6 +3605,8 @@ fn deduplicate_codex_sessions(mut sessions: Vec<CodexSessionSummary>) -> Vec<Cod
 struct ImportedSession {
     path: PathBuf,
     status: ImportItemStatus,
+    local_links_may_not_open: bool,
+    committed_copy: Option<CommittedSessionCopy>,
 }
 
 struct ImportDestination {
@@ -2728,6 +4503,92 @@ fn import_transaction_error(primary: String, rollback_errors: Vec<String>) -> St
     }
 }
 
+pub(crate) fn windows_session_local_uses_temp(session: &Path) -> bool {
+    session
+        .with_extension("")
+        .join("local")
+        .to_string_lossy()
+        .encode_utf16()
+        .count()
+        >= 180
+}
+
+fn copy_local_links_may_not_open_on(
+    windows: bool,
+    status: ImportItemStatus,
+    source: &Path,
+    destination: &Path,
+) -> bool {
+    windows
+        && matches!(
+            status,
+            ImportItemStatus::Imported | ImportItemStatus::Copied
+        )
+        && (windows_session_local_uses_temp(source)
+            || windows_session_local_uses_temp(
+                &destination_with_canonical_parent(destination)
+                    .unwrap_or_else(|| destination.to_path_buf()),
+            ))
+}
+
+// Match the path representation used when opening a link, without requiring the
+// new file to exist or changing how the import writes it.
+fn destination_with_canonical_parent(destination: &Path) -> Option<PathBuf> {
+    Some(
+        destination
+            .parent()?
+            .canonicalize()
+            .ok()
+            .map(normalize_windows_verbatim_path)?
+            .join(destination.file_name()?),
+    )
+}
+
+// Check retained message text already parsed during the bounded import. This is a
+// warning about possible unavailable links, not a link resolver or a file probe.
+fn retained_omp_message_mentions_local_link(value: &Value) -> bool {
+    let content = match value.get("type").and_then(Value::as_str) {
+        Some("message") => value
+            .get("message")
+            .and_then(|message| message.get("content")),
+        Some("custom_message") if value.get("display").and_then(Value::as_bool) != Some(false) => {
+            value.get("content")
+        }
+        _ => None,
+    };
+    let mentions = |text: &str| {
+        const PREFIX: &[u8] = b"local://";
+        text.as_bytes()
+            .windows(PREFIX.len())
+            .enumerate()
+            .filter(|(_, bytes)| bytes.eq_ignore_ascii_case(PREFIX))
+            .any(|(offset, _)| {
+                // Matching the ASCII scheme also guarantees a UTF-8 boundary.
+                text[offset + PREFIX.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| {
+                        !next.is_whitespace() && !matches!(next, ')' | '>' | '"' | '\x60')
+                    })
+            })
+    };
+    content.is_some_and(|content| {
+        content.as_str().is_some_and(mentions)
+            || content.as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.as_str().is_some_and(mentions)
+                        || (matches!(
+                            item.get("type").and_then(Value::as_str),
+                            Some("text" | "input_text" | "output_text")
+                        ) && item
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .is_some_and(mentions))
+                })
+            })
+    })
+}
+
 fn import_omp_session(
     source: &Path,
     bytes: &[u8],
@@ -2777,6 +4638,8 @@ fn import_omp_session(
         return Ok(ImportedSession {
             path: destination.path,
             status: destination.status,
+            local_links_may_not_open: false,
+            committed_copy: None,
         });
     }
 
@@ -2787,6 +4650,7 @@ fn import_omp_session(
         .map(str::to_owned)
         .or(title_slot)
         .unwrap_or_else(|| "Imported session".to_owned());
+    let source_cwd = header.get("cwd").and_then(Value::as_str).map(str::to_owned);
     header["id"] = Value::String(destination.session_id.clone());
     header["cwd"] = Value::String(target_cwd.to_owned());
     header["importSource"] = serde_json::json!({
@@ -2796,9 +4660,26 @@ fn import_omp_session(
         "path": source.to_string_lossy(),
     });
 
+    let copy_write_nonce = matches!(
+        destination.status,
+        ImportItemStatus::Imported | ImportItemStatus::Copied
+    )
+    .then(|| format!("{:032x}", rand::random::<u128>()));
+    if let Some(nonce) = &copy_write_nonce {
+        header["importSource"]["copyWriteNonce"] = Value::String(nonce.clone());
+    }
+
     let mut body = serialize_title_slot(&title, Some("user"), &now)?;
     body.push_str(&serde_json::to_string(&header).unwrap_or_default());
     body.push('\n');
+    let check_for_local_links = copy_local_links_may_not_open_on(
+        cfg!(windows),
+        destination.status,
+        source,
+        &destination.path,
+    );
+    let mut local_links_may_not_open = false;
+    let mut copy_can_open = true;
     for line in text.lines() {
         if line.trim().is_empty() {
             continue;
@@ -2810,6 +4691,16 @@ fn import_omp_session(
             ) {
                 continue;
             }
+            if check_for_local_links && !local_links_may_not_open {
+                local_links_may_not_open = retained_omp_message_mentions_local_link(&value);
+            }
+            // Oh My Pi may send retained scheduled prompts when resumed. Preserve
+            // the copy itself, but do not present it as safe to open here.
+            if is_saved_schedule_snapshot(&value) {
+                copy_can_open = false;
+            }
+        } else {
+            copy_can_open = false;
         }
         body.push_str(line);
         body.push('\n');
@@ -2831,9 +4722,34 @@ fn import_omp_session(
 
     let staged_artifacts = stage_import_artifacts(source, &destination.path)?;
     commit_import(&destination.path, body.as_bytes(), staged_artifacts)?;
+    // Bind the result to the header this writer just committed, not to whatever
+    // an independent catalog refresh may later find at the destination.
+    let committed_copy = source_cwd
+        .zip(
+            copy_write_nonce
+                .filter(|_| copy_can_open && body.len() as u64 <= MAX_VERIFIED_COPY_RESUME_BYTES),
+        )
+        .zip(
+            header
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty()),
+        )
+        .map(
+            |((source_cwd, write_nonce), created_at)| CommittedSessionCopy {
+                id: destination.session_id,
+                cwd: target_cwd.to_owned(),
+                created_at: created_at.to_owned(),
+                source_id,
+                source_cwd,
+                write_nonce,
+            },
+        );
     Ok(ImportedSession {
         path: destination.path,
         status: destination.status,
+        local_links_may_not_open,
+        committed_copy,
     })
 }
 
@@ -2861,6 +4777,8 @@ fn import_codex_session(
         return Ok(ImportedSession {
             path: destination.path,
             status: destination.status,
+            local_links_may_not_open: false,
+            committed_copy: None,
         });
     }
     let now = now_iso();
@@ -3019,6 +4937,8 @@ fn import_codex_session(
     Ok(ImportedSession {
         path: destination.path,
         status: destination.status,
+        local_links_may_not_open: false,
+        committed_copy: None,
     })
 }
 
@@ -3036,7 +4956,12 @@ pub(crate) fn scan_deletion_fixture(
     Ok((scan.sessions, scan.warnings))
 }
 
+#[cfg(test)]
 fn scan_sessions(root: &Path) -> Result<SessionScan, String> {
+    scan_sessions_with_mode(root, true)
+}
+
+fn scan_sessions_with_mode(root: &Path, recover_history: bool) -> Result<SessionScan, String> {
     match fs::metadata(root) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(SessionScan::default());
@@ -3061,10 +4986,20 @@ fn scan_sessions(root: &Path) -> Result<SessionScan, String> {
 
     let mut scan = SessionScan::default();
     let mut blocked = HashSet::new();
-    crate::session_deletion::recover_tree(root, 0, &mut scan.warnings, &mut blocked);
-    recover_interrupted_imports(root, &mut scan.warnings, &mut blocked);
+    if recover_history {
+        crate::session_deletion::recover_tree(root, 0, &mut scan.warnings, &mut blocked);
+        recover_interrupted_imports(root, &mut scan.warnings, &mut blocked);
+    }
     let mut files = Vec::new();
-    collect_jsonl_files_guarded(root, 0, 3, &mut files, &mut scan.warnings, &blocked)?;
+    collect_jsonl_files_guarded(
+        root,
+        0,
+        3,
+        &mut files,
+        &mut scan.warnings,
+        &blocked,
+        !recover_history,
+    )?;
     let current_files = files
         .iter()
         .filter(|path| !blocked.contains(*path))
@@ -3118,6 +5053,7 @@ fn collect_jsonl_files(
         files,
         warnings,
         &HashSet::new(),
+        false,
     )
 }
 
@@ -3128,6 +5064,7 @@ fn collect_jsonl_files_guarded(
     files: &mut Vec<PathBuf>,
     warnings: &mut Vec<SessionScanWarning>,
     blocked: &HashSet<PathBuf>,
+    refuse_pending_recovery: bool,
 ) -> Result<(), String> {
     let directory_entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -3176,6 +5113,14 @@ fn collect_jsonl_files_guarded(
 
     for (entry, file_type) in entries {
         let path = entry.path();
+        if refuse_pending_recovery
+            && (crate::session_deletion::is_private_directory_name(&entry.file_name())
+                || transaction_destination(&path).is_some())
+        {
+            return Err(
+                "В истории есть незавершённая операция. Сначала обновите список сессий".to_owned(),
+            );
+        }
         if blocked.contains(&path) {
             continue;
         }
@@ -3215,7 +5160,15 @@ fn collect_jsonl_files_guarded(
         };
 
         if file_type.is_dir() && depth < max_depth {
-            collect_jsonl_files_guarded(&path, depth + 1, max_depth, files, warnings, blocked)?;
+            collect_jsonl_files_guarded(
+                &path,
+                depth + 1,
+                max_depth,
+                files,
+                warnings,
+                blocked,
+                refuse_pending_recovery,
+            )?;
             continue;
         }
 
@@ -3255,17 +5208,35 @@ fn parse_session_with_names(
     path: &Path,
     thread_names: &HashMap<String, String>,
 ) -> Result<Option<SessionSummary>, String> {
+    let regions = read_transcript_regions(
+        path,
+        SESSION_SUMMARY_REGION_BYTES,
+        SESSION_SUMMARY_REGION_BYTES,
+        true,
+    )?;
+    parse_session_regions(path, thread_names, &regions)
+}
+
+fn parse_session_regions(
+    path: &Path,
+    thread_names: &HashMap<String, String>,
+    regions: &TranscriptRegions,
+) -> Result<Option<SessionSummary>, String> {
     #[derive(serde::Deserialize)]
     struct RecordType<'a> {
         #[serde(rename = "type", borrow)]
         kind: Cow<'a, str>,
     }
 
-    let regions = read_transcript_regions(
-        path,
-        SESSION_SUMMARY_REGION_BYTES,
-        SESSION_SUMMARY_REGION_BYTES,
-    )?;
+    #[derive(serde::Deserialize)]
+    struct CustomType<'a> {
+        #[serde(rename = "customType", borrow)]
+        kind: Cow<'a, str>,
+    }
+
+    let mut schedule_capture_clean =
+        regions.whole_file_stamp_stable && regions.prefix.ends_with(b"\n");
+    let mut saved_schedule = None;
     let mut line_index = 0_usize;
     let mut id = None;
     let mut cwd = None;
@@ -3291,10 +5262,34 @@ fn parse_session_with_names(
         }
         let parse_prefix = line_index < 12;
         line_index += 1;
+        // A compact OMP dialogue row no longer affects the summary once both
+        // pieces of dialogue state are known. Check only the literal first
+        // field; metadata and other JSON spellings still use the real parser.
+        // Count the row above even here so the initial header region is stable.
+        if has_messages
+            && fallback_title.is_some()
+            && (line.starts_with(br#"{"type":"message","#)
+                || line.starts_with(br#"{"type":"custom_message","#))
+        {
+            continue;
+        }
         let Ok(record) = serde_json::from_slice::<RecordType<'_>>(line) else {
+            schedule_capture_clean = false;
             continue;
         };
         let kind = record.kind.as_ref();
+        if schedule_capture_clean && kind == "custom" {
+            match serde_json::from_slice::<CustomType<'_>>(line) {
+                Ok(custom) if custom.kind == "scheduled_prompts" => {
+                    // A complete snapshot replaces older evidence, even when invalid or empty.
+                    saved_schedule = serde_json::from_slice::<Value>(line)
+                        .ok()
+                        .and_then(|value| saved_schedule_summary(&value));
+                }
+                Ok(_) => {}
+                Err(_) => schedule_capture_clean = false,
+            }
+        }
         if !parse_prefix && matches!(kind, "session" | "title") {
             continue;
         }
@@ -3393,7 +5388,7 @@ fn parse_session_with_names(
         .filter(|value| !is_synthetic_codex_text(value));
     let indexed_title = codex_parent_id.and_then(|id| thread_names.get(&id).cloned());
 
-    Ok(Some(SessionSummary {
+    let mut summary = SessionSummary {
         id,
         title: local_title
             .or(indexed_title)
@@ -3412,7 +5407,21 @@ fn parse_session_with_names(
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
-    }))
+        saved_schedule: None,
+    };
+    if schedule_capture_clean
+        && saved_schedule.is_some()
+        && schedule_capture_matches_session(&regions.prefix, &summary)
+        // The metadata fast path skips compact dialogue rows. Validate the
+        // complete capture separately only when a schedule would be exposed.
+        && regions.prefix.split(|byte| *byte == b'\n').all(|line| {
+            line.iter().all(u8::is_ascii_whitespace)
+                || serde_json::from_slice::<Value>(line).is_ok()
+        })
+    {
+        summary.saved_schedule = saved_schedule;
+    }
+    Ok(Some(summary))
 }
 
 fn read_codex_discovery_prefix(path: &Path) -> Result<String, String> {
@@ -3676,6 +5685,20 @@ pub(crate) fn session_title_fallback_from_line(line: &[u8]) -> Option<String> {
     session_title_fallback_from_message(value.get("message").unwrap_or(&value))
 }
 
+pub(crate) fn workspace_lexical_path_key(path: &Path) -> String {
+    lexical_path_key(&normalize_windows_verbatim_path(path.to_path_buf()).to_string_lossy())
+}
+
+pub(crate) fn reconnect_path_has_legacy_collision(path: &str) -> bool {
+    cfg!(unix) && path.contains('\\')
+}
+
+pub(crate) fn workspace_directory_missing(path: &Path) -> bool {
+    path.is_absolute()
+        && std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<WorkspaceSummary> {
     let mut recent_rank = HashMap::<String, usize>::new();
     for (index, path) in settings.recent_workspaces.iter().enumerate() {
@@ -3686,6 +5709,12 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
         .iter()
         .map(|path| path_key(path))
         .collect::<HashSet<_>>();
+    let favorites = settings
+        .favorite_workspaces
+        .iter()
+        .take(crate::MAX_FAVORITE_WORKSPACES)
+        .map(|path| (path_key(path), path))
+        .collect::<HashMap<_, _>>();
     let mut workspaces = HashMap::<String, WorkspaceSummary>::new();
 
     for path in &settings.recent_workspaces {
@@ -3701,11 +5730,15 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
                     .get(&key)
                     .cloned()
                     .unwrap_or_else(|| workspace_name(path)),
+                favorite: favorites.contains_key(&key),
+                favorite_unavailable: false,
                 key,
                 path: path.clone(),
                 session_count: 0,
                 last_active: 0,
                 pinned: true,
+                directory_missing: !reconnect_path_has_legacy_collision(path)
+                    && workspace_directory_missing(Path::new(path)),
             });
     }
 
@@ -3727,10 +5760,39 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
                 session_count: 0,
                 last_active: 0,
                 pinned: false,
+                favorite: favorites.contains_key(&session.project_key),
+                favorite_unavailable: false,
+                directory_missing: false,
             });
         workspace.session_count += 1;
         workspace.last_active = workspace.last_active.max(session.updated_at);
         workspace.pinned |= recent_rank.contains_key(&session.project_key);
+    }
+
+    // Keep unavailable favorite-only folders visible so they can still be unstarred.
+    // Do not revive an explicitly hidden project.
+    for (key, path) in favorites {
+        if workspaces.contains_key(&key) || hidden.contains(&key) {
+            continue;
+        }
+        workspaces.insert(
+            key.clone(),
+            WorkspaceSummary {
+                name: settings
+                    .workspace_names
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| workspace_name(path)),
+                key,
+                path: path.clone(),
+                session_count: 0,
+                last_active: 0,
+                pinned: false,
+                favorite: true,
+                favorite_unavailable: !Path::new(path).is_dir(),
+                directory_missing: false,
+            },
+        );
     }
 
     let mut result: Vec<_> = workspaces.into_values().collect();
@@ -3741,13 +5803,16 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
             (Some(left), Some(right)) => left.cmp(&right),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => right.last_active.cmp(&left.last_active),
+            (None, None) => right
+                .last_active
+                .cmp(&left.last_active)
+                .then_with(|| left.key.cmp(&right.key)),
         }
     });
     result
 }
 
-fn workspace_name(path: &str) -> String {
+pub(crate) fn workspace_name(path: &str) -> String {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
@@ -3779,7 +5844,7 @@ fn truncate_title(value: &str) -> String {
 
 fn strip_generated_handoff_suffix(title: &str) -> &str {
     let title = title.trim();
-    for marker in [" · handoff", " · archive", " · архив"] {
+    for marker in [" · handoff", " · archive", " · 归档", " · архив"] {
         let Some((base, suffix)) = title.rsplit_once(marker) else {
             continue;
         };
@@ -3846,7 +5911,7 @@ pub(crate) fn apply_handoff_title_pins(
     Ok((active_title, archive_title))
 }
 
-fn serialize_title_slot(
+pub(crate) fn serialize_title_slot(
     title: &str,
     source: Option<&str>,
     updated_at: &str,
@@ -4095,6 +6160,727 @@ mod tests {
                 names.replace(self.0.take());
             });
         }
+    }
+
+    struct ProjectDialogueFixture(std::path::PathBuf);
+
+    impl ProjectDialogueFixture {
+        fn new() -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "omp-project-dialogue-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir_all(path.join("sessions")).unwrap();
+            fs::create_dir_all(path.join("project")).unwrap();
+            Self(path)
+        }
+
+        fn write_session(&self, name: &str, cwd: &Path, records: &[serde_json::Value]) -> String {
+            let path = self.0.join(name);
+            let mut file = fs::File::create(&path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type": "session", "id": "fixture", "cwd": cwd})
+            )
+            .unwrap();
+            for record in records {
+                writeln!(file, "{record}").unwrap();
+            }
+            path.to_string_lossy().into_owned()
+        }
+
+        fn workspace(&self) -> String {
+            self.0.join("project").to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for ProjectDialogueFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project_dialogue_candidate(path: String) -> super::ProjectDialogueCandidate {
+        super::ProjectDialogueCandidate {
+            path,
+            session_id: "fixture".to_owned(),
+        }
+    }
+
+    #[test]
+    fn project_dialogue_prefers_latest_dialogue_ignoring_tools_and_other_projects() {
+        let fixture = ProjectDialogueFixture::new();
+        let project = fixture.0.join("project");
+        let visible = fixture.write_session("sessions/visible.jsonl", &project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"старый протокол"}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":[
+                {"type":"text","text":"Новый ПРОТОКОЛ"},
+                {"type":"thinking","thinking":"fixture-shadow-diagnostic"}
+            ]}}),
+            serde_json::json!({"type":"message","message":{"role":"toolResult","content":"протокол скрытого инструмента"}}),
+        ]);
+        let other = fixture.write_session("sessions/other.jsonl", &fixture.0.join("other"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"протокол другого проекта"}}),
+        ]);
+        let outside = fixture.write_session("outside.jsonl", &project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"протокол внешней сессии"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[other, visible.clone(), visible.clone(), outside].map(project_dialogue_candidate),
+            "Протокол",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                result.scanned_sessions,
+                result.partial_sessions,
+                result.skipped_sessions
+            ),
+            (1, 0, 2)
+        );
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].path, visible);
+        assert_eq!(result.hits[0].role, "assistant");
+        assert_eq!(result.hits[0].excerpt, "Новый ПРОТОКОЛ");
+    }
+
+    #[test]
+    fn project_dialogue_reopens_the_reported_record_not_the_earlier_repeat() {
+        let fixture = ProjectDialogueFixture::new();
+        let path = fixture.write_session("sessions/repeat.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","id":"repeat","message":{"role":"user","content":"needle early"}}),
+            serde_json::json!({"type":"message","id":"repeat","message":{"role":"assistant","content":"needle later"}}),
+        ]);
+        // A valid final JSON record without LF, following CRLF records.
+        let bytes = fs::read_to_string(&path).unwrap();
+        fs::write(&path, bytes.trim_end_matches('\n').replace('\n', "\r\n")).unwrap();
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "needle",
+            &root,
+        )
+        .unwrap();
+        let hit = &result.hits[0];
+        assert_eq!(hit.excerpt, "needle later");
+        let hit_transcript =
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor).unwrap();
+        assert_eq!(hit_transcript.matched_entry_index, Some(1));
+        assert_eq!(
+            hit_transcript.entries[1].dialogue_text.as_deref(),
+            Some("needle later")
+        );
+        assert!(read_session_transcript(&path, &root)
+            .unwrap()
+            .matched_entry_index
+            .is_none());
+        // Keep the session header, row ID and byte length unchanged. A row
+        // digest mismatch must never fall back to the other matching message.
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, original.replace("needle later", "needle newer")).unwrap();
+        assert_eq!(
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor)
+                .unwrap()
+                .matched_entry_index,
+            None,
+        );
+    }
+
+    #[test]
+    fn project_dialogue_anchor_survives_a_different_retained_window_and_append() {
+        let fixture = ProjectDialogueFixture::new();
+        let wide =
+            "x".repeat(super::PROJECT_DIALOGUE_PREFIX_BYTES + super::PROJECT_DIALOGUE_TAIL_BYTES);
+        let path = fixture.write_session("sessions/window.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"needle early"}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":wide}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":"needle retained row"}}),
+        ]);
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "needle",
+            &root,
+        )
+        .unwrap();
+        assert_eq!(result.partial_sessions, 1);
+        let hit = &result.hits[0];
+        assert_eq!(hit.excerpt, "needle retained row");
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", serde_json::json!({"type":"message","message":{"role":"user","content":"needle after search"}})).unwrap();
+        let transcript =
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor).unwrap();
+        assert!(!transcript.truncated);
+        let selected = transcript.matched_entry_index.unwrap();
+        assert_eq!(selected, 2);
+        assert_eq!(
+            transcript.entries[selected].dialogue_text.as_deref(),
+            Some("needle retained row")
+        );
+        // Change the transcript budget so the record now falls in the omitted gap.
+        let before = fs::read(&path).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", serde_json::json!({"type":"message","message":{"role":"user","content":"z".repeat(1024)}})).unwrap();
+        let truncated = super::read_session_transcript_with_filter(
+            &path,
+            &root,
+            512,
+            300,
+            super::TranscriptEntryFilter::All,
+            Some(&hit.anchor),
+        )
+        .unwrap();
+        assert!(truncated.truncated && truncated.matched_entry_index.is_none());
+        assert_eq!(
+            truncated.entries[0].dialogue_text.as_deref(),
+            Some("needle early")
+        );
+        assert!(fs::read(&path).unwrap().starts_with(&before));
+    }
+
+    #[test]
+    fn scoped_dialogue_binds_both_results_and_refresh_to_the_expected_header() {
+        let fixture = ProjectDialogueFixture::new();
+        let workspace = fixture.workspace();
+        let message = serde_json::json!({
+            "type": "message",
+            "message": { "role": "assistant", "content": "synthetic result" }
+        });
+        let schedule = serde_json::json!({
+            "type": "custom", "customType": "scheduled_prompts",
+            "data": {"nextId": 2, "prompts": [
+                {"id": 1, "dueAt": 1000, "createdAt": 500, "text": "PRIVATE_PENDING_FIXTURE"}
+            ]}
+        });
+        let path = fixture.write_session(
+            "sessions/current.jsonl",
+            Path::new(&workspace),
+            &[message, schedule],
+        );
+        let timestamp = "2026-07-22T00:00:00Z";
+        let initial = fs::read_to_string(&path).unwrap();
+        let (header, remaining) = initial.split_once('\n').unwrap();
+        let mut header: serde_json::Value = serde_json::from_str(header).unwrap();
+        header["timestamp"] = serde_json::json!(timestamp);
+        fs::write(&path, format!("{header}\n{remaining}")).unwrap();
+        let root = fixture.0.join("sessions");
+        let scope = super::ProjectDialogueReadScope {
+            workspace_path: workspace.clone(),
+            session_id: "fixture".to_owned(),
+            cwd: workspace.clone(),
+            created_at: timestamp.to_owned(),
+        };
+        let found = super::search_project_dialogue_in_files(
+            &workspace,
+            &[project_dialogue_candidate(path.clone())],
+            "synthetic",
+            &root,
+        )
+        .unwrap();
+        let anchor = &found.hits[0].anchor;
+        let result = super::read_scoped_project_dialogue(&path, &root, &scope, Some(anchor))
+            .expect("exact record opens");
+        assert_eq!(result.matched_entry_index, Some(0));
+        assert!(result.saved_schedule.is_none());
+        let serialized = serde_json::to_string(&result).unwrap();
+        assert!(!serialized.contains("PRIVATE_PENDING_FIXTURE"));
+        assert!(!serialized.contains("savedSchedule"));
+        let refreshed = super::read_scoped_project_dialogue(&path, &root, &scope, None).unwrap();
+        assert!(refreshed.saved_schedule.is_none());
+        let ordinary = super::read_session_transcript(&path, &root).unwrap();
+        assert_eq!(
+            ordinary.saved_schedule.map(|schedule| schedule.count),
+            Some(1)
+        );
+
+        let original = fs::read_to_string(&path).unwrap();
+        let (header, remaining) = original.split_once('\n').unwrap();
+        let mut header: serde_json::Value = serde_json::from_str(header).unwrap();
+        header["timestamp"] = serde_json::json!("replacement");
+        fs::write(&path, format!("{header}\n{remaining}")).unwrap();
+        assert!(super::read_scoped_project_dialogue(&path, &root, &scope, None).is_err());
+        assert!(super::read_scoped_project_dialogue(&path, &root, &scope, Some(anchor)).is_err());
+
+        fs::write(
+            &path,
+            original.replace("synthetic result", "synthetic change"),
+        )
+        .unwrap();
+        let stale = super::read_scoped_project_dialogue(&path, &root, &scope, Some(anchor))
+            .expect_err("an obsolete match does not return a replacement transcript");
+        let fault = crate::models::AppError::from_internal(
+            "transcript_read_failed",
+            "Could not read the transcript",
+            stale,
+        );
+        assert_eq!(fault.code, "project_dialogue_match_stale");
+    }
+
+    #[test]
+    fn project_dialogue_skips_replaced_session_at_same_path_and_workspace() {
+        let fixture = ProjectDialogueFixture::new();
+        let path = fixture.write_session("sessions/replaced.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"phrase from new history"}}),
+        ]);
+        let candidate = super::ProjectDialogueCandidate {
+            path,
+            session_id: "old-id".to_owned(),
+        };
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[candidate],
+            "phrase",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.skipped_sessions, 1);
+    }
+
+    #[test]
+    fn project_dialogue_reports_long_sessions_as_partial_and_does_not_read_the_middle() {
+        let fixture = ProjectDialogueFixture::new();
+        let cwd = fixture.0.join("project");
+        let large =
+            "x".repeat(super::PROJECT_DIALOGUE_PREFIX_BYTES + super::PROJECT_DIALOGUE_TAIL_BYTES);
+        let message = |text: &str| serde_json::json!({"type":"message","message":{"role":"assistant","content":text}});
+        let path = fixture.write_session(
+            "sessions/large.jsonl",
+            &cwd,
+            &[
+                message("visible at start"),
+                message(&large),
+                message("hidden in middle"),
+                message(&large),
+                message("visible at end"),
+            ],
+        );
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "visible",
+            &root,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                result.scanned_sessions,
+                result.partial_sessions,
+                result.skipped_sessions
+            ),
+            (1, 1, 0)
+        );
+        assert_eq!(result.hits[0].excerpt, "visible at end");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path)],
+            "hidden in middle",
+            &root,
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.partial_sessions, 1);
+    }
+
+    #[test]
+    fn project_dialogue_validates_query_and_request_budget_before_reading() {
+        let p = std::env::temp_dir();
+        let cwd = p.to_string_lossy();
+        assert!(super::search_project_dialogue(&cwd, &[], "x", &p).is_err());
+        assert!(super::search_project_dialogue(&cwd, &[], "line\nbreak", &p).is_err());
+        assert!(super::search_project_dialogue(&cwd, &[], &"x".repeat(101), &p).is_err());
+        assert!(super::search_project_dialogue(
+            &cwd,
+            &[project_dialogue_candidate("relative.jsonl".to_owned())],
+            "query",
+            &p
+        )
+        .is_err());
+        assert!(super::search_project_dialogue(
+            &cwd,
+            &(0..21)
+                .map(|_| project_dialogue_candidate(cwd.to_string()))
+                .collect::<Vec<_>>(),
+            "query",
+            &p
+        )
+        .is_err());
+        let result = super::search_project_dialogue(&cwd, &[], "query", &p).unwrap();
+        assert_eq!(result.scanned_sessions, 0);
+    }
+
+    #[test]
+    fn project_dialogue_excerpt_maps_unicode_lowercase_back_to_original_character() {
+        let dialogue = format!(
+            "{}{} \n  ПрОвЕрКа {}",
+            "α".repeat(70),
+            "İ".repeat(70),
+            "文".repeat(170)
+        );
+        let excerpt = super::project_dialogue_excerpt(&dialogue, "проверка").unwrap();
+        assert!(excerpt.contains("ПрОвЕрКа"));
+        assert!(excerpt.starts_with('…') && excerpt.ends_with('…'));
+        assert!(excerpt.chars().count() <= super::PROJECT_DIALOGUE_EXCERPT_CHARS + 2);
+        assert!(!excerpt.contains('\n'));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn project_dialogue_accepts_a_known_project_alias_with_its_canonical_session_path() {
+        let fixture = ProjectDialogueFixture::new();
+        let actual = fixture.0.join("project");
+        let alias = fixture.0.join("project-alias");
+        std::os::unix::fs::symlink(&actual, &alias).unwrap();
+        let path = fixture.write_session("sessions/alias.jsonl", &actual, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"synthetic alias marker"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &alias.to_string_lossy(),
+            &[project_dialogue_candidate(path)],
+            "alias",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert_eq!(result.scanned_sessions, 1);
+        assert_eq!(result.hits[0].excerpt, "synthetic alias marker");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compared_answer_root_project_can_have_an_empty_canonical_key() {
+        let metadata = b"{\"type\":\"session\",\"id\":\"fixture\",\"cwd\":\"/\",\"timestamp\":\"2026-12-01T10:00:00Z\"}";
+        assert!(
+            super::verify_saved_answer_header(metadata, "fixture", "", "2026-12-01T10:00:00Z")
+                .is_ok()
+        );
+    }
+
+    fn comparison_fixture(path: &std::path::Path, project: &std::path::Path, id: &str, text: &str) {
+        let records = [
+            serde_json::json!({"type": "title", "v": 1, "title": "Synthetic", "updatedAt": "", "pad": ""}),
+            serde_json::json!({"type": "session", "id": id, "cwd": project, "timestamp": "2026-12-01T10:00:00Z"}),
+            serde_json::json!({"type": "message", "message": {"role": "user", "content": "user data"}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "stopReason": "stop", "content": [
+                {"type": "thinking", "thinking": "reasoning not returned"},
+                {"type": "text", "text": text}
+            ]}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "stopReason": "aborted", "content": "unfinished"}}),
+        ];
+        let mut body = records
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect::<String>();
+        body.push_str("{\"type\":");
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn compared_answer_checks_captured_header_and_returns_only_bounded_dialogue() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!(
+            "omp-desktop-compare-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&temp).unwrap();
+        let root = temp.join("histories");
+        let project = temp.join("project");
+        let other = temp.join("other");
+        for directory in [&root, &project, &other] {
+            std::fs::create_dir(directory).unwrap();
+        }
+        let path = root.join("source.jsonl");
+        let path_text = path.to_string_lossy();
+        let key = super::path_key(&project.to_string_lossy());
+        let prefix = "a".repeat(super::SAVED_ANSWER_PREVIEW_BYTES - 1);
+        comparison_fixture(&path, &project, "same", &(prefix.clone() + "😀 tail"));
+        let first = super::read_saved_answer_preview(
+            &path_text,
+            &root,
+            "same",
+            &key,
+            "2026-12-01T10:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(first.body, prefix);
+        assert!(first.cropped && first.partial);
+        assert!(first.timestamp.is_none());
+        assert!(super::read_saved_answer_preview(
+            &path_text,
+            &root,
+            "same",
+            &key,
+            "2026-12-02T10:00:00Z"
+        )
+        .is_err());
+        comparison_fixture(&path, &other, "same", "different project");
+        assert!(super::read_saved_answer_preview(
+            &path_text,
+            &root,
+            "same",
+            &key,
+            "2026-12-01T10:00:00Z"
+        )
+        .is_err());
+        comparison_fixture(&path, &project, "changed-id", "different session");
+        assert!(super::read_saved_answer_preview(
+            &path_text,
+            &root,
+            "same",
+            &key,
+            "2026-12-01T10:00:00Z"
+        )
+        .is_err());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn compared_answer_attribution_is_from_exact_saved_dialogue_not_later_records() {
+        use serde_json::json;
+
+        let record = |provider: &str, model: &str, reason: &str, text: &str| {
+            json!({"type": "message", "message": {
+                "role": "assistant", "provider": provider, "model": model,
+                "stopReason": reason, "content": [{"type": "text", "text": text}]
+            }})
+        };
+        let preview = |records: &[serde_json::Value]| {
+            super::saved_answer_preview_from_regions(super::TranscriptRegions {
+                prefix: records
+                    .iter()
+                    .map(|value| format!("{value}\n"))
+                    .collect::<String>()
+                    .into_bytes(),
+                tail: Vec::new(),
+                truncated: false,
+                tail_reaches_end: true,
+                tail_record_start: 0,
+                whole_file_stamp_stable: false,
+            })
+        };
+        let changed = json!({"type": "model_change", "model": "later-provider/new-model"});
+        let interrupted = record("later-provider", "new-model", "aborted", "interrupted");
+        for provider in ["first-provider", "second-provider"] {
+            let reply = record(provider, "shared-model", "stop", "stored answer");
+            let result = preview(&[reply, changed.clone(), interrupted.clone()]);
+            let actual = result.author_model.unwrap();
+            assert_eq!(result.body, "stored answer");
+            assert_eq!(actual.id, "shared-model");
+            assert_eq!(actual.provider.as_deref(), Some(provider));
+        }
+
+        let old = json!({"type": "message", "model": "outer-model", "provider": "outer-provider",
+            "message": {"role": "assistant", "content": "old reply"}});
+        let no_model = preview(&[
+            record("first-provider", "shared-model", "stop", "earlier reply"),
+            old,
+            changed.clone(),
+        ]);
+        assert_eq!(no_model.body, "old reply");
+        assert!(no_model.author_model.is_none());
+
+        let bare = preview(&[record("", "recorded-model", "stop", "bare"), changed]);
+        let actual = bare.author_model.unwrap();
+        assert_eq!(actual.id, "recorded-model");
+        assert!(actual.provider.is_none());
+
+        let invalid = preview(&[record(
+            "first-provider",
+            &"x".repeat(257),
+            "stop",
+            "visible",
+        )]);
+        assert_eq!(invalid.body, "visible");
+        assert!(invalid.author_model.is_none());
+        let blocked = preview(&[record(
+            "bad\u{202e}provider",
+            "normal-model",
+            "stop",
+            "visible",
+        )]);
+        assert!(blocked.author_model.unwrap().provider.is_none());
+    }
+
+    #[test]
+    fn compared_answer_tokens_come_from_that_answer_not_the_session_or_other_calls() {
+        use serde_json::{json, Value};
+        let recorded = json!({
+            "input": 11123, "cacheRead": 499000, "cacheWrite": 0, "output": 17,
+            "totalTokens": 510140, "cost": {"total": 123}, "orchestration": {"input": 500}
+        });
+        let mut answer = json!({"type": "message", "usage": {"input": 99}, "message": {
+            "role": "assistant", "stopReason": "stop", "content": "stored answer",
+            "usage": recorded
+        }});
+        let preview = |records: &[&Value]| {
+            super::saved_answer_preview_from_regions(super::TranscriptRegions {
+                prefix: records
+                    .iter()
+                    .map(|v| format!("{v}\n"))
+                    .collect::<String>()
+                    .into_bytes(),
+                tail: Vec::new(),
+                truncated: false,
+                tail_reaches_end: true,
+                tail_record_start: 0,
+                whole_file_stamp_stable: false,
+            })
+        };
+        let aborted = json!({"type": "message", "message": {
+            "role": "assistant", "stopReason": "aborted", "content": "not finished",
+            "usage": {"input": 7, "cacheRead": 6, "cacheWrite": 5, "output": 4}
+        }});
+        let auxiliary = json!({"type": "model_usage", "usage": recorded});
+        let result = preview(&[&answer, &aborted, &auxiliary]);
+        assert_eq!(result.body, "stored answer");
+        assert_eq!(
+            serde_json::to_value(result.recorded_tokens.unwrap()).unwrap(),
+            json!({"input": 11123, "cacheRead": 499000, "cacheWrite": 0, "output": 17})
+        );
+        let older = answer.clone();
+        for unknown in [
+            Value::Null,
+            json!({"input":0,"cacheRead":0,"cacheWrite":0,"output":0}),
+            json!({"input":1,"cacheRead":0,"output":1}),
+            json!({"input":"1","cacheRead":0,"cacheWrite":0,"output":1}),
+            json!({"input":-1,"cacheRead":0,"cacheWrite":0,"output":1}),
+            json!({"input":1,"cacheRead":0,"cacheWrite":0,"output":1.5}),
+            json!({"input":9007199254740991_u64,"cacheRead":1,"cacheWrite":0,"output":0}),
+            json!({"input":u64::MAX,"cacheRead":1,"cacheWrite":0,"output":0}),
+        ] {
+            answer["message"]["usage"] = unknown;
+            let result = preview(&[&older, &answer, &auxiliary, &aborted]);
+            assert_eq!(result.body, "stored answer");
+            assert!(result.recorded_tokens.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_dialogue_does_not_coalesce_literal_backslashes_with_directories() {
+        let fixture = ProjectDialogueFixture::new();
+        let wrong_project = fixture.0.join(r"parent\child");
+        let chosen = fixture.0.join("parent").join("child");
+        let path = fixture.write_session("sessions/backslash.jsonl", &wrong_project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"synthetic secret marker"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &chosen.to_string_lossy(),
+            &[project_dialogue_candidate(path)],
+            "marker",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.skipped_sessions, 1);
+    }
+
+    #[test]
+    fn recognized_model_history_uses_exact_recorded_types_and_structured_fallback() {
+        let parse = |value| {
+            serde_json::to_value(super::transcript_entry_from_value(&value, 1).unwrap()).unwrap()
+        };
+        let row = parse(serde_json::json!({
+            "type":"model_change", "timestamp":"2026-12-02T09:06:26.041Z",
+            "model":"fixture/alternate", "role":"smol", "resolvedModelIsFallback":true,
+            "fallback":{"from":"fixture/default","trigger":"request-error","reason":"PRIVATE_FIXTURE"}
+        }));
+        assert_eq!(
+            row["recordedModelEvent"],
+            serde_json::json!({
+                "type":"model","role":"smol","fallback":"request-error"
+            })
+        );
+        assert!(!row.to_string().contains("PRIVATE_FIXTURE"));
+        let row = parse(serde_json::json!({
+            "type":"model_change","model":"fixture/default","resolvedModelIsFallback":false
+        }));
+        assert_eq!(
+            row["recordedModelEvent"],
+            serde_json::json!({
+                "type":"model","role":"default","fallback":null
+            })
+        );
+        for marker in ["fallback", "prewalk", "temporary"] {
+            let row = parse(serde_json::json!({
+                "type":"model_change","model":"fixture/primary", "role":marker,
+                "resolvedModelIsFallback":false
+            }));
+            assert_eq!(
+                row["recordedModelEvent"],
+                serde_json::json!({
+                    "type":"model","role":null,"fallback":null
+                })
+            );
+        }
+        let row = parse(serde_json::json!({
+            "type":"thinking_level_change","thinkingLevel":"medium","configured":"auto"
+        }));
+        assert_eq!(
+            row["recordedModelEvent"],
+            serde_json::json!({
+                "type":"thinking","effective":"medium","configured":"auto"
+            })
+        );
+        let row = parse(serde_json::json!({
+            "type":"thinking_level_change","thinkingLevel":"low","configured":null
+        }));
+        assert_eq!(
+            row["recordedModelEvent"]["configured"],
+            serde_json::Value::Null
+        );
+        let row = parse(serde_json::json!({
+            "type":"custom","customType":"model_change","data":{"model":"fixture/spoof"}
+        }));
+        assert!(row.get("recordedModelEvent").is_none());
+        let row = parse(serde_json::json!({
+            "type":"model_change","model":"fixture/\u{202e}unsafe"
+        }));
+        assert!(row.get("recordedModelEvent").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compared_answer_accepts_session_root_alias_without_guessing_identity() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!(
+            "omp-desktop-compare-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&temp).unwrap();
+        let root = temp.join("histories");
+        let alias = temp.join("history alias");
+        std::fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let path = alias.join("source.jsonl");
+        comparison_fixture(&path, &temp, "same", "exact dialogue");
+        let key = super::path_key(&temp.to_string_lossy());
+        let result = super::read_saved_answer_preview(
+            &path.to_string_lossy(),
+            &alias,
+            "same",
+            &key,
+            "2026-12-01T10:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(result.body, "exact dialogue");
+        assert!(!result.cropped && result.partial);
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
@@ -4373,6 +7159,7 @@ mod tests {
             configured_thinking_level: None,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
+            saved_schedule: None,
             has_messages: true,
         };
         let pins = BTreeMap::from([(
@@ -4460,6 +7247,21 @@ mod tests {
     }
 
     #[test]
+    fn chinese_archive_marker_is_stripped_from_generated_title() {
+        let mut pins = BTreeMap::new();
+        let (active, archive) =
+            handoff_session_titles("Release investigation", &pins, "归档").unwrap();
+        assert_eq!(active, "Release investigation");
+        assert_eq!(archive, "Release investigation · 归档");
+
+        pins.insert("first".to_owned(), archive);
+        let (active, archive) =
+            handoff_session_titles("Release investigation · 归档", &pins, "归档").unwrap();
+        assert_eq!(active, "Release investigation");
+        assert_eq!(archive, "Release investigation · 归档 2");
+    }
+
+    #[test]
     fn handoff_title_pins_archive_previous_and_keep_active_name() {
         let first = "D:/Sessions/first.jsonl";
         let second = "D:/Sessions/second.jsonl";
@@ -4521,6 +7323,51 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].path, missing.to_string_lossy());
         assert!(collect_jsonl_files(&missing, 0, 3, &mut files, &mut warnings).is_err());
+    }
+
+    #[test]
+    fn read_only_project_scan_refuses_pending_history_operations_without_writing() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-project-reconnect-scan-{}-{nonce}",
+            std::process::id()
+        ));
+        let bucket = root.join("bucket");
+        fs::create_dir_all(&bucket).unwrap();
+        let history = bucket.join("project.jsonl");
+        let text = b"{\"type\":\"session\",\"id\":\"synthetic\",\"cwd\":\"/tmp/synthetic\"}\n";
+        fs::write(&history, text).unwrap();
+
+        let pending_import = bucket.join(".project.import-txn.synthetic");
+        fs::write(&pending_import, b"synthetic pending import marker").unwrap();
+        assert!(super::scan_sessions_with_mode(&root, false).is_err());
+        assert_eq!(
+            fs::read(&pending_import).unwrap(),
+            b"synthetic pending import marker"
+        );
+        assert_eq!(fs::read(&history).unwrap(), text);
+        fs::remove_file(pending_import).unwrap();
+
+        let pending_delete = bucket.join(".omp-delete-txn-0123456789abcdef0123456789abcdef");
+        fs::create_dir(&pending_delete).unwrap();
+        let receipt = pending_delete.join("manifest.json");
+        fs::write(&receipt, b"synthetic pending delete marker").unwrap();
+        assert!(super::scan_sessions_with_mode(&root, false).is_err());
+        assert_eq!(
+            fs::read(&receipt).unwrap(),
+            b"synthetic pending delete marker"
+        );
+        assert_eq!(fs::read(&history).unwrap(), text);
+        fs::remove_dir_all(pending_delete).unwrap();
+
+        let scan = super::scan_sessions_with_mode(&root, false).unwrap();
+        assert!(scan.warnings.is_empty());
+        assert_eq!(scan.sessions.len(), 1);
+        assert_eq!(scan.sessions[0].id, "synthetic");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4913,6 +7760,66 @@ mod tests {
     }
 
     #[test]
+    fn compact_dialogue_prefilter_preserves_summary_and_history_errors() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-compact-summary-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).expect("fixture root");
+        let path = root.join("session.jsonl");
+        let original = concat!(
+            r#"{"type":"session","id":"fixture","cwd":"/private/project"}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"assistant","content":"first blank context"}}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"user","content":"first saved prompt"}}"#,
+            "\n",
+            r#"{"type":"custom_message","message":{"role":"user","content":"later prompt"}}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"assistant","content":"later words"}}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"user","content":"corrupt body""#,
+            "\n",
+            r#"{"type":"message","type":"title_change","title":"not a title"}"#,
+            "\n",
+            r#"{"type":"model_\u0063hange","model":"fixture/latest"}"#,
+            "\n",
+            r#"{"type":"thinking_level_change","thinkingLevel":"high","configured":"auto"}"#,
+            "\n",
+        );
+        let parse = |text| {
+            fs::write(&path, text).expect("write fixture");
+            let summary = parse_session_with_names(&path, &HashMap::new())
+                .expect("read summary")
+                .expect("known session");
+            assert!(summary.has_messages);
+            assert_eq!(summary.title, "first saved prompt");
+            assert_eq!(summary.model.as_deref(), Some("fixture/latest"));
+            assert_eq!(summary.thinking_level.as_deref(), Some("high"));
+            assert_eq!(summary.configured_thinking_level.as_deref(), Some("auto"));
+            let mut comparable = serde_json::to_value(summary).unwrap();
+            comparable.as_object_mut().unwrap().remove("updatedAt");
+            comparable
+        };
+        let compact = parse(original);
+        let full_parse_input = original.replace(r#"{"type":"#, r#"{ "type":"#);
+        assert_eq!(parse(&full_parse_input), compact);
+
+        fs::write(&path, original).expect("write compact fixture");
+        let history = read_session_transcript(path.to_str().unwrap(), &root).expect("read history");
+        assert_eq!(history.malformed_records, 1);
+        assert!(history
+            .entries
+            .iter()
+            .any(|entry| entry.text.contains("later words")));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
     fn session_summary_cache_invalidates_after_file_change() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -5026,11 +7933,296 @@ mod tests {
             transcript.entries[0].dialogue_text.as_deref(),
             Some("# Answer\n\ncode")
         );
+        assert_eq!(
+            transcript.entries[1].answer_outcome,
+            Some(super::SavedAnswerOutcome::Limit)
+        );
+        assert_eq!(transcript.entries[0].answer_outcome, None);
+        let all = read_session_transcript(path.to_string_lossy().as_ref(), &root)
+            .expect("full transcript should be readable");
+        let outcome = |id| {
+            all.entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .and_then(|entry| entry.answer_outcome)
+        };
+        assert_eq!(
+            outcome("aborted"),
+            Some(super::SavedAnswerOutcome::Interrupted)
+        );
+        assert_eq!(
+            outcome("cancelled"),
+            Some(super::SavedAnswerOutcome::Interrupted)
+        );
+        assert_eq!(outcome("error"), Some(super::SavedAnswerOutcome::Error));
+        assert_eq!(outcome("legacy"), None);
+        let unmarked = serde_json::to_value(&transcript.entries[0]).unwrap();
+        assert!(unmarked.get("answerOutcome").is_none());
+        let marked = serde_json::to_value(&transcript.entries[1]).unwrap();
+        assert_eq!(
+            marked
+                .get("answerOutcome")
+                .and_then(serde_json::Value::as_str),
+            Some("limit")
+        );
         assert_eq!(transcript.malformed_records, 2);
         assert!(transcript.incomplete_last_record);
         assert!(!transcript.truncated);
 
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn transcript_omp_labels_resolve_renames_and_clears_only_for_unambiguous_dialogue() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-transcript-bookmarks-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("fixture directory should be writable");
+        let path = root.join("session.jsonl");
+        let contents = [
+            r#"{"type":"session","id":"transcript-1","cwd":"/synthetic/project","timestamp":"2026-11-30T00:00:00.000Z"}"#,
+            r#"{"type":"message","message":{"role":"user","content":"legacy"}}"#,
+            r#"{"type":"message","id":"request","message":{"role":"user","content":"Request"}}"#,
+            r#"{"type":"message","id":"answer","message":{"role":"assistant","content":"Answer"}}"#,
+            r#"{"type":"message","id":"cleared","message":{"role":"assistant","content":"Cleared"}}"#,
+            r#"{"type":"message","id":"empty","message":{"role":"assistant","content":"Empty"}}"#,
+            r#"{"type":"message","id":"ambiguous","message":{"role":"assistant","content":"Ambiguous"}}"#,
+            r#"{"type":"hidden","id":"ambiguous"}"#,
+            r#"{"type":"model_change","id":"service","model":"test/model"}"#,
+            r#"{"type":"label","id":"label-1","targetId":"answer","label":"Original"}"#,
+            r#"{"type":"label","id":"label-2","targetId":"request","label":"Plan"}"#,
+            r#"{"type":"label","id":"label-3","targetId":"answer","label":"Review result"}"#,
+            r#"{"type":"label","id":"label-4","targetId":"cleared","label":"Old"}"#,
+            r#"{"type":"label","id":"label-5","targetId":"cleared"}"#,
+            r#"{"type":"label","id":"label-6","targetId":"empty","label":"Old"}"#,
+            r#"{"type":"label","id":"label-7","targetId":"empty","label":""}"#,
+            r#"{"type":"label","id":"label-8","targetId":"ambiguous","label":"Wrong"}"#,
+            r#"{"type":"label","id":"label-9","targetId":"service","label":"Not dialogue"}"#,
+            r#"{"type":"label","id":"label-10","targetId":"missing","label":"Not available"}"#,
+            r#"{"type":"label","id":"label-11","targetId":"transcript-1","label":"Not the legacy message"}"#,
+        ]
+        .join("
+");
+        fs::write(&path, &contents).expect("fixture should be writable");
+        let path_arg = path.to_string_lossy();
+
+        let transcript = read_session_transcript(&path_arg, &root).expect("full read");
+        let bookmarks = transcript.omp_labels.expect("complete bookmark snapshot");
+        assert!(!bookmarks.limited);
+        assert_eq!(
+            bookmarks
+                .items
+                .iter()
+                .map(|item| (item.entry_id.as_str(), item.label.as_str()))
+                .collect::<Vec<_>>(),
+            [("request", "Plan"), ("answer", "Review result")]
+        );
+        assert!(transcript
+            .entries
+            .iter()
+            .all(|entry| entry.kind.as_deref() != Some("label")));
+        let slot_json = r#"{"type":"title","v":1,"title":"","updatedAt":"","pad":""}"#;
+        let slot = serialize_title_slot("", None, "").expect("make physical title slot");
+        let physical_contents = format!("{slot}{contents}");
+        fs::write(&path, &physical_contents).expect("write official title slot");
+        let titled = read_session_transcript(&path_arg, &root).expect("title-slot file readable");
+        let titled_labels = titled
+            .omp_labels
+            .expect("labels after the physical title slot");
+        assert_eq!(titled_labels.items.len(), 2);
+        assert!(titled
+            .entries
+            .iter()
+            .any(|entry| entry.bookmarkable && entry.id == "answer"));
+
+        for preamble in [
+            format!("{slot_json}\n"),
+            format!("{slot}\n"),
+            format!("{slot}{slot}"),
+            slot.replace(r#""v":1"#, r#""v":2"#),
+        ] {
+            fs::write(&path, format!("{preamble}{contents}")).expect("write rejected preamble");
+            let unbound =
+                read_session_transcript(&path_arg, &root).expect("history still readable");
+            assert!(unbound.omp_labels.is_none());
+            assert!(unbound.entries.iter().all(|entry| !entry.bookmarkable));
+        }
+        fs::write(&path, &contents).expect("restore original fixture");
+        assert!(read_session_answers(&path_arg, &root)
+            .expect("answers read")
+            .omp_labels
+            .is_none());
+        let truncated =
+            read_session_transcript_with_limits(&path_arg, &root, 400, 400).expect("partial read");
+        assert!(truncated.truncated);
+        assert!(truncated.omp_labels.is_none());
+
+        for suffix in [
+            "
+{bad record}
+",
+            "
+{incomplete",
+        ] {
+            fs::write(&path, format!("{contents}{suffix}")).expect("rewrite fixture");
+            let incomplete = read_session_transcript(&path_arg, &root).expect("readable history");
+            assert!(incomplete.malformed_records > 0 || incomplete.incomplete_last_record);
+            assert!(incomplete.omp_labels.is_none());
+        }
+        fs::remove_dir_all(root).expect("fixture should be removable");
+    }
+
+    #[test]
+    fn transcript_compaction_exposes_only_bounded_method_and_counter_metadata() {
+        use serde_json::json;
+        let mut value = json!({
+            "type":"compaction", "id":"cmp", "timestamp":"2026-01-01T00:00:00Z",
+            "summary":"DO_NOT_EXPOSE_SUMMARY", "shortSummary":"DO_NOT_EXPOSE_SHORT",
+            "firstKeptEntryId":"DO_NOT_EXPOSE_KEPT_ID", "details":{"text":"DO_NOT_EXPOSE_DETAILS"},
+            "preserveData":{"opaque":"DO_NOT_EXPOSE_REPLAY"}, "warning":"DO_NOT_EXPOSE_WARNING",
+            "tokensBefore":510123, "tokensAfter":11000
+        });
+        let item = super::transcript_entry_from_value(&value, 1).unwrap();
+        assert_eq!(item.category, TranscriptEntryCategory::Compaction);
+        assert!(item.text.is_empty() && item.dialogue_text.is_none());
+        assert_eq!(item.context_tokens_before, Some(510123));
+        assert_eq!(item.context_tokens_after, Some(11000));
+        assert!(item.compaction_method.is_none());
+        for method in ["remote", "snapcompact", "handoff", "shake", "soft"] {
+            value["method"] = json!(method);
+            let record = super::transcript_entry_from_value(&value, 1).unwrap();
+            assert_eq!(
+                serde_json::to_value(record).unwrap()["compactionMethod"],
+                method
+            );
+        }
+        for invalid_method in [
+            json!("DO_NOT_EXPOSE_METHOD"),
+            json!({"method":"soft"}),
+            json!(null),
+        ] {
+            value["method"] = invalid_method;
+            let record = super::transcript_entry_from_value(&value, 1).unwrap();
+            assert!(record.compaction_method.is_none());
+            assert!(serde_json::to_value(record)
+                .unwrap()
+                .get("compactionMethod")
+                .is_none());
+        }
+        assert!(!serde_json::to_string(&item)
+            .unwrap()
+            .contains("DO_NOT_EXPOSE"));
+        assert!(!super::TranscriptEntryFilter::CompletedAnswers.allows(&value));
+
+        value["tokensBefore"] = json!(0);
+        value["tokensAfter"] = json!(-1);
+        let item = super::transcript_entry_from_value(&value, 2).unwrap();
+        assert!(item.context_tokens_before.is_none() && item.context_tokens_after.is_none());
+        value["tokensBefore"] = json!(9007199254740992_u64);
+        assert!(super::transcript_entry_from_value(&value, 3)
+            .unwrap()
+            .context_tokens_before
+            .is_none());
+
+        value["type"] = json!("branch_summary");
+        assert!(super::transcript_entry_from_value(&value, 4).is_none());
+        value["type"] = json!("compaction");
+        value["firstKeptEntryId"] = json!("");
+        let native_full_tail = super::transcript_entry_from_value(&value, 5).unwrap();
+        assert_eq!(
+            native_full_tail.category,
+            TranscriptEntryCategory::Compaction
+        );
+        value["firstKeptEntryId"] = json!(null);
+        assert!(super::transcript_entry_from_value(&value, 6).is_none());
+    }
+
+    #[test]
+    fn draft_source_requires_a_complete_snapshot_of_the_same_header() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-draft-source-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("source.jsonl");
+        let header = r#"{"type":"session","id":"source-id","cwd":"/synthetic/source","timestamp":"2026-11-30T00:00:00Z"}"#;
+        let message =
+            r#"{"type":"message","id":"a","message":{"role":"user","content":"Synthetic prompt"}}"#;
+        let full = format!("{header}\n{message}\n");
+        let path_arg = path.to_string_lossy();
+        fs::write(&path, &full).unwrap();
+        let legacy = read_session_transcript(&path_arg, &root).unwrap();
+        assert!(legacy.source_identity_verified);
+        let reviewed_summary = legacy.session;
+        let slot = serialize_title_slot("Synthetic", Some("user"), "").unwrap();
+        fs::write(&path, format!("{slot}{full}")).unwrap();
+        assert!(
+            read_session_transcript(&path_arg, &root)
+                .unwrap()
+                .source_identity_verified
+        );
+        assert!(
+            !read_session_answers(&path_arg, &root)
+                .unwrap()
+                .source_identity_verified
+        );
+        let partial = read_session_transcript_with_limits(&path_arg, &root, 36, 36).unwrap();
+        assert!(partial.truncated && !partial.source_identity_verified);
+        for changed in [
+            full.replace("source-id", "replacement"),
+            full.replace("/synthetic/source", "/synthetic/other"),
+            full.replace("00:00:00Z", "00:00:01Z"),
+            format!("{slot}\n{full}"),
+        ] {
+            assert!(!super::transcript_snapshot_header_matches(
+                changed.as_bytes(),
+                &reviewed_summary
+            ));
+        }
+        // A simulated mixed capture with the old header cannot inherit its source
+        // binding after the same opened file is rewritten in place.
+        fs::write(&path, &full).unwrap();
+        let mut open = fs::File::open(&path).unwrap();
+        let stamp = super::open_transcript_stamp(&open).unwrap();
+        assert!(super::check_open_transcript_header(
+            &mut open,
+            &reviewed_summary
+        ));
+        let mixed = super::TranscriptRegions {
+            prefix: full
+                .replace("Synthetic prompt", "Changed contents")
+                .into_bytes(),
+            tail: Vec::new(),
+            tail_record_start: 0,
+            whole_file_stamp_stable: true,
+            truncated: false,
+            tail_reaches_end: false,
+        };
+        assert_eq!(mixed.prefix.len(), full.len());
+        fs::write(&path, full.replace("source-id", "other--id")).unwrap();
+        assert!(!super::transcript_source_still_matches(
+            &mut open,
+            stamp,
+            &mixed,
+            &reviewed_summary
+        ));
+        drop(open);
+        fs::write(&path, format!("{full}{{partial")).unwrap();
+        assert!(
+            !read_session_transcript(&path_arg, &root)
+                .unwrap()
+                .source_identity_verified
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5109,6 +8301,185 @@ mod tests {
     }
 
     #[test]
+    fn summary_schedule_uses_current_complete_capture_without_prompt_bodies() {
+        use serde_json::Value;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-summary-schedule-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("summary.jsonl");
+        let title = r#"{"type":"title","v":1,"title":"Synthetic schedules","updatedAt":"2026-07-22T00:00:00Z","source":"user","pad":""}"#;
+        let mut title_value = serde_json::from_str::<Value>(title).unwrap();
+        title_value["pad"] = Value::String(" ".repeat(super::TITLE_SLOT_BYTES - title.len() - 1));
+        let header = r#"{"type":"session","id":"source","timestamp":"2026-07-22T00:00:00Z","cwd":"/tmp/project"}"#;
+        let scheduled = r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":3,"prompts":[{"id":1,"createdAt":10,"dueAt":100,"text":"PRIVATE_UNSENT_LATE"},{"id":2,"createdAt":20,"dueAt":90,"text":"PRIVATE_UNSENT_EARLY"}]}}"#;
+        let original = format!("{title_value}\n{header}\n{scheduled}\n");
+        let names = HashMap::new();
+        let read = || {
+            super::parse_session_cached(&path, &names, 0)
+                .unwrap()
+                .unwrap()
+        };
+        fs::write(&path, original.as_bytes()).unwrap();
+        let wire = serde_json::to_value(read()).unwrap();
+        assert_eq!(
+            wire["savedSchedule"],
+            serde_json::json!({"count": 2, "earliestDueAt": 90})
+        );
+        assert_eq!(wire["hasMessages"], false);
+        assert!(!wire.to_string().contains("PRIVATE_UNSENT"));
+        for tail in [
+            r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":3,"prompts":[]}}"#,
+            r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":3,"prompts":[{"id":1,"dueAt":"bad"}]}}"#,
+            r#"{"type":"custom","customType":"scheduled_prompts","#,
+            r#"{"type":"message","message":{"role":"user","content":"#,
+        ] {
+            fs::write(&path, format!("{original}{tail}\n")).unwrap();
+            let summary = read();
+            assert_eq!(summary.id, "source");
+            assert!(summary.saved_schedule.is_none(), "{tail}");
+        }
+        let dialogue =
+            r#"{"type":"message","message":{"role":"user","content":"Synthetic title"}}"#;
+        let invalid_compact = r#"{"type":"message","message":{"broken":"#;
+        fs::write(
+            &path,
+            format!("{header}\n{dialogue}\n{scheduled}\n{invalid_compact}\n"),
+        )
+        .unwrap();
+        assert!(read().saved_schedule.is_none());
+        let mut bad_utf8 = format!("{header}\n{dialogue}\n{scheduled}\n").into_bytes();
+        bad_utf8.extend_from_slice(
+            b"{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"\xff\"}}\n",
+        );
+        fs::write(&path, bad_utf8).unwrap();
+        assert!(read().saved_schedule.is_none());
+        let prefix_incomplete = format!("{header}\n{scheduled}");
+        fs::write(&path, prefix_incomplete).unwrap();
+        assert!(read().saved_schedule.is_none());
+        let stray = format!("{{\"type\":\"other\"}}\n{header}\n{scheduled}\n");
+        fs::write(&path, stray).unwrap();
+        assert!(read().saved_schedule.is_none());
+        let padding = format!(
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"{}\"}}}}\n",
+            "x".repeat(4 * 1024 * 1024)
+        );
+        fs::write(&path, format!("{original}{padding}")).unwrap();
+        assert!(read().saved_schedule.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transcript_schedule_keeps_only_the_latest_complete_snapshot_and_never_its_text() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-transcript-schedule-{}-{nonce}",
+            std::process::id()
+        ));
+        let path = root.join("session.jsonl");
+        fs::create_dir_all(&root).unwrap();
+        let path_str = path.to_str().unwrap();
+        let title = r#"{"type":"title","v":1,"title":"Synthetic schedules","updatedAt":"2026-07-22T00:00:00Z","source":"user","pad":""}"#;
+        let header = r#"{"type":"session","id":"schedule-test","timestamp":"2026-07-22T00:00:00Z","cwd":"/tmp/project"}"#;
+        let prefix = format!("{title:<255}\n{header}\n");
+        let first = serde_json::json!({
+            "type": "custom", "customType": "scheduled_prompts", "id": "old",
+            "data": {"nextId": 2, "prompts": [
+                {"id": 1, "dueAt": 1750000000000_u64, "createdAt": 1749999990000_u64,
+                 "text": "PRIVATE_UNSENT_CANCELLED"}
+            ]}
+        });
+        let latest = serde_json::json!({
+            "type": "custom", "customType": "scheduled_prompts", "id": "other-branch",
+            "data": {"nextId": 4, "prompts": [
+                {"id": 3, "dueAt": 1770000000000_u64, "createdAt": 1749999990000_u64,
+                 "text": "PRIVATE_UNSENT_LATE"},
+                {"id": 2, "dueAt": 1760000000000_u64, "createdAt": 1749999990000_u64,
+                 "text": "PRIVATE_UNSENT_EARLY"}
+            ]}
+        });
+        let unrelated = r#"{"type":"custom","customType":"unrelated-service","data":{"text":"visible unrelated data"}}"#;
+        let sent =
+            r#"{"type":"message","message":{"role":"user","content":"The actual user message"}}"#;
+        let contents = format!("{prefix}{first}\n{latest}\n{unrelated}\n{sent}\n");
+        fs::write(&path, &contents).unwrap();
+        let snapshot = read_session_transcript(path_str, &root).unwrap();
+        for mismatched in [
+            contents.replace("schedule-test", "different-id"),
+            contents.replace("/tmp/project", "/tmp/other-project"),
+            contents.replace("2026-07-22T00:00:00Z", "2026-07-23T00:00:00Z"),
+        ] {
+            assert!(!super::schedule_capture_matches_session(
+                mismatched.as_bytes(),
+                &snapshot.session,
+            ));
+        }
+        assert!(super::schedule_capture_matches_session(
+            format!("{header}\n{first}\n").as_bytes(),
+            &snapshot.session,
+        ));
+        let selected_path = super::validated_session_file(path_str, &root).unwrap();
+        let other_project_view = super::read_verified_session_transcript(
+            selected_path.to_str().unwrap(),
+            &root,
+            &super::SessionTranscriptIdentity {
+                id: snapshot.session.id.clone(),
+                cwd: snapshot.session.cwd.clone(),
+                created_at: snapshot.session.created_at.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(other_project_view.session.id, snapshot.session.id);
+        assert!(other_project_view.saved_schedule.is_none());
+        assert!(other_project_view
+            .entries
+            .iter()
+            .any(|entry| entry.dialogue_text.as_deref() == Some("The actual user message")));
+        let wire = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(
+            wire["savedSchedule"],
+            serde_json::json!({
+                "count":2, "earliestDueAt":1760000000000_u64
+            })
+        );
+        let wire_text = wire.to_string();
+        assert!(!wire_text.contains("PRIVATE_UNSENT"));
+        assert!(wire_text.contains("visible unrelated data"));
+        assert!(wire_text.contains("The actual user message"));
+        assert!(read_session_answers(path_str, &root)
+            .unwrap()
+            .saved_schedule
+            .is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        let clipped = read_session_transcript_with_limits(path_str, &root, 400, 200).unwrap();
+        assert!(clipped.truncated);
+        assert!(clipped.saved_schedule.is_none());
+
+        for last in [
+            r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":4,"prompts":[]}}"#,
+            r#"{"type":"custom","customType":"scheduled_prompts","data":{"nextId":4,"prompts":[{"id":2,"dueAt":"bad","createdAt":3,"text":"PRIVATE_UNSENT_MALFORMED"}]}}"#,
+            r#"{"type":"custom","customType":"scheduled_prompts","#,
+            "{bad row}\n",
+        ] {
+            fs::write(&path, format!("{contents}{last}")).unwrap();
+            let wire =
+                serde_json::to_value(read_session_transcript(path_str, &root).unwrap()).unwrap();
+            assert!(wire.get("savedSchedule").is_none());
+            assert!(!wire.to_string().contains("PRIVATE_UNSENT"));
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn transcript_reader_returns_complete_messages_and_rejects_external_files() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -5175,6 +8546,415 @@ mod tests {
     }
 
     #[test]
+    fn transcript_bookmarks_only_offer_unique_source_ids_in_a_complete_verified_snapshot() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-transcript-bookmarks-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("fixture.jsonl");
+        let header = r#"{"type":"session","id":"bookmark-session","cwd":"/test/fixture","timestamp":"2026-11-29T00:00:00.000Z"}"#;
+        let rows = [
+            header,
+            r#"{"type":"message","message":{"role":"user","content":"legacy row"}}"#,
+            r#"{"type":"message","id":"transcript-1","message":{"role":"assistant","content":"display collision"}}"#,
+            r#"{"type":"message","id":"dupe","message":{"role":"user","content":"source collision"}}"#,
+            r#"{"type":"unknown-synthetic","id":"dupe"}"#,
+            r#"{"type":"message","id":"schedule-dupe","message":{"role":"user","content":"duplicate schedule source"}}"#,
+            r#"{"type":"custom","id":"schedule-dupe","customType":"scheduled_prompts","data":{"nextId":2,"prompts":[{"id":1,"dueAt":1780000000000,"createdAt":1779999999999,"text":"synthetic private scheduled body"}]}}"#,
+            r#"{"type":"message","id":"stable-n4","message":{"role":"assistant","content":"eligible"}}"#,
+            r#"{"type":"message","id":43,"message":{"role":"assistant","content":"not a source string"}}"#,
+            r#"{"type":"model_change","id":"service","model":"test/test"}"#,
+        ];
+        let read = || read_session_transcript(path.to_str().unwrap(), &root).unwrap();
+        fs::write(&path, rows.join("\n") + "\n").unwrap();
+        let snapshot = read();
+        let ids = snapshot
+            .entries
+            .iter()
+            .filter(|entry| entry.bookmarkable)
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["stable-n4"]);
+        assert_eq!(
+            snapshot.saved_schedule.as_ref().map(|value| value.count),
+            Some(1)
+        );
+        assert!(!serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("synthetic private scheduled body"));
+        let partial =
+            read_session_transcript_with_limits(path.to_str().unwrap(), &root, 256, 256).unwrap();
+        assert!(partial.truncated);
+        assert!(partial.entries.iter().all(|entry| !entry.bookmarkable));
+        // Reopening a complete file after append retains the source ID.
+        let mut append = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(append, "{{\"type\":\"unknown-synthetic\"}}").unwrap();
+        assert!(read()
+            .entries
+            .iter()
+            .any(|entry| entry.bookmarkable && entry.id == "stable-n4"));
+        writeln!(append, "unreadable-synthetic-row").unwrap();
+        assert!(read().entries.iter().all(|entry| !entry.bookmarkable));
+        drop(append);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bounded_page_owns_rows_by_start_and_can_move_past_large_rows() {
+        let q = br#"{"type":"message","message":{"role":"user","content":"Boundary question"}}"#;
+        let a = br#"{"type":"message","message":{"role":"assistant","content":"Next answer"}}"#;
+        let mut bytes = q.to_vec();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(a);
+        let boundary = q.len() - 3;
+        let (first, skipped, bad) = super::parse_transcript_page(&bytes, boundary, true, true);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].text, "Boundary question");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+        let tail = &bytes[boundary..];
+        let (second, skipped, bad) = super::parse_transcript_page(tail, tail.len(), false, true);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].text, "Next answer");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+
+        let limit = super::TRANSCRIPT_PAGE_ROW_BYTES;
+        let mut giant = vec![b'x'; limit + 40];
+        giant.push(b'\n');
+        giant.extend_from_slice(a);
+        let (found, skipped, bad) = super::parse_transcript_page(&giant, giant.len(), true, true);
+        assert!(skipped);
+        assert_eq!(bad, 0);
+        assert_eq!(found[0].text, "Next answer");
+        let (empty, split, bad) =
+            super::parse_transcript_page(&giant[..limit + 1], limit + 1, false, false);
+        assert!(empty.is_empty());
+        assert!(split);
+        assert_eq!(bad, 0);
+
+        let final_boundary = a.len() - 3;
+        let (owner, skipped, bad) = super::parse_transcript_page(a, final_boundary, true, true);
+        assert_eq!(owner[0].text, "Next answer");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+        let (last, skipped, bad) =
+            super::parse_transcript_page(&a[final_boundary..], 3, false, true);
+        assert!(last.is_empty());
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+    }
+
+    #[test]
+    fn bounded_page_reaches_missing_middle_and_invalidates_changed_snapshot() {
+        use super::{read_transcript_page, TranscriptPageRequest, TRANSCRIPT_PAGE_BYTES};
+        use crate::models::{SessionTranscriptIdentity, TranscriptPageCursor};
+        use std::io::{Seek, SeekFrom, Write};
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("omp-bounded-page-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let path = base.join("fixture.jsonl");
+        let timestamp = "2026-12-01T10:00:00.000Z";
+        {
+            let mut file = std::fs::File::create(&path).unwrap();
+            let header = serde_json::json!({
+                "type": "session", "cwd": "/synthetic", "id": "test-key", "timestamp": timestamp
+            });
+            writeln!(file, "{header}").unwrap();
+            file.seek(SeekFrom::Start(4 * TRANSCRIPT_PAGE_BYTES - 1))
+                .unwrap();
+            writeln!(file).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"message","id":"middle","message":{
+                    "role":"user","content":"Середина"
+                }})
+            )
+            .unwrap();
+            file.seek(SeekFrom::Start(17 * TRANSCRIPT_PAGE_BYTES))
+                .unwrap();
+            writeln!(file).unwrap();
+        }
+        let path = super::validated_session_file(path.to_str().unwrap(), &base).unwrap();
+        let mut request = TranscriptPageRequest {
+            path: path.to_str().unwrap().to_owned(),
+            expected_identity: SessionTranscriptIdentity {
+                id: "test-key".to_owned(),
+                cwd: "/synthetic".to_owned(),
+                created_at: timestamp.to_owned(),
+            },
+            overview_updated_at: super::modified_millis(&path),
+            continuation: None,
+        };
+        let page = read_transcript_page(&request, &base).unwrap();
+        assert_eq!(page.index, 4);
+        assert_eq!(page.total, 18);
+        assert_eq!(page.dialogue[0].text, "Середина");
+        request.continuation = Some(TranscriptPageCursor {
+            index: 5,
+            snapshot: page.snapshot,
+        });
+        assert!(read_transcript_page(&request, &base).is_ok());
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
+        request.overview_updated_at = super::modified_millis(&path);
+        assert!(read_transcript_page(&request, &base).is_err());
+        request.continuation = None;
+        request.expected_identity.id = "new-file".to_owned();
+        assert!(read_transcript_page(&request, &base).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn bounded_page_wire_contains_neither_private_blocks_nor_session_metadata() {
+        let row = serde_json::json!({
+            "type": "message",
+            "id": "PRIVATE_ID",
+            "timestamp": "PRIVATE_TIME",
+            "message": {
+                "role": " ASSISTANT ", "model": "PRIVATE_MODEL",
+                "content": [
+                    {"type":"text","text":"visible"},
+                    {"type":"thinking","thinking":"PRIVATE_THOUGHT"},
+                    {"type":"toolCall","id":"tool","name":"PRIVATE_TOOL","arguments":{"v":"hidden"}}
+                ]
+            }
+        })
+        .to_string();
+        let (page, skipped, unreadable) =
+            super::parse_transcript_page(row.as_bytes(), row.len(), true, true);
+        assert!(!skipped);
+        assert_eq!(unreadable, 0);
+        assert_eq!(
+            serde_json::to_value(page).unwrap(),
+            serde_json::json!([
+                {"role": "assistant", "text": "visible"}
+            ])
+        );
+    }
+
+    #[test]
+    fn verified_transcript_reads_the_selected_body_and_rejects_replaced_history() {
+        let _names = IsolatedCodexThreadNames::new();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-verified-transcript-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("session.jsonl");
+        let timestamp = "2026-07-22T00:00:00Z";
+        let expected = super::SessionTranscriptIdentity {
+            id: "original".to_owned(),
+            cwd: "/tmp/first-workspace".to_owned(),
+            created_at: timestamp.to_owned(),
+        };
+        let slot = serialize_title_slot("Saved title", Some("user"), timestamp).unwrap();
+        let contents = |id: &str, cwd: &str, text: &str| {
+            let header = serde_json::json!({
+                "type": "session", "id": id, "cwd": cwd, "timestamp": timestamp,
+            });
+            let body = serde_json::json!({
+                "type": "message", "id": "m1", "timestamp": timestamp,
+                "message": {"role": "assistant", "content": text},
+            });
+            format!("{slot}{header}\n{body}\n")
+        };
+        let original = contents(&expected.id, &expected.cwd, "Saved answer");
+        let replacement = contents("replacement", "/tmp/another-workspace", "Unrelated answer");
+        fs::write(&path, &original).unwrap();
+        let path = super::validated_session_file(path.to_str().unwrap(), &root).unwrap();
+        let read =
+            || super::read_verified_session_transcript(path.to_str().unwrap(), &root, &expected);
+        let saved = read().unwrap();
+        assert_eq!(saved.session.title, "Saved title");
+        assert_eq!(
+            saved.entries[0].dialogue_text.as_deref(),
+            Some("Saved answer")
+        );
+        // Discovery previously accepted the original path and metadata, not this new body.
+        fs::write(&path, &replacement).unwrap();
+        assert!(read().is_err());
+        assert!(!super::transcript_header_matches(
+            replacement.as_bytes(),
+            &expected
+        ));
+        assert!(super::transcript_header_matches(
+            original.as_bytes(),
+            &expected
+        ));
+        let artificial_preamble = format!("{{}}\n{original}");
+        assert!(!super::transcript_header_matches(
+            artificial_preamble.as_bytes(),
+            &expected
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn answer_timing_uses_only_valid_numbers_on_the_same_completed_answer() {
+        let row = serde_json::json!({
+            "type": "message",
+            "duration": 980.0,
+            "message": {
+                "role": "assistant", "content": [{"type":"text","text":"fixture"}],
+                "stopReason": "stop", "duration": 520.25, "ttft": 200.5
+            }
+        });
+        let timing = super::transcript_entry_with_timing(&row, 0, true)
+            .unwrap()
+            .answer_timing
+            .unwrap();
+        assert_eq!(timing.request_ms, 520.25);
+        assert_eq!(timing.first_token_ms, Some(200.5));
+        assert!(super::transcript_entry_with_timing(&row, 0, false)
+            .unwrap()
+            .answer_timing
+            .is_none());
+
+        for invalid in [
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!("5"),
+            serde_json::Value::Null,
+            serde_json::json!(1.0e11),
+        ] {
+            let mut changed = row.clone();
+            changed["message"]["duration"] = invalid;
+            assert!(super::recorded_answer_timing(&changed).is_none());
+        }
+        let mut coincident = row.clone();
+        coincident["message"]["ttft"] = serde_json::json!(520.25);
+        assert_eq!(
+            super::recorded_answer_timing(&coincident)
+                .unwrap()
+                .first_token_ms,
+            Some(520.25)
+        );
+        let mut changed = row.clone();
+        changed["message"]["ttft"] = serde_json::json!(980.0);
+        let value = serde_json::to_value(super::recorded_answer_timing(&changed).unwrap()).unwrap();
+        assert_eq!(value, serde_json::json!({"requestMs": 520.25}));
+        for reason in ["aborted", "error", "length", "toolUse"] {
+            let mut changed = row.clone();
+            changed["message"]["stopReason"] = serde_json::json!(reason);
+            assert!(super::recorded_answer_timing(&changed).is_none());
+        }
+        let mut non_answer = row;
+        non_answer["message"]["content"] = serde_json::json!([{"type":"toolCall","name":"read"}]);
+        assert!(super::recorded_answer_timing(&non_answer).is_none());
+    }
+
+    #[test]
+    fn saved_branch_projects_dialogue_only_and_refuses_unproven_session_identity() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-saved-branch-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.jsonl");
+        let body = concat!(
+            r#"{"type":"session","version":3,"id":"session-1","cwd":"/test/project","timestamp":"2026-01-01T00:00:00.000Z"}"#,
+            "\n",
+            r#"{"type":"message","id":"shared","parentId":null,"message":{"role":"user","content":"shared"}}"#,
+            "\n",
+            r#"{"type":"message","id":"archived","parentId":"shared","message":{"role":"assistant","content":"discarded"}}"#,
+            "\n",
+            r#"{"type":"custom","id":"service","parentId":"shared","customType":"fixture","data":{"text":"service data"}}"#,
+            "\n",
+            r#"{"type":"message","id":"current","parentId":"service","message":{"role":"assistant","content":"current"}}"#,
+            "\n",
+        );
+        fs::write(&path, body).unwrap();
+        let normal = read_session_transcript(path.to_str().unwrap(), &root).unwrap();
+        assert!(normal.entries.iter().any(|entry| entry.id == "archived"));
+        let mut expected = crate::models::SavedBranchIdentity {
+            file_path: normal.session.file_path.clone(),
+            id: "session-1".to_owned(),
+            cwd: "/test/project".to_owned(),
+            created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        };
+
+        use crate::models::ScopedTranscriptView;
+        let read = |expected: &crate::models::SavedBranchIdentity| {
+            super::read_scoped_session_transcript(
+                expected,
+                ScopedTranscriptView::SavedBranch,
+                &root,
+            )
+        };
+        let branch = read(&expected).unwrap().unwrap();
+        assert_eq!(
+            branch
+                .entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["shared", "current"]
+        );
+        let answers = read_session_answers(path.to_str().unwrap(), &root).unwrap();
+        assert!(answers.entries.iter().any(|entry| entry.id == "archived"));
+        assert_eq!(fs::read(&path).unwrap(), body.as_bytes());
+
+        expected.cwd = "/different/project".to_owned();
+        assert!(read(&expected).is_err());
+        expected.cwd = "/test/project".to_owned();
+        assert!(super::read_scoped_session_transcript_with_limits(
+            &expected,
+            ScopedTranscriptView::SavedBranch,
+            &root,
+            192,
+            192,
+        )
+        .unwrap()
+        .is_none());
+
+        fs::write(&path, format!("{body}{{partial")).unwrap();
+        assert!(read(&expected).unwrap().is_none());
+        let ordinary =
+            super::read_scoped_session_transcript(&expected, ScopedTranscriptView::Ordinary, &root)
+                .unwrap()
+                .unwrap();
+        assert!(ordinary.incomplete_last_record);
+        assert!(ordinary.entries.iter().any(|entry| entry.id == "archived"));
+        assert!(!crate::saved_branch::matches_snapshot_header(
+            body.replace("/test/project", "/replacement/project")
+                .as_bytes(),
+            &expected,
+        ));
+        assert!(
+            read_session_transcript(path.to_str().unwrap(), &root)
+                .unwrap()
+                .incomplete_last_record
+        );
+
+        fs::write(&path, body.replace("/test/project", "/replacement/project")).unwrap();
+        assert!(read(&expected).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn transcript_reader_bounds_work_and_marks_the_omitted_middle() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -5225,6 +9005,78 @@ mod tests {
         assert_eq!(ids, ["first", "latest"]);
 
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn transcript_only_annotates_a_complete_recorded_native_abnormal_exit() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("omp-recorded-exit-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).expect("fixture root");
+        let path = root.join("session.jsonl");
+        let header = "{\"type\":\"session\",\"version\":3,\"id\":\"fixture\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-12-04T06:00:00.000Z\"}\n";
+        let exit = r#"{"type":"custom","customType":"session_exit","data":{"reason":"fixture-only-raw-reason","kind":"signal","recordedAt":"2026-12-04T06:05:00.000Z","pendingToolCalls":[{"args":"fixture-only-argument"}]}}"#;
+        let path_text = path.to_str().expect("fixture path");
+        let tail = format!("{header}{exit}\n");
+        fs::write(&path, &tail).expect("fixture");
+        let transcript = read_session_transcript(path_text, &root).expect("exit snapshot");
+        assert_eq!(
+            serde_json::to_value(transcript.recorded_exit).expect("narrow output"),
+            serde_json::json!({"kind":"signal","recordedAt":"2026-12-04T06:05:00.000Z"})
+        );
+        assert!(read_session_answers(path_text, &root)
+            .unwrap()
+            .recorded_exit
+            .is_none());
+        assert!(
+            read_session_transcript_with_limits(path_text, &root, 50, 90)
+                .unwrap()
+                .recorded_exit
+                .is_none()
+        );
+        // Native title-slot header is a documented variant.
+        let title = serialize_title_slot("Fixture", Some("user"), "2026-12-04T06:00:00Z").unwrap();
+        fs::write(&path, format!("{title}{tail}")).expect("title fixture");
+        assert!(read_session_transcript(path_text, &root)
+            .unwrap()
+            .recorded_exit
+            .is_some());
+
+        let summary = transcript.session;
+        let different_header = tail.replace("\"/tmp/project\"", "\"/tmp/different\"");
+        assert!(super::recorded_session_exit(different_header.as_bytes(), &summary).is_none());
+        let title_change = title
+            .trim_end()
+            .replace("\"type\":\"title\"", "\"type\":\"title_change\"");
+        for body in [
+            format!("\n{tail}"),
+            format!("{title}\n{tail}"),
+            format!("{title_change}\n{tail}"),
+            format!("{header}{exit}"), // an unterminated record may still be appended to
+            format!("{tail}{{\"type\":\"custom\",\"customType\":\"session_activation\"}}\n"),
+            format!("{tail}{{\"type\":\"message\""),
+            format!("{header}{{malformed}}\n{exit}\n"),
+            tail.replace("\"signal\"", "\"normal\""),
+            tail.replace("\"signal\"", "\"unknown\""),
+            tail.replace("2026-12-04T06:05:00.000Z", "fixture-only-date"),
+            tail.replace("\"session_exit\"", "\"some_other_event\""),
+            tail.replace("\"version\":3", "\"version\":2"),
+            tail.replace(
+                "\"version\":3",
+                "\"version\":3,\"parentSession\":\"codex:fixture\"",
+            ),
+            header.to_owned(),
+        ] {
+            fs::write(&path, body).expect("negative fixture");
+            assert!(read_session_transcript(path_text, &root)
+                .unwrap()
+                .recorded_exit
+                .is_none());
+        }
+        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
@@ -6460,6 +10312,90 @@ mod tests {
     }
 
     #[test]
+    fn copy_warning_eligibility_matches_the_windows_utf16_path_boundary() {
+        use super::{copy_local_links_may_not_open_on, windows_session_local_uses_temp};
+        let short_name = format!("{}.jsonl", "a".repeat(173));
+        let long_name = format!("{}.jsonl", "a".repeat(174));
+        let wide_name = format!("{}.jsonl", "😀".repeat(87));
+        let short = Path::new(&short_name);
+        let long = Path::new(&long_name);
+        assert!(!windows_session_local_uses_temp(short));
+        assert!(windows_session_local_uses_temp(long));
+        assert!(windows_session_local_uses_temp(Path::new(&wide_name)));
+        for status in [ImportItemStatus::Imported, ImportItemStatus::Copied] {
+            assert!(!copy_local_links_may_not_open_on(
+                true, status, short, short
+            ));
+            assert!(copy_local_links_may_not_open_on(true, status, short, long));
+            assert!(copy_local_links_may_not_open_on(true, status, long, short));
+            assert!(copy_local_links_may_not_open_on(true, status, long, long));
+            assert!(!copy_local_links_may_not_open_on(false, status, long, long));
+        }
+        for status in [
+            ImportItemStatus::Updated,
+            ImportItemStatus::Skipped,
+            ImportItemStatus::Failed,
+        ] {
+            assert!(!copy_local_links_may_not_open_on(true, status, long, long));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_warning_measures_the_resolved_destination_directory() {
+        use super::{copy_local_links_may_not_open_on, windows_session_local_uses_temp};
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("omp-link-{nonce}"));
+        let long_dir = root.join("x".repeat(180));
+        fs::create_dir_all(&long_dir).unwrap();
+        let short_alias = root.join("alias");
+        std::os::unix::fs::symlink(&long_dir, &short_alias).unwrap();
+        let short_destination = short_alias.join("new.jsonl");
+        assert!(!windows_session_local_uses_temp(&short_destination));
+        assert!(!short_destination.exists());
+        assert!(copy_local_links_may_not_open_on(
+            true,
+            ImportItemStatus::Copied,
+            Path::new("source.jsonl"),
+            &short_destination,
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_warning_reads_retained_message_text_not_artifact_paths_or_unrelated_metadata() {
+        use super::retained_omp_message_mentions_local_link as mentions;
+        for text in [
+            "[Log](local://42.log)",
+            "<local://Report file.md>",
+            "See local://out.log",
+        ] {
+            assert!(mentions(&serde_json::json!({
+                "type": "message", "message": {"content": [{"type": "text", "text": text}]}
+            })));
+        }
+        assert!(mentions(&serde_json::json!({
+            "type": "custom_message", "display": true, "content": "local://out.log"
+        })));
+        assert!(mentions(&serde_json::json!({
+            "type": "message", "message": {"content": "Résumé [report](LoCaL://out.log)"}
+        })));
+        for record in [
+            serde_json::json!({"type": "message", "message": {"content": "No link, only (local://)."}}),
+            serde_json::json!({"type": "message", "message": {"content": "artifact://42"}}),
+            serde_json::json!({"type": "message", "message": {"content": "local://"}}),
+            serde_json::json!({"type": "session", "cwd": "local://out.log"}),
+            serde_json::json!({"type": "custom_message", "display": false, "content": "local://out.log"}),
+            serde_json::json!({"type": "message", "message": {"content": [{"type": "image", "text": "local://out.log"}]}}),
+        ] {
+            assert!(!mentions(&record), "{record}");
+        }
+    }
+
+    #[test]
     fn omp_import_supports_one_line_sessions_and_explicit_repeat_modes() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -6491,9 +10427,29 @@ mod tests {
             mode: ImportMode::Skip,
         };
 
+        let check_copy = |result: &crate::models::ImportItemResult| {
+            let path = result.destination_path.as_deref().unwrap();
+            let committed = result.committed_copy.as_ref().unwrap();
+            let raw = fs::read_to_string(path).unwrap();
+            let header: serde_json::Value =
+                serde_json::from_str(raw.lines().nth(1).unwrap()).unwrap();
+            assert_eq!(header["id"], committed.id);
+            assert_eq!(header["cwd"], committed.cwd);
+            assert_eq!(header["timestamp"], committed.created_at);
+            assert_eq!(committed.created_at, "2026-07-20T11:10:00Z");
+            assert_ne!(committed.id, "source-one");
+            assert_eq!(committed.source_id, "source-one");
+            assert_eq!(committed.source_cwd, "/tmp/source");
+            assert_eq!(
+                header["importSource"]["copyWriteNonce"],
+                committed.write_nonce
+            );
+            assert_eq!(committed.write_nonce.len(), 32);
+        };
         let first =
             import_session(&request, &session_root).expect("one-line session should import");
         assert_eq!(first.status, ImportItemStatus::Imported);
+        check_copy(&first);
         let first_path = first
             .destination_path
             .as_deref()
@@ -6509,6 +10465,7 @@ mod tests {
 
         let repeated = import_session(&request, &session_root).expect("repeat should be handled");
         assert_eq!(repeated.status, ImportItemStatus::Skipped);
+        assert!(repeated.committed_copy.is_none());
         assert_eq!(repeated.destination_path.as_deref(), Some(first_path));
 
         let moved_source = root.join("moved-source.jsonl");
@@ -6545,6 +10502,7 @@ mod tests {
         )
         .expect("update mode should replace the import");
         assert_eq!(updated.status, ImportItemStatus::Updated);
+        assert!(updated.committed_copy.is_none());
         let updated_path = updated
             .destination_path
             .as_deref()
@@ -6561,15 +10519,70 @@ mod tests {
         let copied = import_session(
             &ImportSessionRequest {
                 mode: ImportMode::Copy,
-                ..request
+                ..request.clone()
             },
             &session_root,
         )
         .expect("copy mode should create another import");
         assert_eq!(copied.status, ImportItemStatus::Copied);
+        check_copy(&copied);
         assert_ne!(copied.destination_path.as_deref(), Some(updated_path));
 
+        fs::remove_file(copied.destination_path.as_deref().unwrap()).unwrap();
+        let reimport = import_session(
+            &ImportSessionRequest {
+                mode: ImportMode::Copy,
+                ..request
+            },
+            &session_root,
+        )
+        .unwrap();
+        check_copy(&reimport);
+        assert_eq!(reimport.destination_path, copied.destination_path);
+        let before = copied.committed_copy.unwrap();
+        let after = reimport.committed_copy.unwrap();
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.created_at, after.created_at);
+        assert_ne!(before.write_nonce, after.write_nonce);
+
         fs::remove_dir_all(root).expect("fixture should be removable");
+    }
+
+    #[test]
+    fn copied_history_keeps_schedule_but_never_returns_an_immediate_open_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("project");
+        let source = root.path().join("source.jsonl");
+        fs::create_dir(&target).unwrap();
+        let schedule = serde_json::json!({
+            "type": "custom", "id": "scheduled", "customType": "scheduled_prompts",
+            "data": {"prompts": [{"id": 1, "dueAt": 1780000000000_i64, "text": "synthetic note"}]}
+        });
+        let header = serde_json::json!({ "type":"session", "id":"scheduled-source", "timestamp":"2026-07-20T11:10:00Z", "cwd":"/tmp/source" });
+        let source_body = format!("{header}\n{schedule}\n");
+        fs::write(&source, &source_body).unwrap();
+        let imported = import_session(
+            &ImportSessionRequest {
+                path: source.to_string_lossy().into_owned(),
+                target_cwd: target.to_string_lossy().into_owned(),
+                mode: ImportMode::Copy,
+            },
+            &root.path().join("sessions"),
+        )
+        .unwrap();
+        assert!(matches!(
+            imported.status,
+            ImportItemStatus::Imported | ImportItemStatus::Copied
+        ));
+        assert!(imported.committed_copy.is_none());
+        let copied = fs::read_to_string(imported.destination_path.unwrap()).unwrap();
+        assert!(copied
+            .lines()
+            .any(|line| serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .as_ref()
+                == Some(&schedule)));
+        assert_eq!(fs::read_to_string(source).unwrap(), source_body);
     }
 
     #[test]
@@ -7432,11 +11445,13 @@ mod tests {
             configured_thinking_level: None,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
+            saved_schedule: None,
             has_messages: false,
         };
         let key = path_key(&project_path);
         let mut settings = AppSettings {
-            recent_workspaces: vec![project_path, alias_path],
+            recent_workspaces: vec![project_path.clone(), alias_path.clone()],
+            favorite_workspaces: vec![project_path, alias_path],
             workspace_names: BTreeMap::from([(key.clone(), "Renamed project".to_owned())]),
             ..AppSettings::default()
         };
@@ -7448,6 +11463,27 @@ mod tests {
         assert_eq!(workspaces.len(), 1);
         assert_eq!(workspaces[0].session_count, 2);
         assert_eq!(workspaces[0].name, "Renamed project");
+        assert!(workspaces[0].favorite && workspaces[0].pinned);
+
+        settings.recent_workspaces.clear();
+        let favorite_only = build_workspaces(&[], &settings);
+        assert_eq!(favorite_only.len(), 1);
+        assert_eq!(favorite_only[0].key, key);
+        assert_eq!(favorite_only[0].session_count, 0);
+        assert!(favorite_only[0].favorite && !favorite_only[0].pinned);
+        assert!(!favorite_only[0].favorite_unavailable);
+
+        let missing = root.join("offline");
+        settings
+            .favorite_workspaces
+            .push(missing.to_string_lossy().into_owned());
+        let with_offline = build_workspaces(&[], &settings);
+        let offline = with_offline
+            .iter()
+            .find(|workspace| workspace.key == path_key(&missing.to_string_lossy()))
+            .expect("an offline favorite is still visible to unstar");
+        assert!(offline.favorite && offline.favorite_unavailable);
+        settings.favorite_workspaces.pop();
 
         settings.hidden_workspaces.push(key);
         assert!(build_workspaces(&sessions, &settings).is_empty());

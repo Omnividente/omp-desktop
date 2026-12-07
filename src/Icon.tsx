@@ -3,11 +3,13 @@ import type { SVGProps } from "react"
 export type IconName =
   | "alert"
   | "arrow"
+  | "at"
   | "check"
   | "chevron"
   | "clock"
   | "close"
   | "command"
+  | "document"
   | "download"
   | "edit"
   | "trash"
@@ -25,6 +27,9 @@ export type IconName =
   | "search"
   | "settings"
   | "spark"
+  | "star"
+  | "tag"
+  | "split"
   | "terminal"
 
 interface IconProps extends SVGProps<SVGSVGElement> {
@@ -39,11 +44,13 @@ const paths: Record<Exclude<IconName, "logo">, string[]> = {
     "M10.3 3.9 2.5 17.5A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.5L13.7 3.9a2 2 0 0 0-3.4 0Z",
   ],
   arrow: ["m9 18 6-6-6-6"],
+  at: ["M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z", "M16 8v6a3 3 0 0 0 6 0v-2a10 10 0 1 0-6 9.2"],
   check: ["m5 12 4 4L19 6"],
   chevron: ["m9 18 6-6-6-6"],
   clock: ["M12 6v6l4 2", "M22 12a10 10 0 1 1-10-10 10 10 0 0 1 10 10Z"],
   close: ["m6 6 12 12", "m18 6-12 12"],
   command: ["M18 9a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12Z"],
+  document: ["M6 3h8l4 4v14H6z", "M14 3v5h4", "M9 12h6", "M9 16h6"],
   download: ["M12 3v12", "m7 10 5 5 5-5", "M5 21h14"],
   edit: ["m16.5 3.5 4 4L7 21H3v-4L16.5 3.5Z", "m14.5 5.5 4 4"],
   external: [
@@ -58,6 +65,7 @@ const paths: Record<Exclude<IconName, "logo">, string[]> = {
   ],
   history: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5", "M12 7v5l3 2"],
   panel: ["M4 4h16v16H4z", "M9 4v16"],
+  star: ["m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9L12 3Z"],
   pin: ["M12 17v5", "M5 3h14", "M7 3l1.5 7L5 14h14l-3.5-4L17 3"],
   play: ["m8 5 11 7-11 7Z"],
   plus: ["M12 5v14", "M5 12h14"],
@@ -73,6 +81,8 @@ const paths: Record<Exclude<IconName, "logo">, string[]> = {
     "m5 3 .5 1.5L7 5l-1.5.5L5 7l-.5-1.5L3 5l1.5-.5Z",
     "m19 17 .5 1.5L21 19l-1.5.5L19 21l-.5-1.5L17 19l1.5-.5Z",
   ],
+  tag: ["M20 13.5 13.5 20a2 2 0 0 1-2.8 0L3 12.3V4h8.3l8.7 6.7a2 2 0 0 1 0 2.8Z", "M7.5 8.5h.01"],
+  split: ["M4 4h16v16H4z", "M12 4v16"],
   terminal: ["m4 7 5 5-5 5", "M12 17h8"],
   trash: ["M4 7h16", "M9 7V4h6v3", "M6 7l1 14h10l1-14", "M10 11v6", "M14 11v6"],
 }

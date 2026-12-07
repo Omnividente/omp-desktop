@@ -2,12 +2,15 @@
 import { act, useLayoutEffect } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { readSessionTranscript } from "./api"
+import { readSessionTranscript, readScopedSessionTranscript } from "./api"
 import { useTranscript, type TranscriptState } from "./useTranscript"
 import type { SessionTranscript } from "./types"
 
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
+  readScopedSessionTranscript: vi.fn(),
+  backendErrorCode: (error: unknown) =>
+    error && typeof error === "object" && "code" in error ? error.code : null,
   errorMessage: (error: unknown) => String(error),
 }))
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -138,4 +141,336 @@ it("honors a sidebar open of the same path rather than the preceding pending dir
   })
   expect(container.querySelector("h1")?.textContent).toBe("/a.jsonl")
   expect(container.textContent).toContain("Service output")
+})
+
+function bookTrans() {
+  const full = transcript("/a.jsonl")
+  full.entries = [
+    {
+      id: "exact-mark",
+      text: "marked",
+      dialogueText: "marked",
+      kind: "message",
+      role: "user",
+      category: "dialogue",
+      timestamp: "2026-01-01",
+      bookmarkable: true,
+    },
+  ]
+  const bookmark = {
+    path: full.session.filePath,
+    sessionId: full.session.id,
+    cwd: full.session.cwd,
+    createdAt: full.session.createdAt,
+    entryId: "exact-mark",
+  }
+  return { full, bookmark }
+}
+
+it("validates the marked entry once, reads only on click and refreshes without a repeated jump", async () => {
+  const { full, bookmark } = bookTrans()
+  vi.mocked(readSessionTranscript).mockResolvedValue(full)
+  expect(readSessionTranscript).not.toHaveBeenCalled()
+  await act(async () => state.loadTranscriptBookmark(full.session, bookmark))
+  expect(readSessionTranscript).toHaveBeenCalledExactlyOnceWith(full.session.filePath)
+  expect(state.transcriptBookmarkEntryId).toBe("exact-mark")
+  expect(state.transcriptBookmarkReader).toBe(true)
+  expect(state.transcriptMode).toBe("all")
+  await act(async () => state.refreshTranscript())
+  expect(state.transcriptBookmarkEntryId).toBeNull()
+  expect(state.transcriptBookmarkReader).toBe(true)
+  expect(state.transcript).toBe(full)
+  await act(async () => state.loadTranscript(full.session))
+  expect(state.transcriptBookmarkReader).toBe(false)
+})
+
+it.each(["replaced", "partial", "duplicate", "absent", "pending-line", "broken-record"] as const)(
+  "does not display an unverified bookmarked session (%s)",
+  async (reason) => {
+    const { full, bookmark } = bookTrans()
+    const result = {
+      ...full,
+      session: reason === "replaced" ? { ...full.session, createdAt: "different" } : full.session,
+      entries:
+        reason === "duplicate"
+          ? [...full.entries, ...full.entries]
+          : reason === "absent"
+            ? []
+            : full.entries,
+      truncated: reason === "partial",
+      incompleteLastRecord: reason === "pending-line",
+      malformedRecords: reason === "broken-record" ? 1 : 0,
+    }
+    vi.mocked(readSessionTranscript).mockResolvedValue(result)
+    await act(async () => state.loadTranscriptBookmark(full.session, bookmark))
+    expect(state.transcript).toBeNull()
+    expect(state.transcriptError).toBeTruthy()
+    expect(state.transcriptBookmarkReader).toBe(true)
+    expect(state.transcriptBookmarkEntryId).toBeNull()
+    await act(async () => state.refreshTranscript())
+    expect(state.transcript).toBeNull()
+  },
+)
+
+it("never opens after a pending bookmark reader is closed", async () => {
+  const { full, bookmark } = bookTrans()
+  const pending = pendingRead()
+  let loading!: Promise<void>
+  act(() => {
+    loading = state.loadTranscriptBookmark(full.session, bookmark)
+  })
+  act(() => state.closeTranscript())
+  await act(async () => {
+    pending.resolve(full)
+    await loading
+  })
+  expect(state.transcriptSession).toBeNull()
+  expect(state.transcriptBookmarkEntryId).toBeNull()
+  expect(state.transcriptBookmarkReader).toBe(false)
+})
+
+it("does not display a cross-project read of a replaced file and can retry the same choice", async () => {
+  const saved = transcript("/shared.jsonl")
+  const replacement = transcript("/shared.jsonl")
+  replacement.session.id = "different-id"
+  replacement.session.title = "Wrong history"
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replacement)
+  await act(async () => state.loadTranscript(saved.session, true))
+  expect(state.otherProjectRead).toBe(true)
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("Could not verify the selected session")
+  expect(container.textContent).not.toContain("Wrong history")
+
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(saved)
+  await act(async () => state.loadTranscript(saved.session, true))
+  expect(state.otherProjectRead).toBe(true)
+  expect(state.transcript).toEqual(saved)
+
+  act(() => state.closeTranscript())
+  expect(state.otherProjectRead).toBe(false)
+})
+
+it("opens scoped hits in raw dialogue mode and suppresses a replaced session, including on refresh", async () => {
+  const expected = transcript("/a.jsonl")
+  const replaced = {
+    ...expected,
+    session: { ...expected.session, id: "different-id", cwd: "/other", projectKey: "other" },
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replaced)
+  await act(async () =>
+    state.loadDialogueMatch(expected.session, "literal phrase", {
+      byteOffset: "42",
+      rowSha256: "a".repeat(64),
+    }),
+  )
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptSession?.id).toBe(expected.session.id)
+  expect(state.transcriptError).toContain("The session changed")
+  expect(state.transcriptMode).toBe("dialogue")
+  expect(state.transcriptSearch).toBe("literal phrase")
+  expect(state.transcriptInitialSourceMode).toBe(true)
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replaced)
+  await act(async () => state.refreshTranscript(expected.session))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("The session changed")
+  act(() => state.closeTranscript())
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(expected)
+  await act(async () => state.loadTranscript(expected.session))
+  expect(state.transcript).toEqual(expected)
+  expect(state.transcriptInitialSourceMode).toBe(false)
+})
+
+it("does not reopen or refresh a project hit at a different occurrence when its record changed", async () => {
+  const snapshot = transcript("/one.jsonl")
+  snapshot.entries = [
+    {
+      id: "repeat",
+      timestamp: "",
+      role: "user",
+      category: "dialogue",
+      text: "needle early",
+      dialogueText: "needle early",
+    },
+    {
+      id: "repeat",
+      timestamp: "",
+      role: "assistant",
+      category: "dialogue",
+      text: "needle latest",
+      dialogueText: "needle latest",
+    },
+  ]
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({ ...snapshot, matchedEntryIndex: 1 })
+  await act(async () => state.loadDialogueMatch(snapshot.session, "needle", anchor))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor)
+  expect(state.transcriptDialogueTarget).toEqual({ index: 1, query: "needle" })
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(snapshot)
+  await act(async () => state.refreshTranscript(snapshot.session))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor)
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("matched message is no longer")
+  expect(state.transcriptDialogueTarget).toBeNull()
+})
+
+it("asks to search again only when a scoped anchor became stale", async () => {
+  const snapshot = transcript("/one.jsonl")
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(readSessionTranscript).mockRejectedValueOnce({ code: "project_dialogue_match_stale" })
+  await act(async () =>
+    state.loadDialogueMatch(snapshot.session, "needle", anchor, snapshot.session.cwd),
+  )
+  expect(state.transcriptError).toContain("search again")
+  expect(state.transcriptMatchMissing).toBe(true)
+  expect(state.transcript).toBeNull()
+
+  vi.mocked(readSessionTranscript).mockRejectedValueOnce(new Error("Temporary read failure"))
+  await act(async () =>
+    state.loadDialogueMatch(snapshot.session, "needle", anchor, snapshot.session.cwd),
+  )
+  expect(state.transcriptError).toContain("Temporary read failure")
+  expect(state.transcriptMatchMissing).toBe(false)
+})
+
+it("retains the selected project scope when refreshing after a new phrase", async () => {
+  const snapshot = transcript("/one.jsonl")
+  const workspace = snapshot.session.cwd
+  const expectedScope = {
+    workspacePath: workspace,
+    sessionId: snapshot.session.id,
+    cwd: snapshot.session.cwd,
+    createdAt: snapshot.session.createdAt,
+  }
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(snapshot)
+  await act(async () => state.loadDialogueMatch(snapshot.session, "first", anchor, workspace))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", anchor, expectedScope)
+  expect(state.transcriptSearchWorkspacePath).toBe(workspace)
+  act(() => state.setSearch("second"))
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...snapshot,
+    session: { ...snapshot.session, createdAt: "replaced" },
+  })
+  await act(async () => state.refreshTranscript(snapshot.session))
+  expect(readSessionTranscript).toHaveBeenLastCalledWith("/one.jsonl", undefined, expectedScope)
+  expect(state.transcriptError).toContain("The session changed")
+  expect(state.transcript).toBeNull()
+  act(() => state.closeTranscript())
+  expect(state.transcriptSearchWorkspacePath).toBeNull()
+})
+
+function branchedSnapshot(path: string): SessionTranscript {
+  const full = transcript(path)
+  return {
+    ...full,
+    session: { ...full.session, source: "omp" },
+    entries: ["shared", "archived", "current"].map((id) => ({
+      id,
+      timestamp: "2026-01-01",
+      role: "user",
+      category: "dialogue",
+      text: id,
+      dialogueText: id,
+    })),
+  }
+}
+
+function savedBranch(full: SessionTranscript): SessionTranscript {
+  return { ...full, entries: full.entries.filter((entry) => entry.id !== "archived") }
+}
+
+it("reads the narrow branch only on demand and never broadens on refresh", async () => {
+  const full = branchedSnapshot("/a.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+  expect(readScopedSessionTranscript).not.toHaveBeenCalled()
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "archived", "current"])
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(savedBranch(full))
+  await act(async () => state.setMode("savedBranch"))
+  expect(readScopedSessionTranscript).toHaveBeenCalledExactlyOnceWith(full.session, "savedBranch")
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "current"])
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(null)
+  await act(async () => state.refreshTranscript())
+  expect(state.transcriptMode).toBe("savedBranch")
+  expect(state.visibleEntries).toEqual([])
+  expect(readSessionTranscript).toHaveBeenCalledTimes(1)
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.setMode("all"))
+  expect(readScopedSessionTranscript).toHaveBeenLastCalledWith(full.session, "ordinary")
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "archived", "current"])
+})
+
+it("aborts a saved-branch result for a replacement at the same path", async () => {
+  const full = branchedSnapshot("/a.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce({
+    ...savedBranch(full),
+    session: { ...full.session, cwd: "/different-project" },
+  })
+  await act(async () => state.setMode("savedBranch"))
+  expect(state.transcript).toBeNull()
+  expect(state.visibleEntries).toEqual([])
+  expect(state.transcriptError).toContain("different session")
+})
+
+it("does not restore ordinary history or runtime actions against a replaced file", async () => {
+  const full = branchedSnapshot("/a.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+  vi.mocked(readScopedSessionTranscript).mockRejectedValueOnce(new Error("Cannot verify identity"))
+  await act(async () => state.setMode("savedBranch"))
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce({
+    ...full,
+    session: { ...full.session, createdAt: "2026-01-02" },
+  })
+  await act(async () => state.setMode("all"))
+  expect(state.transcriptMode).toBe("savedBranch")
+  expect(state.visibleEntries).toEqual([])
+  expect(state.transcriptError).toContain("different session")
+})
+
+it.each([
+  "normal mode",
+  "close",
+  "same path re-open",
+  "different session",
+  "refresh",
+  "explicit branch retry",
+] as const)("does not apply an obsolete branch response after %s", async (supersession) => {
+  const full = branchedSnapshot("/a.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+
+  let resolve!: (value: SessionTranscript) => void
+  vi.mocked(readScopedSessionTranscript).mockReturnValueOnce(
+    new Promise((done) => (resolve = done)),
+  )
+  act(() => state.setMode("savedBranch"))
+  expect(state.transcriptLoading).toBe(true)
+  expect(state.visibleEntries).toEqual([])
+
+  const other = branchedSnapshot("/other.jsonl")
+  if (supersession === "normal mode") {
+    vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(full)
+    await act(async () => state.setMode("all"))
+  } else if (supersession === "close") {
+    act(() => state.closeTranscript())
+  } else if (supersession === "refresh" || supersession === "explicit branch retry") {
+    vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(null)
+    await act(async () => {
+      if (supersession === "refresh") state.refreshTranscript()
+      else state.setMode("savedBranch")
+    })
+  } else {
+    const replacement = supersession === "same path re-open" ? full : other
+    vi.mocked(readSessionTranscript).mockResolvedValueOnce(replacement)
+    await act(async () => state.loadTranscript(replacement.session))
+  }
+
+  const current = state.transcript
+  await act(async () => resolve(savedBranch(full)))
+  expect(state.transcript).toBe(current)
+  expect(state.transcriptLoading).toBe(false)
+  expect(state.transcriptError).toBeNull()
 })

@@ -4,15 +4,26 @@
 mod content_links;
 mod desktop_updater;
 mod diagnostics;
+mod dialogue_export;
 mod models;
 mod omp_bridge;
 mod omp_command;
 mod operational_config;
+mod project_instructions;
+mod project_prompts;
+mod project_worktrees;
 mod provider_config;
 mod resource_health;
+mod runtime_approval;
+mod saved_branch;
+mod saved_session_artifacts;
 mod secrets;
 mod session_deletion;
+mod session_file_changes;
+mod session_inline_edits;
 mod session_lease;
+mod session_pins;
+mod session_side_questions;
 mod sessions;
 mod settings;
 mod startup_workspace;
@@ -20,13 +31,17 @@ mod terminal;
 mod update;
 #[cfg(feature = "updater-e2e")]
 mod updater_e2e;
+mod window_close;
 #[cfg(windows)]
 pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
-    ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
-    SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning,
+    ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ProjectDialogueCandidate,
+    ProjectDialogueSearch, ResourceHealthSnapshot, RuntimeInfo, SavedAnswerPreview,
+    SavedBranchIdentity, ScopedTranscriptView, SessionTranscript, SessionTranscriptIdentity,
+    SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
+    StartupWorkspaceWarning, TranscriptPage, TranscriptPageRequest, WorkspaceLaunchPresetCopy,
+    WorkspaceLaunchPresetUpdate, MAX_WORKSPACE_LAUNCH_PRESETS,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -180,9 +195,11 @@ fn handle_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
 #[cfg(test)]
 mod single_instance_tests {
     use super::{
-        add_workspace_to_settings, normalize_workspace_name, remove_workspace_from_settings,
-        rename_workspace_in_settings, resolve_launch_workspace,
-        select_startup_workspace_in_settings, startup_workspace, workspace_path_key, AppSettings,
+        add_workspace_to_settings, normalize_workspace_group, normalize_workspace_name,
+        remove_workspace_from_settings, rename_workspace_in_settings, resolve_launch_workspace,
+        select_startup_workspace_in_settings, set_workspace_favorite_in_settings,
+        set_workspace_group_in_settings, startup_workspace, workspace_path_key, AppSettings,
+        MAX_FAVORITE_WORKSPACES, MAX_WORKSPACE_GROUP_ASSIGNMENTS,
     };
     use crate::{sessions::path_key, startup_workspace::StartupWorkspaceIntent};
     use std::{
@@ -399,6 +416,428 @@ mod single_instance_tests {
         }
     }
 
+    #[test]
+    fn project_launch_presets_keep_legacy_model_and_reject_stale_changes() {
+        let fixture = WorkspaceFixture::new();
+        let alpha = fixture.path("alpha");
+        let bravo = fixture.path("bravo");
+        fs::create_dir(&alpha).unwrap();
+        fs::create_dir(&bravo).unwrap();
+        let alpha_key = workspace_path_key(&alpha).unwrap();
+        let bravo_key = workspace_path_key(&bravo).unwrap();
+        let preset = |name: &str, selector: &str| serde_json::json!({"name": name, "model": {"selector": selector, "thinkingLevel": "auto"}});
+        let original = preset("Legacy", "fixture/original");
+        let old_json = serde_json::json!({"workspaceLaunchPresets": {
+            (&alpha_key): &original
+        }});
+        let mut settings: AppSettings = serde_json::from_value(old_json).unwrap();
+        let update =
+            |path: &str, key: &str, previous: serde_json::Value, preset: serde_json::Value| {
+                serde_json::from_value(serde_json::json!({
+                    "workspacePath": path,
+                    "workspaceKey": key,
+                    "previous": previous,
+                    "preset": preset
+                }))
+                .unwrap()
+            };
+        let none = serde_json::Value::Null;
+        let new = preset("Review", "fixture/review");
+        let renamed = preset("Code review", "fixture/review");
+        super::apply_workspace_launch_preset(
+            &mut settings,
+            update(&alpha, &alpha_key, none.clone(), new.clone()),
+        )
+        .unwrap();
+        super::apply_workspace_launch_preset(
+            &mut settings,
+            update(&bravo, &bravo_key, none.clone(), new.clone()),
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        let mut restored: AppSettings = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored.workspace_launch_presets[&alpha_key].0.len(), 2);
+        for rejected in [
+            update(
+                &alpha,
+                &alpha_key,
+                none.clone(),
+                preset(" Review ", "fixture/other"),
+            ),
+            update(
+                &alpha,
+                &alpha_key,
+                none.clone(),
+                preset("Unsafe", "fixture/*"),
+            ),
+            update(&alpha, &alpha_key, new.clone(), original.clone()),
+            update(&alpha, &alpha_key, none.clone(), none.clone()),
+            update(&bravo, &alpha_key, new.clone(), none.clone()),
+        ] {
+            assert!(super::apply_workspace_launch_preset(&mut restored, rejected).is_err());
+            assert_eq!(serde_json::to_vec(&restored).unwrap(), bytes);
+        }
+        super::apply_workspace_launch_preset(
+            &mut restored,
+            update(&alpha, &alpha_key, new.clone(), renamed.clone()),
+        )
+        .unwrap();
+        assert!(super::apply_workspace_launch_preset(
+            &mut restored,
+            update(&alpha, &alpha_key, new, none.clone()),
+        )
+        .is_err());
+        assert_eq!(
+            restored.workspace_launch_presets[&alpha_key].0[0].name,
+            "Legacy"
+        );
+        assert_eq!(
+            restored.workspace_launch_presets[&alpha_key].0[1].name,
+            "Code review"
+        );
+        super::apply_workspace_launch_preset(
+            &mut restored,
+            update(&alpha, &alpha_key, renamed, none.clone()),
+        )
+        .unwrap();
+        assert_eq!(restored.workspace_launch_presets[&alpha_key].0.len(), 1);
+        assert_eq!(
+            restored.workspace_launch_presets[&bravo_key].0[0].name,
+            "Review"
+        );
+        for slot in 1..crate::models::MAX_WORKSPACE_LAUNCH_PRESETS {
+            super::apply_workspace_launch_preset(
+                &mut restored,
+                update(
+                    &alpha,
+                    &alpha_key,
+                    none.clone(),
+                    preset(&format!("Slot {slot}"), "fixture/example"),
+                ),
+            )
+            .unwrap();
+        }
+        assert!(super::apply_workspace_launch_preset(
+            &mut restored,
+            update(
+                &alpha,
+                &alpha_key,
+                none,
+                preset("Over limit", "fixture/example")
+            ),
+        )
+        .is_err());
+        remove_workspace_from_settings(&mut restored, bravo_key.clone());
+        assert!(!restored.workspace_launch_presets.contains_key(&bravo_key));
+        assert!(super::apply_workspace_launch_preset(
+            &mut restored,
+            update(
+                &bravo,
+                &bravo_key,
+                serde_json::Value::Null,
+                preset("Hidden", "fixture/example")
+            ),
+        )
+        .is_err());
+        assert!(!restored.workspace_launch_presets.contains_key(&bravo_key));
+
+        assert_eq!(
+            restored.workspace_launch_presets[&alpha_key].0.len(),
+            crate::models::MAX_WORKSPACE_LAUNCH_PRESETS
+        );
+    }
+
+    #[test]
+    fn workspace_group_validation_rejects_bad_names_without_truncating() {
+        assert_eq!(
+            normalize_workspace_group(Some("  Рабочие  "))
+                .unwrap()
+                .as_deref(),
+            Some("Рабочие")
+        );
+        assert_eq!(normalize_workspace_group(None).unwrap(), None);
+        assert_eq!(normalize_workspace_group(Some("  ")).unwrap(), None);
+        assert!(normalize_workspace_group(Some("Studio\nTest")).is_err());
+        assert!(normalize_workspace_group(Some(&"🗂".repeat(40))).is_ok());
+        assert!(normalize_workspace_group(Some(&"🗂".repeat(41))).is_err());
+    }
+
+    #[test]
+    fn workspace_group_only_mutates_the_exact_added_project_path() {
+        let fixture = WorkspaceFixture::new();
+        let first = fixture.path("work");
+        let second = fixture.path("other-work");
+        let second_key = path_key(&second);
+        let mut settings = AppSettings {
+            recent_workspaces: vec![first.clone(), second.clone()],
+            last_workspace: Some(first.clone()),
+            ..AppSettings::default()
+        };
+        set_workspace_group_in_settings(&mut settings, &first, Some("One".into())).unwrap();
+        set_workspace_group_in_settings(&mut settings, &second, Some("Two".into())).unwrap();
+
+        let persisted = serde_json::to_string(&settings).unwrap();
+        let mut settings: AppSettings = serde_json::from_str(&persisted).unwrap();
+        assert_eq!(settings.workspace_groups[&first], "One");
+        assert_eq!(settings.workspace_groups[&second], "Two");
+        assert_eq!(settings.recent_workspaces, [first.clone(), second.clone()]);
+        assert_eq!(settings.last_workspace.as_deref(), Some(first.as_str()));
+
+        remove_workspace_from_settings(&mut settings, second_key.clone());
+        assert!(
+            set_workspace_group_in_settings(&mut settings, &second, Some("Back".into())).is_err()
+        );
+        assert!(!settings.workspace_groups.contains_key(&second));
+        set_workspace_group_in_settings(&mut settings, &first, None).unwrap();
+        assert!(settings.workspace_groups.is_empty());
+    }
+
+    #[test]
+    fn stored_workspace_groups_ignore_invalid_entries_without_affecting_other_settings() {
+        let value = serde_json::json!({
+            "language": "en",
+            "workspaceGroups": {"a": " Kept ", "b": false, "c": "line\nfeed", " ": "No"}
+        });
+        let settings: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.language, "en");
+        assert_eq!(settings.workspace_groups.len(), 1);
+        assert_eq!(settings.workspace_groups["a"], "Kept");
+
+        let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
+        assert_eq!(legacy.language, "zh");
+        assert!(legacy.workspace_groups.is_empty());
+    }
+
+    #[test]
+    fn workspace_group_cap_still_allows_replacement_and_removal() {
+        let mut settings = AppSettings {
+            recent_workspaces: (0..MAX_WORKSPACE_GROUP_ASSIGNMENTS)
+                .map(|index| format!("key-{index}"))
+                .chain(std::iter::once("extra".to_owned()))
+                .collect(),
+            ..AppSettings::default()
+        };
+        for index in 0..MAX_WORKSPACE_GROUP_ASSIGNMENTS {
+            set_workspace_group_in_settings(
+                &mut settings,
+                &format!("key-{index}"),
+                Some("One".into()),
+            )
+            .unwrap();
+        }
+        assert!(
+            set_workspace_group_in_settings(&mut settings, "extra", Some("Two".into())).is_err()
+        );
+        set_workspace_group_in_settings(&mut settings, "key-0", Some("Two".into())).unwrap();
+        set_workspace_group_in_settings(&mut settings, "key-0", None).unwrap();
+        set_workspace_group_in_settings(&mut settings, "extra", Some("Three".into())).unwrap();
+        assert_eq!(
+            settings.workspace_groups.len(),
+            MAX_WORKSPACE_GROUP_ASSIGNMENTS
+        );
+    }
+
+    #[test]
+    fn copies_presets_only_from_exact_source_to_added_destination_without_overwriting() {
+        let fixture = WorkspaceFixture::new();
+        let source = fixture.path("source");
+        let target = fixture.path("target");
+        let not_added = fixture.path("not added");
+        for project in [&source, &target, &not_added] {
+            fs::create_dir(project).unwrap();
+        }
+        let source_key = workspace_path_key(&source).unwrap();
+        let target_key = workspace_path_key(&target).unwrap();
+        let not_added_key = workspace_path_key(&not_added).unwrap();
+        let preset: crate::models::WorkspaceLaunchPreset = serde_json::from_value(
+            serde_json::json!({"name":"Review","model":{"selector":"fixture/review","thinkingLevel":"auto"}}),
+        )
+        .unwrap();
+        let valid = super::WorkspaceLaunchPresetCopy {
+            source_path: source.clone(),
+            source_key: source_key.clone(),
+            destination_path: target.clone(),
+            destination_key: target_key.clone(),
+            preset: preset.clone(),
+        };
+        let mut settings = AppSettings {
+            recent_workspaces: vec![source.clone(), target.clone()],
+            last_workspace: Some(source.clone()),
+            ..AppSettings::default()
+        };
+        settings.workspace_launch_presets.insert(
+            source_key.clone(),
+            crate::models::WorkspaceLaunchPresetList(vec![preset.clone()]),
+        );
+        let before = settings.clone();
+        let expect_refusal = |mut snapshot: AppSettings, request| {
+            let bytes = serde_json::to_value(&snapshot).unwrap();
+            assert!(
+                super::copy_workspace_launch_preset_in_settings(&mut snapshot, &request).is_err()
+            );
+            assert_eq!(serde_json::to_value(&snapshot).unwrap(), bytes);
+        };
+        expect_refusal(
+            before.clone(),
+            super::WorkspaceLaunchPresetCopy {
+                destination_path: source.clone(),
+                destination_key: source_key.clone(),
+                ..valid.clone()
+            },
+        );
+        expect_refusal(
+            before.clone(),
+            super::WorkspaceLaunchPresetCopy {
+                destination_path: not_added,
+                destination_key: not_added_key,
+                ..valid.clone()
+            },
+        );
+        expect_refusal(
+            before.clone(),
+            super::WorkspaceLaunchPresetCopy {
+                destination_key: source_key.clone(),
+                ..valid.clone()
+            },
+        );
+        let mut duplicate_registration = before.clone();
+        duplicate_registration
+            .recent_workspaces
+            .push(target.clone());
+        expect_refusal(duplicate_registration, valid.clone());
+        #[cfg(unix)]
+        {
+            let alias = fixture.path("alias");
+            std::os::unix::fs::symlink(&target, &alias).unwrap();
+            let mut attempted_alias = before.clone();
+            attempted_alias.recent_workspaces.push(alias.clone());
+            expect_refusal(
+                attempted_alias,
+                super::WorkspaceLaunchPresetCopy {
+                    destination_key: crate::sessions::lexical_path_key(&alias),
+                    destination_path: alias,
+                    ..valid.clone()
+                },
+            );
+            let literal_backslash = fixture.path(r"path\with-backslash");
+            fs::create_dir(&literal_backslash).unwrap();
+            let mut unrepresentable = before.clone();
+            unrepresentable
+                .recent_workspaces
+                .push(literal_backslash.clone());
+            expect_refusal(
+                unrepresentable,
+                super::WorkspaceLaunchPresetCopy {
+                    destination_key: crate::sessions::lexical_path_key(&literal_backslash),
+                    destination_path: literal_backslash,
+                    ..valid.clone()
+                },
+            );
+        }
+        let mut stale = before.clone();
+        stale
+            .workspace_launch_presets
+            .get_mut(&source_key)
+            .unwrap()
+            .0[0]
+            .model
+            .thinking_level = None;
+        expect_refusal(stale, valid.clone());
+        let mut ambiguous = before.clone();
+        ambiguous
+            .workspace_launch_presets
+            .get_mut(&source_key)
+            .unwrap()
+            .0
+            .push(preset.clone());
+        expect_refusal(ambiguous, valid.clone());
+        let mut hidden = before.clone();
+        hidden.hidden_workspaces.push(target_key.clone());
+        expect_refusal(hidden, valid.clone());
+        let mut full = before.clone();
+        let slots = (0..crate::models::MAX_WORKSPACE_LAUNCH_PRESETS)
+            .map(|i| {
+                let mut slot = preset.clone();
+                slot.name = format!("Slot {i}");
+                slot
+            })
+            .collect();
+        full.workspace_launch_presets.insert(
+            target_key.clone(),
+            crate::models::WorkspaceLaunchPresetList(slots),
+        );
+        expect_refusal(full, valid.clone());
+
+        super::copy_workspace_launch_preset_in_settings(&mut settings, &valid).unwrap();
+        assert_eq!(
+            settings.workspace_launch_presets[&target_key].0,
+            vec![preset]
+        );
+        settings.workspace_launch_presets.remove(&target_key);
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+        super::copy_workspace_launch_preset_in_settings(&mut settings, &valid).unwrap();
+        expect_refusal(settings, valid.clone());
+        fs::remove_dir(&target).unwrap();
+        expect_refusal(before, valid);
+    }
+
+    #[test]
+    fn workspace_favorites_do_not_change_recency_and_remove_does_not_revive_them() {
+        let fixture = WorkspaceFixture::new();
+        let project = fixture.path("project");
+        fs::create_dir(&project).unwrap();
+        let alias = PathBuf::from(&project)
+            .join(".")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let mut settings = AppSettings {
+            last_workspace: Some("old-selection".to_owned()),
+            recent_workspaces: vec!["old-recent".to_owned()],
+            ..AppSettings::default()
+        };
+
+        set_workspace_favorite_in_settings(&mut settings, &project, true).unwrap();
+        set_workspace_favorite_in_settings(&mut settings, &alias, true).unwrap();
+        assert_eq!(
+            settings.favorite_workspaces.as_slice(),
+            std::slice::from_ref(&project)
+        );
+        assert_eq!(settings.recent_workspaces, ["old-recent"]);
+        assert_eq!(settings.last_workspace.as_deref(), Some("old-selection"));
+
+        let key = workspace_path_key(&project).unwrap();
+        remove_workspace_from_settings(&mut settings, key);
+        assert!(settings.favorite_workspaces.is_empty());
+        assert!(set_workspace_favorite_in_settings(&mut settings, &project, true).is_err());
+        add_workspace_to_settings(&mut settings, &project).unwrap();
+        assert!(settings.favorite_workspaces.is_empty());
+    }
+
+    #[test]
+    fn workspace_favorite_capacity_is_explicit_and_does_not_evict() {
+        let fixture = WorkspaceFixture::new();
+        let mut settings = AppSettings::default();
+        for i in 0..MAX_FAVORITE_WORKSPACES {
+            let path = fixture.path(&format!("favorite-{i}"));
+            fs::create_dir(&path).unwrap();
+            set_workspace_favorite_in_settings(&mut settings, &path, true).unwrap();
+        }
+        let first = settings.favorite_workspaces[0].clone();
+        let extra = fixture.path("extra");
+        fs::create_dir(&extra).unwrap();
+        assert!(set_workspace_favorite_in_settings(&mut settings, &extra, true).is_err());
+        set_workspace_favorite_in_settings(&mut settings, &first, true).unwrap();
+        assert_eq!(settings.favorite_workspaces[0], first);
+        fs::remove_dir(&first).unwrap();
+        set_workspace_favorite_in_settings(&mut settings, &first, false).unwrap();
+        set_workspace_favorite_in_settings(&mut settings, &extra, true).unwrap();
+        assert_eq!(settings.favorite_workspaces.last(), Some(&extra));
+    }
+
     fn assert_whitespace_workspace_is_distinct(name: &str) {
         let fixture = WorkspaceFixture::new();
         let neighbor = fixture.path("project");
@@ -518,6 +957,254 @@ mod single_instance_tests {
     }
 
     #[test]
+    fn reconnects_only_the_missing_recent_path_and_its_custom_name() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("old ");
+        let new = fixture.path(" new");
+        let neighbor = fixture.path("old");
+        fs::create_dir(&new).unwrap();
+        fs::create_dir(&neighbor).unwrap();
+        let mut settings = AppSettings {
+            recent_workspaces: vec![neighbor.clone(), old.clone()],
+            workspace_names: [
+                (path_key(&old), "Remembered label".into()),
+                (path_key(&neighbor), "Neighbor".into()),
+            ]
+            .into(),
+            last_workspace: Some(old.clone()),
+            ..AppSettings::default()
+        };
+
+        super::reconnect_workspace_in_settings(&mut settings, &old, &new).unwrap();
+        assert_eq!(settings.recent_workspaces, [neighbor.clone(), new.clone()]);
+        assert_eq!(settings.last_workspace.as_deref(), Some(new.as_str()));
+        assert_eq!(
+            settings.workspace_names[&path_key(&new)],
+            "Remembered label"
+        );
+        assert_eq!(settings.workspace_names[&path_key(&neighbor)], "Neighbor");
+        assert!(!settings.workspace_names.contains_key(&path_key(&old)));
+        assert!(settings.hidden_workspaces.is_empty());
+        assert!(super::sessions::workspace_directory_missing(
+            std::path::Path::new(&old)
+        ));
+        assert!(std::path::Path::new(&new).is_dir());
+    }
+
+    #[test]
+    fn reconnect_preserves_path_preferences_and_refuses_independent_destination_preferences() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("old_project");
+        let new = fixture.path("new_project");
+        fs::create_dir(&new).unwrap();
+        let old_key = path_key(&old);
+        let new_key = path_key(&new);
+        let preset =
+            crate::models::WorkspaceLaunchPresetList(vec![crate::models::WorkspaceLaunchPreset {
+                name: "Example".into(),
+                model: crate::terminal::StartupModelSelection {
+                    selector: "local/example".into(),
+                    thinking_level: None,
+                },
+            }]);
+        let source = AppSettings {
+            recent_workspaces: vec![old.clone()],
+            favorite_workspaces: vec![old.clone()],
+            workspace_groups: [(old_key.clone(), "A".into())].into(),
+            workspace_launch_presets: [(old_key.clone(), preset.clone())].into(),
+            ..AppSettings::default()
+        };
+        let mut preset_destination = source.clone();
+        preset_destination
+            .workspace_launch_presets
+            .insert(new_key.clone(), preset);
+        let before = serde_json::to_vec(&preset_destination).unwrap();
+        let result = super::reconnect_workspace_in_settings(&mut preset_destination, &old, &new);
+        let error = super::AppError::from_internal(
+            "workspace_reconnect_failed",
+            "Could not change the project folder",
+            result.unwrap_err(),
+        );
+        assert_eq!(error.code, "workspace_reconnect_destination_presets");
+        assert_eq!(serde_json::to_vec(&preset_destination).unwrap(), before);
+        for mut destination in [
+            AppSettings {
+                favorite_workspaces: vec![new.clone()],
+                ..source.clone()
+            },
+            AppSettings {
+                workspace_groups: [(new_key.clone(), "B".into())].into(),
+                ..source.clone()
+            },
+        ] {
+            let before = serde_json::to_vec(&destination).unwrap();
+            assert!(super::reconnect_workspace_in_settings(&mut destination, &old, &new).is_err());
+            assert_eq!(serde_json::to_vec(&destination).unwrap(), before);
+        }
+
+        let mut settings = source;
+        super::reconnect_workspace_in_settings(&mut settings, &old, &new).unwrap();
+        assert_eq!(settings.recent_workspaces, [new]);
+        assert_eq!(settings.favorite_workspaces, [old]);
+        assert_eq!(
+            settings.workspace_groups.get(&old_key).map(String::as_str),
+            Some("A")
+        );
+        assert!(settings.workspace_launch_presets.contains_key(&old_key));
+        assert!(!settings.workspace_launch_presets.contains_key(&new_key));
+    }
+
+    #[test]
+    fn refuses_reconnect_if_source_or_destination_no_longer_matches() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("missing");
+        let new = fixture.path("destination");
+        let other = fixture.path("other");
+        fs::create_dir(&new).unwrap();
+        fs::create_dir(&other).unwrap();
+        let clean = AppSettings {
+            recent_workspaces: vec![old.clone()],
+            workspace_names: [(path_key(&old), "Old".into())].into(),
+            last_workspace: Some(other.clone()),
+            ..AppSettings::default()
+        };
+        for mut settings in [
+            AppSettings {
+                recent_workspaces: vec![],
+                ..clean.clone()
+            },
+            AppSettings {
+                recent_workspaces: vec![old.clone(), old.clone()],
+                ..clean.clone()
+            },
+            AppSettings {
+                recent_workspaces: vec![old.clone(), new.clone()],
+                ..clean.clone()
+            },
+            AppSettings {
+                hidden_workspaces: vec![old.clone()],
+                ..clean.clone()
+            },
+            AppSettings {
+                hidden_workspaces: vec![new.clone()],
+                ..clean.clone()
+            },
+            AppSettings {
+                workspace_names: [(path_key(&new), "Separate".into())].into(),
+                ..clean.clone()
+            },
+        ] {
+            let recent = settings.recent_workspaces.clone();
+            let names = settings.workspace_names.clone();
+            let hidden = settings.hidden_workspaces.clone();
+            assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &new).is_err());
+            assert_eq!(settings.recent_workspaces, recent);
+            assert_eq!(settings.workspace_names, names);
+            assert_eq!(settings.hidden_workspaces, hidden);
+            assert_eq!(settings.last_workspace.as_deref(), Some(other.as_str()));
+        }
+
+        let mut settings = clean.clone();
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, "relative").is_err());
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &old).is_err());
+        fs::write(&old, "not a directory").unwrap();
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &new).is_err());
+        fs::remove_file(&old).unwrap();
+        fs::create_dir(&old).unwrap();
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &new).is_err());
+        assert_eq!(settings.recent_workspaces, [old]);
+        assert_eq!(settings.workspace_names, clean.workspace_names);
+        assert_eq!(settings.last_workspace.as_deref(), Some(other.as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_aliases_instead_of_binding_an_unconfirmed_physical_destination() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("old");
+        let target = fixture.path("target");
+        let alias = fixture.path("alias");
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(std::path::Path::new(&target).join("nested")).unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let mut settings = AppSettings {
+            recent_workspaces: vec![old.clone()],
+            ..AppSettings::default()
+        };
+        for candidate in [&alias, &format!("{alias}/nested")] {
+            assert!(
+                super::reconnect_workspace_in_settings(&mut settings, &old, candidate).is_err()
+            );
+            assert_eq!(settings.recent_workspaces, std::slice::from_ref(&old));
+        }
+        let broken = fixture.path("broken");
+        std::os::unix::fs::symlink(&old, &broken).unwrap();
+        assert!(!super::sessions::workspace_directory_missing(
+            std::path::Path::new(&broken)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_reconnect_of_a_literal_backslash_path() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("old\\folder");
+        let target = fixture.path("target");
+        let literal = fixture.path("different\\target");
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(&literal).unwrap();
+        let ordinary = fixture.path("old");
+        let mut settings = AppSettings {
+            recent_workspaces: vec![old.clone(), ordinary.clone()],
+            ..AppSettings::default()
+        };
+        let original = settings.recent_workspaces.clone();
+        assert!(super::reconnect_workspace_in_settings(&mut settings, &old, &target).is_err());
+        assert!(
+            super::reconnect_workspace_in_settings(&mut settings, &ordinary, &literal).is_err()
+        );
+        assert_eq!(settings.recent_workspaces, original);
+    }
+
+    #[test]
+    fn distinguishes_discovered_history_from_another_literal_project() {
+        let fixture = WorkspaceFixture::new();
+        let old = fixture.path("Old");
+        let target = fixture.path("Target");
+        let other = fixture.path("Different");
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(&other).unwrap();
+        let previous = std::path::Path::new(&old);
+        let canonical = std::path::Path::new(&target).canonicalize().unwrap();
+        assert!(super::observed_workspace_matches(previous, previous, true));
+        assert!(super::observed_workspace_matches(
+            std::path::Path::new(&target),
+            &canonical,
+            false
+        ));
+        assert!(!super::observed_workspace_matches(
+            std::path::Path::new(&other),
+            &canonical,
+            false
+        ));
+        assert!(!super::observed_workspace_matches(
+            std::path::Path::new(&old),
+            std::path::Path::new(&fixture.path("old")),
+            true
+        ));
+        #[cfg(unix)]
+        {
+            let alias = fixture.path("alias");
+            std::os::unix::fs::symlink(&other, &alias).unwrap();
+            assert!(!super::observed_workspace_matches(
+                std::path::Path::new(&alias),
+                &canonical,
+                false
+            ));
+        }
+    }
+
+    #[test]
     fn adding_ordinary_workspace_retains_existing_alias_and_recent_limit_rules() {
         let fixture = WorkspaceFixture::new();
         let workspace = fixture.path("project");
@@ -582,6 +1269,21 @@ async fn bootstrap(app: AppHandle) -> Result<BootstrapPayload, AppError> {
         "bootstrap_failed",
         "Не удалось загрузить данные OMP",
         move || load_workspace_bootstrap(&app),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn recheck_omp_runtime(app: AppHandle) -> Result<RuntimeInfo, AppError> {
+    run_blocking(
+        "проверки OMP",
+        "omp_runtime_recheck_failed",
+        "Не удалось проверить OMP",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            settings::recheck_omp_runtime(&app, &snapshot)
+        },
     )
     .await
 }
@@ -714,6 +1416,8 @@ fn workspace_path_key(path: &str) -> Result<String, String> {
     Ok(path_key(path))
 }
 
+pub(crate) const MAX_RECENT_WORKSPACES: usize = 24;
+
 fn add_workspace_to_settings(snapshot: &mut AppSettings, path: &str) -> Result<(), String> {
     let workspace = Path::new(path);
     if path.trim().is_empty() || !workspace.is_dir() {
@@ -728,7 +1432,7 @@ fn add_workspace_to_settings(snapshot: &mut AppSettings, path: &str) -> Result<(
         .hidden_workspaces
         .retain(|hidden| path_key(hidden) != key);
     snapshot.recent_workspaces.insert(0, workspace);
-    snapshot.recent_workspaces.truncate(24);
+    snapshot.recent_workspaces.truncate(MAX_RECENT_WORKSPACES);
     Ok(())
 }
 
@@ -739,6 +1443,56 @@ fn select_startup_workspace_in_settings(
     add_workspace_to_settings(snapshot, path)?;
     snapshot.last_workspace = Some(path.to_owned());
     Ok(())
+}
+
+fn registered_instruction_root(
+    settings: &AppSettings,
+    path: &str,
+    key: &str,
+) -> Result<PathBuf, String> {
+    let candidate = Path::new(path);
+    if !candidate.is_absolute()
+        || !settings.recent_workspaces.iter().any(|entry| entry == path)
+        || settings
+            .hidden_workspaces
+            .iter()
+            .any(|entry| path_key(entry) == key)
+        || path_key(path) != key
+    {
+        return Err("Папка не добавлена в список проектов".to_owned());
+    }
+    candidate
+        .canonicalize()
+        .map_err(|_| "Папка проекта недоступна".to_owned())
+}
+
+#[tauri::command]
+async fn read_project_instructions(
+    path: String,
+    workspace_key: String,
+    app: AppHandle,
+) -> Result<Vec<project_instructions::ProjectInstructionFile>, AppError> {
+    run_blocking(
+        "просмотра инструкций проекта",
+        "project_instructions_unavailable",
+        "Не удалось открыть инструкции проекта",
+        move || {
+            let state = app.state::<SettingsState>();
+            let snapshot = || {
+                state
+                    .committed_snapshot()
+                    .ok_or_else(|| "Настройки не инициализированы".to_owned())
+            };
+            let root = registered_instruction_root(&snapshot()?, &path, &workspace_key)?;
+            let preview = project_instructions::read_project_instructions(&root)
+                .map_err(|_| "Папка проекта недоступна".to_owned())?;
+            if registered_instruction_root(&snapshot()?, &path, &workspace_key)? != root {
+                return Err("Папка проекта изменилась".to_owned());
+            }
+            Ok(preview)
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -833,6 +1587,249 @@ async fn rename_workspace(
     .await
 }
 
+const MAX_WORKSPACE_GROUP_ASSIGNMENTS: usize = 256;
+
+fn normalize_workspace_group(group: Option<&str>) -> Result<Option<String>, String> {
+    let Some(group) = group else {
+        return Ok(None);
+    };
+    let group = group.trim();
+    if group.is_empty() {
+        return Ok(None);
+    }
+    if group.chars().count() > 40
+        || group
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(
+            "Название группы должно содержать не более 40 символов без переносов".to_owned(),
+        );
+    }
+    Ok(Some(group.to_owned()))
+}
+
+fn set_workspace_group_in_settings(
+    settings: &mut AppSettings,
+    path: &str,
+    group: Option<String>,
+) -> Result<(), String> {
+    let key = path_key(path);
+    if !settings.recent_workspaces.iter().any(|entry| entry == path)
+        || settings
+            .hidden_workspaces
+            .iter()
+            .any(|hidden| path_key(hidden) == key)
+    {
+        return Err("Проект больше не находится в списке добавленных".to_owned());
+    }
+    if let Some(group) = group {
+        if settings.workspace_groups.len() >= MAX_WORKSPACE_GROUP_ASSIGNMENTS
+            && !settings.workspace_groups.contains_key(path)
+        {
+            return Err("Достигнут предел проектов с группами".to_owned());
+        }
+        settings.workspace_groups.insert(path.to_owned(), group);
+    } else {
+        settings.workspace_groups.remove(path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_workspace_group(
+    path: String,
+    expected_key: String,
+    group: Option<String>,
+    app: AppHandle,
+) -> Result<Option<String>, AppError> {
+    run_blocking(
+        "смены группы проекта",
+        "workspace_group_failed",
+        "Не удалось изменить группу проекта",
+        move || {
+            let group = normalize_workspace_group(group.as_deref())?;
+            let state = app.state::<SettingsState>();
+            with_settings_transaction(&app, &state, |transaction| {
+                let canonical = crate::sessions::canonical_project_path(&path)?;
+                if path_key(&canonical.to_string_lossy()) != expected_key {
+                    return Err("Папка проекта изменилась".to_owned());
+                }
+                let candidate = transaction.candidate_mut();
+                set_workspace_group_in_settings(candidate, &path, group.clone())?;
+                if crate::sessions::canonical_project_path(&path)? != canonical {
+                    return Err("Папка проекта изменилась".to_owned());
+                }
+                save_settings(&app, candidate)?;
+                Ok(group)
+            })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn reconnect_workspace(
+    previous: String,
+    destination: String,
+    app: AppHandle,
+) -> Result<BootstrapPayload, AppError> {
+    run_blocking(
+        "перепривязки проекта",
+        "workspace_reconnect_failed",
+        "Не удалось изменить папку проекта",
+        move || {
+            let startup = app.state::<StartupWorkspace>();
+            let requested = startup
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if requested.is_pending() {
+                return Err("Сначала завершите восстановление проекта запуска".to_owned());
+            }
+            let state = app.state::<SettingsState>();
+            with_settings_transaction(&app, &state, |transaction| {
+                let snapshot = transaction.candidate_mut();
+                let target = reconnect_workspace_in_settings(snapshot, &previous, &destination)?;
+                let next = sessions::build_reconnect_bootstrap(&app, snapshot)?;
+                if !next.session_warnings.is_empty() {
+                    return Err(
+                        "Проверены не все файлы истории. Сначала обновите список сессий".to_owned(),
+                    );
+                }
+                let old_key = sessions::workspace_lexical_path_key(Path::new(&previous));
+                let new_key = sessions::workspace_lexical_path_key(&target);
+                if next.sessions.iter().any(|session| {
+                    let cwd = Path::new(&session.cwd);
+                    (session.project_key == old_key
+                        && !observed_workspace_matches(cwd, Path::new(&previous), true))
+                        || (session.project_key == new_key
+                            && !observed_workspace_matches(cwd, &target, false))
+                }) {
+                    return Err("Пути записанной истории проекта неоднозначны".to_owned());
+                }
+                if !sessions::workspace_directory_missing(Path::new(&previous))
+                    || reconnect_destination(&destination).ok().as_ref() != Some(&target)
+                {
+                    return Err("Состояние папок изменилось. Обновите список проектов".to_owned());
+                }
+                save_settings(&app, snapshot)?;
+                Ok(next)
+            })
+        },
+    )
+    .await
+}
+
+fn same_literal_workspace(left: &Path, right: &Path) -> bool {
+    sessions::normalize_windows_verbatim_path(left.to_path_buf())
+        == sessions::normalize_windows_verbatim_path(right.to_path_buf())
+}
+
+fn observed_workspace_matches(cwd: &Path, expected: &Path, allow_missing: bool) -> bool {
+    if !cwd.is_absolute() {
+        return false;
+    }
+    match cwd.canonicalize() {
+        Ok(actual) => same_literal_workspace(&actual, expected),
+        Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => {
+            sessions::workspace_directory_missing(cwd) && same_literal_workspace(cwd, expected)
+        }
+        Err(_) => false,
+    }
+}
+
+fn reconnect_destination(destination: &str) -> Result<PathBuf, String> {
+    let path = Path::new(destination);
+    if !path.is_absolute() {
+        return Err("Выберите существующую папку проекта".to_owned());
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Не удалось открыть выбранную папку".to_owned())?;
+    if canonical.to_str().is_none()
+        || !same_literal_workspace(path, &canonical)
+        || !canonical.is_dir()
+    {
+        return Err("Выберите саму папку проекта, а не ссылку или путь через ссылку".to_owned());
+    }
+    Ok(canonical)
+}
+
+fn reconnect_workspace_in_settings(
+    snapshot: &mut AppSettings,
+    previous: &str,
+    destination: &str,
+) -> Result<PathBuf, String> {
+    if sessions::reconnect_path_has_legacy_collision(previous)
+        || sessions::reconnect_path_has_legacy_collision(destination)
+    {
+        return Err("Выбранный путь неоднозначен для списка проектов".to_owned());
+    }
+    if !sessions::workspace_directory_missing(Path::new(previous)) {
+        return Err("Старая папка доступна или не удалось проверить её отсутствие".to_owned());
+    }
+    let old_key = path_key(previous);
+    let mut matching = snapshot
+        .recent_workspaces
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| path_key(path) == old_key);
+    let (index, _) = matching
+        .next()
+        .filter(|(_, path)| path.as_str() == previous)
+        .ok_or_else(|| "Старая запись больше не совпадает со списком проектов".to_owned())?;
+    if matching.next().is_some()
+        || snapshot
+            .hidden_workspaces
+            .iter()
+            .any(|path| path_key(path) == old_key)
+    {
+        return Err("Старая запись неоднозначна или скрыта".to_owned());
+    }
+    let target = reconnect_destination(destination)?;
+    // Bind the name to the same observation that was checked against the confirmed path.
+    let target_key = sessions::workspace_lexical_path_key(&target);
+    if snapshot
+        .workspace_launch_presets
+        .get(&target_key)
+        .is_some_and(|presets| !presets.0.is_empty())
+    {
+        return Err(
+            "[workspace_reconnect_destination_presets] Destination already has launch presets"
+                .to_owned(),
+        );
+    }
+    if target_key == old_key
+        || snapshot.workspace_names.contains_key(&target_key)
+        || snapshot.workspace_groups.contains_key(&target_key)
+        || snapshot
+            .favorite_workspaces
+            .iter()
+            .any(|path| path_key(path) == target_key)
+        || snapshot
+            .recent_workspaces
+            .iter()
+            .chain(&snapshot.hidden_workspaces)
+            .any(|path| path_key(path) == target_key)
+    {
+        return Err("Для новой папки уже есть отдельная запись в настройках проектов".to_owned());
+    }
+
+    snapshot.recent_workspaces[index] = destination.to_owned();
+    if let Some(name) = snapshot.workspace_names.remove(&old_key) {
+        snapshot.workspace_names.insert(target_key, name);
+    }
+    if snapshot
+        .last_workspace
+        .as_ref()
+        .is_some_and(|path| same_literal_workspace(Path::new(path), Path::new(previous)))
+    {
+        snapshot.last_workspace = Some(destination.to_owned());
+    }
+    Ok(target)
+}
+
 #[tauri::command]
 async fn remove_workspace(path: String, app: AppHandle) -> Result<BootstrapPayload, AppError> {
     run_blocking(
@@ -851,15 +1848,81 @@ async fn remove_workspace(path: String, app: AppHandle) -> Result<BootstrapPaylo
     .await
 }
 
+const MAX_FAVORITE_WORKSPACES: usize = 24;
+
+#[tauri::command]
+async fn set_workspace_favorite(
+    path: String,
+    favorite: bool,
+    app: AppHandle,
+) -> Result<BootstrapPayload, AppError> {
+    run_blocking(
+        "сохранения избранного проекта",
+        "workspace_favorite_failed",
+        "Не удалось изменить избранное",
+        move || {
+            let state = app.state::<SettingsState>();
+            with_settings_transaction(&app, &state, |transaction| {
+                set_workspace_favorite_in_settings(transaction.candidate_mut(), &path, favorite)?;
+                commit_workspace_settings(&app, transaction)
+            })
+        },
+    )
+    .await
+}
+
+fn set_workspace_favorite_in_settings(
+    snapshot: &mut AppSettings,
+    path: &str,
+    favorite: bool,
+) -> Result<(), String> {
+    let key = workspace_path_key(path)?;
+    if !favorite {
+        snapshot
+            .favorite_workspaces
+            .retain(|existing| path_key(existing) != key);
+        return Ok(());
+    }
+    if !Path::new(path).is_dir()
+        || snapshot
+            .hidden_workspaces
+            .iter()
+            .any(|existing| path_key(existing) == key)
+    {
+        return Err("Проект недоступен или удалён из списка".to_owned());
+    }
+    if snapshot
+        .favorite_workspaces
+        .iter()
+        .any(|existing| path_key(existing) == key)
+    {
+        return Ok(());
+    }
+    if snapshot.favorite_workspaces.len() >= MAX_FAVORITE_WORKSPACES {
+        return Err("В избранное можно добавить не больше 24 проектов".to_owned());
+    }
+    snapshot.favorite_workspaces.push(path.to_owned());
+    Ok(())
+}
+
 fn rename_workspace_in_settings(snapshot: &mut AppSettings, key: String, name: String) {
     snapshot.workspace_names.insert(key, name);
 }
 
 fn remove_workspace_from_settings(snapshot: &mut AppSettings, key: String) {
-    snapshot
-        .recent_workspaces
-        .retain(|existing| path_key(existing) != key);
+    let groups = &mut snapshot.workspace_groups;
+    snapshot.recent_workspaces.retain(|existing| {
+        if path_key(existing) != key {
+            return true;
+        }
+        groups.remove(existing);
+        false
+    });
     snapshot.workspace_names.remove(&key);
+    snapshot.workspace_launch_presets.remove(&key);
+    snapshot
+        .favorite_workspaces
+        .retain(|existing| path_key(existing) != key);
     if snapshot
         .last_workspace
         .as_ref()
@@ -871,6 +1934,192 @@ fn remove_workspace_from_settings(snapshot: &mut AppSettings, key: String) {
         .hidden_workspaces
         .retain(|hidden| path_key(hidden) != key);
     snapshot.hidden_workspaces.push(key);
+}
+
+fn apply_workspace_launch_preset(
+    snapshot: &mut AppSettings,
+    update: WorkspaceLaunchPresetUpdate,
+) -> Result<(), String> {
+    let key = workspace_path_key(&update.workspace_path)?;
+    if key != update.workspace_key {
+        return Err("Папка проекта изменилась".to_owned());
+    }
+    if snapshot
+        .hidden_workspaces
+        .iter()
+        .any(|hidden| hidden == &key || path_key(hidden) == key)
+    {
+        return Err("Проект скрыт. Откройте его заново, чтобы изменить пресеты".to_owned());
+    }
+    let mut list = snapshot
+        .workspace_launch_presets
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    let position = update
+        .previous
+        .as_ref()
+        .map(|previous| {
+            let mut matching = list
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| *item == previous);
+            let first = matching.next().map(|(index, _)| index);
+            match (first, matching.next()) {
+                (Some(index), None) => Ok(index),
+                _ => Err("Пресет изменился. Откройте настройки пресетов заново".to_owned()),
+            }
+        })
+        .transpose()?;
+
+    if let Some(mut preset) = update.preset {
+        let project = sessions::canonical_project_path(&update.workspace_path)?;
+        if path_key(&project.to_string_lossy()) != key {
+            return Err("Папка проекта изменилась".to_owned());
+        }
+        preset.normalize()?;
+        if list
+            .0
+            .iter()
+            .enumerate()
+            .any(|(index, item)| Some(index) != position && item.name == preset.name)
+        {
+            return Err("Пресет с таким названием уже есть".to_owned());
+        }
+        if let Some(index) = position {
+            list.0[index] = preset;
+        } else {
+            if list.0.len() >= MAX_WORKSPACE_LAUNCH_PRESETS {
+                return Err("В проекте можно сохранить не больше 8 пресетов".to_owned());
+            }
+            list.0.push(preset);
+        }
+    } else if let Some(index) = position {
+        list.0.remove(index);
+    } else {
+        return Err("Выберите пресет, который нужно удалить".to_owned());
+    }
+    if list.0.is_empty() {
+        snapshot.workspace_launch_presets.remove(&key);
+    } else {
+        snapshot.workspace_launch_presets.insert(key, list);
+    }
+    Ok(())
+}
+
+const PRESET_COPY_PROJECT_CHANGED: &str =
+    "[workspace_preset_copy_project_changed] Выберите другой добавленный проект";
+
+fn preset_copy_recorded_key(path: &str) -> Result<String, String> {
+    let path = sessions::normalize_windows_verbatim_path(PathBuf::from(path));
+    let path_text = path
+        .to_str()
+        .ok_or_else(|| PRESET_COPY_PROJECT_CHANGED.to_owned())?;
+    if !path.is_absolute() || (cfg!(unix) && path_text.contains('\\')) {
+        return Err(PRESET_COPY_PROJECT_CHANGED.to_owned());
+    }
+    Ok(sessions::lexical_path_key(path_text))
+}
+
+fn strict_preset_copy_project(path: &str, expected_key: &str) -> Result<(), String> {
+    let requested = sessions::normalize_windows_verbatim_path(PathBuf::from(path));
+    let canonical = sessions::canonical_project_path(path)
+        .map_err(|_| PRESET_COPY_PROJECT_CHANGED.to_owned())?;
+    if canonical != requested || preset_copy_recorded_key(path)? != expected_key {
+        return Err(PRESET_COPY_PROJECT_CHANGED.to_owned());
+    }
+    Ok(())
+}
+
+fn unique_added_preset_copy_project(settings: &AppSettings, path: &str, key: &str) -> bool {
+    let mut matching = settings
+        .recent_workspaces
+        .iter()
+        .filter(|recorded| preset_copy_recorded_key(recorded).as_deref() == Ok(key));
+    matching.next().is_some_and(|recorded| recorded == path)
+        && matching.next().is_none()
+        && !settings
+            .hidden_workspaces
+            .iter()
+            .any(|hidden| preset_copy_recorded_key(hidden).as_deref() == Ok(key) || hidden == key)
+}
+
+fn copy_workspace_launch_preset_in_settings(
+    settings: &mut AppSettings,
+    request: &WorkspaceLaunchPresetCopy,
+) -> Result<models::WorkspaceLaunchPreset, String> {
+    let source_key = &request.source_key;
+    let destination_key = &request.destination_key;
+    if source_key == destination_key
+        || !unique_added_preset_copy_project(settings, &request.source_path, source_key)
+        || !unique_added_preset_copy_project(settings, &request.destination_path, destination_key)
+    {
+        return Err(PRESET_COPY_PROJECT_CHANGED.to_owned());
+    }
+    let mut matching = settings
+        .workspace_launch_presets
+        .get(source_key)
+        .into_iter()
+        .flat_map(|list| &list.0)
+        .filter(|item| item.name == request.preset.name);
+    if matching.next() != Some(&request.preset) || matching.next().is_some() {
+        return Err("[workspace_preset_copy_stale] Исходный пресет изменился".to_owned());
+    }
+    let mut copied = request.preset.clone();
+    copied.normalize().map_err(|_| {
+        "[workspace_preset_copy_stale] Исходный пресет больше не подходит".to_owned()
+    })?;
+    if let Some(list) = settings.workspace_launch_presets.get(destination_key) {
+        if list.0.iter().any(|item| item.name == copied.name) {
+            return Err(
+                "[workspace_preset_copy_duplicate] Пресет с таким названием уже есть".to_owned(),
+            );
+        }
+        if list.0.len() >= MAX_WORKSPACE_LAUNCH_PRESETS {
+            return Err("[workspace_preset_copy_full] В проекте уже восемь пресетов".to_owned());
+        }
+    }
+    strict_preset_copy_project(&request.source_path, source_key)?;
+    strict_preset_copy_project(&request.destination_path, destination_key)?;
+    // A copy is only an insertion. Reuse normal validation and the destination's
+    // canonical path, unique name and count checks; never overwrite a preset.
+    apply_workspace_launch_preset(
+        settings,
+        WorkspaceLaunchPresetUpdate {
+            workspace_path: request.destination_path.clone(),
+            workspace_key: destination_key.clone(),
+            previous: None,
+            preset: Some(copied.clone()),
+        },
+    )
+    .map_err(|_| PRESET_COPY_PROJECT_CHANGED.to_owned())?;
+    Ok(copied)
+}
+
+#[tauri::command]
+async fn copy_workspace_launch_preset(
+    request: WorkspaceLaunchPresetCopy,
+    app: AppHandle,
+) -> Result<models::WorkspaceLaunchPreset, AppError> {
+    run_blocking(
+        "копирования пресета запуска",
+        "workspace_preset_copy_failed",
+        "Не удалось скопировать пресет запуска",
+        move || {
+            let state = app.state::<SettingsState>();
+            with_settings_transaction(&app, &state, |transaction| {
+                let candidate = transaction.candidate_mut();
+                let copied = copy_workspace_launch_preset_in_settings(candidate, &request)?;
+                strict_preset_copy_project(&request.source_path, &request.source_key)?;
+                strict_preset_copy_project(&request.destination_path, &request.destination_key)?;
+                // Do not bootstrap or scan session history for a settings-only copy.
+                save_settings(&app, candidate)?;
+                Ok(copied)
+            })
+        },
+    )
+    .await
 }
 
 fn apply_settings_update(snapshot: &mut AppSettings, update: &SettingsUpdate) {
@@ -903,6 +2152,9 @@ fn apply_settings_update(snapshot: &mut AppSettings, update: &SettingsUpdate) {
     if let SettingsPatch::Set(Some(include_prereleases)) = update.desktop_update_prereleases {
         snapshot.desktop_update_prereleases = include_prereleases;
     }
+    if let SettingsPatch::Set(Some(expand_fill)) = update.completed_answers_expand_fill {
+        snapshot.completed_answers_expand_fill = expand_fill;
+    }
     if let SettingsPatch::Set(Some(rail_mode)) = update.rail_mode {
         snapshot.rail_mode = rail_mode;
     }
@@ -922,6 +2174,9 @@ async fn save_settings_bundle(
             with_settings_transaction(&app, &state, |transaction| {
                 let previous = transaction.previous().clone();
                 apply_settings_update(transaction.candidate_mut(), &request.update);
+                if let SettingsPatch::Set(Some(update)) = request.update.workspace_launch_preset {
+                    apply_workspace_launch_preset(transaction.candidate_mut(), update)?;
+                }
                 transaction.reserve_update_policy(&app)?;
                 let provider_env = match &request.update.provider_env {
                     SettingsPatch::Set(Some(values)) => Some(values.clone()),
@@ -1171,9 +2426,27 @@ async fn list_codex_sessions() -> Result<Vec<CodexSessionSummary>, AppError> {
     .await
 }
 
+fn check_dialogue_workspace_visible(settings: &AppSettings, path: &str) -> Result<(), String> {
+    if path.len() > 16_384 || !Path::new(path).is_absolute() {
+        return Err("Некорректная область поиска по проекту".to_owned());
+    }
+    let key = path_key(path);
+    if settings
+        .hidden_workspaces
+        .iter()
+        .any(|hidden| path_key(hidden) == key)
+    {
+        return Err("Выбранный проект больше не виден".to_owned());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn read_session_transcript(
     path: String,
+    expected_identity: Option<SessionTranscriptIdentity>,
+    dialogue_anchor: Option<models::ProjectDialogueAnchor>,
+    project_dialogue_scope: Option<models::ProjectDialogueReadScope>,
     app: AppHandle,
 ) -> Result<SessionTranscript, AppError> {
     run_blocking(
@@ -1184,7 +2457,39 @@ async fn read_session_transcript(
             let settings = app.state::<SettingsState>();
             let snapshot = settings_snapshot(&app, &settings)?;
             let root = settings::session_root(&app, &snapshot)?;
-            let mut transcript = sessions::read_session_transcript(&path, &root)?;
+            if expected_identity.is_some()
+                && (project_dialogue_scope.is_some() || dialogue_anchor.is_some())
+            {
+                return Err("Не удалось подтвердить выбранную сессию".to_owned());
+            }
+            let mut transcript = if let Some(scope) = &project_dialogue_scope {
+                check_dialogue_workspace_visible(&snapshot, &scope.workspace_path)?;
+                let transcript = sessions::read_scoped_project_dialogue(
+                    &path,
+                    &root,
+                    scope,
+                    dialogue_anchor.as_ref(),
+                )?;
+                check_dialogue_workspace_visible(
+                    &settings_snapshot(&app, &settings)?,
+                    &scope.workspace_path,
+                )?;
+                transcript
+            } else if let Some(expected) = &expected_identity {
+                let key = path_key(&expected.cwd);
+                if snapshot
+                    .hidden_workspaces
+                    .iter()
+                    .any(|hidden| path_key(hidden) == key)
+                {
+                    return Err("Не удалось подтвердить выбранную сессию".to_owned());
+                }
+                sessions::read_verified_session_transcript(&path, &root, expected)?
+            } else if let Some(anchor) = dialogue_anchor.as_ref() {
+                sessions::read_session_transcript_at_match(&path, &root, anchor)?
+            } else {
+                sessions::read_session_transcript(&path, &root)?
+            };
             sessions::apply_session_title_pin(
                 &mut transcript.session,
                 &snapshot.session_title_pins,
@@ -1194,6 +2499,183 @@ async fn read_session_transcript(
                 &snapshot.primary_provider_pins,
             );
             Ok(transcript)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_transcript_page(
+    request: TranscriptPageRequest,
+    app: AppHandle,
+) -> Result<TranscriptPage, AppError> {
+    run_blocking(
+        "чтения части истории",
+        "transcript_page_read_failed",
+        "Не удалось прочитать часть истории",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            let key = path_key(&request.expected_identity.cwd);
+            if snapshot
+                .hidden_workspaces
+                .iter()
+                .any(|hidden| path_key(hidden) == key)
+            {
+                return Err("Не удалось подтвердить выбранную сессию".to_owned());
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            sessions::read_transcript_page(&request, &root)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn search_project_dialogue(
+    workspace_path: String,
+    candidates: Vec<ProjectDialogueCandidate>,
+    query: String,
+    app: AppHandle,
+) -> Result<ProjectDialogueSearch, AppError> {
+    run_blocking(
+        "поиска по истории проекта",
+        "project_dialogue_search_failed",
+        "Не удалось выполнить поиск по истории проекта",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            check_dialogue_workspace_visible(&snapshot, &workspace_path)?;
+            let root = settings::session_root(&app, &snapshot)?;
+            let result =
+                sessions::search_project_dialogue(&workspace_path, &candidates, &query, &root)?;
+            check_dialogue_workspace_visible(
+                &settings_snapshot(&app, &settings)?,
+                &workspace_path,
+            )?;
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_recorded_file_changes(
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
+    app: AppHandle,
+) -> Result<Option<session_file_changes::RecordedFileChanges>, AppError> {
+    run_blocking(
+        "чтения журнала изменений файлов",
+        "session_file_changes_read_failed",
+        "Журнал изменений файлов недоступен",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if check_dialogue_workspace_visible(&snapshot, &request.cwd).is_err() {
+                return Ok(None);
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            let result = sessions::with_session_import_guard(|| {
+                session_file_changes::read(&root, &request).ok()
+            });
+            check_dialogue_workspace_visible(&settings_snapshot(&app, &settings)?, &request.cwd)?;
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_recorded_file_edits(
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
+    literal_path: String,
+    expected_revision: String,
+    app: AppHandle,
+) -> Result<Option<session_inline_edits::RecordedEdits>, AppError> {
+    run_blocking(
+        "чтения записанных правок",
+        "session_file_edits_read_failed",
+        "Записанные правки недоступны",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if check_dialogue_workspace_visible(&snapshot, &request.cwd).is_err() {
+                return Ok(None);
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            let result = sessions::with_session_import_guard(|| {
+                session_file_changes::read_edits(&root, &request, &literal_path, &expected_revision)
+                    .ok()
+            });
+            check_dialogue_workspace_visible(&settings_snapshot(&app, &settings)?, &request.cwd)?;
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_saved_side_questions(
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
+    app: AppHandle,
+) -> Result<Option<session_side_questions::SavedSideQuestions>, AppError> {
+    run_blocking(
+        "чтения дополнительных вопросов",
+        "session_side_questions_read_failed",
+        "Сохранённые дополнительные вопросы недоступны",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if check_dialogue_workspace_visible(&snapshot, &request.cwd).is_err() {
+                return Ok(None);
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            let result = sessions::with_session_import_guard(|| {
+                session_side_questions::read(&root, &request).ok()
+            });
+            check_dialogue_workspace_visible(&settings_snapshot(&app, &settings)?, &request.cwd)?;
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_scoped_session_transcript(
+    expected: SavedBranchIdentity,
+    view: ScopedTranscriptView,
+    app: AppHandle,
+) -> Result<Option<SessionTranscript>, AppError> {
+    run_blocking(
+        "чтения сохранённой ветки",
+        "scoped_transcript_read_failed",
+        "Не удалось подтвердить транскрипт выбранной сессии",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings
+                .committed_snapshot()
+                .ok_or_else(|| "Настройки не инициализированы".to_owned())?;
+            check_dialogue_workspace_visible(&snapshot, &expected.cwd)?;
+            let root = settings::session_root(&app, &snapshot)?;
+            let mut result = sessions::read_scoped_session_transcript(&expected, view, &root)?;
+            if let Some(transcript) = result.as_mut() {
+                sessions::apply_session_title_pin(
+                    &mut transcript.session,
+                    &snapshot.session_title_pins,
+                );
+                sessions::apply_session_primary_provider_pin(
+                    &mut transcript.session,
+                    &snapshot.primary_provider_pins,
+                );
+            }
+            check_dialogue_workspace_visible(&settings_snapshot(&app, &settings)?, &expected.cwd)?;
+            Ok(result)
         },
     )
     .await
@@ -1219,6 +2701,34 @@ async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTra
                 &snapshot.primary_provider_pins,
             );
             Ok(transcript)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_saved_answer_preview(
+    path: String,
+    expected_id: String,
+    expected_project_key: String,
+    expected_created_at: String,
+    app: AppHandle,
+) -> Result<SavedAnswerPreview, AppError> {
+    run_blocking(
+        "сравнения сохранённых ответов",
+        "session_answers_read_failed",
+        "Не удалось прочитать сохранённый ответ",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            let root = settings::session_root(&app, &snapshot)?;
+            sessions::read_saved_answer_preview(
+                &path,
+                &root,
+                &expected_id,
+                &expected_project_key,
+                &expected_created_at,
+            )
         },
     )
     .await
@@ -1338,22 +2848,45 @@ pub fn run() {
             updater_e2e::start(app.handle().clone());
             Ok(())
         })
+        .on_window_event(window_close::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            recheck_omp_runtime,
             resolve_startup_workspace,
             open_settings_folder,
             add_workspace,
             rename_workspace,
+            set_workspace_group,
             remove_workspace,
+            set_workspace_favorite,
+            reconnect_workspace,
             save_workspace_selection,
             save_settings_bundle,
+            copy_workspace_launch_preset,
             set_session_title_pin,
             delete_session,
             import_sessions,
             list_codex_sessions,
             read_session_transcript,
+            dialogue_export::save_loaded_dialogue,
+            read_recorded_file_changes,
+            read_recorded_file_edits,
+            read_saved_side_questions,
+            read_scoped_session_transcript,
             read_session_answers,
+            read_project_instructions,
+            read_transcript_page,
+            search_project_dialogue,
+            read_saved_answer_preview,
             content_links::open_content_link,
+            session_pins::pick_native_session_pins,
+            project_prompts::list_project_prompts,
+            project_worktrees::list_project_worktrees,
+            project_worktrees::read_project_git_checkout,
+            project_worktrees::confirm_project_worktree_path,
+            project_worktrees::add_project_worktree,
+            project_worktrees::read_project_worktree_registration,
+            project_prompts::read_project_prompt,
             load_omp_config,
             refresh_omp_config,
             check_omp_update,
@@ -1375,6 +2908,7 @@ pub fn run() {
             terminal::resize_terminal,
             start_with_defaults,
             terminal::close_terminal,
+            terminal::close_saved_terminal,
         ])
         .build(context)
         .expect("error while building OMP Desktop");

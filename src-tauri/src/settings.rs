@@ -72,7 +72,11 @@ impl SettingsState {
         self.lock_committed().initialized
     }
 
-    fn committed_snapshot(&self) -> Option<AppSettings> {
+    pub(crate) fn committed_language(&self) -> String {
+        self.lock_committed().settings.language.clone()
+    }
+
+    pub(crate) fn committed_snapshot(&self) -> Option<AppSettings> {
         let committed = self.lock_committed();
         committed.initialized.then(|| committed.settings.clone())
     }
@@ -657,6 +661,12 @@ fn recover_settings_fields(original: &[u8]) -> AppSettings {
         values.truncate(24);
         recovered.recent_workspaces = values;
     }
+    if let Some(mut values) =
+        recover_top_level_json_field::<Vec<String>>(&text, "favoriteWorkspaces")
+    {
+        values.truncate(crate::MAX_FAVORITE_WORKSPACES);
+        recovered.favorite_workspaces = values;
+    }
     if let Some(values) =
         recover_top_level_json_field::<BTreeMap<String, String>>(&text, "workspaceNames")
     {
@@ -664,6 +674,48 @@ fn recover_settings_fields(original: &[u8]) -> AppSettings {
             .into_iter()
             .take(MAX_RECOVERED_SETTINGS_ITEMS)
             .collect();
+    }
+    if let Some(values) = recover_top_level_json_field::<BTreeMap<String, serde_json::Value>>(
+        &text,
+        "workspaceLaunchPresets",
+    ) {
+        recovered.workspace_launch_presets = values
+            .into_iter()
+            .filter_map(|(path, raw)| {
+                if path.trim().is_empty() {
+                    return None;
+                }
+                let items = match raw {
+                    serde_json::Value::Array(items) => items,
+                    other => vec![other],
+                };
+                let valid: Vec<_> = items
+                    .into_iter()
+                    .filter_map(|value| {
+                        serde_json::from_value::<crate::models::WorkspaceLaunchPreset>(value).ok()
+                    })
+                    .filter_map(|mut preset| preset.normalize().is_ok().then_some(preset))
+                    .collect();
+                let mut counts = HashMap::new();
+                for preset in &valid {
+                    *counts.entry(preset.name.clone()).or_insert(0_u32) += 1;
+                }
+                // Restoring old settings must never pick a winner among ambiguous named models.
+                let presets: Vec<_> = valid
+                    .into_iter()
+                    .filter(|preset| counts.get(&preset.name) == Some(&1))
+                    .take(crate::models::MAX_WORKSPACE_LAUNCH_PRESETS)
+                    .collect();
+                (!presets.is_empty())
+                    .then_some((path, crate::models::WorkspaceLaunchPresetList(presets)))
+            })
+            .take(MAX_RECOVERED_SETTINGS_ITEMS)
+            .collect();
+    }
+    if let Some(values) =
+        recover_top_level_json_field::<BTreeMap<String, String>>(&text, "workspaceGroups")
+    {
+        recovered.workspace_groups = crate::models::sanitize_workspace_groups(values);
     }
     if let Some(mut values) = recover_top_level_json_field::<Vec<String>>(&text, "hiddenWorkspaces")
     {
@@ -937,6 +989,26 @@ fn primary_provider_pin_overlay() -> &'static str {
 }
 
 pub fn resolve_omp(app: &AppHandle, settings: &AppSettings) -> OmpResolution {
+    resolve_omp_with_policy(app, settings, ResolutionCachePolicy::UseCached)
+}
+
+#[derive(Clone, Copy)]
+enum ResolutionCachePolicy {
+    UseCached,
+    RetryUnavailable,
+}
+
+impl ResolutionCachePolicy {
+    fn accepts(self, resolution: &OmpResolution) -> bool {
+        matches!(self, Self::UseCached) || resolution.version.is_some()
+    }
+}
+
+fn resolve_omp_with_policy(
+    app: &AppHandle,
+    settings: &AppSettings,
+    policy: ResolutionCachePolicy,
+) -> OmpResolution {
     let key = OmpResolutionKey {
         configured: configured_path(settings.omp_executable.as_deref()).map(str::to_owned),
         environment: env::var_os("OMP_EXECUTABLE"),
@@ -944,7 +1016,7 @@ pub fn resolve_omp(app: &AppHandle, settings: &AppSettings) -> OmpResolution {
         local_app_data: env::var_os("LOCALAPPDATA"),
         home: app.path().home_dir().ok(),
     };
-    resolve_omp_cached(&OMP_RESOLUTION_CACHE, key, || {
+    resolve_omp_cached(&OMP_RESOLUTION_CACHE, key, policy, || {
         resolve_omp_uncached(app, settings)
     })
 }
@@ -952,6 +1024,7 @@ pub fn resolve_omp(app: &AppHandle, settings: &AppSettings) -> OmpResolution {
 fn resolve_omp_cached<F>(
     cache: &Mutex<OmpResolutionCache>,
     key: OmpResolutionKey,
+    policy: ResolutionCachePolicy,
     resolve: F,
 ) -> OmpResolution
 where
@@ -962,6 +1035,7 @@ where
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&key, now)
+        .filter(|cached| policy.accepts(cached))
     {
         return resolution;
     }
@@ -971,7 +1045,7 @@ where
     let mut cache = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(cached) = cache.get(&key, now) {
+    if let Some(cached) = cache.get(&key, now).filter(|cached| policy.accepts(cached)) {
         return cached;
     }
     cache.store(key, resolution.clone(), now);
@@ -1102,8 +1176,20 @@ where
 }
 
 pub fn runtime_info(app: &AppHandle, settings: &AppSettings) -> Result<RuntimeInfo, String> {
+    runtime_info_with_policy(app, settings, ResolutionCachePolicy::UseCached)
+}
+
+pub fn recheck_omp_runtime(app: &AppHandle, settings: &AppSettings) -> Result<RuntimeInfo, String> {
+    runtime_info_with_policy(app, settings, ResolutionCachePolicy::RetryUnavailable)
+}
+
+fn runtime_info_with_policy(
+    app: &AppHandle,
+    settings: &AppSettings,
+    policy: ResolutionCachePolicy,
+) -> Result<RuntimeInfo, String> {
     let root = session_root(app, settings)?;
-    let omp = resolve_omp(app, settings);
+    let omp = resolve_omp_with_policy(app, settings, policy);
 
     Ok(RuntimeInfo {
         platform: env::consts::OS.to_owned(),
@@ -1251,6 +1337,30 @@ mod tests {
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
+    #[test]
+    fn project_launch_presets_recovery_keeps_valid_entries_from_other_projects() {
+        let input = br#"{"language":"ru",
+          "workspaceLaunchPresets":{
+            "/legacy":{"name":"Old","model":{"selector":"fixture/old","thinkingLevel":null}},
+            "/new":[
+              {"name":"broken"},
+              {"name":"Good","model":{"selector":"fixture/good","thinkingLevel":null}},
+              {"name":"Review","model":{"selector":"fixture/first","thinkingLevel":null}},
+              {"name":" Review ","model":{"selector":"other/second","thinkingLevel":null}}
+            ],
+            "/bad":true
+          }, "broken": "#;
+        let recovered = super::recover_settings_fields(input);
+        assert_eq!(recovered.language, "ru");
+        assert_eq!(recovered.workspace_launch_presets.len(), 2);
+        assert_eq!(
+            recovered.workspace_launch_presets["/legacy"].0[0].name,
+            "Old"
+        );
+        assert_eq!(recovered.workspace_launch_presets["/new"].0.len(), 1);
+        assert_eq!(recovered.workspace_launch_presets["/new"].0[0].name, "Good");
+    }
+
     fn resolution(executable: &str) -> OmpResolution {
         OmpResolution {
             executable: executable.to_owned(),
@@ -1305,6 +1415,30 @@ mod tests {
             assert_eq!(settings.omp_executable.as_deref(), Some(literal));
             assert_eq!(settings.session_root.as_deref(), Some(literal));
         }
+    }
+
+    #[test]
+    fn completed_answers_expand_fill_defaults_off_and_survives_partial_saves() {
+        let mut settings = AppSettings::default();
+        assert!(!settings.completed_answers_expand_fill);
+
+        let update = serde_json::from_value(serde_json::json!({
+            "completedAnswersExpandFill": true
+        }))
+        .expect("expand-fill patch should deserialize");
+        crate::apply_settings_update(&mut settings, &update);
+        assert!(settings.completed_answers_expand_fill);
+
+        let unrelated = serde_json::from_value(serde_json::json!({"language": "ru"}))
+            .expect("unrelated patch should deserialize");
+        crate::apply_settings_update(&mut settings, &unrelated);
+        assert!(settings.completed_answers_expand_fill);
+
+        let persisted: AppSettings = serde_json::from_slice(
+            &serde_json::to_vec(&settings).expect("settings should serialize"),
+        )
+        .expect("settings should deserialize");
+        assert!(persisted.completed_answers_expand_fill);
     }
 
     #[test]
@@ -1389,14 +1523,20 @@ mod tests {
                 configured: super::configured_path(Some(literal)).map(str::to_owned),
                 ..OmpResolutionKey::default()
             };
-            let found = resolve_omp_cached(&cache, key.clone(), || {
-                calls.set(calls.get() + 1);
-                resolution(literal)
-            });
+            let found = resolve_omp_cached(
+                &cache,
+                key.clone(),
+                super::ResolutionCachePolicy::UseCached,
+                || {
+                    calls.set(calls.get() + 1);
+                    resolution(literal)
+                },
+            );
             assert_eq!(found.executable, literal);
-            let cached = resolve_omp_cached(&cache, key, || {
-                panic!("an identical literal path should reuse its cached result")
-            });
+            let cached =
+                resolve_omp_cached(&cache, key, super::ResolutionCachePolicy::UseCached, || {
+                    panic!("an identical literal path should reuse its cached result")
+                });
             assert_eq!(cached, found);
         }
         assert_eq!(calls.get(), 3);
@@ -1762,6 +1902,54 @@ mod tests {
     }
 
     #[test]
+    fn manual_runtime_recheck_replaces_a_cached_miss() {
+        use super::ResolutionCachePolicy::{RetryUnavailable, UseCached};
+        let cache = std::sync::Mutex::new(OmpResolutionCache::default());
+        let key = OmpResolutionKey::default();
+        let mut missing = resolution("omp");
+        missing.version = None;
+        assert_eq!(
+            resolve_omp_cached(&cache, key.clone(), UseCached, || missing.clone()),
+            missing
+        );
+        assert_eq!(
+            resolve_omp_cached(&cache, key.clone(), UseCached, || panic!("automatic hit")),
+            missing
+        );
+        assert_eq!(
+            resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || resolution("omp")),
+            resolution("omp")
+        );
+        for policy in [UseCached, RetryUnavailable] {
+            assert_eq!(
+                resolve_omp_cached(&cache, key.clone(), policy, || panic!("positive hit")),
+                resolution("omp")
+            );
+        }
+    }
+
+    #[test]
+    fn failed_manual_runtime_recheck_cannot_overwrite_a_concurrent_success() {
+        use super::ResolutionCachePolicy::{RetryUnavailable, UseCached};
+        let cache = std::sync::Mutex::new(OmpResolutionCache::default());
+        let key = OmpResolutionKey::default();
+        let mut missing = resolution("omp");
+        missing.version = None;
+        resolve_omp_cached(&cache, key.clone(), UseCached, || missing.clone());
+        let result = resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || {
+            let found =
+                resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || resolution("omp"));
+            assert_eq!(found, resolution("omp"));
+            missing
+        });
+        assert_eq!(result, resolution("omp"));
+        assert_eq!(
+            resolve_omp_cached(&cache, key, UseCached, || panic!("positive preserved")),
+            result
+        );
+    }
+
+    #[test]
     fn resolution_cache_releases_lock_before_uncached_work() {
         let cache = std::sync::Mutex::new(OmpResolutionCache::default());
         let value = resolve_omp_cached(
@@ -1770,6 +1958,7 @@ mod tests {
                 configured: Some("omp-slow".to_owned()),
                 ..OmpResolutionKey::default()
             },
+            super::ResolutionCachePolicy::UseCached,
             || {
                 assert!(
                     cache.try_lock().is_ok(),
@@ -2166,7 +2355,9 @@ mod tests {
           "ompExecutable": "omp-custom",
           "sessionRoot": "C:/private/sessions",
           "recentWorkspaces": ["C:/work/project"],
+          "favoriteWorkspaces": ["C:/work/favorite"],
           "workspaceNames": {"C:/work/project": "Project"},
+          "workspaceGroups": {"C:/work/project": "  Group  ", "C:/bad": "x\ny"},
           "hiddenWorkspaces": ["C:/work/hidden"],
           "sessionTitlePins": {"C:/private/sessions/a.jsonl": "Pinned"},
           "primaryProviderPins": ["C:/private/sessions/a.jsonl"],
@@ -2192,10 +2383,13 @@ mod tests {
             Some("C:/private/sessions")
         );
         assert_eq!(recovered.recent_workspaces, ["C:/work/project"]);
+        assert_eq!(recovered.favorite_workspaces, ["C:/work/favorite"]);
         assert_eq!(
             recovered.workspace_names.get("C:/work/project"),
             Some(&"Project".to_owned())
         );
+        assert_eq!(recovered.workspace_groups.len(), 1);
+        assert_eq!(recovered.workspace_groups["C:/work/project"], "Group");
         assert_eq!(recovered.hidden_workspaces, ["C:/work/hidden"]);
         let session_key = crate::sessions::path_key("C:/private/sessions/a.jsonl");
         assert_eq!(

@@ -4,6 +4,7 @@ import type { StartupWorkspaceWarning } from "./types"
 import type { KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useDesktopTheme } from "./useDesktopTheme"
+import { SavedAnswerComparison } from "./SavedAnswerComparison"
 import { useProjectFolderDrop } from "./useProjectFolderDrop"
 import { getVersion } from "@tauri-apps/api/app"
 import { listen } from "@tauri-apps/api/event"
@@ -16,11 +17,17 @@ import {
 } from "@tauri-apps/plugin-notification"
 import {
   addWorkspace,
+  addProjectWorktree,
+  readProjectWorktreeRegistration,
+  type LinkedGitWorktree,
+  type WorktreeRegistration,
   resolveStartupWorkspace,
   bootstrap as loadBootstrap,
   backendErrorCode,
   checkOmpUpdate,
+  closeSavedTerminal,
   closeTerminal,
+  copyWorkspaceLaunchPreset,
   discardSwitchInputRecovery,
   deleteSession,
   errorMessage,
@@ -30,13 +37,17 @@ import {
   OMP_CONFIG_STALE_MS,
   type OmpConfigRuntime,
   openSettingsFolder,
+  recheckOmpRuntime,
   removeWorkspace as removeWorkspaceFromList,
+  reconnectWorkspace,
   renameWorkspace,
   sampleResourceHealth,
   saveSettingsBundle,
   saveWorkspaceSelection,
   setSessionTitlePin,
+  setWorkspaceGroup,
   setTerminalPrimaryProviderPin,
+  setWorkspaceFavorite,
   sendSwitchInputRecovery,
   sessionLeaseConflictDetails,
   settingsUnavailableDetails,
@@ -47,17 +58,38 @@ import {
   switchInputRecoveryDetails,
   writeTerminal,
 } from "./api"
+import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
 import { SessionCopyModal } from "./SessionCopyModal"
+import { DesktopNavigation, type NavigationDestination } from "./DesktopNavigation"
+import { FileReferenceDialog } from "./FileReferenceDialog"
+import { ScheduledSessionsModal } from "./ScheduledSessionsModal"
+import { NativeSessionPinsModal } from "./NativeSessionPinsModal"
+import type { NativePinLocateRequest } from "./SessionList"
 import { ImportSessionModal } from "./ImportSessionModal"
 import { Icon } from "./Icon"
 import { thinkingOptionsForModel } from "./ModelPicker"
 import { catalogModelForSelector } from "./modelPassportMetadata"
 import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
+import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
+import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
+import { ProjectSwitcher } from "./ProjectSwitcher"
 import { ProjectRail } from "./ProjectRail"
+import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
+import { projectDraftMessageText } from "./projectPromptDraft"
+import {
+  hasMatchingProjectPresetEvidence,
+  launchPresetIsAvailable,
+  projectPresetEvidence,
+  ProjectLaunchPresetDialog,
+  sameProjectLaunchPreset,
+  visibleProjectLaunchPresets,
+  savedSessionModelStart,
+  settleProjectPresetRequest,
+} from "./ProjectLaunchPresetDialog"
 import {
   applyRuntimeEventToTab,
   rememberPendingRuntimeTab,
@@ -76,12 +108,19 @@ import {
   runtimeHealthStatus,
   type RuntimeHealthStatus,
 } from "./runtimeIncidents"
+import { OtherProjectHistory } from "./OtherProjectHistory"
 import { ResourceHealthPanel } from "./ResourceHealthPanel"
 import { SettingsPanel } from "./SettingsPanel"
 import { SettingsRecoveryScreen } from "./SettingsRecoveryScreen"
+import { TerminalTabPicker } from "./TerminalTabPicker"
 import { TerminalWorkspace } from "./TerminalWorkspace"
 import { Topbar } from "./Topbar"
 import { TranscriptModal } from "./TranscriptModal"
+import {
+  bookmarkMatchesSession,
+  projectBookmarkCandidates,
+  type TranscriptBookmark,
+} from "./transcriptBookmarks"
 import { UpdateNotice } from "./UpdateNotice"
 import {
   persistUpdateReminderSnooze,
@@ -109,15 +148,20 @@ import type {
   PtySessionTitleEvent,
   PtyUpdateEvent,
   OmpConfigSnapshot,
+  SavedSessionIdentity,
   SessionSummary,
   SettingsUnavailableDetails,
   SettingsSavePayload,
   SingleInstanceEvent,
+  TerminalStarted,
   TerminalTab,
   WorkspaceSummary,
+  StartupModelSelection,
+  WorkspaceLaunchPreset,
 } from "./types"
 import {
   isSuccessfulTerminalTab,
+  parseTerminalWorkingLabel,
   localeTag,
   mergeSessionIntoPayload,
   normalizedPath,
@@ -140,6 +184,7 @@ type PendingUpdateRestart = {
 }
 type PendingLaunchDiscovery = {
   freshSession: boolean
+  startupModel?: StartupModelSelection
   terminalId: string | null
   workspaceSelectionRequest: number
   superseded: boolean
@@ -162,7 +207,14 @@ type SessionLaunchTarget = Pick<
   | "thinkingLevel"
   | "configuredThinkingLevel"
   | "primaryProviderPinned"
->
+> & { createdAt?: string }
+
+function reconnectPathMatches(left: string, right: string, platform: string): boolean {
+  return platform === "windows"
+    ? normalizedPath(left, platform) === normalizedPath(right, platform)
+    : left.replace(/\/+$/, "") === right.replace(/\/+$/, "")
+}
+
 const MAX_ENDED_RUNTIME_TERMINALS = 256
 
 async function runWithSessionLeaseReclaim<T>(
@@ -241,6 +293,26 @@ async function notifyTerminalCompletion(
     // Notifications are optional and must never interfere with terminal cleanup.
   }
 }
+function visibleDialogueSession(
+  payload: BootstrapPayload | null,
+  workspacePath: string,
+  session: SessionSummary,
+): boolean {
+  return Boolean(
+    payload?.workspaces.some(
+      (item) => item.key === session.projectKey && item.path === workspacePath,
+    ) &&
+    payload.sessions.some(
+      (item) =>
+        item.projectKey === session.projectKey &&
+        item.filePath === session.filePath &&
+        item.id === session.id &&
+        item.cwd === session.cwd &&
+        item.createdAt === session.createdAt,
+    ),
+  )
+}
+
 function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null)
   const mountedRef = useRef(false)
@@ -258,16 +330,36 @@ function App() {
   const proxyProvidersRef = useRef<readonly string[]>([])
   proxyProvidersRef.current = payload?.settings.proxyProviders ?? []
   const [appVersion, setAppVersion] = useState(packageMetadata.version)
+  const [instructionsTarget, setInstructionsTarget] = useState<{
+    key: string
+    path: string
+  } | null>(null)
+  const [dialogueSearchWorkspaceKey, setDialogueSearchWorkspaceKey] = useState<string | null>(null)
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string | null>(null)
+  const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false)
   const selectedWorkspace = useMemo(() => {
     if (!payload || !selectedWorkspaceKey) return null
-    return payload.workspaces.find((workspace) => workspace.key === selectedWorkspaceKey) ?? null
+    return (
+      payload.workspaces.find(
+        (workspace) => workspace.key === selectedWorkspaceKey && !workspace.favoriteUnavailable,
+      ) ?? null
+    )
   }, [payload, selectedWorkspaceKey])
+  const showInstructions = Boolean(
+    instructionsTarget &&
+    selectedWorkspace?.pinned &&
+    selectedWorkspace.key === instructionsTarget.key &&
+    selectedWorkspace.path === instructionsTarget.path,
+  )
+  useEffect(() => {
+    if (instructionsTarget && !showInstructions) setInstructionsTarget(null)
+  }, [instructionsTarget, showInstructions])
 
   const selectedWorkspacePath = payload ? (selectedWorkspace?.path ?? null) : undefined
   const currentWorkspacePathRef = useRef(selectedWorkspacePath)
   currentWorkspacePathRef.current = selectedWorkspacePath
   const workspaceSelectionRequestRef = useRef(0)
+  const reconnectWorkspaceInFlightRef = useRef(false)
   const projectDropRequestRef = useRef(0)
   const projectDropSelectionRef = useRef<{ request: number; workspace: number } | null>(null)
   const workspaceSaveQueueRef = useRef<Promise<void> | null>(null)
@@ -284,18 +376,29 @@ function App() {
   const pendingLaunchDiscoveriesRef = useRef(new Map<symbol, PendingLaunchDiscovery>())
   const [search, setSearch] = useState("")
   const [tabs, setTabs] = useState<TerminalTab[]>([])
+  const [lastClosedSavedTab, setLastClosedSavedTab] = useState<SavedSessionIdentity | null>(null)
+  const closedSavedTabSequenceRef = useRef(0)
+  const rememberedCloseSequenceRef = useRef(0)
+  const [savedCloseCount, setSavedCloseCount] = useState(0)
+  const closingSavedTerminalIds = useRef(new Set<string>())
+  const reopeningClosedTabRef = useRef(false)
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
   const runtimeModelsRef = useRef(
     new Map<string, Pick<TerminalTab, "currentModel" | "currentModelRole">>(),
   )
   const unpublishedTerminalIdsRef = useRef(new Set<string>())
+  const explicitResumeTerminalIdsRef = useRef(new Set<string>())
   useLayoutEffect(() => {
     const unpublished = unpublishedTerminalIdsRef.current
     // A command response may race tab closure; keep only owned live identities.
     for (const terminalId of runtimeModelsRef.current.keys()) {
       if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
         runtimeModelsRef.current.delete(terminalId)
+    }
+    for (const terminalId of explicitResumeTerminalIdsRef.current) {
+      if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
+        explicitResumeTerminalIdsRef.current.delete(terminalId)
     }
     if (unpublished.size === 0) return
     // A spawned process remains guarded until its tab reaches the committed tree.
@@ -313,14 +416,48 @@ function App() {
   const endedRuntimeTerminalIdsRef = useRef<string[]>([])
   const pendingProxyErrorsRef = useRef(new Set<string>())
   const discoveredSessionsRef = useRef(new Map<string, SessionSummary>())
-  const earlyRuntimeRef = useRef(new Map<string, PendingRuntimeTab>())
+  const earlyRuntimeRef = useRef(
+    new Map<
+      string,
+      PendingRuntimeTab & { startupPresetAttested?: boolean; startupPresetAutoSeen?: boolean }
+    >(),
+  )
+  const earlyApprovalRef = useRef(new Map<string, PendingRuntimeTab>())
   const completionNotifiedRef = useRef(new Set<string>())
   const settingsWarningShownRef = useRef<string | null>(null)
   const pendingInitialInputRef = useRef(new Map<string, string>())
   const readyTerminalIdsRef = useRef(new Set<string>())
   const restartingTerminalIdsRef = useRef(new Set<string>())
   const restartExitEventsRef = useRef(new Map<string, PtyExitEvent>())
-  const [activeTabId, setActiveTabId] = useState<string | null>(null)
+  const [{ activeTabId, unreadAnswerPaths }, setTabAttention] = useState<{
+    activeTabId: string | null
+    unreadAnswerPaths: ReadonlyMap<string, string>
+  }>(() => ({ activeTabId: null, unreadAnswerPaths: new Map() }))
+  // Answer receipt and selection share one state queue so IPC batching cannot
+  // reclassify an answer after a later tab switch.
+  const setActiveTabId = useCallback((action: SetStateAction<string | null>) => {
+    setTabAttention((current) => {
+      const active = typeof action === "function" ? action(current.activeTabId) : action
+      if (!active || !current.unreadAnswerPaths.has(active)) {
+        return active === current.activeTabId ? current : { ...current, activeTabId: active }
+      }
+      const paths = new Map(current.unreadAnswerPaths)
+      paths.delete(active)
+      return { activeTabId: active, unreadAnswerPaths: paths }
+    })
+  }, [])
+  const keepAnswerPaths = useCallback((keep: (terminalId: string, path: string) => boolean) => {
+    setTabAttention((current) => {
+      const paths = new Map([...current.unreadAnswerPaths].filter(([id, path]) => keep(id, path)))
+      return paths.size === current.unreadAnswerPaths.size
+        ? current
+        : { ...current, unreadAnswerPaths: paths }
+    })
+  }, [])
+  useEffect(() => {
+    const ids = new Set([...tabs.map((tab) => tab.id), ...unpublishedTerminalIdsRef.current])
+    keepAnswerPaths((id) => ids.has(id))
+  }, [keepAnswerPaths, tabs])
   const tabSelectionRequestRef = useRef(0)
   const activeTabIdRef = useRef(activeTabId)
   activeTabIdRef.current = activeTabId
@@ -329,9 +466,15 @@ function App() {
     sequence: number
   } | null>(null)
   const [refreshing, setRefreshing] = useState(true)
+  const [recheckingRuntime, setRecheckingRuntime] = useState(false)
+  const runtimeRecheckInFlight = useRef(false)
+  const acceptedRuntimeRecheckRef = useRef<BootstrapPayload["runtime"] | null>(null)
   const [toastState, setToastState] = useState(createToastState)
   const [launching, setLaunching] = useState<string | null>(null)
   const launchingRef = useRef(false)
+  const [navigationOpen, setNavigationOpen] = useState(false)
+  const [navigationTabPickerOpen, setNavigationTabPickerOpen] = useState(false)
+  const [navigationFocusWorkspace, setNavigationFocusWorkspace] = useState(false)
   const [settingsOpenedAt, setSettingsOpenedAt] = useState<number | null>(null)
   const settingsOpen = settingsOpenedAt !== null
   const settingsSaveGenerationRef = useRef(0)
@@ -370,6 +513,8 @@ function App() {
   const workspaceRenameRequestRef = useRef(0)
   const workspaceRenamePendingRef = useRef<number | null>(null)
   const [workspaceBusyKey, setWorkspaceBusyKey] = useState<string | null>(null)
+  const favoriteRequestRef = useRef<string | null>(null)
+  const [favoriteBusyKey, setFavoriteBusyKey] = useState<string | null>(null)
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null)
   const [updateInfo, setUpdateInfo] = useState<OmpUpdateInfo | null>(null)
   const [updateSourceTerminalId, setUpdateSourceTerminalId] = useState<string | null>(null)
@@ -407,6 +552,42 @@ function App() {
   const [importTargetPath, setImportTargetPath] = useState<string | null>(null)
   const [importMode, setImportMode] = useState<ImportMode>("skip")
   const [ompFilePickerOpen, setOmpFilePickerOpen] = useState(false)
+  const [projectPromptDraft, setProjectPromptDraft] = useState<ProjectPromptDraftTarget | null>(
+    null,
+  )
+  const [pinWorkspace, setPinWorkspace] = useState<string | null>(null)
+  const [nativePinLocate, setNativePinLocate] = useState<NativePinLocateRequest | null>(null)
+  const pinModalOpen = pinWorkspace !== null && pinWorkspace === selectedWorkspace?.path
+  const validatedNativePinLocate = (() => {
+    const pending = nativePinLocate
+    if (
+      !pending ||
+      !payload ||
+      pending.cwd !== selectedWorkspace?.path ||
+      pending.workspaceRequest !== workspaceSelectionRequestRef.current ||
+      pending.selectionRequest !== sessionSelectionRequestRef.current
+    ) {
+      return null
+    }
+    const matches = payload.sessions.filter((session) => session.id === pending.id)
+    const match = matches[0]
+    return matches.length === 1 &&
+      match.source === "omp" &&
+      match.projectKey === selectedWorkspace?.key &&
+      match.filePath === pending.filePath &&
+      match.cwd === pending.cwd &&
+      match.createdAt === pending.createdAt
+      ? pending
+      : null
+  })()
+  useLayoutEffect(() => {
+    if (nativePinLocate && !validatedNativePinLocate) setNativePinLocate(null)
+  }, [nativePinLocate, validatedNativePinLocate])
+  useLayoutEffect(() => {
+    if (pinWorkspace !== null && pinWorkspace !== selectedWorkspace?.path) {
+      setPinWorkspace(null)
+    }
+  }, [pinWorkspace, selectedWorkspace?.path])
   const copyCloseFocusRef = useRef<{ workspace: number; session: number } | null>(null)
   const [copySession, setCopySession] = useState<{
     session: SessionSummary
@@ -451,7 +632,9 @@ function App() {
   const [pendingOmpImportPath, setPendingOmpImportPath] = useState<string | null>(null)
   const [resourceHealth, setResourceHealth] = useState<ResourceHealthSnapshot | null>(null)
   const [resourceHealthError, setResourceHealthError] = useState<string | null>(null)
+  const [answerComparisonKey, setAnswerComparisonKey] = useState<string | null>(null)
   const [resourceHealthOpen, setResourceHealthOpen] = useState(false)
+  const [fileReferencesPath, setFileReferencesPath] = useState<string | null>(null)
   const [resourceHealthRefresh, setResourceHealthRefresh] = useState(0)
   const resourceHealthTriggerRef = useRef<HTMLButtonElement>(null)
   const resourceHealthSamplingRef = useRef(false)
@@ -459,6 +642,20 @@ function App() {
   const [railAutoOpen, setRailAutoOpen] = useState(false)
   const [railModeSaving, setRailModeSaving] = useState(false)
 
+  const [presetEditor, setPresetEditorWorkspace] = useState<WorkspaceSummary | null>(null)
+  const presetEditorWorkspace =
+    presetEditor &&
+    selectedWorkspace?.key === presetEditor.key &&
+    selectedWorkspace.path === presetEditor.path
+      ? presetEditor
+      : null
+  useEffect(() => {
+    if (presetEditor && !presetEditorWorkspace) setPresetEditorWorkspace(null)
+  }, [presetEditor, presetEditorWorkspace])
+  const [selectedPreset, setSelectedPreset] = useState<{
+    workspaceKey: string
+    preset: WorkspaceLaunchPreset
+  } | null>(null)
   const [ompConfig, setOmpConfig] = useState<OmpConfigSnapshot | null>(null)
   const [ompConfigError, setOmpConfigError] = useState<string | null>(null)
   const [ompConfigLoading, setOmpConfigLoading] = useState(false)
@@ -490,7 +687,7 @@ function App() {
   useEffect(() => {
     const root = document.documentElement
     const previousLanguage = root.getAttribute("lang")
-    root.lang = lang
+    root.lang = localeTag(lang)
     return () => {
       if (previousLanguage === null) root.removeAttribute("lang")
       else root.setAttribute("lang", previousLanguage)
@@ -533,19 +730,58 @@ function App() {
   const railMode = payload?.settings.railMode ?? "expanded"
   const {
     transcriptSession,
+    otherProjectRead,
     transcript,
+    transcriptRequestedPath,
     transcriptLoading,
     transcriptError,
+    transcriptMatchMissing,
     transcriptSearch,
     transcriptMode,
+    transcriptSavedBranchAllowed,
     transcriptInitialPosition,
+    transcriptBookmarkReader,
+    transcriptBookmarkEntryId,
+    transcriptInitialSourceMode,
+    transcriptSearchWorkspacePath,
+    transcriptDialogueTarget,
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
+    loadDialogueMatch,
+    refreshTranscript,
     loadTranscriptPath,
+    loadTranscriptBookmark,
     closeTranscript,
+    prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
+  const [projectBookmarkScope, setProjectBookmarkScope] = useState<{
+    workspacePath: string
+    bookmark: TranscriptBookmark
+  } | null>(null)
+  const otherProjectReadHidden =
+    otherProjectRead &&
+    transcriptSession !== null &&
+    !payload?.workspaces.some((workspace) => workspace.key === transcriptSession.projectKey)
+  useEffect(() => {
+    if (otherProjectReadHidden) closeTranscript()
+  }, [otherProjectReadHidden, closeTranscript])
+  const dialogueSearchOpen = dialogueSearchWorkspaceKey === selectedWorkspace?.key
+  useLayoutEffect(() => {
+    if (dialogueSearchWorkspaceKey !== null && !dialogueSearchOpen) {
+      setDialogueSearchWorkspaceKey(null)
+    }
+  }, [dialogueSearchWorkspaceKey, dialogueSearchOpen])
+  const scopedTranscriptVisible =
+    transcriptSearchWorkspacePath === null ||
+    (transcriptSession !== null &&
+      visibleDialogueSession(payload, transcriptSearchWorkspacePath, transcriptSession))
+  useLayoutEffect(() => {
+    if (!scopedTranscriptVisible) closeTranscript()
+  }, [closeTranscript, scopedTranscriptVisible])
+  const transcriptReadOnly =
+    transcriptBookmarkReader || otherProjectRead || transcriptSearchWorkspacePath !== null
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!payload) return
@@ -733,20 +969,24 @@ function App() {
     [sendPendingInitialInput],
   )
 
+  const acceptRuntimeIdentity = useCallback((runtime: BootstrapPayload["runtime"]) => {
+    const runtimeKey = JSON.stringify([
+      runtime.ompAvailable,
+      runtime.ompExecutable,
+      runtime.ompVersion,
+    ])
+    if (runtimeKey !== updateRuntimeKeyRef.current) {
+      // Invalidate before React commits this payload, including batched IPC replies.
+      ++updateCheckRequestRef.current
+      updateRuntimeKeyRef.current = runtimeKey
+      setCheckingUpdate(false)
+    }
+  }, [])
+
   const applyPayload = useCallback(
     (next: BootstrapPayload, preferredWorkspace?: string) => {
       ++payloadRevisionRef.current
-      const runtimeKey = JSON.stringify([
-        next.runtime.ompAvailable,
-        next.runtime.ompExecutable,
-        next.runtime.ompVersion,
-      ])
-      if (runtimeKey !== updateRuntimeKeyRef.current) {
-        // Invalidate before React commits this payload, including batched IPC replies.
-        ++updateCheckRequestRef.current
-        updateRuntimeKeyRef.current = runtimeKey
-        setCheckingUpdate(false)
-      }
+      acceptRuntimeIdentity(next.runtime)
       setPayload(next)
       // Ordinary mutations may omit this add-only field; they cannot dismiss the launch intent.
       if (next.startupWorkspaceWarning) acceptStartupWorkspaceWarning(next.startupWorkspaceWarning)
@@ -785,12 +1025,13 @@ function App() {
           const preferredPathKey = normalizedPath(preferred, next.runtime.platform)
           const match = next.workspaces.find(
             (workspace) =>
-              workspace.key === preferred ||
-              normalizedPath(workspace.path, next.runtime.platform) === preferredPathKey,
+              !workspace.favoriteUnavailable &&
+              (workspace.key === preferred ||
+                normalizedPath(workspace.path, next.runtime.platform) === preferredPathKey),
           )
           if (match) return match.key
         }
-        return next.workspaces[0]?.key ?? null
+        return next.workspaces.find((workspace) => !workspace.favoriteUnavailable)?.key ?? null
       })
       setSelectedSessionPath((current) =>
         // Partial discovery cannot establish removal. Retain only the path intent;
@@ -802,8 +1043,32 @@ function App() {
           : null,
       )
     },
-    [acceptStartupWorkspaceWarning, showNotice],
+    [acceptRuntimeIdentity, acceptStartupWorkspaceWarning, showNotice],
   )
+
+  const recheckRuntime = useCallback(async () => {
+    if (refreshing || runtimeRecheckInFlight.current) return
+    const revision = payloadRevisionRef.current
+    const refreshRequest = refreshRequestRef.current
+    const current = () =>
+      mountedRef.current &&
+      revision === payloadRevisionRef.current &&
+      refreshRequest === refreshRequestRef.current
+    runtimeRecheckInFlight.current = true
+    setRecheckingRuntime(true)
+    try {
+      const runtime = await recheckOmpRuntime()
+      if (!current()) return
+      acceptedRuntimeRecheckRef.current = runtime
+      acceptRuntimeIdentity(runtime)
+      setPayload((previous) => (previous ? { ...previous, runtime } : previous))
+    } catch (error) {
+      if (current()) showError(errorMessage(error, langRef.current))
+    } finally {
+      runtimeRecheckInFlight.current = false
+      if (mountedRef.current) setRecheckingRuntime(false)
+    }
+  }, [acceptRuntimeIdentity, refreshing, showError])
 
   const handleSettingsSaved = useCallback(
     (result: SettingsSavePayload, generation?: number) => {
@@ -932,7 +1197,7 @@ function App() {
     const rail = activeElement.closest<HTMLElement>(".project-rail")
     if (
       !rail ||
-      !activeElement.closest(".project-actions, .project-sessions, .open-project-button")
+      !activeElement.closest(".project-actions, .project-sessions, .project-search, .project-order")
     )
       return
     rail.querySelector<HTMLButtonElement>(".rail-open-folder")?.focus()
@@ -975,6 +1240,58 @@ function App() {
       }
     },
     [acceptStartupWorkspaceWarning, applyPayload, showError],
+  )
+
+  const toggleWorkspaceFavorite = useCallback(
+    async (workspace: WorkspaceSummary) => {
+      if (favoriteRequestRef.current || workspaceBusyKey === workspace.key) return
+      favoriteRequestRef.current = workspace.key
+      setFavoriteBusyKey(workspace.key)
+      try {
+        const next = await setWorkspaceFavorite(workspace.path, !workspace.favorite)
+        if (!mountedRef.current) return
+        const updated = next.workspaces.find((item) => item.key === workspace.key)
+        ++payloadRevisionRef.current
+        // Favorite acknowledgement is not a history refresh. It must not overwrite
+        // a newer terminal discovery, selected session, or unrelated project edit.
+        setPayload(
+          (current) =>
+            current && {
+              ...current,
+              settings: {
+                ...current.settings,
+                favoriteWorkspaces: next.settings.favoriteWorkspaces,
+              },
+              workspaces: current.workspaces.flatMap((item) =>
+                item.key !== workspace.key
+                  ? [item]
+                  : updated
+                    ? [
+                        {
+                          ...item,
+                          favorite: updated.favorite,
+                          favoriteUnavailable: updated.favoriteUnavailable,
+                        },
+                      ]
+                    : [],
+              ),
+            },
+        )
+        if (!updated || updated.favoriteUnavailable) {
+          setSelectedWorkspaceKey((current) =>
+            current === workspace.key
+              ? (next.workspaces.find((item) => !item.favoriteUnavailable)?.key ?? null)
+              : current,
+          )
+        }
+      } catch (error) {
+        if (mountedRef.current) showError(errorMessage(error, lang))
+      } finally {
+        favoriteRequestRef.current = null
+        if (mountedRef.current) setFavoriteBusyKey(null)
+      }
+    },
+    [lang, showError, workspaceBusyKey],
   )
 
   const runSettingsRecoveryAction = useCallback(
@@ -1097,8 +1414,23 @@ function App() {
       stop?.()
     }
   }, [acceptStartupWorkspaceWarning, applyPayload, refresh, showError])
+  const readStartedApproval = useCallback((started: TerminalStarted) => {
+    const cache = earlyApprovalRef.current
+    const early = cache.get(started.terminalId)
+    cache.delete(started.terminalId)
+    const toolApprovalScope = early?.toolApprovalScope ?? started.toolApprovalScope
+    return {
+      toolApprovalScope,
+      toolApprovalPendingScope:
+        early?.toolApprovalPendingScope === toolApprovalScope
+          ? early?.toolApprovalPendingScope
+          : null,
+    }
+  }, [])
+
   useEffect(() => {
     let disposed = false
+    const earlyApprovals = earlyApprovalRef.current
     const earlyRuntime = earlyRuntimeRef.current
     const runtimeModels = runtimeModelsRef.current
     let runtimeFrame: number | null = null
@@ -1135,7 +1467,10 @@ function App() {
       }
       setTabs((current) =>
         current.map((tab) =>
-          (eventsByTerminal.get(tab.id) ?? []).reduce(applyRuntimeEventToTab, tab),
+          (eventsByTerminal.get(tab.id) ?? []).reduce(
+            (current, event) => settleProjectPresetRequest(applyRuntimeEventToTab(current, event)),
+            tab,
+          ),
         ),
       )
     }
@@ -1159,14 +1494,79 @@ function App() {
       }
     }
 
+    const unpublishedPresetForEvent = (terminalId: string) =>
+      launchingRef.current && !tabsRef.current.some((tab) => tab.id === terminalId)
+        ? [...pendingLaunchDiscoveriesRef.current.values()].find(
+            (pending) => pending.terminalId === null,
+          )
+        : undefined
+
+    const rememberStartupAttestation = (
+      terminalId: string,
+      observation: Parameters<typeof hasMatchingProjectPresetEvidence>[0],
+    ) => {
+      const existing = earlyRuntimeRef.current.get(terminalId)
+      if (!existing && earlyRuntimeRef.current.size >= 64) {
+        earlyRuntimeRef.current.delete(earlyRuntimeRef.current.keys().next().value!)
+      }
+      const { requestedStartupModel, ...reported } = observation
+      const next: PendingRuntimeTab & {
+        startupPresetAttested?: boolean
+        startupPresetAutoSeen?: boolean
+      } = {
+        ...existing,
+        id: terminalId,
+        ...Object.fromEntries(
+          Object.entries(reported).filter(([, value]) => value !== undefined && value !== null),
+        ),
+        startupPresetAutoSeen:
+          existing?.startupPresetAutoSeen ||
+          (requestedStartupModel?.thinkingLevel === "auto" &&
+            reported.currentThinkingConfigured === "auto"),
+      }
+      next.startupPresetAttested =
+        existing?.startupPresetAttested ||
+        hasMatchingProjectPresetEvidence({ ...next, requestedStartupModel })
+      earlyRuntimeRef.current.set(terminalId, next)
+    }
+
     const unlistenSession = listen<PtySessionEvent>("pty-session", ({ payload: event }) => {
       if (disposed) return
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
-      const { session } = event
+      const { session, toolApprovalScope } = event
       discoveredSessionsRef.current.set(event.terminalId, session)
+      keepAnswerPaths((id, path) => id !== event.terminalId || path === session.filePath)
+      const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
+      if (pendingLaunch?.startupModel) {
+        rememberStartupAttestation(event.terminalId, {
+          requestedStartupModel: pendingLaunch.startupModel,
+          currentModel: session.model ?? undefined,
+          currentThinking: session.thinkingLevel,
+          currentThinkingConfigured: session.configuredThinkingLevel,
+        })
+      }
+      const published = tabsRef.current.find((tab) => tab.id === event.terminalId)
+      // A discovered session can still carry the historical model, not a startup acknowledgement.
+      if (
+        toolApprovalScope !== undefined &&
+        !tabsRef.current.some((tab) => tab.id === event.terminalId) &&
+        (launchingRef.current || restartingTerminalIdsRef.current.size > 0)
+      ) {
+        const prior = earlyApprovals.get(event.terminalId)
+        if (!prior && earlyApprovals.size >= 64)
+          earlyApprovals.delete(earlyApprovals.keys().next().value!)
+        earlyApprovals.set(event.terminalId, {
+          ...prior,
+          id: event.terminalId,
+          toolApprovalScope,
+          toolApprovalPendingScope:
+            prior?.toolApprovalPendingScope === toolApprovalScope ? toolApprovalScope : null,
+        })
+      }
       if (
         session.model &&
-        (tabsRef.current.some((tab) => tab.id === event.terminalId) ||
+        !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
+        (published ||
           unpublishedTerminalIdsRef.current.has(event.terminalId) ||
           runtimeModelsRef.current.has(event.terminalId))
       ) {
@@ -1209,13 +1609,30 @@ function App() {
       setTabs((current) =>
         current.map((tab) =>
           tab.id === event.terminalId
-            ? {
+            ? settleProjectPresetRequest({
                 ...tab,
                 label: session.title,
                 pinnedTitle: session.pinnedTitle,
                 sessionId: session.id,
                 sessionPath: session.filePath,
-                currentModel: session.model ?? tab.currentModel,
+                ...(toolApprovalScope !== undefined
+                  ? {
+                      toolApprovalScope,
+                      toolApprovalPendingScope:
+                        tab.toolApprovalPendingScope === toolApprovalScope
+                          ? toolApprovalScope
+                          : null,
+                    }
+                  : {}),
+                savedSessionIdentity:
+                  tab.savedSessionIdentity?.id === session.id &&
+                  tab.savedSessionIdentity.filePath === session.filePath
+                    ? tab.savedSessionIdentity
+                    : savedSessionIdentity(session),
+                currentModel:
+                  tab.resumeModelUnconfirmed === undefined
+                    ? (session.model ?? tab.currentModel)
+                    : tab.currentModel,
                 currentThinking: session.thinkingLevel ?? tab.currentThinking,
                 currentThinkingConfigured:
                   session.configuredThinkingLevel ??
@@ -1223,18 +1640,28 @@ function App() {
                   tab.currentThinkingConfigured,
                 primaryProviderPinned: session.primaryProviderPinned,
                 primaryProviderPinPending: false,
-              }
+              })
             : tab,
         ),
       )
       const workspaceSelectionRequest = workspaceSelectionRequestRef.current
       const payloadRevision = payloadRevisionRef.current
+      const acceptedRuntimeRecheck = acceptedRuntimeRecheckRef.current
       void loadBootstrap()
         .then((next) => {
           if (disposed || payloadRevision !== payloadRevisionRef.current) return
           const latest = discoveredSessionsRef.current.get(event.terminalId)
           if (latest && latest.id !== session.id) return
-          applyPayload(mergeSessionIntoPayload(next, latest ?? session, next.runtime.platform))
+          // Keep the discovered session, but a snapshot started before a manual check must
+          // not put its older runtime status back in Settings.
+          const rechecked = acceptedRuntimeRecheckRef.current
+          const current =
+            rechecked && rechecked !== acceptedRuntimeRecheck
+              ? { ...next, runtime: rechecked }
+              : next
+          applyPayload(
+            mergeSessionIntoPayload(current, latest ?? session, current.runtime.platform),
+          )
           if (
             sessionSelectionRequest !== null &&
             sessionSelectionRequest === sessionSelectionRequestRef.current &&
@@ -1314,6 +1741,33 @@ function App() {
       if (disposed) return
       if (endedRuntimeTerminalIdsRef.current.includes(event.terminalId)) return
       const terminal = tabsRef.current.find((tab) => tab.id === event.terminalId)
+      const savedPath = event.savedAnswerPath
+      if (
+        savedPath &&
+        (terminal || unpublishedTerminalIdsRef.current.has(event.terminalId)) &&
+        (discoveredSessionsRef.current.get(event.terminalId)?.filePath ?? terminal?.sessionPath) ===
+          savedPath
+      ) {
+        setTabAttention((current) => {
+          if (
+            current.activeTabId === event.terminalId ||
+            current.unreadAnswerPaths.get(event.terminalId) === savedPath
+          )
+            return current
+          const paths = new Map(current.unreadAnswerPaths)
+          paths.set(event.terminalId, savedPath)
+          return { ...current, unreadAnswerPaths: paths }
+        })
+      }
+      if (event.kind === "toolApprovalPending" || event.kind === "toolApprovalCleared") {
+        if (!terminal && (launchingRef.current || restartingTerminalIdsRef.current.size > 0)) {
+          rememberPendingRuntimeTab(earlyApprovals, event)
+        }
+        // Apply independently of the runtime health batch so a discovery,
+        // publication and a cue in one React commit keep native IPC order.
+        setTabs((current) => current.map((tab) => applyRuntimeEventToTab(tab, event)))
+        return
+      }
       // Error records may omit their model. Classification must follow IPC order,
       // including model changes waiting for a frame or a batched React commit.
       if (
@@ -1336,7 +1790,9 @@ function App() {
           pendingProxyErrorsRef.current,
           event,
           runtimeModelsRef.current.get(event.terminalId)?.currentModel ??
-            terminal?.currentModel ??
+            (explicitResumeTerminalIdsRef.current.has(event.terminalId)
+              ? undefined
+              : terminal?.currentModel) ??
             earlyRuntimeRef.current.get(event.terminalId)?.currentModel,
           proxyProvidersRef.current,
         )
@@ -1345,14 +1801,17 @@ function App() {
       }
       // A watcher can report before the start IPC acknowledgement publishes its tab.
       // Retain state, not an unbounded event log; incidents still consume every event once.
-      const prepublication =
-        !terminal &&
-        launchingRef.current &&
-        [...pendingLaunchDiscoveriesRef.current.values()].some(
-          (pending) => pending.terminalId === null,
-        )
+      const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
+      const prepublication = pendingLaunch !== undefined
       if (prepublication) {
         rememberPendingRuntimeTab(earlyRuntimeRef.current, event)
+        const early = earlyRuntimeRef.current.get(event.terminalId)
+        if (early && pendingLaunch.startupModel) {
+          rememberStartupAttestation(event.terminalId, {
+            ...early,
+            requestedStartupModel: pendingLaunch.startupModel,
+          })
+        }
       }
       queueRuntimeEvent(event, terminal?.label ?? null, prepublication)
       const feedback = runtimeEventFeedback(event)
@@ -1400,13 +1859,21 @@ function App() {
       runtimeFrame = null
       pendingRuntimeEvents = []
       earlyRuntime.clear()
+      earlyApprovals.clear()
       runtimeModels.clear()
       void unlistenSession.then((stop) => stop?.())
       void unlistenSessionTitle.then((stop) => stop?.())
       void unlistenRuntime.then((stop) => stop?.())
       void unlistenUpdate.then((stop) => stop?.())
     }
-  }, [applyPayload, changeUpdateSource, pushToast, showError, updateReminderAllowed])
+  }, [
+    applyPayload,
+    changeUpdateSource,
+    keepAnswerPaths,
+    pushToast,
+    showError,
+    updateReminderAllowed,
+  ])
 
   const checkForUpdates = useCallback(async () => {
     const request = ++updateCheckRequestRef.current
@@ -1584,6 +2051,53 @@ function App() {
     if (!payload || !selectedWorkspace) return []
     return payload.sessions.filter((session) => session.projectKey === selectedWorkspace.key)
   }, [payload, selectedWorkspace])
+  const answerComparisonOpen =
+    answerComparisonKey !== null && answerComparisonKey === selectedWorkspace?.key
+  useLayoutEffect(() => {
+    if (answerComparisonKey !== null && !answerComparisonOpen) setAnswerComparisonKey(null)
+  }, [answerComparisonKey, answerComparisonOpen])
+  const canCompareSavedAnswers = useMemo(
+    () =>
+      new Set(
+        workspaceSessions
+          .filter((session) => session.hasMessages)
+          .map((session) => session.filePath),
+      ).size >= 2,
+    [workspaceSessions],
+  )
+
+  const bookmarkSessions = useMemo(
+    () =>
+      payload && selectedWorkspace
+        ? projectBookmarkCandidates(payload.sessions, selectedWorkspace)
+        : [],
+    [payload, selectedWorkspace],
+  )
+
+  useLayoutEffect(() => {
+    if (!transcriptBookmarkReader || !projectBookmarkScope) return
+    if (
+      selectedWorkspace?.path !== projectBookmarkScope.workspacePath ||
+      !bookmarkSessions.some((session) =>
+        bookmarkMatchesSession(projectBookmarkScope.bookmark, session),
+      )
+    ) {
+      closeTranscript()
+    }
+  }, [
+    bookmarkSessions,
+    closeTranscript,
+    projectBookmarkScope,
+    selectedWorkspace?.path,
+    transcriptBookmarkReader,
+  ])
+
+  const [scheduleWorkspacePath, setScheduleWorkspacePath] = useState<string | null>(null)
+  const scheduleDialogOpen =
+    scheduleWorkspacePath !== null && scheduleWorkspacePath === selectedWorkspace?.path
+  useEffect(() => {
+    if (scheduleWorkspacePath !== null && !scheduleDialogOpen) setScheduleWorkspacePath(null)
+  }, [scheduleDialogOpen, scheduleWorkspacePath])
 
   const visibleSessions = useMemo(() => {
     const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
@@ -1625,7 +2139,7 @@ function App() {
         setSelectedSessionPath(target.sessionPath)
       }
     },
-    [tabs],
+    [setActiveTabId, tabs],
   )
   const focusTerminal = useCallback(
     (tabId: string) => {
@@ -1727,6 +2241,150 @@ function App() {
       }
     }
   }, [acceptStartupWorkspaceWarning, applyPayload, lang, refresh, showError])
+
+  const addingLinkedWorktree = useRef(false)
+  const applyWorktreeRegistration = useCallback(
+    (observedRevision: number, patch: WorktreeRegistration | null) => {
+      if (!mountedRef.current || observedRevision !== payloadRevisionRef.current) return false
+      if (!patch) return true
+      ++payloadRevisionRef.current
+      setPayload((current) => {
+        if (!current) return current
+        const workspace = {
+          ...patch.workspace,
+          ...current.sessions.reduce(
+            (summary, session) =>
+              session.projectKey === patch.workspace.key
+                ? {
+                    sessionCount: summary.sessionCount + 1,
+                    lastActive: Math.max(summary.lastActive, session.updatedAt),
+                  }
+                : summary,
+            { sessionCount: 0, lastActive: 0 },
+          ),
+        }
+        // Retrying an already registered item must not move it to the front.
+        const existing = current.workspaces.findIndex((item) => item.key === workspace.key)
+        const workspaces =
+          existing >= 0 && current.workspaces[existing].pinned
+            ? current.workspaces.map((item, index) => (index === existing ? workspace : item))
+            : [workspace, ...current.workspaces.filter((item) => item.key !== workspace.key)]
+        return {
+          ...current,
+          settings: {
+            ...current.settings,
+            recentWorkspaces: patch.recentWorkspaces,
+            hiddenWorkspaces: patch.hiddenWorkspaces,
+          },
+          workspaces,
+        }
+      })
+      return true
+    },
+    [],
+  )
+  const addLinkedWorktree = useCallback(
+    async (workspacePath: string, row: LinkedGitWorktree) => {
+      if (addingLinkedWorktree.current) return "busy" as const
+      if (
+        !mountedRef.current ||
+        currentWorkspacePathRef.current !== workspacePath ||
+        startupWorkspaceWarningRef.current ||
+        settingsRecoveryRef.current ||
+        isInstallingClientUpdate()
+      ) {
+        throw new Error("Cannot add a project in the current view")
+      }
+      addingLinkedWorktree.current = true
+      try {
+        const observedRevision = payloadRevisionRef.current
+        const result = await addProjectWorktree(workspacePath, row)
+        if (result.kind === "limitReached") return result.kind
+        if (applyWorktreeRegistration(observedRevision, result.registration)) return result.kind
+
+        // A newer broader payload won. Re-read only committed registration;
+        // never bootstrap (which can recover or scan unrelated session files).
+        for (let attempt = 0; attempt < 2 && mountedRef.current; attempt += 1) {
+          const revision = payloadRevisionRef.current
+          try {
+            const latest = await readProjectWorktreeRegistration(row.path)
+            if (applyWorktreeRegistration(revision, latest))
+              return latest ? result.kind : ("removed" as const)
+          } catch {
+            break
+          }
+        }
+        return "savedNeedsRefresh" as const
+      } finally {
+        addingLinkedWorktree.current = false
+      }
+    },
+    [applyWorktreeRegistration, isInstallingClientUpdate],
+  )
+
+  const handleReconnectWorkspace = useCallback(
+    async (workspace: WorkspaceSummary) => {
+      if (!workspace.directoryMissing || reconnectWorkspaceInFlightRef.current || workspaceBusyKey)
+        return
+      const request = workspaceSelectionRequestRef.current
+      const current = () =>
+        mountedRef.current &&
+        request === workspaceSelectionRequestRef.current &&
+        currentWorkspacePathRef.current === workspace.path &&
+        !startupWorkspaceWarningRef.current &&
+        !settingsRecoveryRef.current &&
+        !isInstallingClientUpdate()
+      const canReconnect = () => {
+        if (!current() || launchingRef.current) return false
+        const platform = runtimePlatformRef.current
+        if (
+          tabsRef.current.some(
+            (tab) =>
+              tab.status === "running" && reconnectPathMatches(tab.cwd, workspace.path, platform),
+          )
+        ) {
+          showError(t(lang, "workspaceReconnectRunning"))
+          return false
+        }
+        return true
+      }
+      if (!canReconnect()) return
+      reconnectWorkspaceInFlightRef.current = true
+      setWorkspaceBusyKey(workspace.key)
+      try {
+        const destination = await open({
+          directory: true,
+          multiple: false,
+          title: t(lang, "workspaceReconnect"),
+        })
+        if (typeof destination !== "string" || !current()) return
+        const accepted = await confirm(
+          t(lang, "workspaceReconnectConfirm").replace(/\{previous\}|\{destination\}/g, (token) =>
+            token === "{previous}" ? workspace.path : destination,
+          ),
+          { title: t(lang, "workspaceReconnect"), kind: "warning" },
+        )
+        if (!accepted || !canReconnect()) return
+        const revision = payloadRevisionRef.current
+        const next = await reconnectWorkspace(workspace.path, destination)
+        if (!mountedRef.current) return
+        if (!current() || revision !== payloadRevisionRef.current) {
+          if (!startupWorkspaceWarningRef.current && !settingsRecoveryRef.current)
+            showNotice(t(lang, "workspaceReconnectRefresh"))
+          return
+        }
+        applyPayload(next, destination)
+        setSelectedSessionPath(null)
+        setSearch("")
+      } catch (error) {
+        if (current()) showError(errorMessage(error, lang))
+      } finally {
+        reconnectWorkspaceInFlightRef.current = false
+        if (mountedRef.current) setWorkspaceBusyKey((key) => (key === workspace.key ? null : key))
+      }
+    },
+    [applyPayload, isInstallingClientUpdate, lang, showError, showNotice, workspaceBusyKey],
+  )
 
   const prepareDroppedProjects = useCallback(
     (paths: string[]) => {
@@ -1845,7 +2503,14 @@ function App() {
   )
 
   const launchSession = useCallback(
-    async (session?: SessionLaunchTarget, initialInput?: string) => {
+    async (
+      session?: SessionLaunchTarget,
+      initialInput?: string,
+      startupModel?: StartupModelSelection,
+      resumeModelSelector?: string,
+      onStarted?: () => void,
+      resumeIdentity?: SavedSessionIdentity & { copyWriteNonce?: string },
+    ) => {
       if (
         !payload ||
         startupWorkspaceWarningRef.current ||
@@ -1863,24 +2528,71 @@ function App() {
         showError(t(lang, "requireOmp"))
         return
       }
-      if (session) {
+      if (
+        startupModel &&
+        (session || !launchPresetIsAvailable(ompConfig?.models ?? [], startupModel))
+      ) {
+        showError(t(lang, "projectLaunchPresetUnavailable"))
+        return
+      }
+      if (resumeModelSelector !== undefined) {
+        const candidates = ompConfig?.models.filter(
+          (model) =>
+            (model.kind ?? "chat") === "chat" &&
+            model.selector.toLowerCase() === resumeModelSelector.toLowerCase(),
+        )
+        if (
+          !session ||
+          initialInput ||
+          !candidates ||
+          candidates.length !== 1 ||
+          candidates[0].selector !== resumeModelSelector ||
+          !candidates[0].available
+        )
+          return
+      }
+      if (session && !resumeIdentity?.copyWriteNonce) {
         const platform = payload.runtime.platform
-        const existing = tabs.find(
-          (tab) => tab.status === "running" && tabMatchesSession(tab, session, platform),
+        const existing = (resumeModelSelector === undefined ? tabs : tabsRef.current).find(
+          (tab) =>
+            tab.status === "running" &&
+            (resumeIdentity
+              ? closedSavedTab(tab)?.createdAt === resumeIdentity.createdAt &&
+                tab.sessionId === session.id &&
+                tab.sessionPath === session.filePath &&
+                tab.savedSessionIdentity?.cwd === resumeIdentity.cwd
+              : tabMatchesSession(tab, session, platform)),
         )
         if (existing) {
+          if (resumeModelSelector !== undefined) {
+            showNotice(t(lang, "transcriptResumeModelAlreadyRunning"))
+            return
+          }
           focusTab(existing.id)
           if (initialInput) await queueInitialInput(existing.id, initialInput)
-          return
+          return true
         }
+      }
+      if (
+        payload.workspaces.some(
+          (workspace) =>
+            workspace.directoryMissing &&
+            reconnectPathMatches(workspace.path, cwd, payload.runtime.platform),
+        )
+      ) {
+        showError(t(lang, "workspaceFolderMissingError"))
+        return
       }
       const launchKey = session?.id ?? "new"
       launchingRef.current = true
       setLaunching(launchKey)
       const tabSelectionRequest = tabSelectionRequestRef.current
+      const workspaceSelectionRequest = workspaceSelectionRequestRef.current
+      const reopenFocusOrigin = resumeIdentity ? document.activeElement : null
       const pendingDiscovery = Symbol()
       pendingLaunchDiscoveriesRef.current.set(pendingDiscovery, {
         freshSession: !session,
+        startupModel,
         terminalId: null,
         workspaceSelectionRequest: workspaceSelectionRequestRef.current,
         superseded: false,
@@ -1890,9 +2602,31 @@ function App() {
           lang,
           "reclaimSessionLeaseConfirm",
           (forceSessionLease) =>
-            startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+            startupModel
+              ? startTerminal(cwd, null, 120, 36, null, forceSessionLease, startupModel)
+              : resumeModelSelector !== undefined || resumeIdentity
+                ? startTerminal(
+                    cwd,
+                    session?.filePath ?? null,
+                    120,
+                    36,
+                    null,
+                    forceSessionLease,
+                    null,
+                    resumeModelSelector,
+                    resumeIdentity && {
+                      id: resumeIdentity.id,
+                      cwd: resumeIdentity.cwd,
+                      createdAt: resumeIdentity.createdAt,
+                      ...(resumeIdentity.copyWriteNonce && {
+                        copyWriteNonce: resumeIdentity.copyWriteNonce,
+                      }),
+                    },
+                  )
+                : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
         )
         if (!started) return
+        onStarted?.()
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
         const discoveredSession = discoveredSessionsRef.current.get(started.terminalId) ?? null
         const runtimeSession = session ?? discoveredSession
@@ -1900,17 +2634,18 @@ function App() {
           ompConfig?.roles.find((role) => role.role === "default")?.selector ?? ""
         const initialSelector = sessionModelSelection(
           ompConfig?.models.filter((model) => (model.kind ?? "chat") === "chat") ?? [],
-          runtimeSession?.model ?? defaultSelector,
+          resumeModelSelector ?? runtimeSession?.model ?? (startupModel ? "" : defaultSelector),
         )
         const initialConfiguredThinking =
           initialSelector.thinking ??
           runtimeSession?.configuredThinkingLevel ??
           runtimeSession?.thinkingLevel ??
-          ompConfig?.defaultThinkingLevel ??
+          (startupModel ? null : ompConfig?.defaultThinkingLevel) ??
           null
         const initialThinking = runtimeSession?.thinkingLevel ?? initialConfiguredThinking
         const tab: TerminalTab = {
           id: started.terminalId,
+          ...readStartedApproval(started),
           label:
             runtimeSession?.title ??
             `${lang === "en" ? "New" : lang === "zh" ? "新建" : "Новая"} · ${
@@ -1921,6 +2656,11 @@ function App() {
           processId: started.processId,
           sessionId: session?.id ?? discoveredSession?.id ?? null,
           sessionPath: session?.filePath ?? discoveredSession?.filePath ?? null,
+          savedSessionIdentity: savedSessionIdentity(runtimeSession),
+          preserveFocusOnAttach:
+            resumeIdentity !== undefined &&
+            document.activeElement !== reopenFocusOrigin &&
+            document.activeElement !== document.body,
           status: "running",
           activity: "idle",
           exitCode: null,
@@ -1928,6 +2668,11 @@ function App() {
           switching: false,
           switchRecovery: null,
           currentModel: initialSelector.base || undefined,
+          requestedStartupModel: startupModel,
+          resumeModelUnconfirmed:
+            resumeModelSelector === undefined
+              ? undefined
+              : !earlyRuntimeRef.current.get(started.terminalId)?.currentModel,
           currentModelRole: null,
           currentThinking: initialThinking,
           currentThinkingConfigured: initialConfiguredThinking,
@@ -1942,16 +2687,16 @@ function App() {
             ...discovery,
             terminalId: tab.id,
           })
-        const early = earlyRuntimeRef.current.get(tab.id)
-        const publishedTab: TerminalTab = early
-          ? {
-              ...tab,
-              ...Object.fromEntries(
-                Object.entries(early).filter(([, value]) => value !== undefined),
-              ),
-            }
-          : tab
-        if (publishedTab.currentModel)
+        const earlyState = earlyRuntimeRef.current.get(tab.id)
+        const { startupPresetAttested, startupPresetAutoSeen, ...early } = earlyState ?? {}
+        const publishedTab = settleProjectPresetRequest({
+          ...tab,
+          ...Object.fromEntries(Object.entries(early).filter(([, value]) => value !== undefined)),
+          requestedStartupModel: startupPresetAttested ? undefined : tab.requestedStartupModel,
+          startupPresetAutoSeen: startupPresetAttested ? undefined : startupPresetAutoSeen,
+        })
+        if (resumeModelSelector !== undefined) explicitResumeTerminalIdsRef.current.add(tab.id)
+        if (publishedTab.currentModel && !publishedTab.resumeModelUnconfirmed)
           runtimeModelsRef.current.set(tab.id, {
             currentModel: publishedTab.currentModel,
             currentModelRole: publishedTab.currentModelRole,
@@ -1959,9 +2704,18 @@ function App() {
         unpublishedTerminalIdsRef.current.add(tab.id)
         setTabs((current) => [...current, publishedTab])
         // Publish the new terminal without taking back a newer explicit tab choice.
-        if (tabSelectionRequest === tabSelectionRequestRef.current) setActiveTabId(tab.id)
+        if (
+          tabSelectionRequest === tabSelectionRequestRef.current &&
+          (!resumeIdentity || workspaceSelectionRequest === workspaceSelectionRequestRef.current)
+        )
+          setActiveTabId(tab.id)
+        return true
       } catch (error) {
-        showError(errorMessage(error, lang))
+        showError(
+          backendErrorCode(error) === "reopen_session_unavailable"
+            ? t(lang, "reopenClosedSessionUnavailable")
+            : errorMessage(error, lang),
+        )
       } finally {
         if (pendingLaunchDiscoveriesRef.current.get(pendingDiscovery)?.terminalId === null)
           pendingLaunchDiscoveriesRef.current.delete(pendingDiscovery)
@@ -1977,10 +2731,130 @@ function App() {
       ompConfig,
       payload,
       queueInitialInput,
+      readStartedApproval,
       selectedWorkspace,
+      setActiveTabId,
       showError,
+      showNotice,
       tabs,
     ],
+  )
+
+  const saveProjectPreset = useCallback(
+    async (
+      workspace: WorkspaceSummary,
+      previous: WorkspaceLaunchPreset | null,
+      preset: WorkspaceLaunchPreset | null,
+    ) => {
+      if (currentWorkspacePathRef.current !== workspace.path) return false
+      const selectionRequest = workspaceSelectionRequestRef.current
+      const revision = ++payloadRevisionRef.current
+      try {
+        const result = await saveSettingsBundle({
+          update: {
+            workspaceLaunchPreset: {
+              workspacePath: workspace.path,
+              workspaceKey: workspace.key,
+              previous,
+              preset,
+            },
+          },
+          ompConfig: null,
+        })
+        if (revision === payloadRevisionRef.current) applyPayload(result.bootstrap)
+        else void refresh()
+        if (
+          preset &&
+          mountedRef.current &&
+          currentWorkspacePathRef.current === workspace.path &&
+          workspaceSelectionRequestRef.current === selectionRequest &&
+          result.bootstrap.workspaces.some(
+            (candidate) => candidate.key === workspace.key && candidate.path === workspace.path,
+          )
+        ) {
+          setSelectedPreset({ workspaceKey: workspace.key, preset })
+        }
+        return true
+      } catch (error) {
+        showError(errorMessage(error, lang))
+        return false
+      }
+    },
+    [applyPayload, lang, refresh, showError],
+  )
+
+  const reopenClosedSavedTab = useCallback(async () => {
+    if (
+      !lastClosedSavedTab ||
+      !payload?.runtime.ompAvailable ||
+      startupWorkspaceWarningRef.current ||
+      launchingRef.current ||
+      reopeningClosedTabRef.current ||
+      closingSavedTerminalIds.current.size > 0 ||
+      isInstallingClientUpdate()
+    )
+      return
+    const target = lastClosedSavedTab
+    const session = resolveClosedSavedTab(target, payload.sessions)
+    if (!session) {
+      showError(t(lang, "reopenClosedSessionUnavailable"))
+      return
+    }
+    reopeningClosedTabRef.current = true
+    try {
+      if (await launchSession(session, undefined, undefined, undefined, undefined, target)) {
+        setLastClosedSavedTab((current) => (current === target ? null : current))
+      }
+    } finally {
+      reopeningClosedTabRef.current = false
+    }
+  }, [isInstallingClientUpdate, lang, lastClosedSavedTab, launchSession, payload, showError])
+
+  const copyProjectPreset = useCallback(
+    async (
+      source: WorkspaceSummary,
+      destination: WorkspaceSummary,
+      preset: WorkspaceLaunchPreset,
+    ) => {
+      if (currentWorkspacePathRef.current !== source.path) return false
+      try {
+        const copied = await copyWorkspaceLaunchPreset({
+          sourcePath: source.path,
+          sourceKey: source.key,
+          destinationPath: destination.path,
+          destinationKey: destination.key,
+          preset,
+        })
+        setPayload((current) => {
+          if (
+            !current?.workspaces.some(
+              (workspace) =>
+                workspace.key === destination.key &&
+                workspace.path === destination.path &&
+                workspace.pinned,
+            )
+          )
+            return current
+          const presets = current.settings.workspaceLaunchPresets ?? {}
+          const existing = presets[destination.key] ?? []
+          if (existing.length >= 8 || existing.some((item) => item.name === copied.name))
+            return current
+          return {
+            ...current,
+            settings: {
+              ...current.settings,
+              workspaceLaunchPresets: { ...presets, [destination.key]: [...existing, copied] },
+            },
+          }
+        })
+        showNotice(t(lang, "projectLaunchPresetCopied"))
+        return true
+      } catch (error) {
+        showError(errorMessage(error, lang))
+        return false
+      }
+    },
+    [lang, showError, showNotice],
   )
 
   const openAndRereadSession = useCallback(
@@ -2060,6 +2934,7 @@ function App() {
     lang,
     payload?.runtime.ompAvailable,
     selectedWorkspace?.path,
+    setActiveTabId,
     showError,
     tabs,
     updateSourceTerminalId,
@@ -2268,7 +3143,7 @@ function App() {
           model,
           thinking,
           thinkingOptionsForModel(targetModel),
-          tab.currentModel ?? null,
+          tab.resumeModelUnconfirmed ? null : (tab.currentModel ?? null),
           tab.currentThinking ?? null,
           tab.currentThinkingConfigured ?? tab.currentThinking ?? null,
         )
@@ -2283,7 +3158,11 @@ function App() {
                   ...candidate,
                   switching: false,
                   switchRecovery: null,
+                  requestedStartupModel: undefined,
+                  startupPresetAutoSeen: undefined,
                   currentModel: runtime.model,
+                  resumeModelUnconfirmed:
+                    candidate.resumeModelUnconfirmed === undefined ? undefined : false,
                   currentModelRole: runtime.modelRole,
                   currentThinking: runtime.thinkingLevel,
                   currentThinkingConfigured: runtime.configuredThinkingLevel,
@@ -2432,7 +3311,9 @@ function App() {
         tab.activity === "thinking" ||
         tab.sessionPath === null ||
         tab.switching ||
+        tab.resumeModelUnconfirmed ||
         tab.switchRecovery ||
+        projectPresetEvidence(tab).pending ||
         tab.primaryProviderPinPending ||
         tab.primaryProviderPinned === pinned
       ) {
@@ -2487,14 +3368,20 @@ function App() {
         completionNotifiedRef.current.delete(terminalId)
         completionNotifiedRef.current.delete(started.terminalId)
 
+        const approval = readStartedApproval(started)
         setTabs((current) =>
           current.map((candidate) =>
-            replaceTerminalAfterRestart(
-              candidate.id === terminalId ? { ...candidate, ...runtimeModel } : candidate,
-              terminalId,
-              started,
-              pinned,
-            ),
+            candidate.id === terminalId
+              ? {
+                  ...replaceTerminalAfterRestart(
+                    { ...candidate, ...runtimeModel, resumeModelUnconfirmed: undefined },
+                    terminalId,
+                    started,
+                    pinned,
+                  ),
+                  ...approval,
+                }
+              : candidate,
           ),
         )
         setActiveTabId((current) => (current === terminalId ? started.terminalId : current))
@@ -2535,8 +3422,32 @@ function App() {
         showError(errorMessage(error, langRef.current))
       }
     },
-    [changeUpdateSource, isInstallingClientUpdate, refresh, showError, showNotice],
+    [
+      changeUpdateSource,
+      isInstallingClientUpdate,
+      readStartedApproval,
+      refresh,
+      setActiveTabId,
+      showError,
+      showNotice,
+    ],
   )
+
+  const setTabWorkingLabel = useCallback((tabId: string, value: string | null) => {
+    if (launchingRef.current || activeTabIdRef.current !== tabId) return
+    const workingLabel = value === null ? undefined : parseTerminalWorkingLabel(value)
+    if (workingLabel === null) return
+    setTabs((current) =>
+      current.map((tab) =>
+        tab.id === tabId &&
+        !tab.switching &&
+        !tab.primaryProviderPinPending &&
+        tab.workingLabel !== workingLabel
+          ? { ...tab, workingLabel }
+          : tab,
+      ),
+    )
+  }, [])
 
   const handleReorderTabs = useCallback((draggedId: string, targetId: string) => {
     setTabs((current) => reorderTerminalTabs(current, draggedId, targetId))
@@ -2548,7 +3459,7 @@ function App() {
   }, [tabs])
 
   const performCloseTab = useCallback(
-    (terminalId: string) => {
+    (terminalId: string, nativeAlreadyClosed = false) => {
       forgetTerminalContinuity(terminalId)
       rememberEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, terminalId)
       setRuntimeIncidentState((current) =>
@@ -2565,9 +3476,13 @@ function App() {
       completionNotifiedRef.current.delete(terminalId)
       restartingTerminalIdsRef.current.delete(terminalId)
       restartExitEventsRef.current.delete(terminalId)
-      void closeTerminal(terminalId)
-        .then(() => refresh())
-        .catch((error) => showError(errorMessage(error, lang)))
+      if (nativeAlreadyClosed) {
+        void refresh()
+      } else {
+        void closeTerminal(terminalId)
+          .then(() => refresh())
+          .catch((error) => showError(errorMessage(error, lang)))
+      }
       setTabs((current) => {
         const index = current.findIndex((tab) => tab.id === terminalId)
         const remaining = current.filter((tab) => tab.id !== terminalId)
@@ -2578,39 +3493,76 @@ function App() {
         return remaining
       })
     },
-    [lang, refresh, showError],
+    [lang, refresh, setActiveTabId, showError],
   )
 
   const closeSuccessfulTabs = useCallback(() => {
     if (closingSuccessfulTabsRef.current) return
     // Recheck the current tabs, not the count from the triggering render.
-    const completed = tabsRef.current.filter(isSuccessfulTerminalTab)
+    const completed = tabsRef.current.filter(
+      (tab) => isSuccessfulTerminalTab(tab) && !closingSavedTerminalIds.current.has(tab.id),
+    )
     if (completed.length === 0) return
     closingSuccessfulTabsRef.current = true
     for (const tab of completed) performCloseTab(tab.id)
   }, [performCloseTab])
 
   const closeTab = useCallback(
-    (terminalId: string) => {
-      const target = tabs.find((tab) => tab.id === terminalId)
+    (terminalId: string, rememberSavedSession = true) => {
+      const target = tabsRef.current.find((tab) => tab.id === terminalId)
       if (!target || target.switching || target.primaryProviderPinPending) return
+      const close = () => {
+        const current = tabsRef.current.find((tab) => tab.id === terminalId)
+        if (!current || current.switching || current.primaryProviderPinPending) return
+        if (closingSavedTerminalIds.current.has(terminalId)) return
+        const closedSession = rememberSavedSession ? closedSavedTab(current) : null
+        if (!closedSession) {
+          performCloseTab(terminalId)
+          return
+        }
+        const sequence = ++closedSavedTabSequenceRef.current
+        closingSavedTerminalIds.current.add(terminalId)
+        setSavedCloseCount(closingSavedTerminalIds.current.size)
+        void closeSavedTerminal(terminalId)
+          .then((confirmedExit) => {
+            if (!mountedRef.current) return
+            if (confirmedExit && sequence > rememberedCloseSequenceRef.current) {
+              rememberedCloseSequenceRef.current = sequence
+              setLastClosedSavedTab(closedSession)
+            } else if (!confirmedExit) {
+              setLastClosedSavedTab((record) =>
+                record?.id === closedSession.id &&
+                record.filePath === closedSession.filePath &&
+                record.cwd === closedSession.cwd &&
+                record.createdAt === closedSession.createdAt
+                  ? null
+                  : record,
+              )
+              showNotice(t(langRef.current, "savedSessionClosedWithoutReopen"))
+            }
+            performCloseTab(terminalId, true)
+          })
+          .catch((error) => showError(errorMessage(error, langRef.current)))
+          .finally(() => {
+            closingSavedTerminalIds.current.delete(terminalId)
+            if (mountedRef.current) setSavedCloseCount(closingSavedTerminalIds.current.size)
+          })
+      }
       if (target.status === "running") {
         void confirm(t(lang, "stopAndCloseConfirm"), {
           title: target.label,
           kind: "warning",
         }).then(
           (shouldClose) => {
-            if (shouldClose) {
-              performCloseTab(terminalId)
-            }
+            if (shouldClose) close()
           },
           (error) => showError(errorMessage(error, lang)),
         )
       } else {
-        performCloseTab(terminalId)
+        close()
       }
     },
-    [lang, performCloseTab, showError, tabs],
+    [lang, performCloseTab, showError, showNotice],
   )
 
   useEffect(() => {
@@ -2645,7 +3597,7 @@ function App() {
           (forceSessionLease) => deleteSession(session.filePath, forceSessionLease),
         )
         if (!next) return
-        for (const tab of matchingTabs) closeTab(tab.id)
+        for (const tab of matchingTabs) closeTab(tab.id, false)
         // An acknowledged deletion is authoritative even if other files failed discovery.
         setSelectedSessionPath((current) => (current === session.filePath ? null : current))
         applyPayload(next)
@@ -2733,6 +3685,20 @@ function App() {
     [renameValue, renamingSessionPath, updateSessionTitlePin],
   )
 
+  const setTabTextSize = useCallback((tabId: string, textSizeOverride: number | undefined) => {
+    if (launchingRef.current) return
+    setTabs((current) =>
+      current.map((tab) =>
+        tab.id === tabId &&
+        !tab.switching &&
+        !tab.primaryProviderPinPending &&
+        tab.textSizeOverride !== textSizeOverride
+          ? { ...tab, textSizeOverride }
+          : tab,
+      ),
+    )
+  }, [])
+
   const toggleTabTitlePin = useCallback(
     (tab: TerminalTab) => {
       if (!payload) return
@@ -2761,6 +3727,7 @@ function App() {
   const handleExit = useCallback(
     (event: PtyExitEvent) => {
       earlyRuntimeRef.current.delete(event.terminalId)
+      earlyApprovalRef.current.delete(event.terminalId)
       if (!restartingTerminalIdsRef.current.has(event.terminalId))
         runtimeModelsRef.current.delete(event.terminalId)
       rememberEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
@@ -2775,7 +3742,9 @@ function App() {
       }
       if (completionNotifiedRef.current.has(event.terminalId)) return
       completionNotifiedRef.current.add(event.terminalId)
-      pendingInitialInputRef.current.delete(event.terminalId)
+      if (pendingInitialInputRef.current.delete(event.terminalId)) {
+        showError(t(lang, "transcriptRereadNotSent"))
+      }
       readyTerminalIdsRef.current.delete(event.terminalId)
       const pendingUpdate =
         pendingUpdateRestartRef.current?.updateTerminalId === event.terminalId
@@ -2825,6 +3794,7 @@ function App() {
               pinnedTitle: pendingUpdate.sourceTab.pinnedTitle,
               cwd: pendingUpdate.sourceTab.cwd,
               filePath: pendingUpdate.sourceTab.sessionPath,
+              createdAt: pendingUpdate.sourceTab.savedSessionIdentity?.createdAt,
               model: pendingUpdate.sourceTab.currentModel ?? null,
               thinkingLevel: pendingUpdate.sourceTab.currentThinking ?? null,
               configuredThinkingLevel: pendingUpdate.sourceTab.currentThinkingConfigured ?? null,
@@ -2845,10 +3815,109 @@ function App() {
       lang,
       launchSession,
       refresh,
+      showError,
       showNotice,
       tabs,
     ],
   )
+
+  const navigationEnterHeld = useRef(false)
+  useEffect(() => {
+    const stopRepeatedEnter = (event: KeyboardEvent) => {
+      if (!navigationEnterHeld.current || event.key !== "Enter") return
+      if (!event.repeat) {
+        navigationEnterHeld.current = false
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    const releaseEnter = (event: KeyboardEvent) => {
+      if (event.key === "Enter") navigationEnterHeld.current = false
+    }
+    const reset = () => {
+      navigationEnterHeld.current = false
+    }
+    window.addEventListener("keydown", stopRepeatedEnter, true)
+    window.addEventListener("keyup", releaseEnter, true)
+    window.addEventListener("blur", reset)
+    return () => {
+      window.removeEventListener("keydown", stopRepeatedEnter, true)
+      window.removeEventListener("keyup", releaseEnter, true)
+      window.removeEventListener("blur", reset)
+    }
+  }, [])
+
+  const navigationAvailable = Boolean(
+    payload &&
+    !startupWorkspaceWarning &&
+    !settingsRecovery &&
+    !installingClientUpdate &&
+    !launching &&
+    !incidentCenterOpen &&
+    !resourceHealthOpen &&
+    !settingsOpen &&
+    !codexOpen &&
+    !ompFilePickerOpen &&
+    !copySession &&
+    !pendingOmpImportPath &&
+    !transcriptSession &&
+    !dialogueSearchOpen &&
+    !scheduleDialogOpen &&
+    !projectPromptDraft &&
+    !answerComparisonOpen &&
+    !projectSwitcherOpen &&
+    fileReferencesPath === null &&
+    !showInstructions &&
+    !presetEditorWorkspace &&
+    !navigationTabPickerOpen,
+  )
+  useEffect(() => {
+    if (!navigationAvailable) setNavigationOpen(false)
+  }, [navigationAvailable])
+  useEffect(() => {
+    if (tabs.length === 0) setNavigationTabPickerOpen(false)
+  }, [tabs.length])
+  const openDesktopNavigation = () => {
+    if (
+      navigationAvailable &&
+      !launchingRef.current &&
+      !isInstallingClientUpdate() &&
+      !document.querySelector('[aria-modal="true"]')
+    )
+      setNavigationOpen(true)
+  }
+  useLayoutEffect(() => {
+    if (!navigationFocusWorkspace) return
+    setNavigationFocusWorkspace(false)
+    document.getElementById("workspace-main")?.focus({ preventScroll: true })
+  }, [navigationFocusWorkspace])
+  const navigateTo = (where: NavigationDestination, fromEnter: boolean) => {
+    if (
+      !navigationOpen ||
+      !navigationAvailable ||
+      launchingRef.current ||
+      isInstallingClientUpdate()
+    )
+      return
+    // A held Enter belongs to the navigation dialog, not the next screen's focused control.
+    navigationEnterHeld.current = fromEnter
+    setNavigationOpen(false)
+    if (where === "workspace") {
+      if (!selectedWorkspace) return
+      ++sessionSelectionRequestRef.current
+      setActiveTabId(null)
+      setNavigationFocusWorkspace(true)
+    } else if (where === "tabs") {
+      if (tabsRef.current.length) setNavigationTabPickerOpen(true)
+    } else if (where === "settings") {
+      setSettingsOpenedAt(Date.now())
+    } else if (where === "resources") {
+      openResourceHealth()
+    } else if (where === "incidents") {
+      openIncidentCenter()
+    }
+  }
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -2860,20 +3929,43 @@ function App() {
       )
         return
       if (
+        answerComparisonOpen ||
         incidentCenterOpen ||
+        presetEditorWorkspace ||
+        dialogueSearchOpen ||
+        projectSwitcherOpen ||
+        fileReferencesPath !== null ||
         resourceHealthOpen ||
+        scheduleDialogOpen ||
         settingsOpen ||
         codexOpen ||
         ompFilePickerOpen ||
+        projectPromptDraft ||
         copySession ||
+        pinModalOpen ||
         pendingOmpImportPath ||
-        transcriptSession
+        transcriptSession ||
+        showInstructions ||
+        navigationOpen ||
+        navigationTabPickerOpen
       )
         return
-      const target = event.target as HTMLElement | null
+      const target = event.target instanceof Element ? event.target : null
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return
       const modifier = (event.ctrlKey || event.metaKey) && !event.altKey
-      if (modifier && event.shiftKey && event.code === "KeyO") {
+      if (modifier && event.shiftKey && event.code === "KeyP") {
+        if (
+          event.repeat ||
+          target?.closest(".xterm") ||
+          !navigationAvailable ||
+          launchingRef.current ||
+          isInstallingClientUpdate() ||
+          document.querySelector('[aria-modal="true"]')
+        )
+          return
+        event.preventDefault()
+        setNavigationOpen(true)
+      } else if (modifier && event.shiftKey && event.code === "KeyO") {
         event.preventDefault()
         void openFolder()
       } else if (modifier && !event.shiftKey && event.code === "KeyB") {
@@ -2888,7 +3980,7 @@ function App() {
       } else if (modifier && event.code === "KeyN") {
         event.preventDefault()
         void launchSession()
-      } else if (modifier && event.code === "KeyW" && activeTabId) {
+      } else if (modifier && !event.shiftKey && event.code === "KeyW" && activeTabId) {
         event.preventDefault()
         closeTab(activeTabId)
       }
@@ -2897,22 +3989,35 @@ function App() {
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [
     activeTabId,
+    answerComparisonOpen,
     changeRailMode,
     closeTab,
     closeTranscript,
     codexOpen,
     focusPersistentRailControl,
+    fileReferencesPath,
     incidentCenterOpen,
+    presetEditorWorkspace,
+    isInstallingClientUpdate,
+    navigationAvailable,
+    navigationOpen,
+    navigationTabPickerOpen,
+    dialogueSearchOpen,
+    projectSwitcherOpen,
     launchSession,
     openFolder,
     ompFilePickerOpen,
+    projectPromptDraft,
     pendingOmpImportPath,
     copySession,
+    pinModalOpen,
     railMode,
     railAutoOpen,
     resourceHealthOpen,
     settingsOpen,
     transcriptSession,
+    showInstructions,
+    scheduleDialogOpen,
   ])
 
   if (settingsRecovery) {
@@ -2940,8 +4045,8 @@ function App() {
         </div>
         <h1>OMP Desktop</h1>
         {refreshing ? (
-          <p>
-            <span className="loading-dot" /> {t("ru", "loading")}
+          <p role="status">
+            <span aria-hidden="true" className="loading-dot" /> {t("ru", "loading")}
           </p>
         ) : (
           <>
@@ -2954,6 +4059,25 @@ function App() {
       </main>
     )
   }
+
+  const storedProjectPresets = selectedWorkspace
+    ? (payload.settings.workspaceLaunchPresets?.[selectedWorkspace.key] ?? [])
+    : []
+  const projectPresets = visibleProjectLaunchPresets(storedProjectPresets)
+  const hasAmbiguousPresets = projectPresets.length !== storedProjectPresets.length
+  const heldPreset =
+    selectedPreset?.workspaceKey === selectedWorkspace?.key ? selectedPreset?.preset : undefined
+  const savedProjectPreset = heldPreset
+    ? projectPresets.find((preset) => sameProjectLaunchPreset(preset, heldPreset))
+    : projectPresets.length === 1
+      ? projectPresets[0]
+      : undefined
+  const showPresetChooser =
+    projectPresets.length > 1 ||
+    (Boolean(heldPreset) && !savedProjectPreset && projectPresets.length > 0)
+  const canLaunchPreset = savedProjectPreset
+    ? launchPresetIsAvailable(ompConfig?.models ?? [], savedProjectPreset.model)
+    : false
 
   return (
     <div
@@ -2986,19 +4110,82 @@ function App() {
         resourceHealth={resourceHealth}
         resourceHealthOpen={resourceHealthOpen}
         resourceTriggerRef={resourceHealthTriggerRef}
+        navigationAvailable={navigationAvailable || navigationOpen || navigationTabPickerOpen}
+        onOpenNavigation={openDesktopNavigation}
         onOpenIncidentCenter={openIncidentCenter}
+        onOpenFileReferences={
+          selectedWorkspace && ["linux", "windows"].includes(payload.runtime.platform)
+            ? () => {
+                if (
+                  document.querySelector('[aria-modal="true"]') ||
+                  launchingRef.current ||
+                  isInstallingClientUpdate()
+                )
+                  return
+                setFileReferencesPath(selectedWorkspace.path)
+              }
+            : undefined
+        }
         onOpenResourceHealth={openResourceHealth}
         onOpenSettings={() => {
           closeTranscript()
           setSettingsOpenedAt(Date.now())
         }}
         onRefresh={() => void refresh()}
+        onReopenClosedSession={lastClosedSavedTab ? () => void reopenClosedSavedTab() : undefined}
+        reopenClosedSessionDisabled={
+          launching !== null || installingClientUpdate || savedCloseCount > 0
+        }
         onUpdate={() => void launchUpdate()}
         refreshing={refreshing}
         runtime={payload.runtime}
+        canSwitchProject={payload.workspaces.some((workspace) => !workspace.favoriteUnavailable)}
+        projectSwitcherOpen={projectSwitcherOpen}
+        onOpenProjectSwitcher={(trigger) => {
+          if (
+            document.querySelector('[aria-modal="true"]') ||
+            launchingRef.current ||
+            isInstallingClientUpdate()
+          )
+            return
+          // WebView pointer and assistive activation need not focus a clicked button.
+          trigger.focus({ preventScroll: true })
+          setProjectSwitcherOpen(true)
+        }}
         selectedWorkspace={selectedWorkspace}
         updateInfo={updateInfo}
       />
+
+      {projectSwitcherOpen && (
+        <ProjectSwitcher
+          language={lang}
+          projects={payload.workspaces.filter((workspace) => !workspace.favoriteUnavailable)}
+          currentKey={selectedWorkspace?.key ?? null}
+          onClose={() => setProjectSwitcherOpen(false)}
+          onSelect={(key, fromEnter) => {
+            if (
+              launchingRef.current ||
+              isInstallingClientUpdate() ||
+              !payload.workspaces.some(
+                (project) => project.key === key && !project.favoriteUnavailable,
+              )
+            )
+              return
+            ++workspaceSelectionRequestRef.current
+            ++sessionSelectionRequestRef.current
+            ++tabSelectionRequestRef.current
+            for (const [terminalId, pending] of pendingLaunchDiscoveriesRef.current) {
+              pendingLaunchDiscoveriesRef.current.set(terminalId, { ...pending, superseded: true })
+            }
+            setSelectedWorkspaceKey(key)
+            setSelectedSessionPath(null)
+            setSearch("")
+            setActiveTabId(null)
+            navigationEnterHeld.current = fromEnter
+            setProjectSwitcherOpen(false)
+          }}
+        />
+      )}
 
       <div className="app-notices">
         {(ompConfigLoading || ompConfigError) && (
@@ -3085,11 +4272,22 @@ function App() {
       <div className={`workbench rail-${railMode === "autoHide" ? "auto-hide" : railMode}`}>
         <ProjectRail
           autoHidePaused={
+            dialogueSearchOpen ||
+            projectSwitcherOpen ||
+            answerComparisonOpen ||
             codexOpen ||
+            fileReferencesPath !== null ||
             ompFilePickerOpen ||
+            projectPromptDraft !== null ||
             copySession !== null ||
+            scheduleDialogOpen ||
+            pinModalOpen ||
             pendingOmpImportPath !== null ||
-            transcriptSession !== null
+            transcriptSession !== null ||
+            presetEditorWorkspace !== null ||
+            showInstructions ||
+            navigationOpen ||
+            navigationTabPickerOpen
           }
           autoOpen={railAutoOpen}
           dropActive={projectDropActive}
@@ -3099,6 +4297,8 @@ function App() {
           onModeChange={(mode) => void changeRailMode(mode)}
           onOpenFolder={() => void openFolder()}
           onSelectWorkspace={(key) => {
+            if (payload.workspaces.find((workspace) => workspace.key === key)?.favoriteUnavailable)
+              return
             ++workspaceSelectionRequestRef.current
             setSelectedWorkspaceKey(key)
             setSelectedSessionPath(null)
@@ -3107,14 +4307,40 @@ function App() {
           selectedWorkspace={selectedWorkspace}
           renamingWorkspaceKey={renamingWorkspaceKey}
           workspaceBusyKey={workspaceBusyKey}
+          favoriteBusyKey={favoriteBusyKey}
+          onToggleWorkspaceFavorite={(workspace) => void toggleWorkspaceFavorite(workspace)}
           workspaceNameValue={workspaceNameValue}
           onRemoveWorkspace={(workspace) => void removeWorkspace(workspace)}
+          workspaceGroups={payload.settings.workspaceGroups}
+          onSetWorkspaceGroup={async (workspace, group) => {
+            const savedGroup = await setWorkspaceGroup(workspace.path, workspace.key, group)
+            setPayload((current) => {
+              if (
+                !current?.workspaces.some(
+                  (entry) =>
+                    entry.key === workspace.key && entry.path === workspace.path && entry.pinned,
+                )
+              )
+                return current
+              const workspaceGroups = { ...current.settings.workspaceGroups }
+              if (savedGroup === null) delete workspaceGroups[workspace.path]
+              else workspaceGroups[workspace.path] = savedGroup
+              return { ...current, settings: { ...current.settings, workspaceGroups } }
+            })
+          }}
           onStartWorkspaceRename={startWorkspaceRename}
           onSubmitWorkspaceRename={(workspace) => void submitWorkspaceRename(workspace)}
           onWorkspaceNameChange={changeWorkspaceName}
           onWorkspaceRenameKeyDown={handleWorkspaceRenameKeyDown}
           sessionList={{
             canLaunch: payload.runtime.ompAvailable && !installingClientUpdate,
+            onShowProjectInstructions: selectedWorkspace?.pinned
+              ? () =>
+                  setInstructionsTarget({
+                    key: selectedWorkspace.key,
+                    path: selectedWorkspace.path,
+                  })
+              : undefined,
             allSessions: workspaceSessions,
             deletingSessionId,
             lang,
@@ -3142,11 +4368,113 @@ function App() {
             onLaunchSession: (session) => void launchSession(session),
             onLoadTranscript: (session) => void loadTranscript(session),
             onNewSession: () => void launchSession(),
+            projectPresetActions: selectedWorkspace && (
+              <div className="project-preset-actions">
+                {showPresetChooser && (
+                  <select
+                    aria-label={t(lang, "projectLaunchPresetChoose")}
+                    onChange={(event) => {
+                      const preset = projectPresets.find(
+                        (candidate) => candidate.name === event.target.value,
+                      )
+                      setSelectedPreset(
+                        preset ? { workspaceKey: selectedWorkspace.key, preset } : null,
+                      )
+                    }}
+                    value={savedProjectPreset?.name ?? ""}
+                  >
+                    <option value="">{t(lang, "projectLaunchPresetChoose")}</option>
+                    {projectPresets.map((preset) => (
+                      <option key={preset.name} value={preset.name}>
+                        {preset.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {savedProjectPreset && (
+                  <button
+                    className="button secondary"
+                    disabled={
+                      !canLaunchPreset ||
+                      launching !== null ||
+                      !payload.runtime.ompAvailable ||
+                      installingClientUpdate
+                    }
+                    onClick={() =>
+                      void launchSession(undefined, undefined, savedProjectPreset.model)
+                    }
+                    title={
+                      canLaunchPreset
+                        ? savedProjectPreset.model.selector
+                        : t(lang, "projectLaunchPresetUnavailable")
+                    }
+                    type="button"
+                  >
+                    {t(lang, "projectLaunchPresetStart").replace(
+                      "{name}",
+                      () => savedProjectPreset.name,
+                    )}
+                    {" · "}
+                    {savedProjectPreset.model.selector}
+                  </button>
+                )}
+                <button
+                  className="button secondary"
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true })
+                    setPresetEditorWorkspace(selectedWorkspace)
+                  }}
+                  type="button"
+                >
+                  {t(lang, "projectLaunchPreset")}
+                </button>
+                {hasAmbiguousPresets && (
+                  <span className="field-help" role="status">
+                    {t(lang, "projectLaunchPresetAmbiguous")}
+                  </span>
+                )}
+                {savedProjectPreset && ompConfig && !canLaunchPreset && (
+                  <span className="field-help" role="status">
+                    {t(lang, "projectLaunchPresetUnavailable")}
+                  </span>
+                )}
+              </div>
+            ),
+            onOpenSavedSchedules: () => {
+              if (!document.querySelector('[aria-modal="true"]')) {
+                setScheduleWorkspacePath(selectedWorkspace?.path ?? null)
+              }
+            },
             onOpenCodex: () => void openCodexImport(),
+            nativePinLocate: validatedNativePinLocate,
+            onNativePinSettled: (pending, revealed) => {
+              if (validatedNativePinLocate !== pending) return
+              setNativePinLocate(null)
+              if (
+                revealed &&
+                currentWorkspacePathRef.current === pending.cwd &&
+                workspaceSelectionRequestRef.current === pending.workspaceRequest &&
+                sessionSelectionRequestRef.current === pending.selectionRequest
+              ) {
+                setSelectedSessionPath(pending.filePath)
+              }
+            },
+            onOpenNativePins: () => {
+              if (!document.querySelector('[aria-modal="true"]') && !isInstallingClientUpdate()) {
+                setPinWorkspace(selectedWorkspace?.path ?? null)
+              }
+            },
             onRenameKeyDown: handleRenameKeyDown,
             onRenameValueChange: changeRenameValue,
             onRevealWorkspace: reveal,
             onSearchChange: setSearch,
+            onSearchDialogue: selectedWorkspace
+              ? () => {
+                  if (!document.querySelector('[aria-modal="true"]')) {
+                    setDialogueSearchWorkspaceKey(selectedWorkspace.key)
+                  }
+                }
+              : undefined,
             onSelectSession: selectSession,
             onStartRename: startRenameSession,
             onSubmitRename: submitRenameSession,
@@ -3170,6 +4498,7 @@ function App() {
           activeTabId={activeTabId}
           focusRequest={terminalFocusRequest}
           language={lang}
+          completedAnswersExpandFill={payload.settings.completedAnswersExpandFill}
           terminalFontFamily={payload.settings.terminalFontFamily}
           terminalFontSize={payload.settings.terminalFontSize}
           launching={installingClientUpdate ? "desktop-update" : launching}
@@ -3177,6 +4506,15 @@ function App() {
           ompConfig={ompConfig}
           onDiscardSwitchRecovery={(terminalId) => void discardRecoveredSwitchInput(terminalId)}
           onCloseTab={closeTab}
+          tabsWithNewAnswers={
+            new Set(
+              tabs
+                .filter(
+                  (tab) => tab.sessionPath && unreadAnswerPaths.get(tab.id) === tab.sessionPath,
+                )
+                .map((tab) => tab.id),
+            )
+          }
           onCloseSuccessfulTabs={closeSuccessfulTabs}
           onError={showError}
           onExit={handleExit}
@@ -3188,8 +4526,48 @@ function App() {
             setActiveTabId(null)
           }}
           onLaunch={(session) => void launchSession(session)}
+          onLaunchWithSavedModel={(session) => {
+            if (!selectedWorkspace) return
+            const selection = savedSessionModelStart(
+              ompConfig?.models ?? [],
+              selectedWorkspace.path,
+              session,
+            )
+            if (selection) void launchSession(undefined, undefined, selection)
+          }}
+          onAddWorktree={addLinkedWorktree}
           onOpenFolder={() => void openFolder()}
+          onCompareSavedAnswers={
+            selectedWorkspace && canCompareSavedAnswers && !installingClientUpdate
+              ? () => {
+                  if (!document.querySelector('[aria-modal="true"]'))
+                    setAnswerComparisonKey(selectedWorkspace.key)
+                }
+              : undefined
+          }
+          onReconnectWorkspace={(workspace) => void handleReconnectWorkspace(workspace)}
           onReadTranscript={readTerminalTranscript}
+          bookmarkSessions={bookmarkSessions}
+          onOpenBookmark={(session, bookmark) => {
+            if (
+              !selectedWorkspace ||
+              !bookmarkSessions.includes(session) ||
+              !bookmarkMatchesSession(bookmark, session)
+            )
+              return
+            setProjectBookmarkScope({ workspacePath: selectedWorkspace.path, bookmark })
+            void loadTranscriptBookmark(session, bookmark)
+          }}
+          transcriptReaderOpen={transcriptSession !== null}
+          onOpenProjectPromptDraft={() => {
+            if (
+              selectedWorkspace &&
+              !installingClientUpdate &&
+              !document.querySelector('[aria-modal="true"]')
+            ) {
+              setProjectPromptDraft({ path: selectedWorkspace.path, name: selectedWorkspace.name })
+            }
+          }}
           onReorderTabs={handleReorderTabs}
           onReady={handleTerminalReady}
           onSendSwitchRecovery={(terminalId) => void sendRecoveredSwitchInput(terminalId)}
@@ -3199,15 +4577,65 @@ function App() {
             void togglePrimaryProviderPin(terminalId, pinned)
           }
           onToggleTitlePin={toggleTabTitlePin}
+          onSetTabTextSize={setTabTextSize}
+          onSetTabWorkingLabel={setTabWorkingLabel}
           runtime={payload.runtime}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
           selectedSession={selectedSession}
           selectedWorkspace={selectedWorkspace}
           tabs={tabs}
+          fileJournalSessions={payload.sessions}
           workspaceSessions={workspaceSessions}
+          otherProjectHistory={
+            selectedWorkspace && (
+              <OtherProjectHistory
+                key={selectedWorkspace.key}
+                lang={lang}
+                onRead={(session) => void loadTranscript(session, true)}
+                projectKey={selectedWorkspace.key}
+                sessions={payload.sessions}
+                workspaces={payload.workspaces}
+              />
+            )
+          }
         />
       </div>
 
+      {navigationOpen && navigationAvailable && (
+        <DesktopNavigation
+          available={[
+            ...(selectedWorkspace ? ["workspace" as const] : []),
+            ...(tabs.length ? ["tabs" as const] : []),
+            "settings",
+            "resources",
+            "incidents",
+          ]}
+          language={lang}
+          onClose={() => setNavigationOpen(false)}
+          onNavigate={navigateTo}
+        />
+      )}
+      {navigationTabPickerOpen && tabs.length > 0 && (
+        <TerminalTabPicker
+          activeTabId={activeTabId}
+          language={lang}
+          onClose={() => setNavigationTabPickerOpen(false)}
+          onSelect={(id) => {
+            setNavigationTabPickerOpen(false)
+            focusTerminal(id)
+          }}
+          runtimeStatusByTerminal={runtimeStatusByTerminal}
+          tabs={tabs}
+        />
+      )}
+      {fileReferencesPath !== null && (
+        <FileReferenceDialog
+          language={lang}
+          onClose={() => setFileReferencesPath(null)}
+          platform={payload.runtime.platform}
+          projectPath={fileReferencesPath}
+        />
+      )}
       {resourceHealthOpen && (
         <ResourceHealthPanel
           error={resourceHealthError}
@@ -3233,8 +4661,36 @@ function App() {
         />
       )}
 
+      {presetEditorWorkspace && (
+        <ProjectLaunchPresetDialog
+          language={lang}
+          models={ompConfig?.models ?? []}
+          key={presetEditorWorkspace.key}
+          onClose={() =>
+            setPresetEditorWorkspace((current) =>
+              current === presetEditorWorkspace ? null : current,
+            )
+          }
+          onSave={(previous, preset) => saveProjectPreset(presetEditorWorkspace, previous, preset)}
+          copyTargets={
+            presetEditorWorkspace.pinned
+              ? payload.workspaces.filter(
+                  (workspace) => workspace.pinned && workspace.key !== presetEditorWorkspace.key,
+                )
+              : []
+          }
+          onCopy={(destination, preset) =>
+            copyProjectPreset(presetEditorWorkspace, destination, preset)
+          }
+          presets={projectPresets}
+          initialPreset={savedProjectPreset ?? projectPresets[0] ?? null}
+          workspaceName={presetEditorWorkspace.name}
+        />
+      )}
+
       {settingsOpenedAt !== null && (
         <SettingsPanel
+          appVersion={appVersion}
           initialOmpConfig={
             ompConfig &&
             ompConfigBaselineRef.current?.runtime.ompAvailable === payload.runtime.ompAvailable &&
@@ -3258,28 +4714,191 @@ function App() {
             handleSettingsSaved({ bootstrap: actual, ompConfig: null }, generation)
           }
           onSaved={handleSettingsSaved}
+          onRecheckRuntime={recheckRuntime}
+          recheckingRuntime={recheckingRuntime}
+          runtimeRefreshPending={refreshing}
           runtime={payload.runtime}
           settings={payload.settings}
         />
       )}
 
-      {transcriptSession && (
+      {projectPromptDraft && (
+        <ProjectPromptDraftDialog
+          key={projectPromptDraft.path}
+          project={projectPromptDraft}
+          lang={lang}
+          onClose={() => setProjectPromptDraft(null)}
+          onError={showError}
+        />
+      )}
+
+      {answerComparisonOpen && selectedWorkspace && (
+        <SavedAnswerComparison
+          key={selectedWorkspace.key}
+          lang={lang}
+          onClose={() => setAnswerComparisonKey(null)}
+          platform={payload.runtime.platform}
+          sessions={workspaceSessions}
+          workspace={selectedWorkspace}
+        />
+      )}
+
+      {scheduleDialogOpen && selectedWorkspace && (
+        <ScheduledSessionsModal
+          language={lang}
+          onClose={() => setScheduleWorkspacePath(null)}
+          projectName={selectedWorkspace.name}
+          projectPath={selectedWorkspace.path}
+          sessions={workspaceSessions}
+        />
+      )}
+
+      {showInstructions && instructionsTarget && (
+        <ProjectInstructionsModal
+          language={lang}
+          path={instructionsTarget.path}
+          workspaceKey={instructionsTarget.key}
+          onClose={() => setInstructionsTarget(null)}
+        />
+      )}
+
+      {dialogueSearchOpen && selectedWorkspace && (
+        <ProjectDialogueSearchDialog
+          key={selectedWorkspace.key}
+          language={lang}
+          workspace={selectedWorkspace}
+          workspaces={payload.workspaces}
+          sessions={payload.sessions}
+          onClose={() => setDialogueSearchWorkspaceKey(null)}
+          onRead={(workspace, session, query, anchor) => {
+            if (!visibleDialogueSession(payload, workspace.path, session)) return
+            setDialogueSearchWorkspaceKey(null)
+            void loadDialogueMatch(session, query, anchor, workspace.path)
+          }}
+        />
+      )}
+
+      {pinModalOpen && selectedWorkspace && (
+        <NativeSessionPinsModal
+          key={selectedWorkspace.path}
+          inventory={payload.sessions}
+          language={lang}
+          workspaceKey={selectedWorkspace.key}
+          workspaceName={selectedWorkspace.name}
+          workspacePath={selectedWorkspace.path}
+          onClose={() => setPinWorkspace(null)}
+          onLocate={(session) => {
+            setPinWorkspace(null)
+            if (session.cwd !== currentWorkspacePathRef.current) return
+            setSearch("")
+            const { id, filePath, cwd, createdAt } = session
+            setNativePinLocate({
+              id,
+              filePath,
+              cwd,
+              createdAt,
+              selectionRequest: ++sessionSelectionRequestRef.current,
+              workspaceRequest: workspaceSelectionRequestRef.current,
+            })
+          }}
+        />
+      )}
+
+      {transcriptSession && !otherProjectReadHidden && scopedTranscriptVisible && (
         <TranscriptModal
+          suspended={projectPromptDraft !== null}
           initialPosition={transcriptInitialPosition}
+          initialSourceMode={transcriptInitialSourceMode}
+          dialogueTarget={transcriptDialogueTarget}
+          resumeModels={
+            !transcriptReadOnly &&
+            !ompConfigLoading &&
+            !ompConfigError &&
+            !tabs.some(
+              (tab) =>
+                tab.status === "running" &&
+                tabMatchesSession(tab, transcriptSession, payload.runtime.platform),
+            )
+              ? (ompConfig?.models ?? [])
+              : []
+          }
+          onResumeWithModel={(model) => {
+            if (
+              transcriptBookmarkReader ||
+              transcriptReadOnly ||
+              launchingRef.current ||
+              isInstallingClientUpdate() ||
+              startupWorkspaceWarningRef.current
+            )
+              return
+            if (
+              tabsRef.current.some(
+                (tab) =>
+                  tab.status === "running" &&
+                  tabMatchesSession(tab, transcriptSession, payload.runtime.platform),
+              )
+            )
+              return
+            void launchSession(
+              transcriptSession,
+              undefined,
+              undefined,
+              model,
+              prepareCloseCurrentTranscript(),
+            )
+          }}
+          initialBookmarkEntryId={transcriptBookmarkEntryId}
+          bookmarkReader={transcriptBookmarkReader}
           lang={lang}
           launching={launching}
           onClearSearch={() => setTranscriptSearch("")}
           onClose={closeTranscript}
           onError={showError}
           onModeChange={setTranscriptMode}
-          onRefresh={() => void loadTranscript(transcriptSession)}
-          onReread={() => void openAndRereadSession(transcriptSession)}
+          onRefresh={
+            transcriptMatchMissing ? undefined : () => void refreshTranscript(transcriptSession)
+          }
+          onReread={
+            transcriptReadOnly ? undefined : () => void openAndRereadSession(transcriptSession)
+          }
           onSearchChange={setTranscriptSearch}
-          runtimeAvailable={payload.runtime.ompAvailable && !installingClientUpdate}
+          onUsePromptDraft={
+            selectedWorkspace &&
+            !transcriptReadOnly &&
+            !installingClientUpdate &&
+            transcript?.sourceIdentityVerified === true &&
+            !transcriptLoading &&
+            !transcriptError &&
+            transcriptRequestedPath === transcript.session.filePath &&
+            transcript.session.cwd === selectedWorkspace.path &&
+            payload.sessions.some(
+              (known) =>
+                known.filePath === transcriptRequestedPath &&
+                known.id === transcript.session.id &&
+                known.cwd === transcript.session.cwd &&
+                known.createdAt === transcript.session.createdAt,
+            )
+              ? (entry) => {
+                  if (!transcript.entries.includes(entry)) return
+                  const proposedText = projectDraftMessageText(entry)
+                  if (proposedText !== null) {
+                    setProjectPromptDraft({
+                      path: selectedWorkspace.path,
+                      name: selectedWorkspace.name,
+                      proposedText,
+                    })
+                  }
+                }
+              : undefined
+          }
+          runtimeAvailable={
+            payload.runtime.ompAvailable && !installingClientUpdate && !transcriptReadOnly
+          }
           transcript={transcript}
           transcriptError={transcriptError}
           transcriptLoading={transcriptLoading}
           transcriptMode={transcriptMode}
+          savedBranchAllowed={transcriptSavedBranchAllowed}
           transcriptSearch={transcriptSearch}
           transcriptSession={transcriptSession}
           visibleEntries={visibleTranscriptEntries}
@@ -3309,7 +4928,7 @@ function App() {
         <SessionCopyModal
           key={copySession.session.filePath}
           session={copySession.session}
-          workspaces={payload.workspaces}
+          workspaces={payload.workspaces.filter((workspace) => !workspace.favoriteUnavailable)}
           language={lang}
           sourceBusy={
             launching === copySession.session.id ||
@@ -3325,6 +4944,49 @@ function App() {
               session: sessionSelectionRequestRef.current,
             }
             setCopySession(null)
+          }}
+          canOpenCopy={
+            payload.runtime.ompAvailable && launching === null && !installingClientUpdate
+          }
+          onOpenCopy={(selectedCopy) => {
+            // A later scan may have removed the copy or replaced its identity after success.
+            // Do not leave the dialog or start another session if this exact row is gone.
+            const matches = payload.sessions.filter(
+              (candidate) => candidate.filePath === selectedCopy.filePath,
+            )
+            const [currentCopy] = matches
+            if (
+              matches.length !== 1 ||
+              currentCopy.id !== selectedCopy.id ||
+              currentCopy.cwd !== selectedCopy.cwd ||
+              currentCopy.createdAt !== selectedCopy.createdAt ||
+              currentCopy.source !== "omp" ||
+              !currentCopy.hasMessages ||
+              tabsRef.current.some(
+                (tab) =>
+                  tab.status === "running" &&
+                  tabMatchesSession(tab, currentCopy, payload.runtime.platform),
+              ) ||
+              startupWorkspaceWarningRef.current ||
+              launchingRef.current ||
+              isInstallingClientUpdate() ||
+              !payload.runtime.ompAvailable
+            )
+              return false
+            const exact = savedSessionIdentity(currentCopy)
+            if (!exact) return false
+            void launchSession(
+              currentCopy,
+              undefined,
+              undefined,
+              undefined,
+              () => setCopySession(null),
+              {
+                ...exact,
+                copyWriteNonce: selectedCopy.copyWriteNonce,
+              },
+            )
+            return true
           }}
           onImported={(result) => {
             if (!result.bootstrap) return

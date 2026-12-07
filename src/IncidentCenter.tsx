@@ -201,7 +201,6 @@ export function IncidentCenter({
       >
         <header className="settings-header incident-center-header">
           <div>
-            <span className="eyebrow">Runtime</span>
             <h2 id="incident-center-title">{t(language, "incidentCenterTitle")}</h2>
             <small aria-atomic="true" aria-live="polite" role="status">
               {t(language, "incidentActiveSummary").replace("{count}", String(activeCount))}

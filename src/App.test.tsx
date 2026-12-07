@@ -61,9 +61,12 @@ vi.mock("./api", async (importOriginal) => ({
   bootstrap: vi.fn(),
   resolveStartupWorkspace: vi.fn(),
   addWorkspace: vi.fn(),
+  copyWorkspaceLaunchPreset: vi.fn(),
+  reconnectWorkspace: vi.fn(),
   removeWorkspace: vi.fn(),
   deleteSession: vi.fn(),
   readSessionAnswers: vi.fn(),
+  searchProjectDialogue: vi.fn(),
   saveWorkspaceSelection: vi.fn(),
   loadOmpConfig: vi.fn(),
   saveSettingsBundle: vi.fn(),
@@ -75,6 +78,7 @@ vi.mock("./api", async (importOriginal) => ({
   sendSwitchInputRecovery: vi.fn(),
   discardSwitchInputRecovery: vi.fn(),
   setTerminalPrimaryProviderPin: vi.fn(),
+  setWorkspaceFavorite: vi.fn(),
   checkOmpUpdate: vi.fn().mockResolvedValue({ hasUpdate: false }),
   sampleResourceHealth: vi.fn().mockRejectedValue(new Error("No resource sample in this fixture")),
 }))
@@ -201,6 +205,7 @@ const bootstrap: BootstrapPayload = {
     language: "ru",
     desktopTheme: "dark",
     desktopUpdatePrereleases: false,
+    completedAnswersExpandFill: false,
     appFontFamily: "Inter",
     appFontSize: 16,
     terminalFontFamily: "monospace",
@@ -282,6 +287,7 @@ async function workspaceBackend(initial: BootstrapPayload) {
   vi.mocked(api.bootstrap).mockImplementation(actual.bootstrap)
   vi.mocked(api.addWorkspace).mockImplementation(actual.addWorkspace)
   vi.mocked(api.removeWorkspace).mockImplementation(actual.removeWorkspace)
+  vi.mocked(api.setWorkspaceFavorite).mockImplementation(actual.setWorkspaceFavorite)
   let persisted = initial
   const held: {
     command: string
@@ -296,6 +302,7 @@ async function workspaceBackend(initial: BootstrapPayload) {
       args?: {
         path?: string
         name?: string
+        favorite?: boolean
         requests?: ImportSessionRequest[]
       },
     ) => {
@@ -309,6 +316,18 @@ async function workspaceBackend(initial: BootstrapPayload) {
               ...persisted,
               workspaces: persisted.workspaces.map((workspace) =>
                 workspace.path === args?.path ? { ...workspace, name: args.name! } : workspace,
+              ),
+            }
+            break
+          case "set_workspace_favorite":
+            persisted = {
+              ...persisted,
+              workspaces: persisted.workspaces.flatMap((workspace) =>
+                workspace.path !== args?.path
+                  ? [workspace]
+                  : workspace.favoriteUnavailable && !args.favorite
+                    ? []
+                    : [{ ...workspace, favorite: args.favorite }],
               ),
             }
             break
@@ -450,7 +469,7 @@ describe("App lifecycle serialization", () => {
     await externalRefresh()
     expect(container.querySelector(".session-item.is-selected")).toBeNull()
     expect(container.querySelector(`[aria-label="${older.title}"]`)).toBeNull()
-    expect(element(".hero-actions .secondary").textContent).toBe("Продолжить последнюю")
+    expect(element(".workspace-resume").textContent).toBe("Продолжить последнюю")
     expect(element(".app-session-warnings").textContent).toContain(
       "Synthetic temporary read failure",
     )
@@ -474,14 +493,14 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
     if (mode === "authoritative-missing" || mode === "project-override") {
       expect(container.querySelector(".session-item.is-selected")).toBeNull()
-      expect(element(".hero-actions .secondary").textContent).toBe("Продолжить последнюю")
+      expect(element(".workspace-resume").textContent).toBe("Продолжить последнюю")
     } else {
       const expected = mode === "manual-selection" ? latest : older
       expect(element(".session-item.is-selected").textContent).toContain(expected.title)
-      expect(element(".hero-actions .secondary").textContent).toBe(
+      expect(element(".workspace-resume").textContent).toBe(
         mode === "manual-selection" ? "Продолжить последнюю" : "Продолжить выбранную",
       )
-      await act(async () => element<HTMLButtonElement>(".hero-actions .secondary").click())
+      await act(async () => element<HTMLButtonElement>(".workspace-resume").click())
       expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
         expected.cwd,
         expected.filePath,
@@ -565,6 +584,82 @@ describe("App lifecycle serialization", () => {
   let container: HTMLDivElement
   let previousDocumentLanguage: string | null
 
+  it.each(["navigation", "newer-cache", "removed"] as const)(
+    "reconciles an explicit worktree add without launching or undoing newer navigation (%s)",
+    async (mode) => {
+      const initial = workspacePayload("Alpha", "Beta")
+      initial.workspaces = initial.workspaces.map((workspace) => ({ ...workspace, pinned: true }))
+      const source = initial.workspaces[0].path
+      const worktree = { id: "linked", path: "C:/fixture/linked worktree", branch: "review" }
+      const added = {
+        ...initial.workspaces[0],
+        key: "linked worktree",
+        name: "Linked worktree",
+        path: worktree.path,
+      }
+      const registration = {
+        workspace: added,
+        recentWorkspaces: [worktree.path, source, initial.workspaces[1].path],
+        hiddenWorkspaces: [] as string[],
+      }
+      const add = deferred<api.WorktreeAddResult>()
+      const ordinary = invokeMock.getMockImplementation()
+      invokeMock.mockImplementation((command, args) => {
+        if (command === "list_project_worktrees")
+          return Promise.resolve({ rows: [worktree], partial: false })
+        if (command === "add_project_worktree") return add.promise
+        if (command === "read_project_worktree_registration")
+          return Promise.resolve(mode === "removed" ? null : registration)
+        return ordinary?.(command, args)
+      })
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".project-worktrees > button").click())
+      await act(async () => element(".project-worktree-add").click())
+      expect(invokeMock).toHaveBeenCalledWith(
+        "add_project_worktree",
+        {
+          workspacePath: source,
+          worktreeId: worktree.id,
+          path: worktree.path,
+        },
+        undefined,
+      )
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      await act(async () => element('button.project-item[aria-label^="Beta,"]').click())
+      await act(async () => element(".project-worktrees > button").click())
+      await act(async () => element(".project-worktree-add").click())
+      expect(container.querySelector(".project-worktrees [role=status]")?.textContent).toContain(
+        "предыдущего добавления",
+      )
+      expect(
+        invokeMock.mock.calls.filter(([name]) => name === "add_project_worktree"),
+      ).toHaveLength(1)
+      if (mode !== "navigation") {
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...initial,
+          workspaces: initial.workspaces.map((item) =>
+            item.key === "beta" ? { ...item, name: "Beta newer" } : item,
+          ),
+        })
+        await act(async () => element('button[title="Обновить список"]').click())
+      }
+      const initialLoads = vi.mocked(api.bootstrap).mock.calls.length
+      await act(async () => add.resolve({ kind: "added", registration }))
+      expect(api.bootstrap).toHaveBeenCalledTimes(initialLoads)
+      expect(
+        invokeMock.mock.calls.filter(([name]) => name === "read_project_worktree_registration"),
+      ).toHaveLength(mode === "navigation" ? 0 : 1)
+      expect(element("button.project-item.is-active").textContent).toContain(
+        mode === "navigation" ? "Beta" : "Beta newer",
+      )
+      expect(
+        Boolean(container.querySelector('button.project-item[aria-label^="Linked worktree,"]')),
+      ).toBe(mode !== "removed")
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
   function element<T extends HTMLElement = HTMLButtonElement>(selector: string): T {
     const found = container.querySelector<T>(selector) ?? document.body.querySelector<T>(selector)
     expect(found, selector).not.toBeNull()
@@ -597,7 +692,7 @@ describe("App lifecycle serialization", () => {
       const refresh = deferred<BootstrapPayload>()
       vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
       await act(async () => root.render(<App />))
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
 
       const receiveSession = vi
         .mocked(listen)
@@ -804,7 +899,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
     await act(async () => root.render(<App />))
     await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
-    await act(async () => element(".hero-actions .primary").click())
+    await act(async () => element(".workspace-new").click())
     const scheduler = runtimeScheduler()
     const send = runtimeInput()
     await act(async () => element('.project-item[aria-label^="Beta,"]').click())
@@ -1144,6 +1239,62 @@ describe("App lifecycle serialization", () => {
       })
   }
 
+  it("classifies saved answers and visits in order even with held runtime frames", async () => {
+    await mountAndResume()
+    vi.mocked(api.startTerminal).mockResolvedValueOnce({
+      ...started,
+      terminalId: "terminal-2",
+      processId: 102,
+    })
+    await act(async () => element(".new-tab-button").click())
+    const [first, second] = container.querySelectorAll<HTMLButtonElement>(
+      ".terminal-tab > button:first-child",
+    )
+    await act(async () => first.click())
+    const scheduler = runtimeScheduler()
+    const send = runtimeInput()
+    const path = bootstrap.sessions[0].filePath
+
+    await act(async () => {
+      send({ savedAnswerPath: path })
+      second.click()
+    })
+    expect(scheduler.active.size).toBeGreaterThan(0)
+    expect(container.querySelector(".terminal-tab-new-answer")).toBeNull()
+    await act(async () => scheduler.flush())
+    expect(container.querySelector(".terminal-tab-new-answer")).toBeNull()
+
+    await act(async () => {
+      send({ savedAnswerPath: path })
+      first.click()
+      second.click()
+      scheduler.flush()
+    })
+    expect(container.querySelector(".terminal-tab-new-answer")).toBeNull()
+
+    await act(async () => send({ savedAnswerPath: path }))
+    expect(container.querySelectorAll(".terminal-tab-new-answer")).toHaveLength(1)
+    const subscription = vi.mocked(listen).mock.calls.find(([event]) => event === "pty-session")!
+    const receive = subscription[1] as EventCallback<PtySessionEvent>
+    await act(async () => {
+      receive({
+        event: "pty-session",
+        id: 1,
+        payload: {
+          terminalId: "terminal-1",
+          session: {
+            ...bootstrap.sessions[0],
+            id: "new-handoff",
+            filePath: "C:/fixture/sessions/new-handoff.jsonl",
+          },
+        },
+      })
+      send({ savedAnswerPath: path })
+      scheduler.flush()
+    })
+    expect(container.querySelector(".terminal-tab-new-answer")).toBeNull()
+  })
+
   it.each([63, 64, 65, 129])(
     "runtime FIFO commits threshold batches with %s held-frame events",
     async (count) => {
@@ -1308,7 +1459,7 @@ describe("App lifecycle serialization", () => {
         sessions: [latest, older],
       })
       await act(async () => root.render(<App />))
-      expect(element(".hero-actions .secondary").textContent).toBe(
+      expect(element(".workspace-resume").textContent).toBe(
         language === "en" ? "Resume last" : "Продолжить последнюю",
       )
       const olderRow = [...container.querySelectorAll<HTMLElement>(".session-select")].find((row) =>
@@ -1317,7 +1468,7 @@ describe("App lifecycle serialization", () => {
       expect(olderRow).toBeDefined()
       await act(async () => olderRow!.click())
       expect(api.startTerminal).not.toHaveBeenCalled()
-      const resume = element(".hero-actions .secondary")
+      const resume = element(".workspace-resume")
       const label = resume.textContent
       await act(async () => resume.click())
       expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
@@ -1329,6 +1480,401 @@ describe("App lifecycle serialization", () => {
         false,
       )
       expect(label).toBe(language === "en" ? "Resume selected" : "Продолжить выбранную")
+    },
+  )
+
+  describe("reopen last closed saved session", () => {
+    const control = `button[aria-label="${t("ru", "reopenClosedSession")}"]`
+
+    it("waits for native close acknowledgement, then resumes the file without sending input", async () => {
+      const close = deferred<boolean>()
+      invokeMock.mockImplementation((command: string) =>
+        command === "close_saved_terminal" ? close.promise : Promise.resolve(undefined),
+      )
+      await mountAndResume()
+      expect(container.querySelector(control)).toBeNull()
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(control)).toBeNull()
+      expect(container.querySelector(".terminal-tab")).not.toBeNull()
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      await act(async () => close.resolve(true))
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      const original = bootstrap.sessions[0]
+      const restarted = { ...started, terminalId: "terminal-reopened", processId: 103 }
+      vi.mocked(api.startTerminal).mockResolvedValueOnce(restarted)
+      await act(async () => element(control).click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      expect(api.startTerminal).toHaveBeenLastCalledWith(
+        original.cwd,
+        original.filePath,
+        120,
+        36,
+        null,
+        false,
+        null,
+        undefined,
+        { id: original.id, cwd: original.cwd, createdAt: original.createdAt },
+      )
+      expect(element('[data-terminal-id="terminal-reopened"]').dataset.active).toBe("true")
+      expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+      expect(container.querySelector(control)).toBeNull()
+    })
+
+    it("does not remember a cancelled or failed close", async () => {
+      invokeMock.mockImplementation((command: string) =>
+        command === "close_saved_terminal"
+          ? Promise.reject(new Error("Synthetic close failure"))
+          : Promise.resolve(undefined),
+      )
+      await mountAndResume()
+      vi.mocked(confirm).mockResolvedValueOnce(false)
+      await act(async () => element(".tab-close").click())
+      expect(invokeMock.mock.calls.some(([command]) => command === "close_saved_terminal")).toBe(
+        false,
+      )
+      expect(container.querySelector(control)).toBeNull()
+      await act(async () => element(".tab-close").click())
+      expect(container.textContent).toContain("Synthetic close failure")
+      expect(container.querySelector(".terminal-tab")).not.toBeNull()
+      expect(container.querySelector(control)).toBeNull()
+    })
+
+    it("retains the terminal’s original identity if the saved file is replaced before close", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await mountAndResume()
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        sessions: [{ ...bootstrap.sessions[0], createdAt: "2026-11-30T05:00:00Z" }],
+      })
+      await act(async () => element(`button[title="${t("ru", "refresh")}"]`).click())
+      await act(async () => element(".tab-close").click())
+      await act(async () => element(control).click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(container.textContent).toContain(t("ru", "reopenClosedSessionUnavailable"))
+    })
+
+    it("keeps a failed reopen available rather than opening a new blank session", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await mountAndResume()
+      await act(async () => element(".tab-close").click())
+      vi.mocked(api.startTerminal).mockRejectedValueOnce(new Error("Synthetic unavailable session"))
+      await act(async () => element(control).click())
+      expect(container.textContent).toContain("Synthetic unavailable session")
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      expect(element(control).disabled).toBe(false)
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(api.startTerminal).mock.lastCall?.[1]).toBe(bootstrap.sessions[0].filePath)
+    })
+
+    it("does not reactivate the old project terminal after newer project navigation", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      const projects = workspacePayload("Alpha", "Beta")
+      vi.mocked(api.bootstrap).mockResolvedValue(projects)
+      await act(async () => root.render(<App />))
+      await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
+      await act(async () => element(".workspace-continuation .workspace-resume").click())
+      await act(async () => element(".tab-close").click())
+      const pending = deferred<TerminalStarted>()
+      vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+      await act(async () => element(control).click())
+      await act(async () => element('.project-item[aria-label^="Beta,"]').click())
+      await act(async () =>
+        pending.resolve({
+          ...started,
+          terminalId: "old-project-reopen",
+          cwd: projects.workspaces[0].path,
+        }),
+      )
+      expect(element('[data-terminal-id="old-project-reopen"]').dataset.active).toBe("false")
+      expect(element(".workspace-home h1").textContent).toBe("Beta")
+    })
+
+    it("dismisses a finalized wait error without offering to reopen the session", async () => {
+      invokeMock.mockResolvedValue(false)
+      await mountAndResume()
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      expect(container.querySelector(control)).toBeNull()
+      expect(container.textContent).toContain(t("ru", "savedSessionClosedWithoutReopen"))
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not remember a closed new tab without a saved session", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      await act(async () => root.render(<App />))
+      await act(async () => element(".workspace-heading .workspace-new").click())
+      await act(async () => element(".tab-close").click())
+      expect(container.querySelector(control)).toBeNull()
+    })
+  })
+
+  it("searches message content in the selected project and opens the matching transcript without a terminal", async () => {
+    const session = bootstrap.sessions[0]
+    const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+    const fixture = workspacePayload("Fixture", "Other")
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: [bootstrap.workspaces[0], fixture.workspaces[1]],
+      sessions: [session, fixture.sessions[1]],
+      settings: { ...fixture.settings, language: "en" },
+    })
+    vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
+      hits: [
+        {
+          path: session.filePath,
+          role: "assistant",
+          excerpt: "Fixed checksum after restart",
+          anchor,
+        },
+      ],
+      scannedSessions: 1,
+      partialSessions: 1,
+      skippedSessions: 0,
+    })
+    invokeMock.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "read_session_transcript") {
+        expect(args).toEqual({
+          path: session.filePath,
+          dialogueAnchor: anchor,
+          projectDialogueScope: {
+            workspacePath: session.cwd,
+            sessionId: session.id,
+            cwd: session.cwd,
+            createdAt: session.createdAt,
+          },
+        })
+        return {
+          session,
+          entries: [
+            {
+              id: "fixture-entry",
+              timestamp: "",
+              role: "assistant",
+              text: "Fixed checksum after restart",
+              dialogueText: "Fixed checksum after restart",
+              category: "dialogue",
+            },
+          ],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+          matchedEntryIndex: 0,
+        } as SessionTranscript
+      }
+      return undefined
+    })
+    await act(async () => root.render(<App />))
+    const trigger = element(".project-dialogue-trigger")
+    await act(async () => trigger.click())
+    const input = element<HTMLInputElement>(".project-dialogue input")
+    expect(document.activeElement).toBe(input)
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "checksum",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => element(".project-dialogue button[type=submit]").click())
+    expect(api.searchProjectDialogue).toHaveBeenCalledExactlyOnceWith(
+      session.cwd,
+      [{ path: session.filePath, sessionId: session.id }],
+      "checksum",
+    )
+    expect(element(".project-dialogue-results").textContent).toContain("Partial: 1")
+    await act(async () => element(".project-dialogue-hit").click())
+    expect(container.querySelector(".project-dialogue")).toBeNull()
+    expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("checksum")
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it.each(["visible", "hide-while-reading", "hide-after-reading"] as const)(
+    "reconciles an explicit other project without changing the current project (%s)",
+    async (scenario) => {
+      const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+      const fixture = workspacePayload("Fixture", "Other", "Hidden")
+      const currentProject = bootstrap.workspaces[0]
+      const session = fixture.sessions[1]
+      const initial: BootstrapPayload = {
+        ...fixture,
+        workspaces: [currentProject, fixture.workspaces[1]],
+        sessions: [bootstrap.sessions[0], session, fixture.sessions[2]],
+        settings: { ...fixture.settings, language: "en" },
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      const pending = deferred<SessionTranscript>()
+      vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
+        hits: [
+          {
+            path: session.filePath,
+            role: "assistant",
+            excerpt: "Fixed checksum after restart",
+            anchor,
+          },
+        ],
+        scannedSessions: 1,
+        partialSessions: 1,
+        skippedSessions: 0,
+      })
+      const result: SessionTranscript = {
+        session,
+        entries: [
+          {
+            id: "fixture-entry",
+            timestamp: "",
+            role: "assistant",
+            text: "Fixed checksum after restart",
+            dialogueText: "Fixed checksum after restart",
+            category: "dialogue",
+          },
+        ],
+        updatedAt: 1,
+        truncated: false,
+        malformedRecords: 0,
+        incompleteLastRecord: false,
+        matchedEntryIndex: 0,
+      }
+      invokeMock.mockImplementation(async (command: string, args: unknown) => {
+        if (command === "read_session_transcript") {
+          expect(args).toEqual({
+            path: session.filePath,
+            dialogueAnchor: anchor,
+            projectDialogueScope: {
+              workspacePath: session.cwd,
+              sessionId: session.id,
+              cwd: session.cwd,
+              createdAt: session.createdAt,
+            },
+          })
+          return scenario === "hide-while-reading" ? pending.promise : result
+        }
+        return undefined
+      })
+      await act(async () => root.render(<App />))
+      const trigger = element(".project-dialogue-trigger")
+      await act(async () => trigger.click())
+      const input = element<HTMLInputElement>(".project-dialogue input")
+      expect(document.activeElement).toBe(input)
+      expect(element(".desktop-navigation-trigger").getAttribute("aria-disabled")).toBe("true")
+      const select = element<HTMLSelectElement>(".project-dialogue select")
+      expect(select.value).toBe(currentProject.key)
+      expect(Array.from(select.options, (option) => option.value)).toEqual([
+        currentProject.key,
+        fixture.workspaces[1].key,
+      ])
+      await act(async () => {
+        select.value = fixture.workspaces[1].key
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          "checksum",
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      await act(async () => element(".project-dialogue button[type=submit]").click())
+      expect(api.searchProjectDialogue).toHaveBeenCalledExactlyOnceWith(
+        session.cwd,
+        [{ path: session.filePath, sessionId: session.id }],
+        "checksum",
+      )
+      expect(element(".project-dialogue-results").textContent).toContain("Partial: 1")
+      await act(async () => element(".project-dialogue-hit").click())
+      expect(container.querySelector(".project-dialogue")).toBeNull()
+      if (scenario !== "hide-while-reading") {
+        expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("checksum")
+      }
+      expect(container.querySelector(".transcript-reread-button")).toBeNull()
+      if (scenario !== "visible") {
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...initial, workspaces: [currentProject] })
+        await act(async () => element('button[title="Refresh list"]').click())
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        if (scenario === "hide-while-reading") {
+          await act(async () => pending.resolve(result))
+          expect(container.querySelector(".transcript-panel")).toBeNull()
+        }
+      }
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(element(".topbar-context").textContent).toContain(currentProject.name)
+    },
+  )
+
+  it("discards a project search result received after the dialog has closed", async () => {
+    const pending = deferred<Awaited<ReturnType<typeof api.searchProjectDialogue>>>()
+    vi.mocked(api.searchProjectDialogue).mockReturnValueOnce(pending.promise)
+    await act(async () => root.render(<App />))
+    const trigger = element(".project-dialogue-trigger")
+    await act(async () => trigger.click())
+    const input = element<HTMLInputElement>(".project-dialogue input")
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "fixture",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => element(".project-dialogue button[type=submit]").click())
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(document.activeElement).toBe(trigger)
+    await act(async () =>
+      pending.resolve({
+        hits: [
+          {
+            path: bootstrap.sessions[0].filePath,
+            role: "user",
+            excerpt: "fixture stale words",
+            anchor: { byteOffset: "42", rowSha256: "a".repeat(64) },
+          },
+        ],
+        scannedSessions: 1,
+        partialSessions: 0,
+        skippedSessions: 0,
+      }),
+    )
+    await act(async () => trigger.click())
+    expect(element<HTMLInputElement>(".project-dialogue input").value).toBe("")
+    expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+  })
+
+  it.each(["ctrlKey", "metaKey"] as const)(
+    "keeps a running terminal open on Shift + %s + W but handles plain close",
+    async (modifier) => {
+      await mountAndResume()
+      vi.mocked(confirm).mockResolvedValue(false)
+      const dispatchClose = async (shiftKey: boolean) => {
+        const event = new KeyboardEvent("keydown", {
+          code: "KeyW",
+          [modifier]: true,
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+        })
+        await act(async () => element(".app-shell").dispatchEvent(event))
+        return event.defaultPrevented
+      }
+
+      expect(await dispatchClose(true)).toBe(false)
+      expect(confirm).not.toHaveBeenCalled()
+      expect(container.querySelectorAll(".terminal-tab")).toHaveLength(1)
+      expect(await dispatchClose(false)).toBe(true)
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(container.querySelectorAll(".terminal-tab")).toHaveLength(1)
     },
   )
 
@@ -1355,7 +1901,7 @@ describe("App lifecycle serialization", () => {
   it("resumes the existing session from overview without starting a second process", async () => {
     await mountAndResume()
     await act(async () => element(".workspace-overview-button").click())
-    await act(async () => element(".hero-actions .secondary").click())
+    await act(async () => element(".workspace-resume").click())
     expect(container.querySelector(".workspace-home")).toBeNull()
     expect(container.querySelectorAll(".terminal-tab")).toHaveLength(1)
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
@@ -1366,7 +1912,7 @@ describe("App lifecycle serialization", () => {
     await act(async () => element(".workspace-overview-button").click())
     const pending = deferred<TerminalStarted>()
     vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
-    await act(async () => element(".hero-actions .primary").click())
+    await act(async () => element(".workspace-new").click())
     expect(element(".workspace-overview-button").disabled).toBe(true)
     await act(async () =>
       pending.resolve({ ...started, terminalId: "terminal-overview-new", processId: 202 }),
@@ -1376,21 +1922,25 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).toHaveBeenCalledTimes(2)
   })
 
-  it("blocks recent resumes during launch and restores them after a failed launch", async () => {
+  it("blocks Home resume during launch and restores it after a failed launch", async () => {
     const pending = deferred<TerminalStarted>()
     vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
     await act(async () => root.render(<App />))
-    await act(async () => element(".recent-resume").click())
+    await act(async () => element(".workspace-resume").click())
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
-    expect(element<HTMLButtonElement>(".recent-resume").disabled).toBe(true)
-    expect(element<HTMLButtonElement>(".recent-read").disabled).toBe(false)
-    await act(async () => element(".recent-resume").click())
+    expect(element<HTMLButtonElement>(".workspace-resume").disabled).toBe(true)
+    expect(element<HTMLButtonElement>(".workspace-continuation button[aria-label]").disabled).toBe(
+      false,
+    )
+    await act(async () => element(".workspace-resume").click())
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
     await act(async () => pending.reject(new Error("Synthetic launch failure")))
-    expect(element<HTMLButtonElement>(".recent-resume").disabled).toBe(false)
-    expect(element<HTMLButtonElement>(".recent-read").disabled).toBe(false)
+    expect(element<HTMLButtonElement>(".workspace-resume").disabled).toBe(false)
+    expect(element<HTMLButtonElement>(".workspace-continuation button[aria-label]").disabled).toBe(
+      false,
+    )
     expect(container.querySelector(".terminal-tab")).toBeNull()
-    await act(async () => element(".recent-resume").click())
+    await act(async () => element(".workspace-resume").click())
     expect(api.startTerminal).toHaveBeenCalledTimes(2)
     expect(container.querySelectorAll(".terminal-tab")).toHaveLength(1)
   })
@@ -1472,7 +2022,7 @@ describe("App lifecycle serialization", () => {
       vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
       await act(async () => root.render(<App />))
       await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
       expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
         "C:/fixture/Alpha",
         null,
@@ -1533,7 +2083,7 @@ describe("App lifecycle serialization", () => {
         .mockResolvedValueOnce({ ...started, terminalId: "active-Alpha", cwd: "C:/fixture/Alpha" })
       await act(async () => root.render(<App />))
       await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
       await act(async () => element(".new-tab-button").click())
       if (navigation === "rail") {
         await act(async () => element('.project-item[aria-label^="Beta,"]').click())
@@ -1629,7 +2179,7 @@ describe("App lifecycle serialization", () => {
         cwd: "C:/fixture/Alpha",
       })
       await act(async () => root.render(<App />))
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
       const refresh = deferred<BootstrapPayload>()
       vi.mocked(api.bootstrap).mockReturnValueOnce(refresh.promise)
       const receive = vi
@@ -1694,7 +2244,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.bootstrap).mockResolvedValue(projects)
     vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: "C:/fixture/Alpha" })
     await act(async () => root.render(<App />))
-    await act(async () => element(".hero-actions .primary").click())
+    await act(async () => element(".workspace-new").click())
     const refresh = deferred<BootstrapPayload>()
     vi.mocked(api.bootstrap).mockReturnValueOnce(refresh.promise)
     const receive = vi
@@ -1770,7 +2320,7 @@ describe("App lifecycle serialization", () => {
       vi.mocked(api.bootstrap).mockResolvedValue(projects)
       vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: "C:/fixture/Alpha" })
       await act(async () => root.render(<App />))
-      await act(async () => element(".hero-actions .primary").click())
+      await act(async () => element(".workspace-new").click())
       const refresh = deferred<BootstrapPayload>()
       vi.mocked(api.bootstrap).mockReturnValueOnce(refresh.promise)
       const receive = vi
@@ -1810,7 +2360,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.addWorkspace).mockResolvedValue(added)
     vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: "C:/fixture/Alpha" })
     await act(async () => root.render(<App />))
-    await act(async () => element(".hero-actions .primary").click())
+    await act(async () => element(".workspace-new").click())
     const discovery = deferred<BootstrapPayload>()
     vi.mocked(api.bootstrap).mockReturnValueOnce(discovery.promise)
     const receiveSession = vi
@@ -1939,6 +2489,130 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("clears all history filters from zero results and returns focus to search", async () => {
+    const alpha = {
+      ...bootstrap.sessions[0],
+      title: "History Alpha",
+      model: "alpha/model",
+      updatedAt: Date.now(),
+    }
+    const bravo = {
+      ...alpha,
+      id: "session-2",
+      title: "History Bravo",
+      model: "bravo/model",
+      filePath: "C:/fixture/sessions/session-2.jsonl",
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      runtime: { ...bootstrap.runtime, language: "en" },
+      settings: {
+        ...bootstrap.settings,
+        language: "en",
+        railMode: "expanded",
+        lastWorkspace: alpha.cwd,
+      },
+      sessions: [alpha, bravo],
+    })
+    await act(async () => root.render(<App />))
+    const search = element<HTMLInputElement>('input[placeholder="Search sessions"]')
+    const model = element<HTMLSelectElement>(".session-model-filter select")
+    const date = element<HTMLSelectElement>(".session-date-filter select")
+    expect(container.querySelector(".reset-session-filters")).toBeNull()
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        search,
+        "Bravo",
+      )
+      search.dispatchEvent(new Event("input", { bubbles: true }))
+      model.value = JSON.stringify(alpha.model)
+      model.dispatchEvent(new Event("change", { bubbles: true }))
+      date.value = "today"
+      date.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(container.querySelectorAll(".session-select")).toHaveLength(0)
+    const clear = element(".reset-session-filters")
+    expect(clear.textContent).toBe("Clear filters")
+    await act(async () => {
+      clear.focus()
+      clear.click()
+    })
+    expect(model.value).toBe("all")
+    expect(date.value).toBe("all")
+    expect(search.value).toBe("")
+    expect(document.activeElement).toBe(search)
+    expect(container.querySelectorAll(".session-select")).toHaveLength(2)
+    expect(container.querySelector(".reset-session-filters")).toBeNull()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("preserves combined search across auto-hide and clears filters on history selection", async () => {
+    const one = { ...bootstrap.sessions[0], title: "Shared history Alpha", model: "alpha/model" }
+    const two = {
+      ...one,
+      id: "session-2",
+      title: "Shared history Bravo",
+      model: "bravo/model",
+      filePath: "C:/fixture/sessions/session-2.jsonl",
+      updatedAt: 2,
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      runtime: { ...bootstrap.runtime, language: "en" },
+      settings: {
+        ...bootstrap.settings,
+        language: "en",
+        railMode: "autoHide",
+        lastWorkspace: one.cwd,
+      },
+      sessions: [one, two],
+    })
+    await act(async () => root.render(<App />))
+    const openRail = () => act(() => element(".rail-open-folder").focus())
+    const hits = () =>
+      [...container.querySelectorAll(".session-select")]
+        .map((x) => x.getAttribute("aria-label"))
+        .sort()
+    const model = () => element<HTMLSelectElement>(".session-model-filter select")
+    const search = () => element<HTMLInputElement>('input[placeholder="Search sessions"]')
+    openRail()
+    expect(hits()).toEqual([one.title, two.title])
+    const input = search()
+    act(() => {
+      input.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "Shared history",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    const selector = model()
+    act(() => {
+      selector.focus()
+      selector.value = JSON.stringify(one.model)
+      selector.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(search().value).toBe("Shared history")
+    expect(model().value).toBe(JSON.stringify(one.model))
+    expect(hits()).toEqual([one.title])
+    const stage = element("#workspace-main")
+    act(() => stage.focus())
+    expect(document.activeElement).toBe(stage)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 380))
+    })
+    expect(container.querySelector(".session-model-filter")).toBeNull()
+    openRail()
+    expect(search().value).toBe("Shared history")
+    expect(model().value).toBe(JSON.stringify(one.model))
+    expect(hits()).toEqual([one.title])
+    await act(async () => element<HTMLButtonElement>(".session-select").click())
+    expect(search().value).toBe("")
+    expect(model().value).toBe("all")
+    expect(hits()).toEqual([one.title, two.title])
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
   it.each(["expanded", "collapsed", "autoHide"] as const)(
     "skips to an empty workspace with a %s project rail",
     async (railMode) => {
@@ -1957,6 +2631,85 @@ describe("App lifecycle serialization", () => {
       expect(open).not.toHaveBeenCalled()
     },
   )
+
+  it("opens an empty project from the compact rail without launching a terminal", async () => {
+    const fixture = workspacePayload("Alpha", "Beta")
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: fixture.workspaces.map((project) =>
+        project.key === "beta" ? { ...project, sessionCount: 0 } : project,
+      ),
+      sessions: fixture.sessions.filter((session) => session.projectKey !== "beta"),
+      settings: { ...fixture.settings, language: "en", railMode: "collapsed" },
+    })
+    await act(async () => root.render(<App />))
+    const trigger = element(".project-switcher-trigger")
+    element(".rail-open-folder").focus()
+    await act(async () => trigger.click())
+    const input = element<HTMLInputElement>(".project-switcher input")
+    expect(document.activeElement).toBe(input)
+    expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(2)
+    await act(async () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    )
+    expect(container.querySelector(".project-switcher")).not.toBeNull()
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set
+      setValue?.call(input, "C:/fixture/Beta")
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(container.querySelector(".project-switcher")).toBeNull()
+    expect(element(".topbar-context").textContent).toContain("Beta")
+    expect(element("#workspace-main").textContent).toContain("Beta")
+    expect(element(".project-rail").classList.contains("is-compact")).toBe(true)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(trigger)
+
+    await act(async () => trigger.click())
+    const reopened = element<HTMLInputElement>(".project-switcher input")
+    expect(reopened.value).toBe("")
+    await act(async () =>
+      reopened.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it("keeps a running terminal while the project switcher opens another overview", async () => {
+    const fixture = workspacePayload("Fixture", "Other")
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: [bootstrap.workspaces[0], fixture.workspaces[1]],
+      sessions: [bootstrap.sessions[0], fixture.sessions[1]],
+      settings: { ...fixture.settings, language: "en", railMode: "autoHide" },
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".workspace-continuation .workspace-resume").click())
+    const pane = element(".terminal-pane.is-active")
+    element(".terminal-tab > button").focus()
+    const trigger = element(".project-switcher-trigger")
+    await act(async () => trigger.click())
+    const result = [
+      ...container.querySelectorAll<HTMLButtonElement>(".project-switcher-result"),
+    ].find((button) => button.textContent?.includes("C:/fixture/Other"))
+    expect(result).toBeDefined()
+    await act(async () => result!.click())
+    expect(element(".workspace-home h1").textContent).toBe("Other")
+    expect(document.activeElement).toBe(trigger)
+    expect(element(".terminal-pane")).toBe(pane)
+    expect(container.querySelector(".terminal-pane.is-active")).toBeNull()
+    expect(invokeMock.mock.calls.some(([command]) => command === "close_terminal")).toBe(false)
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    await act(async () => element(".terminal-tab > button").click())
+    expect(element(".terminal-pane.is-active")).toBe(pane)
+  })
 
   it.each([
     ["expanded", "ru", ".project-actions button:first-child"],
@@ -2060,6 +2813,180 @@ describe("App lifecycle serialization", () => {
     await act(async () => skip.click())
     expect(document.activeElement).toBe(focused)
     expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("opens quick navigation from the shell but leaves typing and terminal keys alone", async () => {
+    await act(async () => root.render(<App />))
+    const button = element(".desktop-navigation-trigger")
+    const field = element(".search-box input")
+    const event = () =>
+      new KeyboardEvent("keydown", {
+        ctrlKey: true,
+        shiftKey: true,
+        code: "KeyP",
+        bubbles: true,
+        cancelable: true,
+      })
+    act(() => field.dispatchEvent(event()))
+    expect(container.querySelector(".desktop-navigation")).toBeNull()
+    const terminal = document.createElement("div")
+    terminal.className = "xterm"
+    container.append(terminal)
+    try {
+      const shortcut = event()
+      act(() => terminal.dispatchEvent(shortcut))
+      expect(shortcut.defaultPrevented).toBe(false)
+      expect(container.querySelector(".desktop-navigation")).toBeNull()
+    } finally {
+      terminal.remove()
+    }
+    const shortcut = event()
+    act(() => button.dispatchEvent(shortcut))
+    expect(shortcut.defaultPrevented).toBe(true)
+    const input = element(".desktop-navigation input")
+    expect(document.activeElement).toBe(input)
+    act(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          ctrlKey: true,
+          code: "KeyN",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    expect(container.querySelector(".desktop-navigation")).toBeNull()
+    expect(document.activeElement).toBe(element("#workspace-main"))
+    expect(open).not.toHaveBeenCalled()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("isolates quick navigation while project instructions have focus", async () => {
+    const initial = workspacePayload("Alpha", "Beta")
+    initial.workspaces = initial.workspaces.map((workspace) => ({ ...workspace, pinned: true }))
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    await act(async () => root.render(<App />))
+    const instructions = element<HTMLButtonElement>(".project-instructions-button")
+    const navigation = element<HTMLButtonElement>(".desktop-navigation-trigger")
+    invokeMock.mockResolvedValueOnce([])
+    await act(async () => instructions.click())
+    const dialog = element(".project-instructions-panel")
+    expect(navigation.getAttribute("aria-disabled")).toBe("true")
+    act(() => navigation.click())
+    for (const code of ["KeyP", "KeyN"]) {
+      act(() =>
+        dialog.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            ctrlKey: true,
+            shiftKey: code === "KeyP",
+            code,
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      )
+    }
+    expect(container.querySelector(".desktop-navigation")).toBeNull()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    act(() =>
+      dialog.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(container.querySelector(".project-instructions-panel")).toBeNull()
+    expect(document.activeElement).toBe(instructions)
+    expect(navigation.getAttribute("aria-disabled")).not.toBe("true")
+    act(() => navigation.click())
+    expect(container.querySelector(".desktop-navigation")).not.toBeNull()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("restores the launcher after Settings and does not forward held Enter into an open tab", async () => {
+    vi.mocked(api.startTerminal).mockResolvedValueOnce(started)
+    await act(async () => root.render(<App />))
+    const button = element(".desktop-navigation-trigger")
+    await act(async () => button.click())
+    const routes = () => [
+      ...container.querySelectorAll<HTMLElement>(".desktop-navigation [role=option]"),
+    ]
+    const settings = routes().find((item) => item.id.endsWith("-settings"))!
+    await act(async () => settings.click())
+    const settingsDialog = element<HTMLElement>('[aria-modal="true"]')
+    expect(settingsDialog.classList.contains("desktop-navigation")).toBe(false)
+    await act(async () =>
+      settingsDialog.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(container.querySelector('[aria-modal="true"]')).toBeNull()
+    expect(document.activeElement).toBe(button)
+    await act(async () => element(".new-session-button").click())
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    await act(async () => button.click())
+    const navInput = element(".desktop-navigation input")
+    await act(async () => {
+      navInput.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    })
+    await act(async () => {
+      navInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    })
+    const picker = element(".terminal-tab-picker input")
+    await act(async () =>
+      picker.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(container.querySelector(".terminal-tab-picker")).not.toBeNull()
+    expect(document.activeElement).toBe(picker)
+    await act(async () =>
+      picker.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(container.querySelector(".terminal-tab-picker")).toBeNull()
+    expect(document.activeElement).toBe(button)
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+  })
+
+  it("consumes held Enter after navigation to a panel with an initially focused button", async () => {
+    await act(async () => root.render(<App />))
+    await act(async () => element(".desktop-navigation-trigger").click())
+    const input = element<HTMLInputElement>(".desktop-navigation input")
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "память")
+    act(() => input.dispatchEvent(new Event("input", { bubbles: true })))
+    expect(container.querySelectorAll(".desktop-navigation [role=option]")).toHaveLength(1)
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    const button = element<HTMLButtonElement>('[aria-labelledby="resource-health-title"] button')
+    expect(document.activeElement).toBe(button)
+    const enter = (repeat: boolean) =>
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat,
+        bubbles: true,
+        cancelable: true,
+      })
+    const held = enter(true)
+    act(() => button.dispatchEvent(held))
+    expect(held.defaultPrevented).toBe(true)
+    act(() => button.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })))
+    const released = enter(false)
+    act(() => button.dispatchEvent(released))
+    expect(released.defaultPrevented).toBe(false)
   })
 
   it("does not let a background skip link bypass startup recovery", async () => {
@@ -2390,6 +3317,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.bootstrap).mockReset().mockResolvedValue(bootstrap)
     vi.mocked(api.resolveStartupWorkspace).mockReset()
     vi.mocked(api.addWorkspace).mockReset()
+    vi.mocked(api.reconnectWorkspace).mockReset()
     vi.mocked(api.removeWorkspace).mockReset()
     vi.mocked(api.deleteSession).mockReset()
     vi.mocked(api.readSessionAnswers).mockReset().mockResolvedValue({
@@ -2438,6 +3366,480 @@ describe("App lifecycle serialization", () => {
     if (previousDocumentLanguage === null) document.documentElement.removeAttribute("lang")
     else document.documentElement.setAttribute("lang", previousDocumentLanguage)
     vi.restoreAllMocks()
+  })
+
+  it("starts a blank terminal with the selected history model, not its contents or reasoning", async () => {
+    const latest = {
+      ...bootstrap.sessions[0],
+      model: "obsolete/Initial",
+      updatedAt: 2,
+    }
+    const older = {
+      ...latest,
+      id: "older-record",
+      title: "Older model",
+      filePath: "C:/fixture/sessions/older.jsonl",
+      model: "provider/Initial",
+      configuredThinkingLevel: "auto",
+      primaryProviderPinned: true,
+      updatedAt: 1,
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [latest, older] })
+    await act(async () => root.render(<App />))
+    const button = () => element<HTMLButtonElement>(".hero-saved-model button")
+    expect(button().disabled).toBe(true)
+    expect(button().parentElement?.textContent).toContain("obsolete/Initial")
+    await act(async () => button().click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+
+    await act(async () => element('.session-select[aria-label="Older model"]').click())
+    expect(button().disabled).toBe(false)
+    expect(button().parentElement?.textContent).toContain("provider/Initial")
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => button().click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      older.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+      { selector: older.model, thinkingLevel: null },
+    )
+    expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+  })
+
+  it("saves a project launch preset and requests it only on explicit preset start", async () => {
+    await act(async () => root.render(<App />))
+    const edit = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(".project-preset-actions button"),
+      ).find((button) => button.textContent === t("ru", "projectLaunchPreset"))!
+    await act(async () => edit().click())
+    const editor = element<HTMLElement>(".project-preset-dialog")
+    const name = editor.querySelector<HTMLInputElement>("input")!
+    const [model, thinking] = editor.querySelectorAll<HTMLSelectElement>("select")
+    const preset = {
+      name: "Review $&",
+      model: { selector: "provider/Initial", thinkingLevel: "auto" },
+    }
+    vi.mocked(api.saveSettingsBundle).mockResolvedValue({
+      bootstrap: {
+        ...bootstrap,
+        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
+      },
+      ompConfig: null,
+    })
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        name,
+        " Review $& ",
+      )
+      name.dispatchEvent(new Event("input", { bubbles: true }))
+      model.value = preset.model.selector
+      model.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    act(() => {
+      thinking.value = "auto"
+      thinking.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    await act(async () => editor.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+    expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
+      update: {
+        workspaceLaunchPreset: {
+          workspacePath: bootstrap.workspaces[0].path,
+          workspaceKey: bootstrap.workspaces[0].key,
+          previous: null,
+          preset,
+        },
+      },
+      ompConfig: null,
+    })
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(container.querySelector(".project-preset-dialog")).toBeNull()
+    const start = container.querySelector<HTMLButtonElement>(".project-preset-actions button")!
+    expect(start.textContent).toContain("Review $&")
+    await act(async () => start.click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      started.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+      preset.model,
+    )
+    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+    expect(element<HTMLElement>("[data-terminal-id]").dataset.runtimeModel).toBe("")
+    const emitSession = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+    await act(async () =>
+      emitSession({
+        event: "pty-session",
+        id: 1,
+        payload: {
+          terminalId: started.terminalId,
+          session: {
+            ...bootstrap.sessions[0],
+            model: "provider/Initial",
+            thinkingLevel: "medium",
+            configuredThinkingLevel: null,
+          },
+        },
+      }),
+    )
+    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+    expect(container.textContent).not.toContain("Запрошен режим")
+    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(true)
+    const scheduler = runtimeScheduler()
+    const runtime = runtimeInput()
+    await act(async () => {
+      runtime({
+        kind: "thinkingLevelChange",
+        activity: null,
+        thinkingLevel: "medium",
+        configuredThinkingLevel: "auto",
+      })
+      scheduler.flush()
+    })
+    expect(container.textContent).not.toContain("Запрошено при запуске")
+    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
+    await act(async () => {
+      runtime({
+        kind: "thinkingLevelChange",
+        activity: null,
+        thinkingLevel: "low",
+        configuredThinkingLevel: "low",
+      })
+      scheduler.flush()
+    })
+    expect(container.textContent).not.toContain("Запрошено при запуске")
+    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
+  })
+
+  it.each(["runtime", "session", "split", "split-reverse"] as const)(
+    "retains matching startup acknowledgement from %s across a pre-publication runtime tail",
+    async (source) => {
+      const preset = {
+        name: "Review",
+        model: { selector: "provider/Initial", thinkingLevel: "auto" },
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
+      })
+      const launch = deferred<TerminalStarted>()
+      vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
+      await act(async () => root.render(<App />))
+      const scheduler = runtimeScheduler()
+      const runtime = runtimeInput()
+      await act(async () => element<HTMLButtonElement>(".project-preset-actions button").click())
+      await act(async () => {
+        const emitSession = vi
+          .mocked(listen)
+          .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+        const discovery = (configured: string | null) =>
+          emitSession({
+            event: "pty-session",
+            id: 1,
+            payload: {
+              terminalId: started.terminalId,
+              session: {
+                ...bootstrap.sessions[0],
+                model: "provider/Initial",
+                configuredThinkingLevel: configured,
+                thinkingLevel: "medium",
+              },
+            },
+          })
+        const auto = () =>
+          runtime({
+            kind: "thinkingLevelChange",
+            activity: null,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "auto",
+          })
+        if (source === "runtime") {
+          runtime({ kind: "modelChange", activity: null, model: "provider/Initial" })
+          auto()
+        } else if (source === "session") discovery("auto")
+        else if (source === "split") {
+          discovery(null)
+          auto()
+        } else auto()
+        runtime({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: "low",
+          configuredThinkingLevel: "low",
+        })
+        if (source === "split-reverse") discovery(null)
+        scheduler.flush()
+      })
+      expect(container.querySelector("[data-terminal-id]")).toBeNull()
+      await act(async () => launch.resolve(started))
+      expect(element<HTMLElement>("[data-terminal-id]").dataset.runtimeModel).toBe(
+        "provider/Initial",
+      )
+      expect(container.textContent).not.toContain("Запрошено при запуске")
+      expect(container.textContent).not.toContain("Запрошен режим")
+    },
+  )
+
+  it("adds a second project preset and chooses the exact provider without auto-start", async () => {
+    const first = { name: "Review", model: { selector: "provider/Initial", thinkingLevel: "auto" } }
+    const second = { name: "Build", model: { selector: "other/Initial", thinkingLevel: null } }
+    const scenario = config("Initial")
+    scenario.models.push({
+      ...scenario.models[0],
+      provider: "other",
+      selector: second.model.selector,
+    })
+    vi.mocked(api.loadOmpConfig).mockResolvedValue(scenario)
+    const snapshot = (presets: (typeof first | typeof second)[]) => ({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: presets } },
+    })
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([first]))
+    vi.mocked(api.saveSettingsBundle).mockResolvedValue({
+      bootstrap: snapshot([first, second]),
+      ompConfig: null,
+    })
+    await act(async () => root.render(<App />))
+    const actions = element<HTMLElement>(".project-preset-actions")
+    const edit = Array.from(actions.querySelectorAll("button")).find(
+      (button) => button.textContent === t("ru", "projectLaunchPreset"),
+    )!
+    await act(async () => edit.click())
+    const dialog = element<HTMLElement>(".project-preset-dialog")
+    const [existing, model] = dialog.querySelectorAll<HTMLSelectElement>("select")
+    const change = (select: HTMLSelectElement, value: string) => {
+      select.value = value
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    }
+    await act(async () => change(existing, ""))
+    const input = dialog.querySelector<HTMLInputElement>("input")!
+    expect(input.value).toBe("")
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const name = (value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+    act(() => {
+      name(" Review ")
+      change(model, second.model.selector)
+    })
+    expect(submit.disabled).toBe(true)
+    act(() => name(second.name))
+    expect(submit.disabled).toBe(false)
+    await act(async () => submit.click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
+      update: {
+        workspaceLaunchPreset: {
+          workspacePath: bootstrap.workspaces[0].path,
+          workspaceKey: bootstrap.workspaces[0].key,
+          previous: null,
+          preset: second,
+        },
+      },
+      ompConfig: null,
+    })
+    const chooser = element<HTMLSelectElement>(".project-preset-actions select")
+    expect(Array.from(chooser.options, (option) => option.value)).toEqual([
+      "",
+      first.name,
+      second.name,
+    ])
+    await act(async () => change(chooser, first.name))
+    await act(async () => change(chooser, second.name))
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => element<HTMLButtonElement>(".project-preset-actions button").click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      started.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+      second.model,
+    )
+  })
+
+  it("copies only an explicitly chosen saved preset to an added project without switching or starting", async () => {
+    const source = { ...bootstrap.workspaces[0], pinned: true }
+    const destination = { ...source, key: "target", path: "C:/fixture/target", pinned: true }
+    const another = { ...destination, key: "another", path: "C:/fixture/another" }
+    const inferred = { ...destination, key: "inferred", path: "C:/fixture/inferred", pinned: false }
+    const preset = {
+      name: "Review",
+      model: { selector: "provider/Initial", thinkingLevel: "auto" },
+    }
+    const initial: BootstrapPayload = {
+      ...bootstrap,
+      workspaces: [source, destination, another, inferred],
+      settings: {
+        ...bootstrap.settings,
+        lastWorkspace: source.path,
+        recentWorkspaces: [source.path, destination.path, another.path],
+        workspaceLaunchPresets: { [source.key]: [preset] },
+      },
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    vi.mocked(api.copyWorkspaceLaunchPreset)
+      .mockRejectedValueOnce({
+        code: "workspace_preset_copy_duplicate",
+        message: "do not show this raw fallback",
+      })
+      .mockResolvedValue(preset)
+    await act(async () => root.render(<App />))
+    const button = (where: string, label: string) =>
+      Array.from(element<HTMLElement>(where).querySelectorAll<HTMLButtonElement>("button")).find(
+        (candidate) => candidate.textContent === label,
+      )!
+    await act(async () => button(".project-preset-actions", t("ru", "projectLaunchPreset")).click())
+    const dialog = ".project-preset-dialog"
+    const copyTrigger = () => button(dialog, t("ru", "projectLaunchPresetCopy"))
+    await act(async () => copyTrigger().click())
+    const target = () => element<HTMLSelectElement>(dialog + " select")
+    expect(document.activeElement).toBe(target())
+    expect(Array.from(target().options, (option) => option.value)).toEqual([
+      "",
+      destination.key,
+      another.key,
+    ])
+    expect(target().options[1].textContent).toContain(destination.path)
+    expect(target().options[2].textContent).toContain(another.path)
+    const submit = () => button(dialog, t("ru", "projectLaunchPresetCopyAction"))
+    expect(submit().disabled).toBe(true)
+    await act(async () => {
+      target().value = destination.key
+      target().dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    const readablePath = element<HTMLElement>(dialog + " .project-preset-target-path")
+    expect(readablePath.textContent).toBe(destination.path)
+    expect(target().getAttribute("aria-describedby")).toBe(readablePath.id)
+    expect(api.copyWorkspaceLaunchPreset).not.toHaveBeenCalled()
+    await act(async () => button(dialog, t("ru", "cancel")).click())
+    expect(document.activeElement).toBe(copyTrigger())
+    expect(api.copyWorkspaceLaunchPreset).not.toHaveBeenCalled()
+    await act(async () => copyTrigger().click())
+    expect(target().value).toBe("")
+    await act(async () => {
+      target().value = destination.key
+      target().dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    vi.mocked(api.saveWorkspaceSelection).mockClear()
+    vi.mocked(api.bootstrap).mockClear()
+    vi.mocked(api.loadOmpConfig).mockClear()
+    await act(async () => submit().click())
+    expect(container.textContent).toContain("Он не изменён.")
+    expect(container.textContent).not.toContain("do not show this raw fallback")
+    expect(target().value).toBe(destination.key)
+    expect(api.copyWorkspaceLaunchPreset).toHaveBeenCalledTimes(1)
+    vi.mocked(api.copyWorkspaceLaunchPreset).mockClear()
+    await act(async () => submit().click())
+    expect(api.copyWorkspaceLaunchPreset).toHaveBeenCalledExactlyOnceWith({
+      sourcePath: source.path,
+      sourceKey: source.key,
+      destinationPath: destination.path,
+      destinationKey: destination.key,
+      preset,
+    })
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    expect(api.saveWorkspaceSelection).not.toHaveBeenCalled()
+    expect(api.bootstrap).not.toHaveBeenCalled()
+    expect(api.loadOmpConfig).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(copyTrigger())
+    expect(container.textContent).toContain(t("ru", "projectLaunchPresetCopied"))
+  })
+
+  it("requires a fresh selection when a preset changes under the same name", async () => {
+    const review = { name: "Review", model: { selector: "provider/Initial", thinkingLevel: null } }
+    const build = { name: "Build", model: { selector: "other/Initial", thinkingLevel: null } }
+    const snapshot = (presets: (typeof review)[]) => ({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: presets } },
+    })
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([review, build]))
+    await act(async () => root.render(<App />))
+    const chooser = () => element<HTMLSelectElement>(".project-preset-actions select")
+    act(() => {
+      chooser().value = review.name
+      chooser().dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+      review.model.selector,
+    )
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot([{ ...review, model: build.model }, build]))
+    await act(async () => element<HTMLButtonElement>(`[title="${t("ru", "refresh")}"]`).click())
+    expect(chooser().value).toBe("")
+    expect(
+      container.querySelector(".project-preset-actions")?.querySelectorAll("button"),
+    ).toHaveLength(1)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("does not offer either persisted preset when two names collide", async () => {
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      settings: {
+        ...bootstrap.settings,
+        workspaceLaunchPresets: {
+          project: [
+            { name: "Same", model: { selector: "provider/Initial", thinkingLevel: null } },
+            { name: "Same", model: { selector: "other/Initial", thinkingLevel: null } },
+          ],
+        },
+      },
+    })
+    await act(async () => root.render(<App />))
+    expect(container.querySelector(".project-preset-actions select")).toBeNull()
+    expect(
+      container.querySelector(".project-preset-actions")?.querySelectorAll("button"),
+    ).toHaveLength(1)
+    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+      t("ru", "projectLaunchPresetAmbiguous"),
+    )
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("keeps a missing preset explicit and allows ordinary launch unchanged", async () => {
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      settings: {
+        ...bootstrap.settings,
+        workspaceLaunchPresets: {
+          project: [
+            {
+              name: "Missing",
+              model: { selector: "provider/missing", thinkingLevel: "medium" },
+            },
+          ],
+        },
+      },
+    })
+    await act(async () => root.render(<App />))
+    const preset = element<HTMLButtonElement>(".project-preset-actions button")
+    expect(preset.disabled).toBe(true)
+    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+      t("ru", "projectLaunchPresetUnavailable"),
+    )
+    await act(async () => preset.click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => element<HTMLButtonElement>(".new-session-button").click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      started.cwd,
+      null,
+      120,
+      36,
+      null,
+      false,
+    )
   })
 
   it.each(["en", "ru"] as const)(
@@ -3031,6 +4433,168 @@ describe("App lifecycle serialization", () => {
     })
   }
 
+  it("rechecks a missing OMP runtime without saving or resetting a settings draft", async () => {
+    const pending = deferred<BootstrapPayload["runtime"]>()
+    const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime: missing })
+    invokeMock.mockImplementation((command: string) =>
+      command === "recheck_omp_runtime" ? pending.promise : Promise.resolve(undefined),
+    )
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    chooseLanguage("en")
+    const retry = element(".runtime-card > button")
+    expect(retry.textContent).toBe(t("en", "ompRecheck"))
+    act(() => {
+      retry.click()
+      retry.click()
+    })
+    expect(retry.disabled).toBe(true)
+    expect(element(".runtime-card [role=status]").textContent).toBe(t("en", "ompRechecking"))
+    expect(invokeMock.mock.calls.filter(([command]) => command === "recheck_omp_runtime")).toEqual([
+      ["recheck_omp_runtime", undefined, undefined],
+    ])
+    await act(async () =>
+      pending.resolve({ ...bootstrap.runtime, ompAvailable: true, ompVersion: "98.7.6" }),
+    )
+    expect(element(".runtime-card [role=status]").textContent).toBe(t("en", "ompConnected"))
+    expect(element(".runtime-pill").textContent).toContain("98.7.6")
+    expect(element<HTMLSelectElement>("#language-select").value).toBe("en")
+    expect(api.bootstrap).toHaveBeenCalledTimes(1)
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+  })
+
+  it("does not recheck the saved OMP path while another executable path is unsaved", async () => {
+    const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+    const savedExecutable = "C:/fixture/missing-omp.exe"
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, ompExecutable: savedExecutable },
+      runtime: missing,
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    const retry = element(".runtime-card > button")
+    expect(retry.disabled).toBe(false)
+    const input = element<HTMLInputElement>("#omp-executable")
+    const setExecutable = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+
+    setExecutable("C:/fixture/installed/omp.exe")
+    expect(retry.disabled).toBe(true)
+    expect(element(".runtime-card").textContent).toContain(t("ru", "ompRecheckSavePathFirst"))
+    expect(element(".settings-actions .primary").disabled).toBe(false)
+    act(() => retry.click())
+    expect(invokeMock.mock.calls.some(([command]) => command === "recheck_omp_runtime")).toBe(false)
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+
+    setExecutable(savedExecutable)
+    expect(retry.disabled).toBe(false)
+    expect(element(".runtime-card").textContent).not.toContain(t("ru", "ompRecheckSavePathFirst"))
+  })
+
+  it.each([null, "", "   "])(
+    "allows rechecking an auto-detected OMP path with an unrelated draft (%j)",
+    async (ompExecutable) => {
+      const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: { ...bootstrap.settings, ompExecutable },
+        runtime: missing,
+      })
+      invokeMock.mockImplementation(async (command: string) =>
+        command === "recheck_omp_runtime" ? missing : undefined,
+      )
+      await act(async () => root.render(<App />))
+      await act(async () => element(".runtime-pill").click())
+      chooseLanguage("en")
+      const retry = element(".runtime-card > button")
+      expect(retry.disabled).toBe(false)
+      expect(element(".runtime-card").textContent).not.toContain(t("en", "ompRecheckSavePathFirst"))
+      await act(async () => retry.click())
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "recheck_omp_runtime"),
+      ).toHaveLength(1)
+      expect(element<HTMLSelectElement>("#language-select").value).toBe("en")
+      expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    },
+  )
+
+  it("retains a newly rechecked runtime when an older session refresh completes", async () => {
+    const runtimeResult = deferred<BootstrapPayload["runtime"]>()
+    const discoverySnapshot = deferred<BootstrapPayload>()
+    const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+    const initial = { ...bootstrap, runtime: missing }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    invokeMock.mockImplementation((command: string) =>
+      command === "recheck_omp_runtime" ? runtimeResult.promise : Promise.resolve(undefined),
+    )
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    const discovered = {
+      ...initial.sessions[0],
+      id: "new-discovered-session",
+      filePath: "C:/fixture/Project/newly-discovered.jsonl",
+      title: "New background discovery",
+    }
+    vi.mocked(api.bootstrap).mockReturnValueOnce(discoverySnapshot.promise)
+    const receive = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+    await act(async () =>
+      receive({
+        event: "pty-session",
+        id: 1,
+        payload: { terminalId: "background-terminal", session: discovered },
+      }),
+    )
+    expect(api.bootstrap).toHaveBeenCalledTimes(2)
+    await act(async () => element(".runtime-card > button").click())
+    await act(async () =>
+      runtimeResult.resolve({ ...bootstrap.runtime, ompAvailable: true, ompVersion: "98.7.6" }),
+    )
+    expect(element(".runtime-pill").textContent).toContain("98.7.6")
+    await act(async () => discoverySnapshot.resolve(initial))
+    expect(element(".runtime-pill").textContent).toContain("98.7.6")
+    await act(async () => element(".settings-actions .secondary").click())
+    expect(container.textContent).toContain("New background discovery")
+  })
+
+  it("ignores OMP recheck completion after a newer settings save begins", async () => {
+    const pending = deferred<BootstrapPayload["runtime"]>()
+    const save = deferred<SettingsSavePayload>()
+    const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
+    const initial = { ...bootstrap, runtime: missing }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    vi.mocked(api.saveSettingsBundle).mockReturnValueOnce(save.promise)
+    invokeMock.mockImplementation((command: string) =>
+      command === "recheck_omp_runtime" ? pending.promise : Promise.resolve(undefined),
+    )
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    act(() => element(".runtime-card > button").click())
+    chooseLanguage("en")
+    act(() => element(".settings-actions .primary").click())
+    expect(api.saveSettingsBundle).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      pending.resolve({ ...bootstrap.runtime, ompAvailable: true, ompVersion: "98.7.6" }),
+    )
+    expect(element(".runtime-pill").textContent).not.toContain("98.7.6")
+    await act(async () =>
+      save.resolve({
+        bootstrap: { ...initial, settings: { ...initial.settings, language: "en" } },
+        ompConfig: null,
+      }),
+    )
+    expect(element(".runtime-pill").textContent).toContain(t("en", "ompUnavailable"))
+  })
+
   it("DOT012: Save → Cancel → reopen preserves a new draft while committed settings beat late Refresh", async () => {
     const oldRefresh = deferred<BootstrapPayload>()
     const save = deferred<SettingsSavePayload>()
@@ -3207,6 +4771,25 @@ describe("App lifecycle serialization", () => {
     expect(document.documentElement.hasAttribute("lang")).toBe(false)
   })
 
+  it("marks committed zh bootstrap language with the zh-CN tag", async () => {
+    document.documentElement.lang = "fr"
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      settings: { ...bootstrap.settings, language: "zh" },
+    })
+    await act(async () =>
+      root.render(
+        <StrictMode>
+          <App />
+        </StrictMode>,
+      ),
+    )
+    expect(document.documentElement.lang).toBe("zh-CN")
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    await act(async () => root.render(null))
+    expect(document.documentElement.getAttribute("lang")).toBe("fr")
+  })
+
   it.each([
     ["ru", "en"],
     ["en", "ru"],
@@ -3302,6 +4885,7 @@ describe("App lifecycle serialization", () => {
         language: "ru",
         desktopTheme: "light",
         desktopUpdatePrereleases: false,
+        completedAnswersExpandFill: false,
         appFontFamily: "Inter",
         appFontSize: 16,
         terminalFontFamily: "monospace",
@@ -3686,6 +5270,77 @@ describe("App lifecycle serialization", () => {
     expect(container.textContent).toContain("B session")
   })
 
+  it("moves favorites to the top without selecting them or launching OMP", async () => {
+    const backend = await workspaceBackend(workspacePayload("A", "B"))
+    const release = backend.hold("set_workspace_favorite", "C:/fixture/B")
+    await act(async () => root.render(<App />))
+    const favorite = container.querySelectorAll<HTMLButtonElement>(".project-favorite")[1]
+    favorite.focus()
+    await act(async () => favorite.click())
+    expect(favorite.getAttribute("aria-pressed")).toBe("false")
+    expect(favorite.getAttribute("aria-disabled")).toBe("true")
+    await act(async () => release())
+    expect(projectNames()).toEqual(["B", "A"])
+    expect(element(".project-item.is-active").textContent).toContain("A")
+    expect(favorite.getAttribute("aria-pressed")).toBe("true")
+    expect(document.activeElement).toBe(favorite)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("keeps an offline favorite manageable without selecting or opening it", async () => {
+    const data = workspacePayload("Offline", "Active")
+    data.workspaces[0] = {
+      ...data.workspaces[0],
+      pinned: false,
+      favorite: true,
+      favoriteUnavailable: true,
+      sessionCount: 0,
+    }
+    await workspaceBackend(data)
+    await act(async () => root.render(<App />))
+    const [row, toggle] = [
+      element<HTMLButtonElement>('.project-item[aria-label^="Offline,"]'),
+      element<HTMLButtonElement>('.project-favorite[aria-pressed="true"]'),
+    ]
+    expect(row.disabled).toBe(true)
+    expect(element(".project-item.is-active").textContent).toContain("Active")
+    toggle.focus()
+    await act(async () => toggle.click())
+    expect(projectNames()).toEqual(["Active"])
+    expect(document.activeElement).toBe(element(".rail-open-folder"))
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("queues a favorite behind an earlier pending project removal", async () => {
+    const backend = await workspaceBackend(workspacePayload("A", "B", "C"))
+    const release = backend.hold("remove_workspace", "C:/fixture/A")
+    await act(async () => root.render(<App />))
+    await act(async () => element(".project-item-row.is-active .project-remove").click())
+    const favorite = container.querySelectorAll<HTMLButtonElement>(".project-favorite")[2]
+    await act(async () => favorite.click())
+    expect(invokeMock.mock.calls.some(([verb]) => verb === "set_workspace_favorite")).toBe(false)
+    await act(async () => release())
+    expect(projectNames()).toEqual(["C", "B"])
+    expect(favorite.getAttribute("aria-pressed")).toBe("true")
+  })
+
+  it("leaves the project list and favorite unchanged when saving fails", async () => {
+    const backend = await workspaceBackend(workspacePayload("A", "B"))
+    const release = backend.hold(
+      "set_workspace_favorite",
+      "C:/fixture/B",
+      new Error("Favorites full"),
+    )
+    await act(async () => root.render(<App />))
+    const favorite = container.querySelectorAll<HTMLButtonElement>(".project-favorite")[1]
+    await act(async () => favorite.click())
+    await act(async () => release())
+    expect(projectNames()).toEqual(["A", "B"])
+    expect(favorite.getAttribute("aria-pressed")).toBe("false")
+    expect(favorite.getAttribute("aria-disabled")).toBe("false")
+    expect(container.textContent).toContain("Favorites full")
+  })
+
   it("does not resurrect a removed workspace or lose a concurrent addition", async () => {
     const backend = await workspaceBackend(workspacePayload("A", "B"))
     const deliverRemoval = backend.hold("remove_workspace", "C:/fixture/A")
@@ -3859,10 +5514,18 @@ describe("App lifecycle serialization", () => {
       path: "C:/fixture/target",
       name: "Target",
     }
+    const offline = {
+      ...target,
+      key: "offline-favorite",
+      path: "C:/fixture/offline-favorite",
+      name: "Offline Favorite",
+      favorite: true,
+      favoriteUnavailable: true,
+    }
     const initial = {
       ...bootstrap,
       settings: { ...bootstrap.settings, language: "en" as const },
-      workspaces: [...bootstrap.workspaces, target],
+      workspaces: [...bootstrap.workspaces, target, offline],
     }
     vi.mocked(api.bootstrap).mockResolvedValue(initial)
     const original = initial.sessions[0]
@@ -3888,6 +5551,7 @@ describe("App lifecycle serialization", () => {
     await act(async () => element('[title="Copy session to another project"]').click())
     const selector = element(".session-copy-project-field select") as HTMLSelectElement
     expect(selector.value).toBe("")
+    expect(Array.from(selector.options, (option) => option.value)).not.toContain(offline.path)
     await act(async () => {
       selector.value = target.path
       selector.dispatchEvent(new Event("change", { bubbles: true }))
@@ -4046,6 +5710,26 @@ describe("App lifecycle serialization", () => {
       expect(element(".session-select").textContent).toContain("Fixture session")
     },
   )
+
+  it("guards app shortcuts and restores the file-reference trigger even when the click did not focus it", async () => {
+    await act(async () => root.render(<App />))
+    const opener = element<HTMLButtonElement>('[aria-label="Ссылки на файлы для OMP"]')
+    const other = element<HTMLButtonElement>(".runtime-pill")
+    other.focus()
+    await act(async () => opener.click())
+    const panel = element<HTMLElement>('[aria-labelledby="file-reference-title"]')
+    expect(document.activeElement).toBe(panel)
+    await act(async () => {
+      panel.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyN", ctrlKey: true, bubbles: true }),
+      )
+      panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    })
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    expect(panel.isConnected).toBe(false)
+    expect(document.activeElement).toBe(opener)
+  })
 
   it("copy recovery restores destination focus after its original opener disappears", async () => {
     await workspaceBackend(workspacePayload("A", "B"))
@@ -4214,6 +5898,79 @@ describe("App lifecycle serialization", () => {
     expect(bootstrap.sessions[0]).toEqual(original)
     expect(element(".project-item.is-active").textContent).toContain("Live")
     expect(container.querySelector(".session-item.is-selected")).not.toBeNull()
+  })
+
+  it("opens exactly the new copy only after a separate explicit action", async () => {
+    const source = bootstrap.sessions[0]
+    const exact = {
+      ...source,
+      id: "copy-in-reported-path",
+      hasMessages: true,
+      filePath: "C:/fixture/sessions/fresh-copy.jsonl",
+    }
+    const sameTitle = {
+      ...exact,
+      id: "a-different-copy",
+      filePath: "C:/fixture/sessions/other-copy.jsonl",
+      updatedAt: exact.updatedAt + 1000,
+    }
+    const result = {
+      bootstrap: { ...bootstrap, sessions: [...bootstrap.sessions, sameTitle, exact] },
+      items: [
+        {
+          sourcePath: source.filePath,
+          destinationPath: exact.filePath,
+          status: "copied",
+          committedCopy: {
+            id: exact.id,
+            cwd: exact.cwd,
+            createdAt: exact.createdAt,
+            sourceId: source.id,
+            sourceCwd: source.cwd,
+            writeNonce: "11111111111111111111111111111111",
+          },
+        },
+      ],
+    }
+    invokeMock.mockImplementation((command) =>
+      command === "import_sessions" ? Promise.resolve(result) : Promise.resolve(undefined),
+    )
+    vi.mocked(open).mockResolvedValue(exact.cwd)
+    vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: exact.cwd })
+    await act(async () => root.render(<App />))
+    await act(async () => element('[title="Копия сессии в другом проекте"]').click())
+    const dialog = '[aria-labelledby="session-copy-title"]'
+    await act(async () => element(dialog + " .settings-scroll button").click())
+    await act(async () => {
+      const mode = container.querySelector<HTMLSelectElement>(
+        dialog + " .import-mode-field:not(.session-copy-project-field) select",
+      )!
+      mode.value = "copy"
+      mode.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    await act(async () => element(dialog + " .primary").click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(element(dialog + " .primary").textContent).toBe("Открыть новую копию")
+    await act(async () => element(dialog + " .primary").click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      exact.cwd,
+      exact.filePath,
+      120,
+      36,
+      null,
+      false,
+      null,
+      undefined,
+      {
+        id: exact.id,
+        cwd: exact.cwd,
+        createdAt: exact.createdAt,
+        copyWriteNonce: "11111111111111111111111111111111",
+      },
+    )
+    expect(container.querySelector(dialog)).toBeNull()
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "write_terminal")).toHaveLength(0)
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "import_sessions")).toHaveLength(1)
   })
 
   it("does not navigate back after newer workspace intent during a session copy", async () => {
@@ -4651,8 +6408,85 @@ describe("App lifecycle serialization", () => {
     expect(element(".codex-import-panel").querySelectorAll("[role=alert]")).toHaveLength(1)
   })
 
+  it.each(["bound", "other-cwd", "unverified", "replacement", "response-path"] as const)(
+    "stages only an eligible user prompt from a bound current-project history (%s)",
+    async (mode) => {
+      const matchesWorkspace = mode === "bound"
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: { ...bootstrap.settings, language: "en" },
+      })
+      const workspace = bootstrap.workspaces[0]
+      const text = "  Original user text\nReview <fixture>  "
+      invokeMock.mockImplementation((command: string) => {
+        if (command !== "read_session_transcript") {
+          throw new Error(`Unexpected fixture command: ${command}`)
+        }
+        const user = {
+          id: "source-message",
+          timestamp: "2026-01-01T00:00:00Z",
+          role: "user",
+          text: "SHOULD NOT CARRY NON-DIALOGUE CONTENT",
+          dialogueText: text,
+          category: "dialogue",
+        } as const
+        return Promise.resolve({
+          session: {
+            ...bootstrap.sessions[0],
+            cwd: mode === "other-cwd" ? workspace.path + "-other" : workspace.path,
+            id: mode === "replacement" ? "replacement" : bootstrap.sessions[0].id,
+            filePath:
+              mode === "response-path"
+                ? bootstrap.sessions[0].filePath + "-other"
+                : bootstrap.sessions[0].filePath,
+          },
+          sourceIdentityVerified: mode !== "unverified",
+          entries: [
+            user,
+            { ...user, id: "assistant", role: "assistant" },
+            { ...user, id: "long", dialogueText: "x".repeat(16385) },
+          ],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+        })
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".workspace-continuation button[aria-label]").click())
+      expect(container.querySelector(".transcript-panel")).not.toBeNull()
+      const action = '[aria-label="Use text as project draft"]'
+      expect(container.querySelectorAll(action)).toHaveLength(matchesWorkspace ? 1 : 0)
+      if (!matchesWorkspace) return
+      const sourceAction = element(action)
+      await act(async () => {
+        sourceAction.focus()
+        sourceAction.click()
+      })
+      expect(container.querySelector(".transcript-panel")?.closest("[inert]")).not.toBeNull()
+      expect(element<HTMLTextAreaElement>(".project-prompt-draft textarea").value).toBe(text)
+      expect(
+        Object.keys(localStorage).some((k) => k.startsWith("omp-desktop.project-prompt-draft.v1:")),
+      ).toBe(false)
+      await act(async () => element('.project-prompt-draft [aria-label="Close"]').click())
+      expect(container.querySelector(".project-prompt-draft [role=alert]")).not.toBeNull()
+      const discard = [
+        ...container.querySelectorAll<HTMLButtonElement>(".project-prompt-draft button"),
+      ].find((button) => button.textContent === "Close without saving")!
+      await act(async () => discard.click())
+      expect(container.querySelector(".project-prompt-draft")).toBeNull()
+      expect(container.querySelector(".transcript-panel")?.closest("[inert]")).toBeNull()
+      expect(document.activeElement).toBe(sourceAction)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(invokeMock).toHaveBeenCalledTimes(1)
+      expect(
+        Object.keys(localStorage).some((k) => k.startsWith("omp-desktop.project-prompt-draft.v1:")),
+      ).toBe(false)
+    },
+  )
+
   it.each(["en", "ru"] as const)(
-    "reads a recent session from Home without launching OMP (%s)",
+    "reads the highlighted session from Home without launching OMP (%s)",
     async (language) => {
       vi.mocked(api.bootstrap).mockResolvedValue({
         ...bootstrap,
@@ -4673,8 +6507,8 @@ describe("App lifecycle serialization", () => {
         throw new Error(`Unexpected Home reader command: ${command}`)
       })
       await act(async () => root.render(<App />))
-      const read = element<HTMLButtonElement>(".recent-read")
-      expect(element<HTMLButtonElement>(".recent-resume").disabled).toBe(true)
+      const read = element<HTMLButtonElement>(".workspace-continuation button[aria-label]")
+      expect(element<HTMLButtonElement>(".workspace-resume").disabled).toBe(true)
       expect(read.textContent).toContain(t(language, "transcriptRead"))
       expect(read.getAttribute("aria-label")).toBe(
         `${t(language, "openTranscript")}: ${bootstrap.sessions[0].title}`,
@@ -4715,7 +6549,7 @@ describe("App lifecycle serialization", () => {
         throw new Error(`Unexpected Home reader command: ${command}`)
       })
       await act(async () => root.render(<App />))
-      await act(async () => element(".recent-read").click())
+      await act(async () => element(".workspace-continuation button[aria-label]").click())
       expect(container.querySelector(".transcript-panel")).toBeNull()
       expect(invokeMock).toHaveBeenCalledWith(
         "read_session_transcript",
@@ -4746,6 +6580,97 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("reads a visible other project's exact saved session without selecting it or starting OMP", async () => {
+    const payload = workspacePayload("Fixture", "Other", "Hidden")
+    const other = { ...payload.sessions[1], title: "Archived synthetic review" }
+    const newer = Array.from({ length: 8 }, (_, index) => ({
+      ...other,
+      id: `new-${index}`,
+      filePath: `C:/fixture/sessions/new-${index}.jsonl`,
+      title: `Newer session ${index}`,
+      updatedAt: 20 - index,
+    }))
+    const hidden = { ...payload.sessions[2], title: other.title }
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, lastWorkspace: payload.workspaces[0].path },
+      workspaces: payload.workspaces.slice(0, 2),
+      sessions: [payload.sessions[0], ...newer, hidden, other],
+    })
+    await act(async () => root.render(<App />))
+    expect(container.querySelector(".topbar-context")?.textContent).toContain("Fixture")
+    const initialSelectionWrites = vi.mocked(api.saveWorkspaceSelection).mock.calls.length
+    const section = container.querySelector<HTMLDetailsElement>(".other-project-history")!
+    expect(section.open).toBe(false)
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([])
+    section.open = true
+    expect(section.textContent).toContain("C:/fixture/Other")
+    expect(section.textContent).not.toContain("C:/fixture/Hidden")
+    expect(section.textContent).not.toContain(other.title)
+    const input = section.querySelector("input")!
+    function type(value: string) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    }
+    input.focus()
+    type("missing title")
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(0)
+    expect(section.querySelector('[role="status"]')?.textContent).toBeTruthy()
+    act(() =>
+      section.querySelector<HTMLButtonElement>(".other-project-title-search button")!.click(),
+    )
+    expect(document.activeElement).toBe(input)
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(8)
+    type("  archived SYNTHETIC ")
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(1)
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([])
+    const read = section.querySelector<HTMLButtonElement>(".recent-resume")!
+    expect(read.textContent).toContain(other.title)
+    const loaded: SessionTranscript = {
+      session: other,
+      entries: [],
+      updatedAt: 1,
+      truncated: false,
+      malformedRecords: 0,
+      incompleteLastRecord: false,
+    }
+    invokeMock.mockResolvedValueOnce(loaded)
+    await act(async () => read.click())
+    const panel = element(".transcript-panel")
+    expect(panel.textContent).toContain(other.title)
+    expect(panel.querySelector(".transcript-reread-button")).toBeNull()
+    expect(panel.querySelector(".transcript-resume-model")).toBeNull()
+    expect(container.querySelector(".topbar-context")?.textContent).toContain("Fixture")
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([
+      [
+        "read_session_transcript",
+        {
+          path: other.filePath,
+          expectedIdentity: { id: other.id, cwd: other.cwd, createdAt: other.createdAt },
+        },
+        undefined,
+      ],
+    ])
+    await act(async () =>
+      panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    )
+    expect(container.querySelector(".transcript-panel")).toBeNull()
+    expect(document.activeElement).toBe(read)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveWorkspaceSelection).toHaveBeenCalledTimes(initialSelectionWrites)
+  })
+
   it("keeps old history dismissed after Settings closes and allows a fresh read", async () => {
     const pending = deferred<SessionTranscript>()
     const loaded: SessionTranscript = {
@@ -4765,7 +6690,7 @@ describe("App lifecycle serialization", () => {
       throw new Error(`Unexpected Home reader command: ${command}`)
     })
     await act(async () => root.render(<App />))
-    const read = element(".recent-read")
+    const read = element(".workspace-continuation-actions button:not(.workspace-resume)")
     await act(async () => read.click())
     await act(async () => element(".runtime-pill").click())
     await act(async () => element(".settings-actions .secondary").click())
@@ -4777,6 +6702,198 @@ describe("App lifecycle serialization", () => {
     expect(element(".transcript-panel").textContent).toContain(loaded.session.title)
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
+
+  it.each(["started", "active external lease"] as const)(
+    "resumes the same transcript only after an explicit model choice (%s)",
+    async (outcome) => {
+      const session = { ...bootstrap.sessions[0], model: "retired/old-model" }
+      const snapshot = config("new-model")
+      const [model] = snapshot.models
+      const unavailable = {
+        ...model,
+        id: "offline",
+        selector: "provider/offline",
+        available: false,
+      }
+      const ambiguous = { ...model, id: "duplicate", selector: "provider/duplicate" }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: {
+          ...bootstrap.settings,
+          language: "en",
+          proxyProviders: ["provider", "retired"],
+          workspaceLaunchPresets: {
+            project: [
+              {
+                name: "Separate fresh preset",
+                model: { selector: "provider/fresh", thinkingLevel: null },
+              },
+            ],
+          },
+        },
+        sessions: [session],
+      })
+      vi.mocked(api.loadOmpConfig).mockResolvedValue({
+        ...snapshot,
+        models: [
+          model,
+          unavailable,
+          ambiguous,
+          { ...ambiguous, provider: "Provider", selector: "Provider/duplicate" },
+        ],
+      })
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "read_session_transcript") {
+          return Promise.resolve({
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          })
+        }
+        throw new Error(`Unexpected explicit session resume command: ${command}`)
+      })
+      await act(async () => root.render(<App />))
+      await act(async () =>
+        element(".workspace-continuation-actions button:not(.workspace-resume)").click(),
+      )
+      const panel = element<HTMLDetailsElement>(".transcript-resume-model")
+      panel.open = true
+      const select = element<HTMLSelectElement>(".transcript-resume-model select")
+      const confirm = element<HTMLButtonElement>(".transcript-resume-model button")
+      const consent = (confirm.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent)
+        .join(" ")
+      expect(consent).toContain("history to the selected provider")
+      expect(consent).toContain("as soon as it resumes, without new input")
+      expect(panel.querySelector(".transcript-resume-schedule-warning")?.textContent).toContain(
+        "scheduled prompts",
+      )
+      expect([...select.options].map((option) => option.value)).toEqual(["", model.selector])
+      expect(confirm.disabled).toBe(true)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      await act(async () => {
+        select.value = model.selector
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      if (outcome === "active external lease") {
+        vi.mocked(api.startTerminal).mockRejectedValueOnce(
+          "[session_lease_active] Synthetic active terminal",
+        )
+      }
+      const launch = outcome === "started" ? deferred<TerminalStarted>() : null
+      if (launch) vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
+      await act(async () => confirm.click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        session.cwd,
+        session.filePath,
+        120,
+        36,
+        null,
+        false,
+        null,
+        model.selector,
+        undefined,
+      )
+      if (launch) {
+        const discover = vi
+          .mocked(listen)
+          .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+        const receive = vi
+          .mocked(listen)
+          .mock.calls.find(([name]) => name === "pty-runtime")![1] as EventCallback<PtyRuntimeEvent>
+        const frames: FrameRequestCallback[] = []
+        vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+          frames.push(callback)
+          return frames.length
+        })
+        const discovered = (id: number) =>
+          discover({
+            event: "pty-session",
+            id,
+            payload: { terminalId: started.terminalId, session },
+          })
+        const send = (reported: string | null, error?: string) =>
+          receive({
+            event: "pty-runtime",
+            id: 1,
+            payload: {
+              terminalId: started.terminalId,
+              kind: error ? "modelError" : "modelChange",
+              activity: error ? "error" : null,
+              model: reported,
+              modelRole: null,
+              thinkingLevel: null,
+              configuredThinkingLevel: null,
+              errorMessage: error ?? null,
+              fallbackFrom: null,
+              fallbackTo: null,
+              fallbackRole: null,
+              resolvedModelIsFallback: null,
+            },
+          })
+        const flush = async () =>
+          act(async () => frames.splice(0).forEach((callback) => callback(0)))
+        const report = async (reported: string | null, error?: string) => {
+          await act(async () => send(reported, error))
+          expect(frames.length).toBe(1)
+          await flush()
+        }
+        await act(async () => {
+          launch.resolve(started)
+          for (let tick = 0; tick < 6; tick++) await Promise.resolve()
+          expect(container.querySelector(".terminal-tab")).toBeNull()
+          discovered(2)
+          send(null, "Synthetic unidentified failure before tab commit")
+        })
+        await flush()
+        expect(container.textContent).toContain("Synthetic unidentified failure before tab commit")
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        await act(async () => terminalReady.get(started.terminalId)!(started.terminalId))
+        const toolbar = element<HTMLSelectElement>(".session-model-select")
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("Requested: new-model")
+        expect(toolbar.getAttribute("aria-label")).toBe(
+          "The requested model is not confirmed. Check the terminal.",
+        )
+        const pin = element<HTMLButtonElement>(".primary-provider-pin")
+        expect(pin.disabled).toBe(true)
+        await act(async () => pin.click())
+        expect(api.setTerminalPrimaryProviderPin).not.toHaveBeenCalled()
+        await report(null, "Synthetic unidentified failure after tab commit")
+        expect(container.textContent).toContain("Synthetic unidentified failure after tab commit")
+        await report(null)
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("Requested: new-model")
+        await report(model.selector)
+        expect(toolbar.value).toBe(model.selector)
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("new-model")
+        expect(toolbar.getAttribute("aria-label")).toBe("Current session model")
+        expect(pin.disabled).toBe(false)
+        await report("other/runtime-confirmed")
+        await act(async () =>
+          discover({
+            event: "pty-session",
+            id: 3,
+            payload: { terminalId: started.terminalId, session },
+          }),
+        )
+        expect(toolbar.value).toBe("other/runtime-confirmed")
+        expect(toolbar.selectedOptions[0]?.textContent).toBe("other/runtime-confirmed")
+      } else {
+        expect(container.querySelector(".transcript-panel")).not.toBeNull()
+        expect(select.value).toBe(model.selector)
+        expect(confirm.disabled).toBe(false)
+      }
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "write_terminal"),
+      ).toHaveLength(0)
+    },
+  )
 
   it.each([
     ["en", "new"],
@@ -4821,7 +6938,7 @@ describe("App lifecycle serialization", () => {
         terminalReady.clear()
         await act(async () => root.render(<App />))
         if (lifecycle !== "new") {
-          await act(async () => element(".recent-resume").click())
+          await act(async () => element(".workspace-continuation .workspace-resume").click())
           if (lifecycle === "ready") {
             await act(async () => terminalReady.get(started.terminalId)!(started.terminalId))
           }
@@ -4856,6 +6973,127 @@ describe("App lifecycle serialization", () => {
       }
     },
   )
+  it("cancels a pending project-bookmark read when a refreshed snapshot makes its path ambiguous", async () => {
+    const source = bootstrap.sessions[0]
+    const pending = deferred<SessionTranscript>()
+    const bookmark = {
+      path: source.filePath,
+      sessionId: source.id,
+      cwd: source.cwd,
+      createdAt: source.createdAt,
+      entryId: "marked",
+    }
+    const key = "omp-desktop:transcript-bookmarks-v1"
+    const first = { ...bootstrap, settings: { ...bootstrap.settings, language: "en" as const } }
+    vi.mocked(api.bootstrap).mockResolvedValue(first)
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "read_session_transcript") return pending.promise
+      throw new Error(`Unexpected bookmark command: ${command}`)
+    })
+    localStorage.setItem(key, JSON.stringify([bookmark]))
+    try {
+      await act(async () => root.render(<App />))
+      expect(invokeMock).not.toHaveBeenCalledWith(
+        "read_session_transcript",
+        expect.anything(),
+        undefined,
+      )
+      await act(async () => element(".project-bookmark-disclosure").click())
+      const bookmarkOpen = element<HTMLButtonElement>(".project-bookmarks li button")
+      await act(async () => bookmarkOpen.click())
+      expect(container.querySelector(".transcript-panel")).not.toBeNull()
+      expect(container.querySelector(".transcript-reread-button")).toBeNull()
+
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...first,
+        sessions: [source, { ...source, cwd: "C:/fixture/elsewhere", projectKey: "elsewhere" }],
+      })
+      const subscription = vi
+        .mocked(listen)
+        .mock.calls.find(([event]) => event === "single-instance")
+      const receive = subscription![1] as EventCallback<SingleInstanceEvent>
+      await act(async () => {
+        receive({ event: "single-instance", id: 2, payload: { workspace: null, error: null } })
+      })
+      expect(container.querySelector(".project-bookmarks")).toBeNull()
+      expect(container.querySelector(".transcript-panel")).toBeNull()
+      await act(async () => {
+        pending.resolve({
+          session: source,
+          entries: [
+            {
+              id: "marked",
+              category: "dialogue",
+              role: "user",
+              timestamp: "1",
+              text: "marked text",
+              dialogueText: "marked text",
+              bookmarkable: true,
+            },
+          ],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+        })
+      })
+      expect(container.querySelector(".transcript-panel")).toBeNull()
+      expect(container.textContent).not.toContain("marked text")
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    } finally {
+      localStorage.removeItem(key)
+    }
+  })
+
+  it.each(["queued", "sent", "ordinary"] as const)(
+    "explains an unsent reread after terminal exit only while it was queued (%s)",
+    async (lifecycle) => {
+      const session = bootstrap.sessions[0]
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "write_terminal") return Promise.resolve()
+        if (command === "read_session_transcript") {
+          return Promise.resolve({
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          })
+        }
+        throw new Error(`Unexpected reread fixture command: ${command}`)
+      })
+      await act(async () => root.render(<App />))
+      if (lifecycle === "ordinary") {
+        await act(async () => element(".workspace-continuation .workspace-resume").click())
+      } else {
+        await act(async () => element(".session-transcript").click())
+        await act(async () => element(".transcript-reread-button").click())
+      }
+      const ready = () => terminalReady.get(started.terminalId)!(started.terminalId)
+      if (lifecycle === "sent") await act(async () => ready())
+
+      const exit = terminalExits.get(started.terminalId)!
+      const event: PtyExitEvent = {
+        terminalId: started.terminalId,
+        exitCode: 37,
+        success: false,
+        error: null,
+      }
+      await act(async () => exit(event))
+      await act(async () => exit(event))
+      await act(async () => ready())
+      const notices = [...container.querySelectorAll(".error-toast .toast-message")].filter(
+        (message) =>
+          message.textContent === t(bootstrap.settings.language, "transcriptRereadNotSent"),
+      )
+      expect(notices).toHaveLength(lifecycle === "queued" ? 1 : 0)
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "write_terminal"),
+      ).toHaveLength(lifecycle === "sent" ? 1 : 0)
+    },
+  )
+
   it("closes a transcript when external refresh removes its session", async () => {
     vi.mocked(api.bootstrap)
       .mockResolvedValueOnce(bootstrap)
@@ -4948,6 +7186,83 @@ describe("App lifecycle serialization", () => {
       expect(element(".project-item.is-active").textContent).toContain("C")
       expect(container.textContent).toContain("C session")
       expect(api.bootstrap).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(["cancel", "success", "failure"] as const)(
+    "reconnects a missing project only after confirming the exact paths (%s)",
+    async (outcome) => {
+      const old = {
+        ...bootstrap.workspaces[0],
+        path: "C:/fixture/old ",
+        name: "Remembered project",
+        pinned: true,
+        directoryMissing: true,
+        sessionCount: 0,
+      }
+      const newPath = "C:/fixture/ new {previous}"
+      const newProject = {
+        ...old,
+        key: newPath.toLowerCase(),
+        path: newPath,
+        directoryMissing: false,
+        sessionCount: 1,
+      }
+      const moved = { ...bootstrap.sessions[0], cwd: newPath, projectKey: newProject.key }
+      const settings: BootstrapPayload["settings"] = {
+        ...bootstrap.settings,
+        language: "en",
+        recentWorkspaces: [old.path],
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings,
+        workspaces: [old],
+        sessions: [],
+      })
+      const decision = deferred<boolean>()
+      vi.mocked(open).mockResolvedValue(newPath)
+      vi.mocked(confirm).mockReturnValue(decision.promise)
+      if (outcome === "failure") {
+        vi.mocked(api.reconnectWorkspace).mockRejectedValue(
+          new Error("Fixture destination changed"),
+        )
+      } else {
+        vi.mocked(api.reconnectWorkspace).mockResolvedValue({
+          ...bootstrap,
+          settings: { ...settings, recentWorkspaces: [newPath], lastWorkspace: newPath },
+          workspaces: [newProject],
+          sessions: [moved],
+        })
+      }
+      await act(async () => root.render(<App />))
+      expect(element(".project-item").textContent).toContain("Folder not found")
+      expect(element(".workspace-home .workspace-runtime-note[role=status]").textContent).toContain(
+        "Folder not found",
+      )
+      expect(element(".workspace-heading .workspace-new").textContent).toBe("Choose new folder")
+      await act(async () => element(".workspace-heading .workspace-new").click())
+      expect(vi.mocked(confirm).mock.calls[0]?.[0]).toContain(
+        `Old folder: ${old.path}\nNew folder: ${newPath}`,
+      )
+      expect(api.reconnectWorkspace).not.toHaveBeenCalled()
+      await act(async () => decision.resolve(outcome !== "cancel"))
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(api.addWorkspace).not.toHaveBeenCalled()
+      if (outcome === "cancel") {
+        expect(api.reconnectWorkspace).not.toHaveBeenCalled()
+      } else {
+        expect(api.reconnectWorkspace).toHaveBeenCalledExactlyOnceWith(old.path, newPath)
+      }
+      if (outcome === "success") {
+        expect(element(".workspace-heading h1").textContent).toBe(old.name)
+        expect(element(".workspace-heading .workspace-path span").textContent).toBe(newPath)
+        expect(element(".workspace-continuation button[aria-label^='Read']")).toBeTruthy()
+        expect(api.saveWorkspaceSelection).toHaveBeenLastCalledWith(newPath)
+      } else {
+        expect(element(".workspace-heading .workspace-path span").textContent).toBe(old.path)
+        expect(element(".workspace-heading .workspace-new").textContent).toBe("Choose new folder")
+      }
     },
   )
 
@@ -5345,6 +7660,54 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("preserves a cue from the new native terminal while provider-pin restart awaits its response", async () => {
+    const restart = deferred<TerminalStarted>()
+    vi.mocked(api.setTerminalPrimaryProviderPin).mockReturnValue(restart.promise)
+    await mountAndResume()
+    act(() => element(".primary-provider-pin").click())
+    const receive = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-runtime")![1] as EventCallback<PtyRuntimeEvent>
+    const send = (
+      kind: PtyRuntimeEvent["kind"],
+      toolApprovalScope: number,
+      terminalId = "approval-after-restart",
+    ) =>
+      receive({
+        event: "pty-runtime",
+        id: 1,
+        payload: {
+          terminalId,
+          kind,
+          toolApprovalScope,
+          activity: null,
+          model: null,
+          modelRole: null,
+          thinkingLevel: null,
+          configuredThinkingLevel: null,
+          errorMessage: null,
+          fallbackFrom: null,
+          fallbackTo: null,
+          fallbackRole: null,
+          resolvedModelIsFallback: null,
+        },
+      })
+    await act(async () => send("toolApprovalPending", 42))
+    expect(container.querySelector(".terminal-tab-approval")).toBeNull()
+    await act(async () =>
+      restart.resolve({
+        ...started,
+        terminalId: "approval-after-restart",
+        toolApprovalScope: 42,
+      }),
+    )
+    expect(container.querySelector(".terminal-tab-approval")).not.toBeNull()
+    await act(async () => send("toolApprovalCleared", 41))
+    expect(container.querySelector(".terminal-tab-approval")).not.toBeNull()
+    await act(async () => send("toolApprovalCleared", 42))
+    expect(container.querySelector(".terminal-tab-approval")).toBeNull()
+  })
+
   it("does not start a Desktop installer while provider-pin restart is pending, even before a render", async () => {
     const restart = deferred<TerminalStarted>()
     vi.mocked(api.setTerminalPrimaryProviderPin).mockReturnValue(restart.promise)
@@ -5391,6 +7754,79 @@ describe("App lifecycle serialization", () => {
     expect(pin.disabled).toBe(false)
     await act(async () => pin.click())
     expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledTimes(1)
+  })
+
+  it("names one open terminal and searches by either name without editing the saved title", async () => {
+    await mountAndResume()
+    const original = element(".terminal-tab-label").textContent
+    const trigger = element<HTMLButtonElement>(".terminal-tab-label-trigger")
+    const field = () => element<HTMLInputElement>(".terminal-tab-label-dialog input")
+    const edit = async (input: HTMLInputElement, value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    }
+    await act(async () => trigger.click())
+    expect(document.activeElement).toBe(field())
+    await edit(field(), "x".repeat(81))
+    expect(field().value).toHaveLength(81)
+    expect(field().getAttribute("aria-invalid")).toBe("true")
+    expect(element<HTMLButtonElement>(".terminal-tab-label-dialog [type=submit]").disabled).toBe(
+      true,
+    )
+
+    await edit(field(), "  Заметки по миграции  ")
+    await act(async () => element(".terminal-tab-label-dialog [type=submit]").click())
+    expect(document.activeElement).toBe(trigger)
+    expect(element(".terminal-tab-label").textContent).toBe("Заметки по миграции")
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+
+    vi.mocked(api.startTerminal).mockResolvedValue({ ...started, terminalId: "terminal-2" })
+    await act(async () => element(".new-tab-button").click())
+    expect(element(".terminal-tab.is-active .terminal-tab-label").textContent).not.toBe(
+      "Заметки по миграции",
+    )
+    await act(async () => element(".terminal-tab-picker-trigger").click())
+    const query = element<HTMLInputElement>(".terminal-tab-picker input")
+    await edit(query, "МИГРАЦИИ")
+    let result = element(".terminal-tab-picker-result")
+    expect(container.querySelectorAll(".terminal-tab-picker-result")).toHaveLength(1)
+    expect(result.textContent).toContain(original)
+    await edit(query, original ?? "")
+    result = element(".terminal-tab-picker-result")
+    expect(container.querySelectorAll(".terminal-tab-picker-result")).toHaveLength(1)
+    expect(result.textContent).toContain("Заметки по миграции")
+    await act(async () => result.click())
+
+    await act(async () => trigger.click())
+    await edit(field(), "Unapplied")
+    await act(async () =>
+      field().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(element(".terminal-tab.is-active .terminal-tab-label").textContent).toBe(
+      "Заметки по миграции",
+    )
+    await act(async () => trigger.click())
+    const reset = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".terminal-tab-label-buttons button"),
+    ).find((button) => button.textContent?.includes("автоматическое"))
+    expect(reset).toBeDefined()
+    await act(async () => reset?.click())
+    expect(element(".terminal-tab.is-active .terminal-tab-label").textContent).toBe(original)
+    expect(api.startTerminal).toHaveBeenCalledTimes(2)
+    expect(invokeMock.mock.calls.some(([command]) => command === "set_session_title_pin")).toBe(
+      false,
+    )
   })
 
   it("explicitly focuses a tab picked from search even when it is already active", async () => {
@@ -6986,5 +9422,55 @@ describe("App lifecycle serialization", () => {
     await act(async () => element(".project-item-row.is-active .project-remove").click())
     expect(confirm).toHaveBeenCalledTimes(2)
     expect(api.removeWorkspace).not.toHaveBeenCalled()
+  })
+  it("reveals and focuses a native pin hidden by the date filter", async () => {
+    const projects = workspacePayload("A", "B")
+    projects.settings = {
+      ...projects.settings,
+      lastWorkspace: "C:/fixture/A",
+      railMode: "expanded",
+      language: "en",
+    }
+    const pinned = projects.sessions.find((session) => session.cwd === "C:/fixture/A")!
+    pinned.updatedAt = new Date(2000, 0, 1).getTime()
+    vi.mocked(api.bootstrap).mockResolvedValue(projects)
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "pick_native_session_pins") return [pinned.id]
+      return undefined
+    })
+    await act(async () => root.render(<App />))
+    const date = element<HTMLSelectElement>(".session-date-filter select")
+    await act(async () => {
+      date.value = "today"
+      date.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(container.querySelector(".session-select")).toBeNull()
+    await act(async () => element('button[aria-label="Pinned in OMP"]').click())
+    const dialog = element('section[aria-labelledby="native-session-pins-title"]')
+    await act(async () => {
+      const choose = Array.from(dialog.querySelectorAll("button")).find((item) =>
+        item.textContent?.includes("Choose file"),
+      )
+      choose?.click()
+    })
+    const row = Array.from(dialog.querySelectorAll("button")).find(
+      (item) => item.getAttribute("aria-label") === `Find in history: ${pinned.title}`,
+    )!
+    expect(row).toBeDefined()
+    await act(async () => {
+      row.focus()
+      row.click()
+    })
+    expect(
+      container.querySelector('section[aria-labelledby="native-session-pins-title"]'),
+    ).toBeNull()
+    expect(date.value).toBe("all")
+    const active = element(".session-item.is-selected .session-select")
+    expect(active.getAttribute("aria-label")).toBe(pinned.title)
+    expect(document.activeElement).toBe(active)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(invokeMock.mock.calls.some(([command]) => command === "read_session_transcript")).toBe(
+      false,
+    )
   })
 })

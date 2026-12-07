@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -12,6 +13,12 @@ import { Icon } from "./Icon"
 import { t } from "./i18n"
 import { SessionRow } from "./SessionRow"
 import { useVirtualList } from "./useVirtualList"
+import {
+  filterSessionsByDate,
+  sessionDateBounds,
+  sessionDatePeriod,
+  type SessionDatePeriod,
+} from "./sessionDateFilter"
 import { filterSessionsByModel, sessionModelOptions } from "./sessionModelFilter"
 import {
   type FlattenedSessionTreeItem,
@@ -21,8 +28,21 @@ import {
   sessionGroupExpansionIds,
   tabMatchesSession,
 } from "./uiUtils"
+import "./WorkspaceNavigation.css"
+
+const dateOptions = [
+  ["today", "sessionDateToday"],
+  ["yesterday", "sessionDateYesterday"],
+  ["week", "sessionDateWeek"],
+  ["month", "sessionDateMonth"],
+] as const satisfies readonly (readonly [SessionDatePeriod, Parameters<typeof t>[1]])[]
 
 const sessionItemKey = (item: FlattenedSessionTreeItem): string => item.session.id
+
+export type NativePinLocateRequest = Pick<
+  SessionSummary,
+  "id" | "filePath" | "cwd" | "createdAt"
+> & { selectionRequest: number; workspaceRequest: number }
 
 export interface SessionListProps {
   lang: Lang
@@ -32,6 +52,7 @@ export interface SessionListProps {
   search: string
   onSearchChange: (value: string) => void
   onClearSearch: () => void
+  onSearchDialogue?: () => void
   selectedSessionId: string | null
   launching: string | null
   renamingSessionId: string | null
@@ -43,6 +64,9 @@ export interface SessionListProps {
   onCopySession?: (session: SessionSummary) => void
   onLaunchSession: (session: SessionSummary) => void
   onNewSession: () => void
+  projectPresetActions?: ReactNode
+  onShowProjectInstructions?: () => void
+  onOpenSavedSchedules?: () => void
   onLoadTranscript: (session: SessionSummary) => void
   onStartRename: (session: SessionSummary) => void
   onToggleTitlePin: (session: SessionSummary) => void
@@ -50,6 +74,9 @@ export interface SessionListProps {
   onSubmitRename: (session: SessionSummary) => void
   onRenameValueChange: (value: string) => void
   onRenameKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>, session: SessionSummary) => void
+  nativePinLocate?: NativePinLocateRequest | null
+  onNativePinSettled?: (request: NativePinLocateRequest, revealed: boolean) => void
+  onOpenNativePins?: () => void
   onOpenCodex: () => void
   onImportOmp: () => void
   onRevealWorkspace: (path: string) => void
@@ -59,6 +86,39 @@ export interface SessionListProps {
 }
 
 export function SessionList({
+  revealed = true,
+  ...props
+}: SessionListProps & { revealed?: boolean }) {
+  const workspace = props.selectedWorkspacePath
+  const [modelFilter, setModelFilter] = useState<{
+    workspace: string | null
+    model: string | null
+  }>({ workspace, model: null })
+  const [dateFilter, setDateFilter] = useState<{
+    workspace: string | null
+    period: SessionDatePeriod | null
+  }>({ workspace, period: null })
+  const selectedPeriod = dateFilter.workspace === workspace ? dateFilter.period : null
+  const selectedModel = modelFilter.workspace === workspace ? modelFilter.model : null
+
+  useEffect(() => {
+    setModelFilter({ workspace, model: null })
+    setDateFilter({ workspace, period: null })
+  }, [workspace])
+
+  // Keep the filter across an automatic hide without mounting the virtualized list.
+  return revealed ? (
+    <SessionListContent
+      {...props}
+      selectedModel={selectedModel}
+      selectedPeriod={selectedPeriod}
+      onDateFilterChange={(period) => setDateFilter({ workspace, period })}
+      onModelFilterChange={(model) => setModelFilter({ workspace, model })}
+    />
+  ) : null
+}
+
+function SessionListContent({
   allSessions,
   lang,
   visibleSessions,
@@ -66,6 +126,7 @@ export function SessionList({
   search,
   onSearchChange,
   onClearSearch,
+  onSearchDialogue,
   selectedSessionId,
   launching,
   renamingSessionId,
@@ -77,6 +138,9 @@ export function SessionList({
   onCopySession,
   onLaunchSession,
   onNewSession,
+  projectPresetActions,
+  onShowProjectInstructions,
+  onOpenSavedSchedules,
   onLoadTranscript,
   onStartRename,
   onToggleTitlePin,
@@ -84,14 +148,28 @@ export function SessionList({
   onSubmitRename,
   onRenameValueChange,
   onRenameKeyDown,
+  nativePinLocate,
+  onNativePinSettled,
+  onOpenNativePins,
   onOpenCodex,
   onImportOmp,
   onRevealWorkspace,
   selectedWorkspacePath,
   selectedWorkspaceName,
   canLaunch,
-}: SessionListProps) {
+  selectedModel,
+  onModelFilterChange,
+  selectedPeriod,
+  onDateFilterChange,
+}: SessionListProps & {
+  selectedModel: string | null
+  onModelFilterChange: (model: string | null) => void
+  selectedPeriod: SessionDatePeriod | null
+  onDateFilterChange: (period: SessionDatePeriod | null) => void
+}) {
   const listRef = useRef<HTMLDivElement>(null)
+  const nativePinsButtonRef = useRef<HTMLButtonElement>(null)
+  const nativePinScrollRef = useRef<{ request: NativePinLocateRequest; tries: number } | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const sessionRowsRef = useRef(new Map<string, HTMLDivElement>())
   const searchSelectionRef = useRef<{
@@ -107,18 +185,34 @@ export function SessionList({
     origin: Element
     target: HTMLElement | null
   } | null>(null)
-  const [modelFilter, setModelFilter] = useState<{
-    workspace: string | null
-    model: string | null
-  }>({ workspace: selectedWorkspacePath, model: null })
-  const selectedModel = modelFilter.workspace === selectedWorkspacePath ? modelFilter.model : null
+  const [dateClock, setDateClock] = useState(() => Date.now())
+  const [firstDate, afterLastDate] = selectedPeriod
+    ? sessionDateBounds(selectedPeriod, dateClock)
+    : []
+  useEffect(() => {
+    if (!selectedPeriod) return
+    const refresh = () => setDateClock(Date.now())
+    const timer = window.setInterval(refresh, 60_000)
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [selectedPeriod])
   const models = useMemo(
     () => sessionModelOptions(allSessions, selectedModel),
     [allSessions, selectedModel],
   )
   const matchingSessions = useMemo(
-    () => filterSessionsByModel(visibleSessions, selectedModel),
-    [visibleSessions, selectedModel],
+    () =>
+      filterSessionsByDate(
+        filterSessionsByModel(visibleSessions, selectedModel),
+        firstDate,
+        afterLastDate,
+      ),
+    [visibleSessions, selectedModel, firstDate, afterLastDate],
   )
   const [expandedSessionIds, setExpandedSessionIds] = useState<Set<string>>(() => new Set())
   const selectionExpansionRef = useRef<{
@@ -130,7 +224,8 @@ export function SessionList({
     () => buildSessionTree(allSessions, platform),
     [allSessions, platform],
   )
-  const filtersActive = search.trim().length > 0 || selectedModel !== null
+  const filtersActive =
+    search.trim().length > 0 || selectedModel !== null || selectedPeriod !== null
   const sessionGroupIds = useMemo(() => {
     const ids: string[] = []
     const pending = [...sessionTree]
@@ -154,7 +249,6 @@ export function SessionList({
   useEffect(() => {
     selectionExpansionRef.current = null
     setExpandedSessionIds(new Set())
-    setModelFilter({ workspace: selectedWorkspacePath, model: null })
   }, [selectedWorkspacePath])
 
   useEffect(() => {
@@ -261,7 +355,7 @@ export function SessionList({
     })
   }, [selectedSessionId, selectedWorkspacePath, sessionTree])
 
-  // Session cards are fixed-height in App.css: 55px row + 2px separation.
+  // Fixed archive row height: 55px plus 2px separation in WorkspaceNavigation.css.
   const { virtualItems, totalHeight, scrollToIndex } = useVirtualList(flattenedSessions, listRef, {
     estimatedRowHeight: 57,
     overscan: 8,
@@ -269,7 +363,7 @@ export function SessionList({
   })
   const lastVirtualItem = virtualItems.at(-1)
 
-  // Selection clears text in App and the local model filter. Reveal the result once, rather
+  // Selection clears text in App and the local filters. Reveal the result once, rather
   // than following selection during polling, ordinary scrolling or tab changes.
   const selectSession = (session: SessionSummary) => {
     const origin = sessionRowsRef.current
@@ -288,7 +382,8 @@ export function SessionList({
       const ancestors = sessionGroupExpansionIds(sessionTree, session.id)
       setExpandedSessionIds((current) => new Set([...current, ...ancestors]))
     }
-    setModelFilter({ workspace: selectedWorkspacePath, model: null })
+    onModelFilterChange(null)
+    onDateFilterChange(null)
     onSelectSession(session)
   }
 
@@ -336,19 +431,163 @@ export function SessionList({
     }
   })
 
+  // A native pin reveals an already-known card, never loads its file or focuses a running tab.
+  useLayoutEffect(() => {
+    const pending = nativePinLocate
+    const list = listRef.current
+    if (!pending || !list || !onNativePinSettled) {
+      nativePinScrollRef.current = null
+      return
+    }
+    const isExact = (session: SessionSummary) =>
+      session.source === "omp" &&
+      session.id === pending.id &&
+      session.filePath === pending.filePath &&
+      session.cwd === pending.cwd &&
+      session.createdAt === pending.createdAt
+    if (
+      pending.cwd !== selectedWorkspacePath ||
+      allSessions.filter((session) => session.id === pending.id).length !== 1 ||
+      !allSessions.some(isExact) ||
+      search.trim().length > 0
+    ) {
+      onNativePinSettled(pending, false)
+      return
+    }
+    searchSelectionRef.current = null
+    if (selectedModel !== null || selectedPeriod !== null) {
+      if (selectedModel !== null) onModelFilterChange(null)
+      if (selectedPeriod !== null) onDateFilterChange(null)
+      return
+    }
+    const ancestors = sessionGroupExpansionIds(sessionTree, pending.id)
+    if (ancestors.some((ancestor) => !expandedSessionIds.has(ancestor))) {
+      setExpandedSessionIds((current) => new Set([...current, ...ancestors]))
+      return
+    }
+    const index = flattenedSessions.findIndex((item) => isExact(item.session))
+    if (index >= 0) {
+      if (!sessionRowsRef.current.has(pending.id)) {
+        const previous = nativePinScrollRef.current
+        const tries = previous?.request === pending ? previous.tries : 0
+        if (tries < 2) {
+          nativePinScrollRef.current = { request: pending, tries: tries + 1 }
+          scrollToIndex(index)
+          return
+        }
+        onNativePinSettled(pending, false)
+        return
+      }
+      // Modal teardown also restores the trigger. Wait until all layout cleanup has
+      // run so that it cannot override the deliberate reveal focus.
+      let cancelled = false
+      queueMicrotask(() => {
+        if (cancelled) return
+        const target = sessionRowsRef.current
+          .get(pending.id)
+          ?.querySelector<HTMLElement>(".session-select")
+        const active = document.activeElement
+        if (target && (active === document.body || active === nativePinsButtonRef.current)) {
+          // A mounted native row can have a different actual box than the virtual
+          // viewport estimates. Let the WebView reveal that exact DOM control.
+          target.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+          target.focus({ preventScroll: true })
+        }
+        onNativePinSettled(pending, Boolean(target))
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+    onNativePinSettled(pending, false)
+  }, [
+    nativePinLocate,
+    onNativePinSettled,
+    onDateFilterChange,
+    onModelFilterChange,
+    selectedWorkspacePath,
+    allSessions,
+    search,
+    selectedModel,
+    selectedPeriod,
+    sessionTree,
+    expandedSessionIds,
+    flattenedSessions,
+    virtualItems,
+    scrollToIndex,
+  ])
+
   const showEmpty = Boolean(selectedWorkspacePath) && flattenedSessions.length === 0
+  const newSessionLabel = t(lang, launching === "new" ? "launching" : "btnNewSession")
 
   return (
-    <section className="project-sessions">
+    <section className="project-sessions workspace-navigation-sessions">
       <div className="session-header">
-        <div className="session-project-row">
-          <div>
-            <span className="eyebrow">{t(lang, "sessions")}</span>
-            <h2>{selectedWorkspaceName ?? t(lang, "noProject")}</h2>
-          </div>
+        <div className="workspace-session-heading">
+          <h2 title={selectedWorkspaceName ?? undefined}>{t(lang, "sessions")}</h2>
           <div className="session-header-actions">
+            {onShowProjectInstructions && (
+              <button
+                aria-label={t(lang, "projectInstructions")}
+                className="icon-button compact project-instructions-button"
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true })
+                  onShowProjectInstructions()
+                }}
+                title={t(lang, "projectInstructions")}
+                type="button"
+              >
+                <Icon name="document" size={15} />
+              </button>
+            )}
             {selectedWorkspacePath && (
               <>
+                {onSearchDialogue && (
+                  <button
+                    aria-haspopup="dialog"
+                    aria-label={t(lang, "projectDialogueTrigger")}
+                    className="icon-button compact project-dialogue-trigger"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      onSearchDialogue()
+                    }}
+                    title={t(lang, "projectDialogueTitle")}
+                    type="button"
+                  >
+                    <Icon name="search" size={15} />
+                  </button>
+                )}
+                {onOpenSavedSchedules && (
+                  <button
+                    className="icon-button compact"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      onOpenSavedSchedules()
+                    }}
+                    title={t(lang, "sessionScheduleFilter")}
+                    aria-label={t(lang, "sessionScheduleFilter")}
+                    aria-haspopup="dialog"
+                    type="button"
+                  >
+                    <Icon name="clock" size={15} />
+                  </button>
+                )}
+                {onOpenNativePins && (
+                  <button
+                    aria-label={t(lang, "nativeSessionPins")}
+                    aria-haspopup="dialog"
+                    className="icon-button compact"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      onOpenNativePins()
+                    }}
+                    ref={nativePinsButtonRef}
+                    title={t(lang, "nativeSessionPins")}
+                    type="button"
+                  >
+                    <Icon name="pin" size={15} />
+                  </button>
+                )}
                 <button
                   className="icon-button compact"
                   onClick={onOpenCodex}
@@ -363,7 +602,7 @@ export function SessionList({
                   title={t(lang, "importSession")}
                   type="button"
                 >
-                  <Icon name="plus" size={15} />
+                  <Icon name="download" size={15} />
                 </button>
                 <button
                   className="icon-button compact"
@@ -376,20 +615,24 @@ export function SessionList({
               </>
             )}
           </div>
+          <button
+            aria-label={newSessionLabel}
+            className="button new-session-button"
+            disabled={!selectedWorkspacePath || launching !== null || !canLaunch}
+            onClick={onNewSession}
+            title={newSessionLabel}
+            type="button"
+          >
+            <Icon name="plus" size={16} />
+            <span>{newSessionLabel}</span>
+          </button>
         </div>
-        <button
-          className="button primary new-session-button"
-          disabled={!selectedWorkspacePath || launching !== null || !canLaunch}
-          onClick={onNewSession}
-          type="button"
-        >
-          <Icon name="plus" size={16} />
-          {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
-        </button>
-        <label className="search-box">
+        {projectPresetActions}
+        <div className="search-box" role="search">
           <Icon name="search" size={15} />
           <input
             ref={searchInputRef}
+            aria-label={t(lang, "searchSessions")}
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder={t(lang, "searchSessions")}
             value={search}
@@ -406,35 +649,70 @@ export function SessionList({
               <Icon name="close" size={13} />
             </button>
           )}
-        </label>
-        <label className="session-model-filter">
-          <span>{t(lang, "sessionModelFilter")}</span>
-          <select
-            disabled={!selectedWorkspacePath}
-            value={selectedModel === null ? "all" : JSON.stringify(selectedModel)}
-            onChange={(event) => {
+        </div>
+        <div className="session-filters">
+          <label className="session-model-filter">
+            <span>{t(lang, "sessionModelFilter")}</span>
+            <select
+              disabled={!selectedWorkspacePath}
+              value={selectedModel === null ? "all" : JSON.stringify(selectedModel)}
+              onChange={(event) => {
+                searchSelectionRef.current = null
+                onModelFilterChange(
+                  event.target.value === "all" ? null : JSON.parse(event.target.value),
+                )
+              }}
+            >
+              <option value="all">{t(lang, "sessionAllModels")}</option>
+              {models.map((model) => (
+                <option key={model} value={JSON.stringify(model)}>
+                  {model || t(lang, "sessionModelUnknown")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="session-model-filter session-date-filter">
+            <span>{t(lang, "sessionDateFilter")}</span>
+            <select
+              disabled={!selectedWorkspacePath}
+              value={selectedPeriod ?? "all"}
+              onChange={(event) => {
+                searchSelectionRef.current = null
+                setDateClock(Date.now())
+                onDateFilterChange(sessionDatePeriod(event.target.value))
+              }}
+            >
+              <option value="all">{t(lang, "sessionAnyDate")}</option>
+              {dateOptions.map(([period, label]) => (
+                <option key={period} value={period}>
+                  {t(lang, label)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {showEmpty && filtersActive && (
+          <button
+            className="button secondary reset-session-filters"
+            onClick={() => {
               searchSelectionRef.current = null
-              setModelFilter({
-                workspace: selectedWorkspacePath,
-                model: event.target.value === "all" ? null : JSON.parse(event.target.value),
-              })
+              onModelFilterChange(null)
+              onDateFilterChange(null)
+              onClearSearch()
+              searchInputRef.current?.focus()
             }}
+            type="button"
           >
-            <option value="all">{t(lang, "sessionAllModels")}</option>
-            {models.map((model) => (
-              <option key={model} value={JSON.stringify(model)}>
-                {model || t(lang, "sessionModelUnknown")}
-              </option>
-            ))}
-          </select>
-        </label>
-        {selectedModel !== null && (
+            {t(lang, "clearSessionFilters")}
+          </button>
+        )}
+        {(selectedModel !== null || selectedPeriod !== null) && (
           <p className="session-filter-summary" role="status">
             {t(lang, "sessionModelMatches").replace("{count}", String(matchingSessions.length))}{" "}
-            {t(lang, "sessionModelFilterHelp")}
+            {t(lang, selectedPeriod !== null ? "sessionDateFilterHelp" : "sessionModelFilterHelp")}
           </p>
         )}
-        {sessionGroupIds.length > 0 && (
+        {sessionGroupIds.length > 0 && selectedPeriod === null && (
           <div className="session-group-actions" role="group" aria-label={t(lang, "sessionGroups")}>
             <button
               type="button"
@@ -615,26 +893,31 @@ export function SessionList({
           </>
         )}
 
-        {showEmpty && (
+        {!selectedWorkspacePath && (
           <div className="sidebar-empty">
+            <Icon name="folder" />
+            <strong>{t(lang, "noProject")}</strong>
+          </div>
+        )}
+        {showEmpty && (
+          <div className="sidebar-empty" role="status">
             <Icon name={filtersActive ? "search" : "history"} />
             <strong>{filtersActive ? t(lang, "nothingFound") : t(lang, "historyEmpty")}</strong>
             <span>
-              {selectedModel !== null
-                ? t(lang, "tryAnotherModelFilter")
-                : filtersActive
-                  ? t(lang, "tryAnotherQuery")
-                  : t(lang, "createFirstSession")}
+              {selectedPeriod !== null
+                ? t(lang, "tryAnotherDateFilter")
+                : selectedModel !== null
+                  ? t(lang, "tryAnotherModelFilter")
+                  : filtersActive
+                    ? t(lang, "tryAnotherQuery")
+                    : t(lang, "createFirstSession")}
             </span>
           </div>
         )}
       </div>
 
       <div className="session-footer">
-        <span>
-          {workspaceSessionsCount} {t(lang, "sessions").toLowerCase()}
-        </span>
-        <small>{t(lang, "jsonlNative")}</small>
+        {t(lang, "sessionCountSummary").replace("{count}", String(workspaceSessionsCount))}
       </div>
     </section>
   )

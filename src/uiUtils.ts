@@ -129,6 +129,23 @@ export function tabMatchesSession(
   )
 }
 
+const MAX_TERMINAL_WORKING_LABEL = 80
+
+export function terminalTabLabel(tab: Pick<TerminalTab, "label" | "workingLabel">): string {
+  return tab.workingLabel ?? tab.label
+}
+
+export function parseTerminalWorkingLabel(value: string): string | null {
+  const cleaned = value.trim()
+  let length = 0
+  for (const char of cleaned) {
+    if (++length > MAX_TERMINAL_WORKING_LABEL || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(char))
+      return null
+  }
+  if (!/[\p{L}\p{N}\p{P}\p{S}]/u.test(cleaned)) return null
+  return cleaned
+}
+
 export function isSuccessfulTerminalTab(tab: TerminalTab): boolean {
   return (
     tab.status === "exited" &&
@@ -191,6 +208,8 @@ export function replaceTerminalAfterRestart(
     success: null,
     switching: false,
     switchRecovery: null,
+    requestedStartupModel: undefined,
+    startupPresetAutoSeen: undefined,
     primaryProviderPinned,
     primaryProviderPinPending: false,
     preserveFocusOnAttach: true,

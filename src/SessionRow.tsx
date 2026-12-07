@@ -11,6 +11,7 @@ import type { Lang } from "./i18n"
 import { Icon } from "./Icon"
 import { t } from "./i18n"
 import { formatRelative } from "./uiUtils"
+import "./WorkspaceNavigation.css"
 
 interface SessionRowProps {
   session: SessionSummary
@@ -133,34 +134,31 @@ export function SessionRow({
   return (
     <>
       <article
-        className={`session-item${onCopyToWorkspace ? " has-copy-action" : ""}${selected ? " is-selected" : ""}${sessionOpen ? " is-open" : ""}${sessionThinking ? " is-thinking" : ""}${renaming ? " is-renaming" : ""}${depth > 0 ? " is-child" : ""}${hasChildren ? " has-children" : ""}`}
+        className={`session-item workspace-navigation-row${onCopyToWorkspace ? " has-copy-action" : ""}${selected ? " is-selected" : ""}${sessionOpen ? " is-open" : ""}${sessionThinking ? " is-thinking" : ""}${renaming ? " is-renaming" : ""}${depth > 0 ? " is-child" : ""}${hasChildren ? " has-children" : ""}`}
       >
-        {!renaming &&
-          (hasChildren ? (
-            <button
-              aria-expanded={childrenExpanded}
-              aria-label={`${t(lang, childrenExpanded ? "collapseSessionGroup" : "expandSessionGroup")}: ${session.title}`}
-              className="session-group-toggle"
-              disabled={groupToggleDisabled}
-              onClick={(event) => {
-                event.stopPropagation()
-                onToggleChildren()
-              }}
-              title={t(
-                lang,
-                groupToggleDisabled
-                  ? "sessionGroupsSearchHint"
-                  : childrenExpanded
-                    ? "collapseSessionGroup"
-                    : "expandSessionGroup",
-              )}
-              type="button"
-            >
-              <Icon name="chevron" size={13} />
-            </button>
-          ) : (
-            <span aria-hidden="true" className="session-group-spacer" />
-          ))}
+        {!renaming && hasChildren && (
+          <button
+            aria-expanded={childrenExpanded}
+            aria-label={`${t(lang, childrenExpanded ? "collapseSessionGroup" : "expandSessionGroup")}: ${session.title}`}
+            className="session-group-toggle"
+            disabled={groupToggleDisabled}
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggleChildren()
+            }}
+            title={t(
+              lang,
+              groupToggleDisabled
+                ? "sessionGroupsSearchHint"
+                : childrenExpanded
+                  ? "collapseSessionGroup"
+                  : "expandSessionGroup",
+            )}
+            type="button"
+          >
+            <Icon name="chevron" size={13} />
+          </button>
+        )}
 
         <div
           aria-pressed={renaming ? undefined : selected}
@@ -181,16 +179,9 @@ export function SessionRow({
           role={renaming ? undefined : "button"}
           tabIndex={renaming ? undefined : 0}
           ref={titleAnchorRef}
-          style={{ paddingLeft: 9 + depth * 14 }}
+          style={{ paddingInlineStart: `calc(var(--session-indent) + min(${depth * 10}px, 15%))` }}
         >
-          <span className="session-icon">
-            <Icon name="history" size={16} />
-          </span>
-          <span
-            className="session-copy"
-            onClick={renaming ? undefined : onSelect}
-            role="presentation"
-          >
+          <span className="session-copy">
             {renaming ? (
               <input
                 autoFocus
@@ -244,79 +235,77 @@ export function SessionRow({
                   <i>·</i>
                 </>
               )}
-              {formatRelative(session.updatedAt, lang)}
+              <span>{formatRelative(session.updatedAt, lang)}</span>
               <i>·</i>
-              {session.model?.split("/").at(-1) ?? t(lang, "noModel")}
+              <span className="workspace-session-model">
+                {session.model?.split("/").at(-1) ?? t(lang, "noModel")}
+              </span>
               {session.source !== "omp" ? <i>· {session.source}</i> : null}
             </small>
           </span>
         </div>
         {!renaming && (
-          <button
-            aria-pressed={session.pinnedTitle !== null}
-            className={`session-play session-pin${session.pinnedTitle ? " is-pinned" : ""}`}
-            disabled={actionsDisabled}
-            onClick={onToggleTitlePin}
-            title={t(lang, session.pinnedTitle ? "unpinSessionTitle" : "pinSessionTitle")}
-            type="button"
-          >
-            <Icon name="pin" size={14} />
-          </button>
-        )}
-        {!renaming && (
-          <button
-            className="session-play session-transcript"
-            disabled={actionsDisabled}
-            onClick={onTranscript}
-            title={t(lang, "openTranscript")}
-            type="button"
-          >
-            <Icon name="history" size={14} />
-          </button>
-        )}
-        {!renaming && (
-          <button
-            className="session-play"
-            disabled={actionsDisabled}
-            onClick={onStartRename}
-            title={t(lang, "editFixedTitle")}
-            type="button"
-          >
-            <Icon name="edit" size={14} />
-          </button>
-        )}
-        {!renaming && onCopyToWorkspace && (
-          <button
-            className="session-play"
-            disabled={actionsDisabled || busy || sessionRunning}
-            onClick={onCopyToWorkspace}
-            title={t(lang, "sessionCopyTitle")}
-            type="button"
-          >
-            <Icon name="folderOpen" size={14} />
-          </button>
-        )}
-        {!renaming && (
-          <button
-            className="session-play session-delete"
-            disabled={actionsDisabled || sessionRunning}
-            onClick={onDelete}
-            title={sessionRunning ? t(lang, "closeSessionBeforeDelete") : t(lang, "deleteSession")}
-            type="button"
-          >
-            {deleting ? <span className="mini-loader" /> : <Icon name="trash" size={14} />}
-          </button>
-        )}
-        {!renaming && (
-          <button
-            className="session-play"
-            disabled={launchDisabled}
-            onClick={onLaunch}
-            title={t(lang, "resumeSession")}
-            type="button"
-          >
-            {busy ? <span className="mini-loader" /> : <Icon name="play" size={14} />}
-          </button>
+          <div className="workspace-session-actions">
+            <button
+              className="session-play"
+              disabled={actionsDisabled}
+              onClick={onStartRename}
+              title={t(lang, "editFixedTitle")}
+              type="button"
+            >
+              <Icon name="edit" size={14} />
+            </button>
+            {onCopyToWorkspace && (
+              <button
+                className="session-play"
+                disabled={actionsDisabled || busy || sessionRunning}
+                onClick={onCopyToWorkspace}
+                title={t(lang, "sessionCopyTitle")}
+                type="button"
+              >
+                <Icon name="folderOpen" size={14} />
+              </button>
+            )}
+            <button
+              className="session-play session-delete"
+              disabled={actionsDisabled || sessionRunning}
+              onClick={onDelete}
+              title={
+                sessionRunning ? t(lang, "closeSessionBeforeDelete") : t(lang, "deleteSession")
+              }
+              type="button"
+            >
+              {deleting ? <span className="mini-loader" /> : <Icon name="trash" size={14} />}
+            </button>
+            <button
+              aria-pressed={session.pinnedTitle !== null}
+              className={`session-play session-pin${session.pinnedTitle ? " is-pinned" : ""}`}
+              disabled={actionsDisabled}
+              onClick={onToggleTitlePin}
+              title={t(lang, session.pinnedTitle ? "unpinSessionTitle" : "pinSessionTitle")}
+              type="button"
+            >
+              <Icon name="pin" size={14} />
+            </button>
+            <button
+              className="session-play session-transcript"
+              disabled={actionsDisabled}
+              onClick={onTranscript}
+              title={t(lang, "openTranscript")}
+              type="button"
+            >
+              <Icon name="history" size={14} />
+            </button>
+            <button
+              className="session-play"
+              disabled={launchDisabled}
+              onClick={onLaunch}
+              title={t(lang, "resumeSession")}
+              type="button"
+            >
+              {busy ? <span className="mini-loader" /> : <Icon name="play" size={14} />}
+            </button>
+          </div>
         )}
       </article>
       {titleTooltipOpen &&

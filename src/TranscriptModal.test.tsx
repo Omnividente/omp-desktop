@@ -4,7 +4,16 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readSessionTranscript, openContentLink } from "./api"
+import {
+  readScopedSessionTranscript,
+  readSessionTranscript,
+  readRecordedFileChanges,
+  readRecordedFileEdits,
+  readSavedSideQuestions,
+  readTranscriptPage,
+  openContentLink,
+  saveLoadedDialogue,
+} from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -16,7 +25,13 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 }))
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
+  readScopedSessionTranscript: vi.fn(),
+  readTranscriptPage: vi.fn(),
+  readRecordedFileChanges: vi.fn(),
+  readRecordedFileEdits: vi.fn(),
+  readSavedSideQuestions: vi.fn(),
   openContentLink: vi.fn().mockResolvedValue(undefined),
+  saveLoadedDialogue: vi.fn().mockResolvedValue(null),
   errorMessage: (error: unknown) => String(error),
 }))
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -44,14 +59,19 @@ let frames: Map<number, FrameRequestCallback>
 let nextFrame: number
 let sessionNumber = 0
 let rowHeights: Map<number, number>
+let wrappedRowHeights: Map<number, number>
+let wrappedMarkOffsets: Map<string, number>
+let plainMarkOffsets: Map<string, number>
 let viewportWidth: number
 let resizeObservers: Set<() => void>
 
 function Harness({
   hideSearchedEntries = false,
   lang = "en",
+  withResumeModel = false,
 }: {
   hideSearchedEntries?: boolean
+  withResumeModel?: boolean
   lang?: Lang
 }) {
   const state = useTranscript(lang)
@@ -62,6 +82,29 @@ function Harness({
   return (
     <>
       <button onClick={() => void state.loadTranscript(session)}>Open transcript</button>
+      <button
+        onClick={() =>
+          void state.loadTranscriptBookmark(session, {
+            path: session.filePath,
+            sessionId: session.id,
+            createdAt: session.createdAt,
+            cwd: session.cwd,
+            entryId: "entry-85",
+          })
+        }
+      >
+        Open project bookmark
+      </button>
+      <button
+        onClick={() =>
+          void state.loadDialogueMatch(session, "needle", {
+            byteOffset: "42",
+            rowSha256: "a".repeat(64),
+          })
+        }
+      >
+        Open matched dialogue
+      </button>
       <button onClick={() => void state.loadTranscriptPath(session.filePath)}>
         Read current transcript
       </button>
@@ -77,16 +120,39 @@ function Harness({
           lang={lang}
           {...state}
           initialPosition={state.transcriptInitialPosition}
+          initialBookmarkEntryId={state.transcriptBookmarkEntryId}
+          bookmarkReader={state.transcriptBookmarkReader}
+          initialSourceMode={state.transcriptInitialSourceMode}
+          dialogueTarget={state.transcriptDialogueTarget}
           transcriptSession={state.transcriptSession}
           launching={null}
           runtimeAvailable
+
+          resumeModels={
+            withResumeModel
+              ? [
+                  {
+                    provider: "fixture",
+                    id: "chat",
+                    selector: "fixture/chat",
+                    name: "Synthetic chat",
+                    available: true,
+                    status: "available",
+                    detail: null,
+                    thinking: [],
+                  },
+                ]
+              : undefined
+          }
+          onResumeWithModel={withResumeModel ? () => undefined : undefined}
           visibleEntries={hideSearchedEntries && state.transcriptSearch ? [] : state.visibleEntries}
           onClose={state.closeTranscript}
-          onRefresh={() => void state.loadTranscript(session)}
+          onRefresh={() => void state.refreshTranscript()}
           onReread={() => undefined}
           onError={() => undefined}
           onSearchChange={state.setSearch}
           onClearSearch={() => state.setSearch("")}
+          savedBranchAllowed={state.transcriptSavedBranchAllowed}
           onModeChange={state.setMode}
         />
       )}
@@ -157,6 +223,9 @@ beforeEach(async () => {
   vi.clearAllMocks()
   session.filePath = `/tmp/synthetic-${++sessionNumber}.jsonl`
   rowHeights = new Map([[120, 1200]])
+  wrappedRowHeights = new Map()
+  wrappedMarkOffsets = new Map()
+  plainMarkOffsets = new Map()
   viewportWidth = 800
   resizeObservers = new Set()
   vi.stubGlobal(
@@ -198,9 +267,22 @@ beforeEach(async () => {
     const article = this.closest<HTMLElement>("article")
     let top = article ? Number.parseFloat(article.style.top) - (scroll?.scrollTop ?? 0) : 0
     let height = this.classList.contains("transcript-scroll") ? 480 : 92
-    if (this.tagName === "ARTICLE") height = rowHeights.get(Number(this.dataset.virtualIndex)) ?? 92
+    if (this.tagName === "ARTICLE") {
+      const index = Number(this.dataset.virtualIndex)
+      const wrappedHeight = scroll?.classList.contains("is-code-wrapped")
+        ? wrappedRowHeights.get(index)
+        : undefined
+      height = wrappedHeight ?? rowHeights.get(index) ?? 92
+    }
     if (this.tagName === "MARK") {
-      top += this.dataset.matchIndex === "1" ? 1050 : 50
+      const index = this.dataset.matchIndex ?? ""
+      const fragments = article?.querySelectorAll(`mark[data-match-index="${index}"]`) ?? []
+      const fragment = Array.from(fragments).indexOf(this)
+      const offsets = scroll?.classList.contains("is-code-wrapped")
+        ? wrappedMarkOffsets
+        : plainMarkOffsets
+      const offset = offsets.get(`${index}:${fragment}`) ?? offsets.get(index)
+      top += offset ?? (index === "1" ? 1050 : 50)
       height = 16
     }
     return {
@@ -266,6 +348,98 @@ afterEach(() => {
   window.getSelection()?.removeAllRanges()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it.each(["en", "ru"] as const)(
+  "describes the find field with the search scope only while the transcript is bounded (%s)",
+  async (lang) => {
+    vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, truncated: true })
+    await act(async () => root.render(<Harness lang={lang} />))
+    await flushFrames()
+    await click("Open transcript")
+    await searchFor("not-in-the-loaded-transcript")
+
+    const findField = () => container.querySelector<HTMLInputElement>("input[type=search]")!
+    expect(findField().getAttribute("aria-label")).toBe(t(lang, "transcriptSearch"))
+    const descriptionId = findField().getAttribute("aria-describedby")
+    expect(descriptionId).toBeTruthy()
+    expect(document.getElementById(descriptionId!)?.textContent).toBe(
+      t(lang, "transcriptTruncated"),
+    )
+    expect(container.textContent).toContain(t(lang, "transcriptNoMatches"))
+
+    vi.mocked(readSessionTranscript).mockResolvedValue(transcript)
+    await click("Open transcript")
+    expect(findField().getAttribute("aria-describedby")).toBeNull()
+    expect(document.getElementById(descriptionId!)).toBeNull()
+  },
+)
+
+it("jumps to the last loaded compaction without searching or copying its metadata", async () => {
+  const records: SessionTranscript["entries"] = [
+    ...transcript.entries.slice(0, 40),
+    {
+      id: "compaction-1",
+      role: "system",
+      timestamp: "2026-01-01T00:00:00Z",
+      text: "",
+      category: "compaction",
+      dialogueText: null,
+    },
+    ...transcript.entries.slice(40, 145),
+    {
+      id: "compaction-2",
+      role: "system",
+      timestamp: "2026-01-01T01:00:00Z",
+      text: "",
+      category: "compaction",
+      dialogueText: null,
+      contextTokensBefore: 510123,
+      contextTokensAfter: 11000,
+      compactionMethod: "soft",
+    },
+    ...transcript.entries.slice(145),
+  ]
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries: records })
+  await click("Open transcript")
+  expect(container.querySelector('[data-category="compaction"]')).toBeNull()
+  const reads = vi.mocked(readSessionTranscript).mock.calls.length
+  await click("Go to last compaction")
+  expect(readingRow().textContent).toContain("Context compacted")
+  expect(readingRow().textContent).toContain("510,123")
+  expect(readingRow().textContent).toContain("Method: Text summary (soft)")
+  expect(readingRow().textContent).toContain("Estimated tokens after: 11,000")
+  expect(readingRow().querySelector("button")).toBeNull()
+  for (const metadata of ["510,123", "Text summary"]) {
+    await searchFor(metadata)
+    expect(currentOccurrence()).toBeNull()
+  }
+  await click("Dialogue only")
+  expect(container.textContent).not.toContain("Go to last compaction")
+  expect(container.querySelector('[data-category="compaction"]')).toBeNull()
+  expect(vi.mocked(readSessionTranscript).mock.calls.length).toBe(reads)
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("does not infer a method for an older saved compaction", async () => {
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [
+      {
+        id: "legacy-compaction",
+        role: "system",
+        timestamp: "2026-01-01T00:00:00Z",
+        text: "",
+        category: "compaction",
+        dialogueText: null,
+      },
+      ...transcript.entries.slice(0, 3),
+    ],
+  })
+  await click("Reread file")
+  const record = container.querySelector('[data-category="compaction"]')
+  expect(record?.textContent).toContain("Method: Unknown")
+  expect(record?.textContent).not.toContain("Estimated tokens after")
 })
 
 it("offers match case for loaded transcript text and resets match navigation without rereading", async () => {
@@ -412,7 +586,7 @@ it("announces empty and filtered-out transcripts as status changes", async () =>
   vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries: [] })
   await click("Open transcript")
   expect(container.querySelector('[role="status"].transcript-state')?.textContent).toContain(
-    "There are no transcript entries yet",
+    "There are no history entries yet",
   )
 
   vi.mocked(readSessionTranscript).mockResolvedValue(transcript)
@@ -569,6 +743,134 @@ it("finds offscreen occurrences, scrolls inside one tall message and wraps in bo
   )
   await flushFrames()
   expect(currentOccurrence()?.dataset.matchIndex).toBe("2")
+})
+
+it("opens the exact selected offscreen project message instead of the earlier repeat", async () => {
+  const entries = transcript.entries.map((entry, index) => {
+    const text =
+      index === 1
+        ? "needle early fixture"
+        : index === 130
+          ? "needle selected fixture"
+          : `filler ${index}`
+    return { ...entry, category: "dialogue" as const, role: "assistant", text, dialogueText: text }
+  })
+  expect(entries.length).toBeGreaterThan(130)
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries,
+    matchedEntryIndex: 130,
+  })
+  await click("Close")
+  await click("Open matched dialogue")
+  expect(container.querySelector('[aria-label="Matches"]')?.textContent).toBe("2 / 2")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle selected fixture")
+  await click("Previous match")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle early fixture")
+})
+
+it("keeps the verified project row when local Unicode search produces no highlight there", async () => {
+  const entries = transcript.entries.map((entry, index) => {
+    const text =
+      index === 1
+        ? "needle early fixture"
+        : index === 130
+          ? "loaded exact fixture"
+          : `filler ${index}`
+    return { ...entry, category: "dialogue" as const, text, dialogueText: text }
+  })
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries,
+    matchedEntryIndex: 130,
+  })
+  await click("Close")
+  await click("Open matched dialogue")
+  expect(currentOccurrence()).toBeNull()
+  expect(readingRow().textContent).toContain("loaded exact fixture")
+  await click("Next match")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle early fixture")
+})
+
+it("wraps only formatted code, preserving its literal copy and the active search occurrence", async () => {
+  const literal = "  \t" + "WideLine".repeat(75) + " NEEDLE_END\n  last line\n"
+  const source = "\`\`\`text\n" + literal + "\`\`\`"
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [{ ...transcript.entries[0], text: source, dialogueText: source }],
+  })
+  await click("Reread file")
+  await searchFor("NEEDLE_END")
+  const wrap = () => container.querySelector<HTMLButtonElement>(".transcript-code-wrap")
+  const scroller = () => container.querySelector(".transcript-scroll")
+  expect(wrap()?.getAttribute("aria-pressed")).toBe("false")
+  expect(scroller()?.classList.contains("is-code-wrapped")).toBe(false)
+  const code = container.querySelector("pre code")
+  expect(code?.textContent).toBe(literal)
+  expect(currentOccurrence()?.textContent).toBe("NEEDLE_END")
+  wrappedRowHeights.set(0, 1300)
+  wrappedMarkOffsets.set("0", 1000)
+  await click("Wrap code lines")
+  expect(currentOccurrence()!.getBoundingClientRect().top).toBeGreaterThanOrEqual(0)
+  expect(currentOccurrence()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(480)
+  expect(wrap()?.getAttribute("aria-pressed")).toBe("true")
+  expect(scroller()?.classList.contains("is-code-wrapped")).toBe(true)
+  expect(container.querySelector("pre code")?.textContent).toBe(literal)
+  expect(currentOccurrence()?.textContent).toBe("NEEDLE_END")
+  await click("Copy block")
+  expect(writeText).toHaveBeenLastCalledWith(literal)
+  await click("Source")
+  expect(wrap()).toBeNull()
+  expect(scroller()?.classList.contains("is-code-wrapped")).toBe(false)
+  expect(container.querySelector("pre.markdown-source")?.textContent).toBe(source)
+  await click("Formatted")
+  expect(wrap()?.getAttribute("aria-pressed")).toBe("true")
+  await click("Wrap code lines")
+  expect(scroller()?.classList.contains("is-code-wrapped")).toBe(false)
+})
+
+it("keeps the visible message when code wrapping changes cached and visible row heights", async () => {
+  await scrollTo(59 * 102 + 25)
+  expect(readingRow().dataset.virtualIndex).toBe("59")
+  wrappedRowHeights.set(58, 380)
+  wrappedRowHeights.set(59, 510)
+  await click("Wrap code lines")
+  expect(readingRow().dataset.virtualIndex).toBe("59")
+  await click("Wrap code lines")
+  expect(readingRow().dataset.virtualIndex).toBe("59")
+})
+
+it("does not return to a search match the reader scrolled away from before wrapping", async () => {
+  await searchFor("Message 11")
+  expect(currentOccurrence()?.textContent).toBe("Message 11")
+  await scrollTo(75 * 102 + 25)
+  expect(readingRow().dataset.virtualIndex).toBe("75")
+  wrappedRowHeights.set(74, 330)
+  await click("Wrap code lines")
+  expect(readingRow().dataset.virtualIndex).toBe("75")
+})
+
+it("keeps the visible fragment of a search match split by Markdown formatting", async () => {
+  const text = "split **found** here"
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [{ ...transcript.entries[0], text, dialogueText: text }],
+  })
+  await click("Reread file")
+  await searchFor("split found")
+  const marks = () => container.querySelectorAll<HTMLElement>("mark.is-current")
+  expect(Array.from(marks(), (mark) => mark.textContent)).toEqual(["split ", "found"])
+  plainMarkOffsets.set("0:0", -100)
+  plainMarkOffsets.set("0:1", 100)
+  wrappedMarkOffsets.set("0:0", -100)
+  wrappedMarkOffsets.set("0:1", 900)
+  wrappedRowHeights.set(0, 1300)
+  await scrollTo(0)
+  expect(marks()[0].getBoundingClientRect().bottom).toBeLessThan(0)
+  expect(marks()[1].getBoundingClientRect().top).toBe(100)
+  await click("Wrap code lines")
+  expect(marks()[1].getBoundingClientRect().top).toBeGreaterThanOrEqual(0)
+  expect(marks()[1].getBoundingClientRect().bottom).toBeLessThanOrEqual(480)
 })
 
 it("reindexes rendered and source text without shifting Unicode highlights or selection", async () => {
@@ -787,7 +1089,7 @@ it("opens direct reads at the latest saved dialogue and returns there after sear
   await click("Read current transcript")
   expect(readSessionTranscript).toHaveBeenCalledTimes(calls + 1)
   expect(
-    container.querySelector('[aria-label="Transcript content"] button[aria-pressed="true"]')
+    container.querySelector('[aria-label="History contents"] button[aria-pressed="true"]')
       ?.textContent,
   ).toBe("Dialogue only")
   const last = container.querySelector<HTMLElement>('article[data-virtual-index="178"]')!
@@ -1191,7 +1493,7 @@ it("jumps to an unmounted user message after search and keeps subsequent manual 
   vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries })
   await click("Reread file")
   await searchFor("needle")
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   expect(select.options.length).toBe(3)
   const choose = async () => {
     await act(async () => {
@@ -1216,8 +1518,138 @@ it("jumps to an unmounted user message after search and keeps subsequent manual 
   expect(currentOccurrence()).not.toBeNull()
 })
 
+it("jumps to the selected OMP label without making its label searchable as dialogue", async () => {
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    ompLabels: {
+      items: [
+        { entryId: "entry-40", label: "Plan landmark" },
+        { entryId: "entry-150", label: "Review landmark" },
+      ],
+      limited: false,
+    },
+  })
+  await click("Reread file")
+  await click("Dialogue only")
+  await searchFor("Review landmark")
+  expect(currentOccurrence()).toBeNull()
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="OMP /tree labels"]')!
+  expect(select.options[2].textContent).toBe("2. Review landmark")
+  const readingIndex = readingRow().dataset.virtualIndex
+  await act(async () => {
+    select.focus()
+    select.value = "entry-150"
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  await flushFrames()
+  expect(readingRow().dataset.virtualIndex).toBe(readingIndex)
+  await click("Go to OMP label")
+  expect(readingRow().textContent).toContain("Message 150")
+  expect(container.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("")
+  expect(readSessionTranscript).toHaveBeenLastCalledWith(session.filePath)
+
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, truncated: true })
+  await click("Reread file")
+  expect(container.querySelector('[aria-label="OMP /tree labels"]')).toBeNull()
+})
+
+async function openTimings() {
+  const panel = container.querySelector<HTMLElement>(".transcript-timings")!
+  expect(panel).not.toBeNull()
+  const control = panel.querySelector<HTMLButtonElement>(".transcript-timings-toggle")!
+  expect(control.getAttribute("aria-expanded")).toBe("false")
+  expect(panel.querySelector("table")).toBeNull()
+  const region = document.getElementById(control.getAttribute("aria-controls")!)!
+  expect(region.hidden).toBe(true)
+  await act(async () => control.click())
+  await flushFrames()
+  expect(control.getAttribute("aria-expanded")).toBe("true")
+  expect(region.hidden).toBe(false)
+  return panel
+}
+
+it("ranks recorded answer timing, then jumps to the exact virtual transcript row", async () => {
+  const entries = transcript.entries.map((entry, index) =>
+    index === 40
+      ? { ...entry, answerTiming: { requestMs: 530, firstTokenMs: 420 } }
+      : index === 153
+        ? { ...entry, answerTiming: { requestMs: 760, firstTokenMs: 75 } }
+        : entry,
+  )
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries })
+  await click("Reread file")
+  await searchFor("needle")
+  const reads = vi.mocked(readSessionTranscript).mock.calls.length
+  const panel = await openTimings()
+  const rows = [...panel.querySelectorAll("tbody tr")].map((row) => row.textContent)
+  expect(rows).toEqual(["Message 15375 ms760 ms", "Message 40420 ms530 ms"])
+  const jump = panel.querySelector<HTMLButtonElement>("tbody button")!
+  act(() => jump.focus())
+  await click("Message 153")
+  expect(readingRow().dataset.virtualIndex).toBe("153")
+  expect(document.activeElement).toBe(readingRow())
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })
+  act(() => readingRow().dispatchEvent(tab))
+  expect(tab.defaultPrevented).toBe(false)
+  expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("")
+  expect(readSessionTranscript).toHaveBeenCalledTimes(reads)
+})
+
+it("keeps only one inspector open so the answer area remains available", async () => {
+  const entries = transcript.entries.map((entry, index) =>
+    index === 0 ? { ...entry, answerTiming: { requestMs: 530 } } : entry,
+  )
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, entries })
+  await click("Reread file")
+  const details = container.querySelector<HTMLDetailsElement>("details.session-details")!
+  await act(async () => details.querySelector("summary")!.click())
+  expect(details.open).toBe(true)
+  const timing = await openTimings()
+  expect(details.open).toBe(false)
+  expect(timing.querySelector("table")).not.toBeNull()
+  await act(async () => {
+    details.open = true
+    details.dispatchEvent(new Event("toggle"))
+  })
+  expect(timing.querySelector("table")).toBeNull()
+})
+
+it("bounds the timing list, does not invent a first-token reading or jump to an ambiguous ID", async () => {
+  const entries = transcript.entries.map((entry, index) => {
+    if (index >= 28) return entry
+    const id = index === 27 || index === 25 ? "duplicate-measurement" : entry.id
+    return {
+      ...entry,
+      id,
+      answerTiming: {
+        requestMs: index + 1,
+        firstTokenMs: index === 27 ? 40 : index === 26 ? 27 : undefined,
+      },
+    }
+  })
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries,
+    truncated: true,
+  })
+  await click("Reread file")
+  const panel = await openTimings()
+  expect(panel.querySelectorAll("tbody tr")).toHaveLength(20)
+  expect(panel.textContent).toContain("Only the 20 longest recorded requests")
+  expect(panel.querySelectorAll("tbody tr")[0]?.textContent).toBe("Message 27Not recorded28 ms")
+  expect(panel.querySelectorAll("tbody tr")[0]?.querySelector("button")).toBeNull()
+  expect(panel.querySelectorAll("tbody tr")[1]?.textContent).toBe("Message 2627 ms27 ms")
+  const warningId = container.querySelector("input[type=search]")?.getAttribute("aria-describedby")
+  expect(warningId).toBeTruthy()
+  expect(document.getElementById(warningId!)?.getAttribute("role")).toBe("status")
+
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(transcript)
+  await click("Reread file")
+  expect(container.querySelector(".transcript-timings")).toBeNull()
+})
+
 it("disables the user-message outline when there are no loaded user entries", () => {
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   expect(select.disabled).toBe(true)
   expect(select.options.length).toBe(1)
 })
@@ -1228,7 +1660,7 @@ it("retains native selection without moving the reader until the explicit Go act
     entries: transcript.entries.map((entry) => ({ ...entry, role: "user" })),
   })
   await click("Reread file")
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   expect(select.options.length).toBe(101)
   expect(container.textContent).toContain("The list shows the first 100 user messages")
   await act(async () => {
@@ -1261,9 +1693,7 @@ it.each(["same-turn", "before-animation-frame"])(
     vi.mocked(readSessionTranscript).mockResolvedValue(snapshot)
     await click("Reread file")
     await scrollTo(60 * 102)
-    const select = container.querySelector<HTMLSelectElement>(
-      '[aria-label="Select a user message"]',
-    )!
+    const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
     await act(async () => {
       select.value = "entry-40"
       select.dispatchEvent(new Event("change", { bubbles: true }))
@@ -1290,7 +1720,7 @@ it.each(["same-turn", "before-animation-frame"])(
       })
     }
     expect(select.isConnected).toBe(false)
-    expect(container.querySelector('[aria-label="Select a user message"]')).toBeNull()
+    expect(container.querySelector('[aria-label="User message"]')).toBeNull()
     await act(async () => {
       finish({
         ...snapshot,
@@ -1302,7 +1732,7 @@ it.each(["same-turn", "before-animation-frame"])(
     })
     await flushFrames()
     const refreshedSelect = container.querySelector<HTMLSelectElement>(
-      '[aria-label="Select a user message"]',
+      '[aria-label="User message"]',
     )!
     expect(refreshedSelect).not.toBe(select)
     expect(refreshedSelect.disabled).toBe(false)
@@ -1344,7 +1774,7 @@ it("cancels an unsettled jump on direct snapshot replacement without preservePos
   await act(async () => renderSnapshot(first))
   await flushFrames()
   await scrollTo(60 * 102)
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="Select a user message"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="User message"]')!
   await act(async () => {
     select.value = "entry-40"
     select.dispatchEvent(new Event("change", { bubbles: true }))
@@ -1394,7 +1824,54 @@ it("copies the same loaded dialogue after search, display and service-filter cha
   expect(vi.mocked(writeText).mock.calls.at(-1)![0]).toBe(original)
 })
 
-it("does not offer a loaded-dialogue copy during refresh or after a failed read", async () => {
+it("saves the loaded Markdown to a file without copying, filtering, or reading again", async () => {
+  vi.mocked(saveLoadedDialogue).mockResolvedValueOnce("omp-dialogue-2.md")
+  await searchFor("nothing-matches-this")
+  expect(saveLoadedDialogue).not.toHaveBeenCalled()
+  await click("Save loaded dialogue (.md)…")
+  const saved = vi.mocked(saveLoadedDialogue).mock.calls.at(-1)![0]
+  expect(saved).toContain("Message 179")
+  expect(saved).toContain("This is not a complete session export.")
+  expect(saved).not.toContain("context")
+  expect(saved).not.toContain(session.filePath)
+  expect(writeText).not.toHaveBeenCalled()
+  expect(readSessionTranscript).toHaveBeenCalledTimes(1)
+  expect(container.textContent).toContain("Saved as omp-dialogue-2.md")
+})
+
+it("opens one dialogue export at a time and handles cancellation without success feedback", async () => {
+  let resolve!: (filename: string | null) => void
+  vi.mocked(saveLoadedDialogue).mockReturnValueOnce(new Promise((done) => (resolve = done)))
+  await click("Save loaded dialogue (.md)…")
+  await click("Save loaded dialogue (.md)…")
+  expect(saveLoadedDialogue).toHaveBeenCalledTimes(1)
+  await act(async () => resolve(null))
+  expect(container.textContent).not.toContain("Saved as")
+  vi.mocked(saveLoadedDialogue).mockRejectedValueOnce(new Error("test write failure"))
+  await click("Save loaded dialogue (.md)…")
+  expect(container.textContent).toContain("Could not save the dialogue")
+  await click("Save loaded dialogue (.md)…")
+  expect(saveLoadedDialogue).toHaveBeenCalledTimes(3)
+})
+
+it("does not apply a completed export to a different loaded dialogue", async () => {
+  let resolve!: (filename: string) => void
+  vi.mocked(saveLoadedDialogue).mockReturnValueOnce(new Promise((done) => (resolve = done)))
+  await click("Save loaded dialogue (.md)…")
+  const other = {
+    ...transcript,
+    session: { ...session, filePath: `${session.filePath}.other` },
+    entries: [{ ...transcript.entries[0], dialogueText: "Other session" }],
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(other)
+  await click("Open other transcript")
+  await act(async () => resolve("omp-dialogue.md"))
+  expect(container.textContent).not.toContain("Saved as")
+  await click("Save loaded dialogue (.md)…")
+  expect(vi.mocked(saveLoadedDialogue).mock.calls.at(-1)![0]).toContain("Other session")
+})
+
+it("does not offer loaded-dialogue copy or save during refresh or after a failed read", async () => {
   let rejectRead!: (reason: unknown) => void
   vi.mocked(readSessionTranscript).mockReturnValueOnce(
     new Promise((_, reject) => {
@@ -1403,18 +1880,21 @@ it("does not offer a loaded-dialogue copy during refresh or after a failed read"
   )
   await click("Reread file")
   expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Save loaded dialogue (.md)…"]')).toBeNull()
   await act(async () => rejectRead(new Error("synthetic read failure")))
   expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Save loaded dialogue (.md)…"]')).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
 })
 
-it("does not offer a copy for service-only transcripts", async () => {
+it("does not offer copy or save for service-only transcripts", async () => {
   vi.mocked(readSessionTranscript).mockResolvedValueOnce({
     ...transcript,
     entries: transcript.entries.map((entry) => ({ ...entry, dialogueText: null })),
   })
   await click("Reread file")
   expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Save loaded dialogue (.md)…"]')).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
 })
 
@@ -1471,17 +1951,24 @@ it("explains the clipboard and privacy scope before copying", () => {
   const hint = document.getElementById(button.getAttribute("aria-describedby")!)!
   expect(hint.textContent).toContain("system clipboard")
   expect(hint.textContent).toContain("private data")
-  expect(hint.textContent).toContain("Search and display filters do not limit the copy")
+  expect(hint.textContent).toContain("Search and display filters do not limit the contents")
+  expect(hint.textContent).toContain("new file in the selected folder")
+  expect(
+    container
+      .querySelector('[aria-label="Save loaded dialogue (.md)…"]')
+      ?.getAttribute("aria-describedby"),
+  ).toBe(hint.id)
   expect(writeText).not.toHaveBeenCalled()
 })
 
-it("refuses oversized dialogue without dispatching a clipboard request", async () => {
+it("refuses oversized dialogue without dispatching copy or save", async () => {
   vi.mocked(readSessionTranscript).mockResolvedValueOnce({
     ...transcript,
     entries: [{ ...transcript.entries[0], dialogueText: "x".repeat(4 * 1024 * 1024) }],
   })
   await click("Reread file")
   expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Save loaded dialogue (.md)…"]')).toBeNull()
   expect(container.querySelector(".transcript-copy-action [role=status]")?.textContent).toContain(
     "too large",
   )
@@ -1859,4 +2346,735 @@ it("reuses a retained snapshot only after Retry succeeds without displaying it d
   expect(lexer).not.toHaveBeenCalled()
   expect(writeText).not.toHaveBeenCalled()
   expect(openContentLink).not.toHaveBeenCalled()
+})
+
+it("shows saved schedule metadata without launching or copying, and removes stale metadata on reread", async () => {
+  transcript.savedSchedule = { count: 2, earliestDueAt: Date.UTC(2026, 11, 3, 10, 30) }
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const status = Array.from(container.querySelectorAll('[role="status"]')).find((node) =>
+    node.textContent?.includes("OMP scheduled prompts"),
+  )
+  expect(status?.textContent).toContain("OMP scheduled prompts in saved history: 2")
+  expect(status?.textContent).toContain("OMP may send them after resuming the session")
+  expect(status?.textContent).toContain("not delivery status")
+  expect(writeText).not.toHaveBeenCalled()
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    savedSchedule: undefined,
+  })
+  await click("Open transcript")
+  expect(container.textContent).not.toContain("OMP scheduled prompts in saved history")
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("distinguishes an interrupted saved reply from an ordinary reply without changing source text", async () => {
+  transcript = {
+    ...transcript,
+    updatedAt: 2,
+    entries: [
+      {
+        ...transcript.entries[0],
+        answerOutcome: "interrupted",
+        text: "Visible partial output",
+        dialogueText: "Visible partial output",
+      },
+      {
+        ...transcript.entries[1],
+        text: "Ordinary saved output",
+        dialogueText: "Ordinary saved output",
+      },
+    ],
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValue(transcript)
+  await click("Reread file")
+  expect(container.querySelectorAll(".saved-answer-outcome")).toHaveLength(1)
+  const badge = container.querySelector(".saved-answer-outcome")!
+  expect(badge.textContent).toBe("Reply interrupted")
+  expect(badge.getAttribute("role")).toBe("note")
+  expect(badge.getAttribute("aria-label")).toBe("Reply interrupted")
+  const row = badge.closest("article")!
+  expect(row.textContent).toContain("Visible partial output")
+  expect(row.textContent).not.toContain("Ordinary saved output")
+  await click("Source")
+  expect(container.querySelector(".saved-answer-outcome")?.textContent).toBe("Reply interrupted")
+})
+
+it("returns to one explicitly bookmarked message after remount without storing its text", async () => {
+  const eligible = {
+    ...transcript.entries[85],
+    id: "actual-source-85",
+    bookmarkable: true,
+    text: "Synthetic private bookmark text",
+    dialogueText: "Synthetic private bookmark text",
+  }
+  const older = { ...transcript.entries[84], bookmarkable: true }
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: transcript.entries.map((entry, index) =>
+      index === 85 ? eligible : index === 84 ? older : entry,
+    ),
+  })
+  await click("Open transcript")
+  await scrollTo(85 * 92)
+  const bookmarkButton = (row: number) =>
+    container.querySelector<HTMLButtonElement>(
+      `article[data-virtual-index="${row}"] .transcript-bookmark-button`,
+    )!
+  await act(async () => bookmarkButton(84).click())
+  await act(async () => bookmarkButton(85).click())
+  expect(bookmarkButton(84).getAttribute("aria-pressed")).toBe("false")
+  expect(bookmarkButton(85).getAttribute("aria-pressed")).toBe("true")
+  const stored = localStorage.getItem("omp-desktop:transcript-bookmarks-v1")!
+  expect(stored).toContain("actual-source-85")
+  expect(stored).not.toContain("entry-84")
+  expect(stored).not.toContain("Synthetic private bookmark text")
+  await act(async () => root.render(null))
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  await scrollTo(0)
+  expect(readingRow().dataset.virtualIndex).toBe("0")
+  await click("Go to bookmark")
+  expect(readingRow().textContent).toContain("Synthetic private bookmark text")
+  await click("Remove bookmark")
+  expect(localStorage.getItem("omp-desktop:transcript-bookmarks-v1")).not.toContain(
+    "actual-source-85",
+  )
+})
+
+it("does not jump to a replaced or partially loaded same-path transcript", async () => {
+  const eligible = { ...transcript.entries[1], bookmarkable: true }
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [transcript.entries[0], eligible],
+  })
+  await click("Open transcript")
+  await click("Bookmark message")
+  const gotoButton = () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent === "Go to bookmark",
+    )!
+  expect(gotoButton().disabled).toBe(false)
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [{ ...eligible, bookmarkable: false }],
+    truncated: true,
+  })
+  await click("Open transcript")
+  expect(gotoButton().disabled).toBe(true)
+  expect(container.textContent).toContain("Only part of the history is loaded")
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    session: { ...session, id: "replacement" },
+    entries: [eligible],
+  })
+  await click("Open transcript")
+  expect(gotoButton().disabled).toBe(true)
+  expect(container.textContent).toContain("different version of this session")
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    session: { ...session, cwd: "/tmp/different-project", projectKey: "different-project" },
+    entries: [eligible],
+  })
+  await click("Open transcript")
+  expect(gotoButton().disabled).toBe(true)
+  expect(container.textContent).toContain("different version of this session")
+})
+
+it("jumps to the verified bookmark and does not offer a terminal launch from that reader", async () => {
+  await act(async () => root.render(<Harness withResumeModel />))
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: transcript.entries.map((entry, index) =>
+      index === 85 ? { ...entry, bookmarkable: true } : entry,
+    ),
+  })
+  await click("Open project bookmark")
+  expect(readingRow().dataset.virtualIndex).toBe("85")
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  expect(container.querySelector(".transcript-resume-model")).toBeNull()
+  await scrollTo(0)
+  expect(readingRow().dataset.virtualIndex).toBe("0")
+  await click("Open transcript")
+  expect(container.querySelector(".transcript-reread-button")).not.toBeNull()
+  expect(container.querySelector(".transcript-resume-model")).not.toBeNull()
+})
+
+it("opens only explicitly and navigates independent history parts without retaining stale content", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  vi.mocked(readTranscriptPage)
+    .mockResolvedValueOnce({
+      index: 4,
+      total: 25,
+      snapshot: "synthetic-token",
+      unreadableRecords: 0,
+      skippedLongRecord: false,
+      dialogue: [
+        {
+          role: "user",
+          text: "Question from the omitted middle",
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      index: 5,
+      total: 25,
+      snapshot: "synthetic-token",
+      unreadableRecords: 0,
+      skippedLongRecord: true,
+      dialogue: [],
+    })
+    .mockRejectedValueOnce(new Error("Snapshot changed"))
+  await click("Open transcript")
+  expect(readTranscriptPage).not.toHaveBeenCalled()
+  await click("Browse in parts")
+  expect(readTranscriptPage).toHaveBeenNthCalledWith(1, overview, null)
+  expect(container.textContent).toContain("Question from the omitted middle")
+  expect(container.textContent).toContain("Part 5 of 25")
+  expect(container.querySelector("input[type=search]")).toBeNull()
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  await click("Later")
+  expect(readTranscriptPage).toHaveBeenNthCalledWith(2, overview, {
+    index: 5,
+    snapshot: "synthetic-token",
+  })
+  expect(container.textContent).not.toContain("Question from the omitted middle")
+  expect(container.textContent).toContain("Part of a long record was skipped")
+  await click("Later")
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("refresh the overview")
+  expect(container.textContent).not.toContain("Part 6 of 25")
+  await act(async () =>
+    container
+      .querySelector('[role="dialog"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  )
+  expect(document.activeElement?.textContent).toBe("Browse in parts")
+  expect(container.querySelector("input[type=search]")).not.toBeNull()
+  await flushFrames()
+  const before = readingRow().dataset.virtualIndex
+  await scrollTo(3000)
+  expect(readingRow().dataset.virtualIndex).not.toBe(before)
+})
+
+function excerptCheckbox(index: number) {
+  return container.querySelector<HTMLInputElement>(
+    `article[data-virtual-index="${index}"] input[type="checkbox"]`,
+  )
+}
+
+it("copies only checked messages in transcript order, including beyond the mounted rows", async () => {
+  await click("Select messages")
+  expect(container.textContent).toContain("Messages selected: 0")
+  expect(container.querySelector('[aria-label="Copy selected (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).toBeNull()
+  await scrollTo(65 * 102)
+  const later = excerptCheckbox(65)!
+  expect(later.getAttribute("aria-label")).toBe("Select message 66: Assistant")
+  await act(async () => later.click())
+  await scrollTo(0)
+  expect(excerptCheckbox(65)).toBeNull()
+  await act(async () => excerptCheckbox(0)!.click())
+  expect(container.textContent).toContain("Messages selected: 2")
+  expect(writeText).not.toHaveBeenCalled()
+  await click("Copy selected (Markdown)")
+  const copied = vi.mocked(writeText).mock.calls.at(-1)![0]
+  expect(copied.indexOf("  selected\ntext  ")).toBeGreaterThan(-1)
+  expect(copied.indexOf("  selected\ntext  ")).toBeLessThan(copied.indexOf("Message 65"))
+  expect(copied).not.toMatch(/Message 64|Message 66|Message 179/)
+  expect(readSessionTranscript).toHaveBeenCalledTimes(1)
+  await act(async () => excerptCheckbox(0)!.click())
+  await click("Copy selected (Markdown)")
+  expect(vi.mocked(writeText).mock.calls.at(-1)![0]).not.toContain("  selected\ntext  ")
+  await click("Select messages")
+  expect(container.querySelector('[aria-label="Copy selected (Markdown)"]')).toBeNull()
+  expect(container.querySelector('[aria-label="Copy loaded dialogue (Markdown)"]')).not.toBeNull()
+})
+
+it("resets selection on reread, even when the new snapshot contains the same row ids", async () => {
+  await click("Select messages")
+  await act(async () => excerptCheckbox(0)!.click())
+  let complete!: (snapshot: SessionTranscript) => void
+  vi.mocked(readSessionTranscript).mockReturnValueOnce(
+    new Promise((resolve) => {
+      complete = resolve
+    }),
+  )
+  await click("Reread file")
+  expect(container.querySelector('[aria-label="Copy selected (Markdown)"]')).toBeNull()
+  const changed: SessionTranscript = {
+    ...transcript,
+    entries: transcript.entries.map((entry) => ({ ...entry })),
+  }
+  await act(async () => complete(changed))
+  await flushFrames()
+  await click("Select messages")
+  expect(excerptCheckbox(0)?.checked).toBe(false)
+  expect(container.textContent).toContain("Messages selected: 0")
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("does not offer excerpt selection for non-dialogue text in the service view", async () => {
+  await click("Dialogue + service")
+  await click("Select messages")
+  await scrollTo(120 * 102)
+  expect(container.querySelector('article[data-virtual-index="120"]')).not.toBeNull()
+  expect(excerptCheckbox(120)).toBeNull()
+  expect(excerptCheckbox(121)).not.toBeNull()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+async function openHistoryReadReport() {
+  const panel = container.querySelector<HTMLElement>(".history-read-report")!
+  expect(panel).not.toBeNull()
+  const trigger = panel.querySelector<HTMLButtonElement>(".history-read-report-trigger")!
+  expect(trigger.getAttribute("aria-expanded")).toBe("false")
+  expect(panel.querySelector(".history-read-report-content button")).toBeNull()
+  expect(document.getElementById(trigger.getAttribute("aria-controls")!)?.hidden).toBe(true)
+  trigger.focus()
+  await act(async () => trigger.click())
+  expect(document.activeElement).toBe(trigger)
+  expect(trigger.getAttribute("aria-expanded")).toBe("true")
+  expect(document.getElementById(trigger.getAttribute("aria-controls")!)?.hidden).toBe(false)
+  return panel
+}
+
+it("previews and copies only safe loaded-history facts, not raw fields or filtered dialogue", async () => {
+  const marker = "PRIVATE_NOT_FOR_REPORT"
+  const entry = {
+    id: marker,
+    role: marker,
+    timestamp: marker,
+    text: marker,
+    dialogueText: marker,
+    category: "dialogue" as const,
+    model: marker,
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    session: {
+      ...session,
+      projectKey: marker,
+      title: marker,
+      id: marker,
+      cwd: marker,
+      model: marker,
+    },
+    entries: [entry, { ...entry, category: "service", id: marker + "-service" }],
+    malformedRecords: 2,
+    truncated: true,
+    incompleteLastRecord: true,
+  })
+  await click("Open transcript")
+  await searchFor(marker + "-search")
+  const panel = await openHistoryReadReport()
+  const preview = panel.querySelector("pre")!.textContent!
+  expect(preview).toContain("Entries in snapshot: 2")
+  expect(preview).toContain("Malformed records skipped: 2")
+  expect(preview).toContain("Read size limit reached: Yes")
+  expect(preview).toContain("Incomplete or unreadable ending detected: Yes")
+  expect(preview).not.toContain(marker)
+  expect(preview).not.toContain(session.filePath)
+  expect(writeText).not.toHaveBeenCalled()
+  await click("Copy history read report")
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(preview)
+})
+
+it("copies a history failure without the error text or invented loaded counts", async () => {
+  const marker = "PRIVATE_FAILURE_CONTEXT_0123"
+  vi.mocked(readSessionTranscript).mockRejectedValueOnce(new Error(marker))
+  await click("Open transcript")
+  expect(container.textContent).toContain(marker)
+  const panel = await openHistoryReadReport()
+  const preview = panel.querySelector("pre")!.textContent!
+  expect(preview).toContain("Could not read the file")
+  expect(preview).not.toContain(marker)
+  expect(preview).not.toContain("Entries in snapshot")
+  expect(writeText).not.toHaveBeenCalled()
+  await click("Copy history read report")
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(preview)
+})
+
+it("withdraws the previous copy control while a refresh is pending and resets the preview", async () => {
+  const panel = await openHistoryReadReport()
+  expect(panel.querySelector("button")).not.toBeNull()
+  let resolve!: (value: SessionTranscript) => void
+  vi.mocked(readSessionTranscript).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done
+    }),
+  )
+  await click("Open transcript")
+  expect(container.querySelector(".history-read-report")).toBeNull()
+  await act(async () =>
+    resolve({ ...transcript, entries: [], truncated: false, malformedRecords: 0 }),
+  )
+  const refreshed = await openHistoryReadReport()
+  expect(refreshed.querySelector("pre")!.textContent).toContain("Entries in snapshot: 0")
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("closes only the share preview on Escape and returns keyboard focus to its button", async () => {
+  const panel = await openHistoryReadReport()
+  const copy = panel.querySelector<HTMLButtonElement>(".history-read-report-content button")!
+  copy.focus()
+  act(() => copy.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })))
+  expect(panel.querySelector(".history-read-report-content button")).toBeNull()
+  expect(document.activeElement).toBe(panel.querySelector(".history-read-report-trigger"))
+  expect(container.querySelector(".transcript-panel")).not.toBeNull()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("dismisses the preview when focus moves on without stealing focus", async () => {
+  const panel = await openHistoryReadReport()
+  const copy = panel.querySelector<HTMLButtonElement>(".history-read-report-content button")!
+  const search = container.querySelector<HTMLInputElement>("input[type=search]")!
+  act(() => copy.focus())
+  expect(panel.querySelector(".history-read-report-content button")).not.toBeNull()
+  act(() => search.focus())
+  expect(panel.querySelector(".history-read-report-content button")).toBeNull()
+  expect(document.activeElement).toBe(search)
+})
+
+it("dismisses the preview on outside pointer without changing the open transcript", async () => {
+  const panel = await openHistoryReadReport()
+  const search = container.querySelector<HTMLInputElement>("input[type=search]")!
+  act(() => search.dispatchEvent(new Event("pointerdown", { bubbles: true })))
+  expect(panel.querySelector(".history-read-report-content button")).toBeNull()
+  expect(container.querySelector(".transcript-panel")).not.toBeNull()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("does not dismiss a selectable preview when blur has no outside focus target", async () => {
+  const panel = await openHistoryReadReport()
+  const trigger = panel.querySelector<HTMLButtonElement>(".history-read-report-trigger")!
+  const preview = panel.querySelector<HTMLElement>("pre")!
+  act(() => {
+    trigger.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }))
+    preview.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+  })
+  expect(panel.querySelector(".history-read-report-content button")).not.toBeNull()
+  expect(trigger.getAttribute("aria-expanded")).toBe("true")
+})
+
+it("focuses the share button before hiding previously focused raw details", async () => {
+  const details = container.querySelector<HTMLDetailsElement>(".session-details")!
+  act(() => details.querySelector("summary")!.click())
+  expect(details.open).toBe(true)
+  const rawCopy = details.querySelector<HTMLButtonElement>("button")!
+  act(() => rawCopy.focus())
+  expect(document.activeElement).toBe(rawCopy)
+  const trigger = container.querySelector<HTMLButtonElement>(".history-read-report-trigger")!
+  await act(async () => trigger.click())
+  expect(details.open).toBe(false)
+  expect(document.activeElement).toBe(trigger)
+  expect(trigger.getAttribute("aria-expanded")).toBe("true")
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("shows only the projected end-of-snapshot OMP exit without starting a session", async () => {
+  transcript = {
+    ...transcript,
+    recordedExit: { kind: "signal", recordedAt: "2026-12-04T06:05:00Z" },
+  }
+  vi.mocked(readSessionTranscript).mockImplementation(async () => transcript)
+  await click("Open transcript")
+  const status = container.querySelector(".transcript-recorded-exit")
+  expect(status?.textContent).toContain("In the final OMP record")
+  expect(status?.textContent).toContain("the process stopped on a signal.")
+  expect(vi.mocked(writeText)).not.toHaveBeenCalled()
+  expect(vi.mocked(openContentLink)).not.toHaveBeenCalled()
+
+  transcript = { ...transcript, recordedExit: undefined }
+  await click("Open transcript")
+  expect(container.querySelector(".transcript-recorded-exit")).toBeNull()
+})
+
+it("opens only the selected journal without losing the underlying transcript or Escape focus", async () => {
+  vi.mocked(readRecordedFileChanges).mockResolvedValueOnce({
+    files: [{ path: "/tmp/fixture/проверка.txt", changes: 2, lastChangeAt: 1760000000000 }],
+    omittedPaths: 1,
+    skippedRecords: 1,
+    revision: "a".repeat(64),
+  })
+  const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Session files"]')!
+  expect(trigger).toBeTruthy()
+  expect(readRecordedFileChanges).not.toHaveBeenCalled()
+  await act(async () => trigger.click())
+  const panel = container.querySelector<HTMLElement>(".recorded-files-panel")!
+  expect(document.activeElement).toBe(panel)
+  const files = panel.querySelector<HTMLElement>('[aria-label="Recorded files list"]')!
+  expect(files.tabIndex).toBe(0)
+  await act(async () => files.focus())
+  expect(document.activeElement).toBe(files)
+  expect(panel.textContent).toContain("/tmp/fixture/проверка.txt")
+  expect(panel.textContent).toContain("Recorded changes: 2")
+  expect(panel.textContent).toContain("Earlier paths not shown: 1")
+  expect(panel.textContent).toContain("Some records were skipped: 1.")
+  expect(readRecordedFileChanges).toHaveBeenCalledExactlyOnceWith(transcript.session)
+  expect(container.querySelector(".transcript-panel")?.parentElement?.hasAttribute("inert")).toBe(
+    true,
+  )
+  await act(async () =>
+    files.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  )
+  expect(container.querySelector(".recorded-files-panel")).toBeNull()
+  expect(container.querySelector(".transcript-panel")).not.toBeNull()
+  expect(document.activeElement).toBe(trigger)
+  expect(writeText).not.toHaveBeenCalled()
+  expect(openContentLink).not.toHaveBeenCalled()
+})
+
+it("discards a late journal result when the reader moves to another snapshot", async () => {
+  let complete!: (value: Awaited<ReturnType<typeof readRecordedFileChanges>>) => void
+  vi.mocked(readRecordedFileChanges).mockReturnValueOnce(
+    new Promise((resolve) => {
+      complete = resolve
+    }),
+  )
+  await click("Session files")
+  expect(container.querySelector(".recorded-files-panel")).not.toBeNull()
+  const other = {
+    ...transcript.session,
+    id: "another-fixture",
+    filePath: `${session.filePath}.other`,
+    title: "Another fixture",
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({ ...transcript, session: other })
+  await click("Open other transcript")
+  expect(container.querySelector(".recorded-files-panel")).toBeNull()
+  expect(container.querySelector("#transcript-title")?.textContent).toBe("Another fixture")
+  await act(async () =>
+    complete({
+      files: [{ path: "/tmp/previous-archive.ts", changes: 1, lastChangeAt: 1760000000000 }],
+      omittedPaths: 0,
+      skippedRecords: 0,
+      revision: "a".repeat(64),
+    }),
+  )
+  expect(container.textContent).not.toContain("previous-archive.ts")
+  expect(container.querySelector(".recorded-files-panel")).toBeNull()
+})
+
+it("loads recorded edits only on explicit selection and ignores the prior path's late text", async () => {
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const revision = "f".repeat(64)
+  const firstPath = "/tmp/private-a"
+  const secondPath = "/tmp/private-b"
+  vi.mocked(readRecordedFileChanges).mockResolvedValueOnce({
+    files: [firstPath, secondPath].map((path) => ({
+      path,
+      changes: 1,
+      lastChangeAt: 1760000000000,
+    })),
+    omittedPaths: 0,
+    skippedRecords: 0,
+    revision,
+  })
+  let resolveFirst!: (
+    result: NonNullable<Awaited<ReturnType<typeof readRecordedFileEdits>>>,
+  ) => void
+  vi.mocked(readRecordedFileEdits)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFirst = resolve
+      }),
+    )
+    .mockResolvedValueOnce(null)
+  await click("Session files")
+  expect(readRecordedFileEdits).not.toHaveBeenCalled()
+  await click("View edits: " + firstPath)
+  expect(readRecordedFileEdits).toHaveBeenLastCalledWith(transcript.session, firstPath, revision)
+  await click("View edits: " + secondPath)
+  expect(readRecordedFileEdits).toHaveBeenLastCalledWith(transcript.session, secondPath, revision)
+  await act(async () =>
+    resolveFirst({
+      omittedWrites: 0,
+      writes: [
+        {
+          at: 1760000000000,
+          preview: {
+            kind: "inline",
+            omittedHunks: 0,
+            hunks: [
+              {
+                originalLine: 1,
+                removedLines: 0,
+                insertedLines: 1,
+                insertedText: "<img src=never-loaded> Not from selected path",
+                shortened: false,
+              },
+            ],
+          },
+        },
+      ],
+    }),
+  )
+  const panel = container.querySelector(".recorded-files-panel")!
+  expect(panel.textContent).toContain("Edits unavailable")
+  expect(panel.textContent).not.toContain("Not from selected path")
+  expect(panel.querySelector(".recorded-edits-preview img")).toBeNull()
+})
+
+it("shows inline edit text literally and distinguishes separately stored payloads", async () => {
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const path = "/tmp/literal-edit"
+  vi.mocked(readRecordedFileChanges).mockResolvedValueOnce({
+    files: [{ path, changes: 2, lastChangeAt: 1760000000000 }],
+    omittedPaths: 0,
+    skippedRecords: 0,
+    revision: "a".repeat(64),
+  })
+  vi.mocked(readRecordedFileEdits).mockResolvedValueOnce({
+    omittedWrites: 0,
+    writes: [
+      {
+        at: 1760000000000,
+        preview: {
+          kind: "inline",
+          omittedHunks: 0,
+          hunks: [
+            {
+              originalLine: 3,
+              removedLines: 1,
+              insertedLines: 1,
+              insertedText: "<img src=never-loaded> saved text",
+              shortened: false,
+            },
+          ],
+        },
+      },
+      { at: 1750000000000, preview: { kind: "external" } },
+    ],
+  })
+  await click("Session files")
+  await click("View edits: " + path)
+  const preview = container.querySelector(".recorded-edits-preview")!
+  expect(preview.textContent).toContain("Position before edit: 3")
+  expect(preview.textContent).toContain("lines removed: 1")
+  expect(preview.querySelector("pre")?.textContent).toBe("<img src=never-loaded> saved text")
+  expect(preview.querySelector("img")).toBeNull()
+  expect(preview.textContent).toContain("The text is stored separately")
+})
+
+it("reads side answers separately and restores the correct trigger on Escape", async () => {
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const first = {
+    question: "First side question",
+    answer: "<img src=lost onerror=synthetic> Literal answer",
+    status: "complete" as const,
+    updatedAt: 1760000000000,
+    textShortened: false,
+  }
+  vi.mocked(readSavedSideQuestions).mockResolvedValueOnce({
+    topics: [
+      {
+        id: "topic-1",
+        first,
+        followUps: [
+          {
+            ...first,
+            question: "A follow-up",
+            answer: "Saved fragment",
+            status: "running",
+            textShortened: true,
+          },
+        ],
+        omittedFollowUps: 7,
+      },
+    ],
+    omittedTopics: 2,
+    skippedTopics: 1,
+  })
+  const trigger = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Side questions (/btw)"]',
+  )!
+  await act(async () => trigger.click())
+  const panel = container.querySelector<HTMLElement>(".saved-side-questions-panel")!
+  expect(document.activeElement).toBe(panel)
+  expect(container.querySelector(".transcript-panel")?.closest("[inert]")).not.toBeNull()
+  expect(readSavedSideQuestions).toHaveBeenLastCalledWith(transcript.session)
+  const topic = panel.querySelector(".side-question-topic")!
+  const heading = topic.querySelector<HTMLButtonElement>(".side-question-toggle")!
+  expect(heading.getAttribute("aria-expanded")).toBe("false")
+  expect(heading.textContent).toContain("First side question")
+  expect(heading.textContent).toContain("Follow-ups: 8")
+  await act(async () => heading.click())
+  expect(heading.getAttribute("aria-expanded")).toBe("true")
+  expect(topic.querySelector("img")).toBeNull()
+  expect(topic.textContent).toContain("<img src=lost onerror=synthetic> Literal answer")
+  expect(topic.textContent).toContain("Saved before completion")
+  expect(topic.textContent).toContain("Only part of the text is shown.")
+  expect(panel.textContent).toContain("Records not read: 1.")
+  expect(panel.textContent).toContain("Earlier topics not shown: 2.")
+  await act(async () => {
+    heading.focus()
+    heading.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  })
+  expect(container.querySelector(".saved-side-questions-panel")).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
+
+it("distinguishes no readable side history from a saved empty directory", async () => {
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  vi.mocked(readSavedSideQuestions)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ topics: [], omittedTopics: 0, skippedTopics: 0 })
+  await click("Side questions (/btw)")
+  const panel = () => container.querySelector<HTMLElement>(".saved-side-questions-panel")!
+  expect(panel().textContent).toContain("Saved history is missing or unavailable.")
+  await act(async () =>
+    panel().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  )
+  await click("Side questions (/btw)")
+  expect(panel().textContent).toContain("No questions in the saved history.")
+})
+
+it("keeps keyboard selection and restricts search and actions to the requested saved branch", async () => {
+  const ordinary = {
+    ...transcript,
+    session: { ...transcript.session, source: "omp" },
+    entries: transcript.entries.slice(0, 3),
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(ordinary)
+  await click("Reread file")
+  expect(container.querySelector(".transcript-panel")?.textContent).toContain("Message 1")
+
+  let resolve!: (value: SessionTranscript) => void
+  vi.mocked(readScopedSessionTranscript).mockReturnValueOnce(
+    new Promise((done) => (resolve = done)),
+  )
+  const button = Array.from(container.querySelectorAll("button")).find(
+    (item) => item.textContent === "Saved branch",
+  )!
+  act(() => button.focus())
+  await click("Saved branch")
+  expect(document.activeElement).toBe(button)
+  expect(button.getAttribute("aria-pressed")).toBe("true")
+  expect(container.querySelector(".transcript-panel")?.textContent).not.toContain("Message 1")
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  expect(container.querySelector(".transcript-copy-action")).toBeNull()
+  await act(async () => resolve({ ...ordinary, entries: [ordinary.entries[2]] }))
+  await flushFrames()
+  expect(document.activeElement).toBe(button)
+  expect(container.querySelector(".transcript-panel")?.textContent).toContain("Message 2")
+  await searchFor("Message 1")
+  expect(container.querySelector('[aria-label="Matches"]')?.textContent).toBe("0 / 0")
+  await click("Source")
+  expect(container.querySelector(".transcript-panel")?.textContent).not.toContain("Message 1")
+  expect(container.querySelector(".transcript-copy-action")).toBeNull()
+
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(null)
+  await click("Reread file")
+  expect(container.querySelector(".transcript-panel")?.textContent).toContain(
+    "Could not verify the saved branch",
+  )
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(ordinary)
+  await click("Dialogue only")
+  expect(container.querySelector(".transcript-panel")?.textContent).toContain("Message 1")
 })

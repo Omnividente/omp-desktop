@@ -149,7 +149,6 @@ export function CodexImportModal({
       >
         <header className="settings-header">
           <div>
-            <span className="eyebrow">Codex</span>
             <h2 id="codex-import-title">{t(language, "codexImportTitle")}</h2>
           </div>
           <button

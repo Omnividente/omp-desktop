@@ -144,3 +144,28 @@ it("counts separating fences and UTF-16 units without truncating content", () =>
     loadedDialogue(transcript([entry("user", "🧪".repeat(MAX_DIALOGUE_COPY_CHARS / 2))]), "en"),
   ).toBeNull()
 })
+
+it("copies only exact checked dialogue entries in transcript order, even with repeated ids", () => {
+  const first = entry("user", "  exact question\n")
+  const omitted = entry("assistant", "DO_NOT_COPY_UNCHECKED")
+  const second = entry("assistant", "**selected answer**")
+  const service = { ...entry("assistant", "DO_NOT_COPY_SERVICE"), category: "service" as const }
+  const other = { ...first, dialogueText: "DO_NOT_COPY_STALE" }
+  const value = transcript([first, omitted, second, service], { truncated: true })
+  const result = loadedDialogue(value, "en", new Set([second, service, other, first]))!
+  expect(result).toContain(t("en", "transcriptExcerptScope"))
+  expect(result).toContain(t("en", "transcriptTruncated"))
+  expect(result).not.toContain("DO_NOT_COPY")
+  expect(result.indexOf(first.dialogueText!)).toBeLessThan(result.indexOf(second.dialogueText!))
+  expect(loadedDialogue(value, "en", new Set([other, service]))).toBe("")
+})
+
+it("applies the bound to selected text, never falling back to an entire dialogue", () => {
+  const short = entry("assistant", "SELECTED_SHORT_TEXT")
+  const large = entry("user", "🧪".repeat(MAX_DIALOGUE_COPY_CHARS / 2))
+  const value = transcript([short, large])
+  expect(loadedDialogue(value, "en")).toBeNull()
+  expect(loadedDialogue(value, "en", new Set([short]))).toContain("SELECTED_SHORT_TEXT")
+  expect(loadedDialogue(value, "en", new Set([large]))).toBeNull()
+  expect(loadedDialogue(value, "en", new Set())).toBe("")
+})

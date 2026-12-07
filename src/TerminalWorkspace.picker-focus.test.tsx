@@ -56,7 +56,13 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80
     rows = 24
     modes = { bracketedPasteMode: false, mouseTrackingMode: "none" }
-    buffer = { active: { viewportY: 0, baseY: 0 } }
+    onWriteParsed() {
+      return { dispose() {} }
+    }
+    onResize() {
+      return { dispose() {} }
+    }
+    buffer = { active: { viewportY: 0, baseY: 0 }, onBufferChange: () => ({ dispose() {} }) }
     options: Record<string, unknown>
     private readonly input = document.createElement("textarea")
     constructor(options: Record<string, unknown>) {
@@ -198,6 +204,7 @@ function Harness({
       activeTabId={active}
       focusRequest={focus}
       language="en"
+      completedAnswersExpandFill={false}
       terminalFontFamily="monospace"
       terminalFontSize={14}
       launching={null}

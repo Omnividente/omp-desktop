@@ -129,6 +129,13 @@ fn parse_internal_error_code(default_code: &str, error: &str) -> (String, String
             | "omp_invalid_json"
             | "omp_command_failed"
             | "terminal_restart_stopped"
+            | "reopen_session_unavailable"
+            | "workspace_reconnect_destination_presets"
+            | "workspace_preset_copy_project_changed"
+            | "workspace_preset_copy_stale"
+            | "workspace_preset_copy_duplicate"
+            | "workspace_preset_copy_full"
+            | "project_dialogue_match_stale"
     ) {
         return (default_code.to_owned(), error.to_owned());
     }
@@ -172,6 +179,100 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLaunchPreset {
+    pub name: String,
+    pub model: crate::terminal::StartupModelSelection,
+}
+
+pub const MAX_WORKSPACE_LAUNCH_PRESETS: usize = 8;
+
+impl WorkspaceLaunchPreset {
+    pub(crate) fn normalize(&mut self) -> Result<(), String> {
+        self.name = self.name.trim().to_owned();
+        if self.name.is_empty()
+            || self.name.chars().count() > 48
+            || self.name.chars().any(char::is_control)
+        {
+            return Err("Введите название пресета длиной от 1 до 48 символов".to_owned());
+        }
+        self.model.validate()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+#[serde(transparent)]
+pub struct WorkspaceLaunchPresetList(pub Vec<WorkspaceLaunchPreset>);
+
+impl<'de> Deserialize<'de> for WorkspaceLaunchPresetList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            List(Vec<WorkspaceLaunchPreset>),
+            Single(WorkspaceLaunchPreset),
+        }
+
+        Ok(Self(match Stored::deserialize(deserializer)? {
+            Stored::List(items) => items,
+            Stored::Single(item) => vec![item],
+        }))
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLaunchPresetUpdate {
+    pub workspace_path: String,
+    pub workspace_key: String,
+    pub previous: Option<WorkspaceLaunchPreset>,
+    pub preset: Option<WorkspaceLaunchPreset>,
+}
+
+pub(crate) fn sanitize_workspace_groups(
+    values: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    values
+        .into_iter()
+        .filter_map(
+            |(key, group)| match crate::normalize_workspace_group(Some(&group)) {
+                Ok(Some(group)) if !key.trim().is_empty() => Some((key, group)),
+                _ => None,
+            },
+        )
+        .take(crate::MAX_WORKSPACE_GROUP_ASSIGNMENTS)
+        .collect()
+}
+
+fn deserialize_stored_workspace_groups<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(entries) = value.as_object() else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(sanitize_workspace_groups(
+        entries
+            .iter()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect(),
+    ))
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLaunchPresetCopy {
+    pub source_path: String,
+    pub source_key: String,
+    pub destination_path: String,
+    pub destination_key: String,
+    pub preset: WorkspaceLaunchPreset,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -182,9 +283,15 @@ pub struct AppSettings {
     #[serde(default)]
     pub recent_workspaces: Vec<String>,
     #[serde(default)]
+    pub favorite_workspaces: Vec<String>,
+    #[serde(default)]
     pub last_workspace: Option<String>,
     #[serde(default)]
     pub workspace_names: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_launch_presets: BTreeMap<String, WorkspaceLaunchPresetList>,
+    #[serde(default, deserialize_with = "deserialize_stored_workspace_groups")]
+    pub workspace_groups: BTreeMap<String, String>,
     #[serde(default)]
     pub hidden_workspaces: Vec<String>,
     #[serde(default)]
@@ -199,6 +306,8 @@ pub struct AppSettings {
     pub desktop_theme: DesktopTheme,
     #[serde(default)]
     pub desktop_update_prereleases: bool,
+    #[serde(default)]
+    pub completed_answers_expand_fill: bool,
     #[serde(default = "default_language")]
     pub language: String,
     #[serde(default = "default_app_font_family")]
@@ -226,8 +335,11 @@ impl Default for AppSettings {
             omp_executable: None,
             session_root: None,
             recent_workspaces: Vec::new(),
+            favorite_workspaces: Vec::new(),
             last_workspace: None,
             workspace_names: BTreeMap::new(),
+            workspace_launch_presets: BTreeMap::new(),
+            workspace_groups: BTreeMap::new(),
             hidden_workspaces: Vec::new(),
             session_title_pins: BTreeMap::new(),
             primary_provider_pins: BTreeSet::new(),
@@ -235,6 +347,7 @@ impl Default for AppSettings {
             rail_mode: RailMode::default(),
             desktop_theme: DesktopTheme::default(),
             desktop_update_prereleases: false,
+            completed_answers_expand_fill: false,
             language: default_language(),
             app_font_family: default_app_font_family(),
             app_font_size: default_app_font_size(),
@@ -257,6 +370,12 @@ impl fmt::Debug for AppSettings {
             .field("recent_workspaces", &self.recent_workspaces)
             .field("last_workspace", &self.last_workspace)
             .field("workspace_name_count", &self.workspace_names.len())
+            .field(
+                "workspace_launch_preset_count",
+                &self.workspace_launch_presets.len(),
+            )
+            .field("workspace_group_count", &self.workspace_groups.len())
+            .field("favorite_workspace_count", &self.favorite_workspaces.len())
             .field("hidden_workspace_count", &self.hidden_workspaces.len())
             .field("session_title_pin_count", &self.session_title_pins.len())
             .field(
@@ -269,6 +388,10 @@ impl fmt::Debug for AppSettings {
             .field(
                 "desktop_update_prereleases",
                 &self.desktop_update_prereleases,
+            )
+            .field(
+                "completed_answers_expand_fill",
+                &self.completed_answers_expand_fill,
             )
             .field("language", &self.language)
             .field("app_font_family", &self.app_font_family)
@@ -349,12 +472,16 @@ pub struct SettingsUpdate {
     pub terminal_font_size: SettingsPatch<u16>,
     #[serde(default)]
     pub rail_mode: SettingsPatch<RailMode>,
+    #[serde(default)]
+    pub workspace_launch_preset: SettingsPatch<WorkspaceLaunchPresetUpdate>,
     /// Missing and null leave the preference unchanged, like rail_mode.
     #[serde(default)]
     pub desktop_theme: SettingsPatch<DesktopTheme>,
     /// Missing and null leave the committed update channel unchanged.
     #[serde(default)]
     pub desktop_update_prereleases: SettingsPatch<bool>,
+    #[serde(default)]
+    pub completed_answers_expand_fill: SettingsPatch<bool>,
     #[serde(default)]
     pub provider_env: SettingsPatch<HashMap<String, String>>,
 }
@@ -483,6 +610,16 @@ pub struct SessionSummary {
     pub source: String,
     pub has_messages: bool,
     pub primary_provider_pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_schedule: Option<SavedScheduleSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTranscriptIdentity {
+    pub id: String,
+    pub cwd: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -494,6 +631,9 @@ pub struct WorkspaceSummary {
     pub session_count: usize,
     pub last_active: u64,
     pub pinned: bool,
+    pub favorite: bool,
+    pub favorite_unavailable: bool,
+    pub directory_missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -550,11 +690,24 @@ pub enum ImportItemStatus {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CommittedSessionCopy {
+    pub id: String,
+    pub cwd: String,
+    pub created_at: String,
+    pub source_id: String,
+    pub source_cwd: String,
+    pub write_nonce: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportItemResult {
     pub source_path: String,
     pub destination_path: Option<String>,
     pub status: ImportItemStatus,
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed_copy: Option<CommittedSessionCopy>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -759,6 +912,7 @@ pub struct OmpConfigSnapshot {
     pub agents: Vec<OmpAgentInfo>,
     pub agent_settings_supported: bool,
     pub models: Vec<OmpModelInfo>,
+    pub model_catalog_refreshed: bool,
     pub accounts: Vec<OmpAccountUsageInfo>,
     pub usage_observed_at: Option<u64>,
     pub advisor_enabled: bool,
@@ -848,20 +1002,140 @@ pub struct CodexSessionSummary {
 pub enum TranscriptEntryCategory {
     Dialogue,
     Service,
+    Compaction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptCompactionMethod {
+    Remote,
+    Snapcompact,
+    Handoff,
+    Shake,
+    Soft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedAnswerOutcome {
+    Interrupted,
+    Error,
+    Limit,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptAnswerTiming {
+    pub request_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordedModelFallback {
+    RequestError,
+    AgentLoop,
+    UsagePreflight,
+    MissingCredential,
+    Unspecified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RecordedModelEvent {
+    Model {
+        role: Option<String>,
+        fallback: Option<RecordedModelFallback>,
+    },
+    Thinking {
+        effective: Option<String>,
+        configured: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
     pub id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bookmarkable: bool,
     pub timestamp: String,
     pub role: String,
     pub text: String,
     pub dialogue_text: Option<String>,
     pub category: TranscriptEntryCategory,
     pub kind: Option<String>,
-
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_outcome: Option<SavedAnswerOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_before: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction_method: Option<TranscriptCompactionMethod>,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_model_event: Option<RecordedModelEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_timing: Option<TranscriptAnswerTiming>,
+}
+
+/// Numeric metadata only; an unsent scheduled prompt is not transcript content.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedScheduleSummary {
+    pub count: usize,
+    pub earliest_due_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptOmpLabel {
+    pub entry_id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptOmpLabels {
+    pub items: Vec<TranscriptOmpLabel>,
+    pub limited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordedSessionExitKind {
+    Signal,
+    Fatal,
+    ProcessExit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedSessionExit {
+    pub kind: RecordedSessionExitKind,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ScopedTranscriptView {
+    SavedBranch,
+    Ordinary,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedBranchIdentity {
+    pub file_path: String,
+    pub id: String,
+    pub cwd: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -869,10 +1143,130 @@ pub struct TranscriptEntry {
 pub struct SessionTranscript {
     pub session: SessionSummary,
     pub entries: Vec<TranscriptEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omp_labels: Option<TranscriptOmpLabels>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub source_identity_verified: bool,
     pub updated_at: u64,
     pub truncated: bool,
     pub malformed_records: usize,
     pub incomplete_last_record: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_exit: Option<RecordedSessionExit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_schedule: Option<SavedScheduleSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_entry_index: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPageRequest {
+    pub path: String,
+    pub expected_identity: SessionTranscriptIdentity,
+    pub overview_updated_at: u64,
+    pub continuation: Option<TranscriptPageCursor>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPageCursor {
+    pub index: u64,
+    pub snapshot: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueCandidate {
+    pub path: String,
+    pub session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueReadScope {
+    pub workspace_path: String,
+    pub session_id: String,
+    pub cwd: String,
+    pub created_at: String,
+}
+
+// Relative to the file, not the bounded read window. String avoids JSON's
+// numeric precision loss on large byte offsets. Never interpreted as a path.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueAnchor {
+    pub byte_offset: String,
+    pub row_sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPage {
+    pub index: u64,
+    pub total: u64,
+    pub snapshot: String,
+    pub dialogue: Vec<TranscriptPageMessage>,
+    pub skipped_long_record: bool,
+    pub unreadable_records: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptPageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TranscriptPageMessage {
+    pub role: TranscriptPageRole,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDialogueHit {
+    pub path: String,
+    pub role: String,
+    pub excerpt: String,
+    pub anchor: ProjectDialogueAnchor,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDialogueSearch {
+    pub hits: Vec<ProjectDialogueHit>,
+    pub scanned_sessions: usize,
+    pub partial_sessions: usize,
+    pub skipped_sessions: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnswerPreview {
+    pub body: String,
+    pub timestamp: Option<String>,
+    pub author_model: Option<SavedAnswerModel>,
+    pub recorded_tokens: Option<SavedAnswerTokens>,
+    pub partial: bool,
+    pub cropped: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnswerModel {
+    pub id: String,
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnswerTokens {
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
 }
 
 #[cfg(test)]
@@ -1259,12 +1653,14 @@ mod import_batch_tests {
                 destination_path: Some("synthetic-destination".into()),
                 status: ImportItemStatus::Imported,
                 message: None,
+                committed_copy: None,
             },
             ImportItemResult {
                 source_path: "synthetic-failure".into(),
                 destination_path: None,
                 status: ImportItemStatus::Failed,
                 message: Some("synthetic per-file reason".into()),
+                committed_copy: None,
             },
         ]
     }

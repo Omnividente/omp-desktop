@@ -7,7 +7,15 @@ import type {
   ImportSessionRequest,
   OmpConfigSnapshot,
   OmpUpdateInfo,
+  ProjectInstructionFile,
+  ProjectDialogueAnchor,
+  ProjectDialogueReadScope,
+  ProjectDialogueSearch,
+  SessionSummary,
+  SavedAnswerPreview,
   SessionTranscript,
+  TranscriptPage,
+  TranscriptPageCursor,
   ResourceHealthSnapshot,
   RuntimeInfo,
   SettingsSavePayload,
@@ -16,8 +24,10 @@ import type {
   TerminalAttachment,
   TerminalCapture,
   TerminalStarted,
+  StartupModelSelection,
   TerminalRuntime,
   SwitchInputRecoveryMetadata,
+  WorkspaceLaunchPreset,
 } from "./types"
 import type { Lang } from "./i18n"
 
@@ -70,6 +80,85 @@ export function bootstrap(): Promise<BootstrapPayload> {
   return invokeBootstrap("bootstrap")
 }
 
+export interface ProjectPromptCatalog {
+  paths: string[]
+  partial: boolean
+}
+
+export function listProjectPrompts(workspacePath: string): Promise<ProjectPromptCatalog> {
+  return invoke("list_project_prompts", { workspacePath })
+}
+
+export function readProjectPrompt(workspacePath: string, relativePath: string): Promise<string> {
+  return invoke("read_project_prompt", { workspacePath, relativePath })
+}
+
+export type ProjectGitCheckout =
+  { kind: "branch"; name: string } | { kind: "detached"; short: string }
+
+export function readProjectGitCheckout(workspacePath: string): Promise<ProjectGitCheckout> {
+  return invoke("read_project_git_checkout", { workspacePath })
+}
+
+export interface LinkedGitWorktree {
+  id: string
+  path: string
+  branch: string | null
+}
+
+export interface ProjectWorktreeCatalog {
+  rows: LinkedGitWorktree[]
+  partial: boolean
+}
+
+export function listProjectWorktrees(workspacePath: string): Promise<ProjectWorktreeCatalog> {
+  return invoke("list_project_worktrees", { workspacePath })
+}
+
+export function confirmProjectWorktreePath(
+  workspacePath: string,
+  row: LinkedGitWorktree,
+): Promise<string> {
+  return invoke("confirm_project_worktree_path", {
+    workspacePath,
+    worktreeId: row.id,
+    path: row.path,
+  })
+}
+
+export type WorktreeAddOutcome =
+  "added" | "alreadyAdded" | "limitReached" | "busy" | "savedNeedsRefresh" | "removed"
+
+export interface WorktreeRegistration {
+  workspace: BootstrapPayload["workspaces"][number]
+  recentWorkspaces: string[]
+  hiddenWorkspaces: string[]
+}
+
+export type WorktreeAddResult =
+  { kind: "limitReached" } | { kind: "added" | "alreadyAdded"; registration: WorktreeRegistration }
+
+export function readProjectWorktreeRegistration(
+  path: string,
+): Promise<WorktreeRegistration | null> {
+  return invoke("read_project_worktree_registration", { path })
+}
+
+export function addProjectWorktree(
+  workspacePath: string,
+  row: LinkedGitWorktree,
+): Promise<WorktreeAddResult> {
+  return invoke("add_project_worktree", {
+    workspacePath,
+    worktreeId: row.id,
+    path: row.path,
+  })
+}
+
+export function recheckOmpRuntime(): Promise<RuntimeInfo> {
+  return invoke("recheck_omp_runtime")
+}
+
 export function resolveStartupWorkspace(
   requestedPath: string,
   action: "retry" | "continue",
@@ -109,8 +198,37 @@ export function renameWorkspace(path: string, name: string): Promise<BootstrapPa
   return invokeBootstrap("rename_workspace", { path, name })
 }
 
+export function setWorkspaceGroup(
+  path: string,
+  expectedKey: string,
+  group: string | null,
+): Promise<string | null> {
+  return invokeBootstrap("set_workspace_group", { path, expectedKey, group })
+}
+
+export function reconnectWorkspace(
+  previous: string,
+  destination: string,
+): Promise<BootstrapPayload> {
+  return invokeBootstrap("reconnect_workspace", { previous, destination })
+}
+
 export function removeWorkspace(path: string): Promise<BootstrapPayload> {
   return invokeBootstrap("remove_workspace", { path })
+}
+
+export function copyWorkspaceLaunchPreset(request: {
+  sourcePath: string
+  sourceKey: string
+  destinationPath: string
+  destinationKey: string
+  preset: WorkspaceLaunchPreset
+}): Promise<WorkspaceLaunchPreset> {
+  return invokeBootstrap("copy_workspace_launch_preset", { request })
+}
+
+export function setWorkspaceFavorite(path: string, favorite: boolean): Promise<BootstrapPayload> {
+  return invokeBootstrap("set_workspace_favorite", { path, favorite })
 }
 
 export function saveWorkspaceSelection(path: string | null): Promise<void> {
@@ -135,9 +253,22 @@ export function startTerminal(
   rows = 36,
   args: string[] | null = null,
   forceSessionLease = false,
+  startupModel: StartupModelSelection | null = null,
+  resumeModelSelector?: string,
+  resumeIdentity?: { id: string; cwd: string; createdAt: string; copyWriteNonce?: string },
 ): Promise<TerminalStarted> {
   return invoke("start_terminal", {
-    request: { cwd, resumePath, cols, rows, args, forceSessionLease },
+    request: {
+      cwd,
+      resumePath,
+      cols,
+      rows,
+      args,
+      forceSessionLease,
+      ...(startupModel ? { startupModel } : {}),
+      ...(resumeModelSelector === undefined ? {} : { resumeModelSelector }),
+      ...(resumeIdentity && { resumeIdentity }),
+    },
   })
 }
 
@@ -227,6 +358,10 @@ export function closeTerminal(terminalId: string): Promise<void> {
   return invoke("close_terminal", { terminalId })
 }
 
+export function closeSavedTerminal(terminalId: string): Promise<boolean> {
+  return invoke("close_saved_terminal", { terminalId })
+}
+
 export function setSessionTitlePin(path: string, title: string | null): Promise<BootstrapPayload> {
   return invokeBootstrap("set_session_title_pin", { path, title })
 }
@@ -235,12 +370,154 @@ export function deleteSession(path: string, forceSessionLease = false): Promise<
   return invokeBootstrap("delete_session", { path, forceSessionLease })
 }
 
-export function readSessionTranscript(path: string): Promise<SessionTranscript> {
-  return invoke("read_session_transcript", { path })
+export function pickNativeSessionPins(): Promise<string[] | null> {
+  return invoke("pick_native_session_pins")
+}
+
+export function readSessionTranscript(
+  path: string,
+  selector?: Pick<SessionSummary, "id" | "cwd" | "createdAt"> | ProjectDialogueAnchor,
+  projectDialogueScope?: ProjectDialogueReadScope,
+): Promise<SessionTranscript> {
+  const identity = selector && !("byteOffset" in selector) ? selector : undefined
+  const anchor = selector && "byteOffset" in selector ? selector : undefined
+  if (identity && projectDialogueScope) {
+    return Promise.reject(
+      new Error("Cannot combine transcript identity with a project search scope"),
+    )
+  }
+  return invoke("read_session_transcript", {
+    path,
+    ...(identity ? { expectedIdentity: identity } : {}),
+    ...(anchor ? { dialogueAnchor: anchor } : {}),
+    ...(projectDialogueScope ? { projectDialogueScope } : {}),
+  })
+}
+
+export function readTranscriptPage(
+  transcript: SessionTranscript,
+  continuation: TranscriptPageCursor | null,
+): Promise<TranscriptPage> {
+  const { filePath, id, cwd, createdAt } = transcript.session
+  return invoke("read_transcript_page", {
+    request: {
+      path: filePath,
+      overviewUpdatedAt: transcript.updatedAt,
+      expectedIdentity: { id, cwd, createdAt },
+      continuation,
+    },
+  })
+}
+
+export function searchProjectDialogue(
+  workspacePath: string,
+  candidates: { path: string; sessionId: string }[],
+  query: string,
+): Promise<ProjectDialogueSearch> {
+  return invoke("search_project_dialogue", { workspacePath, candidates, query })
+}
+
+export interface SavedSideTurn {
+  question: string
+  answer: string
+  status: "running" | "complete" | "cancelled" | "error" | "interrupted"
+  updatedAt: number
+  textShortened: boolean
+}
+
+export interface SavedSideQuestions {
+  topics: {
+    id: string
+    first: SavedSideTurn
+    followUps: SavedSideTurn[]
+    omittedFollowUps: number
+  }[]
+  skippedTopics: number
+  omittedTopics: number
+}
+
+export function readSavedSideQuestions(
+  session: SessionSummary,
+): Promise<SavedSideQuestions | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("read_saved_side_questions", { request: { path, id, cwd, createdAt } })
+}
+
+export interface RecordedFileChanges {
+  files: { path: string; changes: number; lastChangeAt: number }[]
+  omittedPaths: number
+  skippedRecords: number
+  revision: string
+}
+
+export interface RecordedFileEdits {
+  writes: {
+    at: number
+    preview:
+      | { kind: "inline"; hunks: RecordedEditHunk[]; omittedHunks: number }
+      | { kind: "external" | "unavailable" }
+  }[]
+  omittedWrites: number
+}
+
+export interface RecordedEditHunk {
+  originalLine: number
+  removedLines: number
+  insertedLines: number
+  insertedText: string
+  shortened: boolean
+}
+
+export function readRecordedFileEdits(
+  session: SessionSummary,
+  literalPath: string,
+  expectedRevision: string,
+): Promise<RecordedFileEdits | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("read_recorded_file_edits", {
+    request: { path, id, cwd, createdAt },
+    literalPath,
+    expectedRevision,
+  })
+}
+
+export function readRecordedFileChanges(
+  session: SessionSummary,
+): Promise<RecordedFileChanges | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("read_recorded_file_changes", { request: { path, id, cwd, createdAt } })
+}
+
+export function readScopedSessionTranscript(
+  { filePath, id, cwd, createdAt }: Pick<SessionSummary, "filePath" | "id" | "cwd" | "createdAt">,
+  view: "savedBranch" | "ordinary",
+): Promise<SessionTranscript | null> {
+  return invoke("read_scoped_session_transcript", {
+    expected: { filePath, id, cwd, createdAt },
+    view,
+  })
 }
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
   return invoke("read_session_answers", { path })
+}
+
+export function saveLoadedDialogue(markdown: string, language: Lang): Promise<string | null> {
+  return invoke("save_loaded_dialogue", { markdown, language })
+}
+
+export function readSavedAnswerPreview(
+  path: string,
+  expectedId: string,
+  expectedProjectKey: string,
+  expectedCreatedAt: string,
+): Promise<SavedAnswerPreview> {
+  return invoke("read_saved_answer_preview", {
+    path,
+    expectedId,
+    expectedProjectKey,
+    expectedCreatedAt,
+  })
 }
 
 export function openContentLink(
@@ -343,6 +620,46 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
 
     zh: "重命名项目失败",
   },
+  workspace_group_failed: {
+    ru: "Не удалось изменить группу проекта",
+    en: "Failed to change the project group",
+    zh: "无法更改项目分组",
+  },
+  workspace_preset_copy_failed: {
+    ru: "Не удалось скопировать пресет запуска.",
+    en: "Could not copy the launch preset.",
+    zh: "无法复制启动预设。",
+  },
+  workspace_preset_copy_project_changed: {
+    ru: "Папка проекта недоступна или изменилась. Выберите доступный добавленный проект.",
+    en: "A project folder changed or is unavailable. Choose an available added project.",
+    zh: "项目文件夹已更改或不可用。请选择可用的已添加项目。",
+  },
+  workspace_preset_copy_stale: {
+    ru: "Исходный пресет изменился. Откройте настройки пресетов заново.",
+    en: "The original preset changed. Reopen the preset editor.",
+    zh: "原预设已更改。请重新打开预设编辑器。",
+  },
+  workspace_preset_copy_duplicate: {
+    ru: "В выбранном проекте уже есть пресет с таким именем. Он не изменён.",
+    en: "The destination already has a preset with this name. It was not changed.",
+    zh: "目标项目已有同名预设，原预设未更改。",
+  },
+  workspace_preset_copy_full: {
+    ru: "В выбранном проекте уже восемь пресетов. Выберите другой проект.",
+    en: "The destination already has eight presets. Choose a different project.",
+    zh: "目标项目已有八个预设。请选择其他项目。",
+  },
+  workspace_reconnect_failed: {
+    ru: "Не удалось изменить папку проекта",
+    en: "Could not change the project folder",
+    zh: "无法更改项目文件夹",
+  },
+  workspace_reconnect_destination_presets: {
+    ru: "В выбранной папке уже есть пресеты запуска. Папка проекта не изменена.",
+    en: "The selected folder already has launch presets. The project folder was not changed.",
+    zh: "所选文件夹已有启动预设，项目文件夹未更改。",
+  },
   workspace_remove_failed: {
     ru: "Не удалось удалить проект из списка",
     en: "Failed to remove the project from the list",
@@ -365,6 +682,11 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     en: "Failed to check system resources",
 
     zh: "检查系统资源失败",
+  },
+  saved_terminal_close_failed: {
+    ru: "Не удалось подтвердить завершение сессии. Вкладка оставлена открытой.",
+    en: "Session exit could not be confirmed. The tab was kept open.",
+    zh: "无法确认会话已退出，标签页仍保持打开。",
   },
   terminal_capture_failed: {
     ru: "Не удалось сохранить вывод терминала",
@@ -673,4 +995,8 @@ function parseBackendError(error: unknown): BackendError {
     }
   }
   return { message: raw || undefined }
+}
+
+export function readProjectInstructions(path: string, workspaceKey: string) {
+  return invoke<ProjectInstructionFile[]>("read_project_instructions", { path, workspaceKey })
 }

@@ -1,12 +1,13 @@
 import { terminalMotion } from "./terminalMotion"
-import { useEffect, useId, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event"
 import type { UnlistenFn } from "@tauri-apps/api/event"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { FitAddon } from "@xterm/addon-fit"
+import { SearchAddon } from "@xterm/addon-search"
 import { WebLinksAddon } from "@xterm/addon-web-links"
 import { WebglAddon } from "@xterm/addon-webgl"
-import { Terminal, type IDisposable } from "@xterm/xterm"
+import { Terminal, type IDisposable, type IMarker } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
 import {
   attachTerminal,
@@ -38,6 +39,7 @@ import { t, type Lang } from "./i18n"
 import { CONTENT_URL_PATTERN, isContentLink, isFileContentLink } from "./contentLinks"
 import { terminalShortcutInput } from "./terminalShortcuts"
 import { WEBGL_SIMPLE_COLOR_ATTRIBUTE } from "./terminalWebglCells"
+import { findTerminalOutputRow, type TerminalOutputReader } from "./terminalOutputSearch"
 
 // The xterm addon adds its own global flag when scanning wrapped lines.
 const TERMINAL_URL_PATTERN = new RegExp(CONTENT_URL_PATTERN.source, "i")
@@ -45,6 +47,7 @@ const TERMINAL_URL_PATTERN = new RegExp(CONTENT_URL_PATTERN.source, "i")
 interface TerminalViewProps {
   tab: TerminalTab
   active: boolean
+  monitoring?: boolean
   focusRequestSequence: number
   language: Lang
   terminalFontFamily: string
@@ -53,6 +56,7 @@ interface TerminalViewProps {
   onExit: (event: PtyExitEvent) => void
   onError: (message: string) => void
   onReady: (terminalId: string) => void
+  registerOutputReader?: (terminalId: string, reader: TerminalOutputReader | null) => void
 }
 
 interface SelectionReplyAction {
@@ -70,17 +74,40 @@ function decodeBase64(data: string): Uint8Array {
   return bytes
 }
 
+// xterm search can revisit every preceding cell in each wrapped logical
+// line. Bound both recursion depth and estimated synchronous cell visits.
+const MAX_SEARCH_WRAPPED_ROWS = 512
+const MAX_SEARCH_CELL_VISITS = 2_500_000
+
+function searchBufferSupported(buffer: Terminal["buffer"]["active"], cols: number): boolean {
+  let wrappedRows = 0
+  let cellVisits = 0
+  for (let index = 0; index < buffer.length; index += 1) {
+    wrappedRows = buffer.getLine(index)?.isWrapped ? wrappedRows + 1 : 0
+    cellVisits += (wrappedRows + 1) * cols
+    if (wrappedRows >= MAX_SEARCH_WRAPPED_ROWS || cellVisits > MAX_SEARCH_CELL_VISITS) {
+      return false
+    }
+  }
+  return true
+}
+
 function canFocusTerminal(explicitlyRequested = false): boolean {
-  // Delayed recovery/attachment must not send typing from a modal to the PTY.
+  // Do not let delayed recovery or attachment take focus from workspace controls.
   return (
     !document.querySelector('.terminal-tab-picker, [aria-modal="true"]') &&
-    (explicitlyRequested || !document.activeElement?.closest(".terminal-meta"))
+    !document.activeElement?.closest(".terminal-buffer-find") &&
+    (explicitlyRequested ||
+      !document.activeElement?.closest(
+        ".terminal-meta, .terminal-previous-tab, .terminal-output-mark, .terminal-tab-picker-trigger",
+      ))
   )
 }
 
 export function TerminalView({
   tab,
   active,
+  monitoring = false,
   focusRequestSequence,
   language,
   terminalFontFamily,
@@ -89,20 +116,40 @@ export function TerminalView({
   onExit,
   onError,
   onReady,
+  registerOutputReader,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [inputSelectionArmed, setInputSelectionArmed] = useState(false)
   const [inputHelpOpen, setInputHelpOpen] = useState(false)
   const [scrolledUp, setScrolledUp] = useState(false)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState("")
+  const [findStatus, setFindStatus] = useState<
+    "found" | "missing" | "limited" | "unavailable" | null
+  >(null)
+  const findInputRef = useRef<HTMLInputElement>(null)
+  const findOpenRef = useRef(false)
+  const findId = useId()
+  const finderRef = useRef<{
+    run(query: string, previous: boolean): boolean | "limited"
+    clear(): void
+  } | null>(null)
   const inputHelpId = useId()
+  const [outputMarkReady, setOutputMarkReady] = useState(false)
+  const [outputMarkState, setOutputMarkState] = useState<
+    "ready" | "marked" | "lost" | "fullscreen"
+  >("ready")
+  const outputMarkActions = useRef<{ mark: () => void; jump: () => void } | null>(null)
+  const focusEscapeHelpId = useId()
   const [selectionReply, setSelectionReply] = useState<SelectionReplyAction | null>(null)
   const [linkPreview, setLinkPreview] = useState<string | null>(null)
   const [linkMenu, setLinkMenu] = useState<{ uri: string; left: number; top: number } | null>(null)
   const selectAllArmedRef = useRef(false)
   const terminalRef = useRef<Terminal | null>(null)
   const fitRef = useRef<(() => void) | null>(null)
-  const jumpToBottomRef = useRef<(() => void) | null>(null)
+  const jumpToBottomRef = useRef<((focus: boolean) => void) | null>(null)
   const activeRef = useRef(active)
+  const monitoringRef = useRef(monitoring)
   const lastFocusRequestRef = useRef(focusRequestSequence)
   const activationTerminalIdRef = useRef<string | null>(null)
   const languageRef = useRef(language)
@@ -115,6 +162,7 @@ export function TerminalView({
   const sessionPathRef = useRef(tab.sessionPath)
 
   activeRef.current = active
+  monitoringRef.current = monitoring
   languageRef.current = language
   terminalFontFamilyRef.current = terminalFontFamily
   terminalFontSizeRef.current = terminalFontSize
@@ -123,6 +171,50 @@ export function TerminalView({
   onReadyRef.current = onReady
   inputBlockedRef.current = terminalInputBlocked(tab)
   sessionPathRef.current = tab.sessionPath
+
+  const openFind = useCallback(() => {
+    findOpenRef.current = true
+    selectAllArmedRef.current = false
+    setInputHelpOpen(false)
+    setInputSelectionArmed(false)
+    setSelectionReply(null)
+    setLinkMenu(null)
+    setLinkPreview(null)
+    setFindOpen(true)
+    findInputRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const closeFind = useCallback((restoreFocus: boolean) => {
+    if (!findOpenRef.current) return
+    findOpenRef.current = false
+    finderRef.current?.clear()
+    setFindQuery("")
+    setFindStatus(null)
+    setFindOpen(false)
+    if (restoreFocus) terminalRef.current?.focus()
+  }, [])
+
+  const find = (previous: boolean) => {
+    if (!findQuery || findQuery.length > 256 || !findOpenRef.current) return
+    try {
+      const result = finderRef.current?.run(findQuery, previous)
+      setFindStatus(
+        result === undefined
+          ? "unavailable"
+          : result === "limited"
+            ? "limited"
+            : result
+              ? "found"
+              : "missing",
+      )
+    } catch {
+      setFindStatus("unavailable")
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (findOpen && active) findInputRef.current?.focus({ preventScroll: true })
+  }, [findOpen, active])
 
   const replyToSelection = () => {
     const terminal = terminalRef.current
@@ -243,6 +335,7 @@ export function TerminalView({
       terminal.options.smoothScrollDuration = duration
     })
     terminal.open(container)
+    terminal.textarea?.setAttribute("aria-describedby", focusEscapeHelpId)
     if (isLinuxRuntime) terminal.element?.setAttribute(WEBGL_SIMPLE_COLOR_ATTRIBUTE, "")
     const markDomFallback = () => {
       if (isLinuxRuntime) {
@@ -251,6 +344,70 @@ export function TerminalView({
     }
     markDomFallback()
     terminalRef.current = terminal
+    let searchAddon: SearchAddon | null = null
+    let findCacheDirty = false
+    let searchSelection: ReturnType<Terminal["getSelectionPosition"]>
+    const sameSelection = () => {
+      const current = terminal.getSelectionPosition()
+      return (
+        !!searchSelection &&
+        !!current &&
+        searchSelection.start.x === current.start.x &&
+        searchSelection.start.y === current.start.y &&
+        searchSelection.end.x === current.end.x &&
+        searchSelection.end.y === current.end.y
+      )
+    }
+    const clearSearchSelection = () => {
+      if (sameSelection()) terminal.clearSelection()
+      searchSelection = undefined
+    }
+    const invalidateFind = () => {
+      if (!searchAddon || findCacheDirty) return
+      findCacheDirty = true
+      if (findOpenRef.current) {
+        clearSearchSelection()
+        setFindStatus(null)
+      }
+    }
+    finderRef.current = {
+      run(query, previous) {
+        if (!searchBufferSupported(terminal.buffer.active, terminal.cols)) return "limited"
+        if (findCacheDirty) {
+          searchAddon?.dispose()
+          searchAddon = null
+          findCacheDirty = false
+        }
+        if (!searchAddon) {
+          searchAddon = new SearchAddon()
+          terminal.loadAddon(searchAddon)
+        }
+        // Literal, case-sensitive, single selection. No all-match decorations
+        // or auto-scroll on subsequent writes.
+        const options = { caseSensitive: true, regex: false }
+        markUserScroll()
+        const found = previous
+          ? searchAddon.findPrevious(query, options)
+          : searchAddon.findNext(query, options)
+        searchSelection = found ? terminal.getSelectionPosition() : undefined
+        return found
+      },
+      clear() {
+        searchAddon?.clearDecorations()
+        clearSearchSelection()
+      },
+    }
+    const bufferSubscription = terminal.buffer.onBufferChange(() => {
+      // The addon caches translated rows across commands; display rows can
+      // change without a line feed, move or resize (notably alternate screen).
+      searchSelection = undefined
+      searchAddon?.dispose()
+      searchAddon = null
+      findCacheDirty = false
+      if (findOpenRef.current) setFindStatus(null)
+    })
+    const parsedFindSubscription = terminal.onWriteParsed(invalidateFind)
+    const resizeFindSubscription = terminal.onResize(invalidateFind)
 
     let pointerDownCell: TerminalCell | null = null
     const clearArmedSelection = () => {
@@ -259,7 +416,13 @@ export function TerminalView({
     }
     let connectionFailed = false
     const sendInput = (data: string) => {
-      if (connectionFailed || exitHandled || deferredExit !== null || inputBlockedRef.current)
+      if (
+        connectionFailed ||
+        exitHandled ||
+        deferredExit !== null ||
+        inputBlockedRef.current ||
+        monitoringRef.current
+      )
         return
       void writeTerminal(tab.id, data).catch((error) => {
         onErrorRef.current(errorMessage(error, languageRef.current))
@@ -281,6 +444,18 @@ export function TerminalView({
         event.preventDefault()
         event.stopPropagation()
         return false
+      }
+      if (
+        tab.kind === "agent" &&
+        activeRef.current &&
+        modifier &&
+        event.ctrlKey !== event.metaKey &&
+        event.shiftKey &&
+        event.code === "KeyF"
+      ) {
+        clearArmedSelection()
+        openFind()
+        return consume()
       }
       const copyShortcut = modifier && (event.code === "KeyC" || event.code === "Insert")
       if (copyShortcut && terminal.hasSelection()) {
@@ -351,10 +526,14 @@ export function TerminalView({
       return true
     })
 
+    // Focus can reach xterm by keyboard traversal, pointer or an existing
+    // Desktop action. Its input must never sit under an open search panel.
+    const handleTerminalFocusIn = () => closeFind(false)
     const handleFocusOut = (event: FocusEvent) => {
       if (!container.contains(event.relatedTarget as Node | null)) clearArmedSelection()
     }
     const handleMouseDown = (event: MouseEvent) => {
+      closeFind(false)
       terminal.focus()
       setLinkMenu(null)
       clearArmedSelection()
@@ -396,6 +575,7 @@ export function TerminalView({
       pointerDownCell = null
     }
     const preserveContextSelection = (event: MouseEvent) => {
+      closeFind(false)
       if (
         event.button === 2 &&
         (terminal.hasSelection() || (hoveredLink && isFileContentLink(hoveredLink)))
@@ -420,6 +600,7 @@ export function TerminalView({
     container.addEventListener("mousedown", handleMouseDown)
     container.addEventListener("contextmenu", handleContextMenu)
     container.addEventListener("mouseup", handleMouseUp)
+    container.addEventListener("focusin", handleTerminalFocusIn)
     container.addEventListener("focusout", handleFocusOut)
     const selectionSubscription = terminal.onSelectionChange(() => {
       if (!terminal.hasSelection()) setSelectionReply(null)
@@ -451,6 +632,68 @@ export function TerminalView({
       restoringBottom = false
       if (pendingWrites > 0) userScrolledDuringWrite = true
     }
+    let outputMark: IMarker | undefined
+    let outputMarkSeeded = false
+    setOutputMarkReady(false)
+    const finishOutputMarkSeed = () => {
+      if (!outputReady || pendingWrites !== 0 || outputMarkSeeded || disposed) return
+      outputMarkSeeded = true
+      setOutputMarkReady(true)
+    }
+    const discardOutputMark = () => {
+      const previous = outputMark
+      outputMark = undefined
+      previous?.dispose()
+    }
+    const loseOutputMark = () => {
+      if (!outputMark) return
+      discardOutputMark()
+      setOutputMarkState("lost")
+    }
+    outputMarkActions.current = {
+      mark: () => {
+        const buffer = terminal.buffer.active
+        if (!activeRef.current || !outputMarkSeeded || buffer.type !== "normal") return
+        const firstVisible = buffer.viewportY
+        if (firstVisible < 0 || firstVisible >= buffer.length) return
+        const next = terminal.registerMarker(firstVisible - buffer.baseY - buffer.cursorY)
+        if (!next || next.isDisposed || next.line !== firstVisible) {
+          next?.dispose()
+          return
+        }
+        discardOutputMark()
+        outputMark = next
+        next.onDispose(() => {
+          if (outputMark !== next || disposed) return
+          outputMark = undefined
+          setOutputMarkState("lost")
+        })
+        setOutputMarkState("marked")
+      },
+      jump: () => {
+        const buffer = terminal.buffer.active
+        if (!activeRef.current || !outputMarkSeeded || buffer.type !== "normal" || !outputMark)
+          return
+        if (outputMark.isDisposed || outputMark.line < 0 || outputMark.line >= buffer.length) {
+          loseOutputMark()
+          return
+        }
+        markUserScroll()
+        // Commit this explicit position before fresh output can cancel a smooth jump.
+        const duration = terminal.options.smoothScrollDuration
+        try {
+          terminal.options.smoothScrollDuration = 0
+          terminal.scrollToLine(outputMark.line)
+        } finally {
+          terminal.options.smoothScrollDuration = duration
+        }
+      },
+    }
+    setOutputMarkState(terminal.buffer.active.type === "alternate" ? "fullscreen" : "ready")
+    const markBufferSubscription = terminal.buffer.onBufferChange((buffer) => {
+      discardOutputMark()
+      setOutputMarkState(buffer.type === "alternate" ? "fullscreen" : "ready")
+    })
     const handleScrollKey = (event: KeyboardEvent) => {
       if (
         event.key === "PageUp" ||
@@ -535,9 +778,10 @@ export function TerminalView({
     const afterWrite = () => {
       pendingWrites -= 1
       if (disposed || pendingWrites !== 0) return
+      finishOutputMarkSeed()
       const userScrolled = userScrolledDuringWrite
       userScrolledDuringWrite = false
-      if (!userScrolled && followingOutput && !atBottom()) {
+      if ((monitoringRef.current || (!userScrolled && followingOutput)) && !atBottom()) {
         restoringBottom = true
         terminal.scrollToBottom()
       }
@@ -547,12 +791,13 @@ export function TerminalView({
       pendingWrites += 1
       terminal.write(output, afterWrite)
     }
-    jumpToBottomRef.current = () => {
+    jumpToBottomRef.current = (focus) => {
       followingOutput = true
+      userScrolledDuringWrite = false
       restoringBottom = true
       terminal.scrollToBottom()
       syncScrollPosition()
-      terminal.focus()
+      if (focus) terminal.focus()
     }
     const outputBatcher = createTerminalOutputBatcher(
       writeOutput,
@@ -564,6 +809,11 @@ export function TerminalView({
     )
     let deferredOutput: PtyOutputEvent[] = []
     let outputReady = false
+    registerOutputReader?.(tab.id, (needle, locale) =>
+      !disposed && outputReady && pendingWrites === 0 && !outputBatcher.hasBufferedOutput()
+        ? findTerminalOutputRow(terminal.buffer.active, terminal.cols, needle, locale)
+        : "unavailable",
+    )
     let exitHandled = false
     let deferredExit: PtyExitEvent | null = null
 
@@ -577,8 +827,10 @@ export function TerminalView({
     const handleOutputEvent = (event: PtyOutputEvent) => {
       const decision = applyTerminalOutputEvent(event)
       if (decision.generationChanged) {
+        loseOutputMark()
         onErrorRef.current(t(languageRef.current, "terminalOutputGenerationChanged"))
       } else if (decision.gap) {
+        loseOutputMark()
         reportOutputGap(decision.expectedSeq, decision.receivedSeq)
       }
       if (decision.accept && event.data) outputBatcher.enqueue(decodeBase64(event.data))
@@ -603,7 +855,7 @@ export function TerminalView({
       const width = container.clientWidth
       const height = isLinuxRuntime ? container.clientHeight : 0
       if (
-        !activeRef.current ||
+        (!activeRef.current && !monitoringRef.current) ||
         width === 0 ||
         (isLinuxRuntime &&
           (height === 0 || document.hidden || container.getClientRects().length === 0))
@@ -626,13 +878,19 @@ export function TerminalView({
           )
             return
         }
-        const followAfterFit = followingOutput && atBottom()
+        const followAfterFit = monitoringRef.current || (followingOutput && atBottom())
         const previousCols = terminal.cols
         const previousRows = terminal.rows
         const previousWebglFit = lastWebglFit
         // DOM and WebGL round cell widths differently; fit the chosen renderer.
-        activateWebgl(width, height)
+        // A preview uses DOM rows without allocating a second WebGL surface.
+        if (monitoringRef.current) {
+          lastWebglFit = null
+          releaseWebgl()
+        } else activateWebgl(width, height)
         fitAddon.fit()
+        // A reflow can merge/split physical rows, so do not promise the old position.
+        if (terminal.cols !== previousCols) loseOutputMark()
         if (
           webglAddon &&
           (terminal.cols !== previousCols ||
@@ -689,7 +947,13 @@ export function TerminalView({
 
     const dataSubscription = terminal.onData(sendInput)
     const binarySubscription = terminal.onBinary((data) => {
-      if (connectionFailed || exitHandled || deferredExit !== null || inputBlockedRef.current)
+      if (
+        connectionFailed ||
+        exitHandled ||
+        deferredExit !== null ||
+        inputBlockedRef.current ||
+        monitoringRef.current
+      )
         return
       void writeTerminalBinary(tab.id, btoa(data)).catch((error) => {
         onErrorRef.current(errorMessage(error, languageRef.current))
@@ -746,6 +1010,7 @@ export function TerminalView({
       for (const output of deferredOutput) handleOutputEvent(output)
       deferredOutput = []
       outputBatcher.flush()
+      finishOutputMarkSeed()
       if (attachment.exited) {
         handleExit({
           terminalId: tab.id,
@@ -759,14 +1024,13 @@ export function TerminalView({
         onReadyRef.current(tab.id)
       }
       if (fitFrame !== null) window.cancelAnimationFrame(fitFrame)
-      // Closing a modal before this frame must not revive its suppressed focus.
-      const focusBlockedByModal =
-        document.querySelector('.terminal-tab-picker, [aria-modal="true"]') !== null
+      // A frame must not revive passive focus suppressed by a dialog or toolbar action.
+      const focusBlockedAtScheduling = !canFocusTerminal()
       fitFrame = window.requestAnimationFrame(() => {
         fitFrame = null
         fit()
         if (
-          !focusBlockedByModal &&
+          !focusBlockedAtScheduling &&
           activeRef.current &&
           !tab.preserveFocusOnAttach &&
           canFocusTerminal()
@@ -789,8 +1053,13 @@ export function TerminalView({
 
     return () => {
       disposed = true
+      registerOutputReader?.(tab.id, null)
       fitRef.current = null
       jumpToBottomRef.current = null
+      finderRef.current = null
+      bufferSubscription.dispose()
+      parsedFindSubscription.dispose()
+      resizeFindSubscription.dispose()
       void detachTerminal(tab.id, attachmentId).catch(() => undefined)
       outputBatcher.dispose()
       deferredOutput = []
@@ -800,6 +1069,7 @@ export function TerminalView({
       releaseWebgl()
       container.removeEventListener("mousedown", handleMouseDown)
       container.removeEventListener("mouseup", handleMouseUp)
+      container.removeEventListener("focusin", handleTerminalFocusIn)
       container.removeEventListener("focusout", handleFocusOut)
       container.removeEventListener("mousedown", preserveContextSelection, true)
       container.removeEventListener("contextmenu", handleContextMenu)
@@ -811,12 +1081,24 @@ export function TerminalView({
       binarySubscription.dispose()
       selectionSubscription.dispose()
       scrollSubscription.dispose()
+      markBufferSubscription.dispose()
+      outputMarkActions.current = null
+      discardOutputMark()
       stopListening()
       terminalRef.current = null
       disposeMotion()
       terminal.dispose()
     }
-  }, [platform, tab.id, tab.kind, tab.preserveFocusOnAttach])
+  }, [
+    focusEscapeHelpId,
+    platform,
+    registerOutputReader,
+    tab.id,
+    tab.kind,
+    tab.preserveFocusOnAttach,
+    openFind,
+    closeFind,
+  ])
 
   useEffect(() => {
     const terminal = terminalRef.current
@@ -831,18 +1113,25 @@ export function TerminalView({
     const initialAttachment = activationTerminalIdRef.current !== tab.id
     activationTerminalIdRef.current = tab.id
     if (!active) {
-      if (platform === "linux") fitRef.current?.()
-      return
+      if (!monitoring) {
+        if (platform === "linux") fitRef.current?.()
+        return
+      }
+      const frame = window.requestAnimationFrame(() => {
+        fitRef.current?.()
+        jumpToBottomRef.current?.(false)
+      })
+      return () => window.cancelAnimationFrame(frame)
     }
-    const explicitlyRequested = focusRequestSequence !== lastFocusRequestRef.current
+    const explicitlyRequested =
+      focusRequestSequence > 0 && focusRequestSequence !== lastFocusRequestRef.current
     lastFocusRequestRef.current = focusRequestSequence
-    // Consume requests received in a modal, even if it closes before the frame.
-    const focusBlockedByModal =
-      document.querySelector('.terminal-tab-picker, [aria-modal="true"]') !== null
+    // Consume a blocked request rather than focusing after a modal closes.
+    const focusBlockedAtScheduling = !canFocusTerminal(explicitlyRequested)
     const frame = window.requestAnimationFrame(() => {
       fitRef.current?.()
       if (
-        !focusBlockedByModal &&
+        !focusBlockedAtScheduling &&
         (explicitlyRequested || !initialAttachment || !tab.preserveFocusOnAttach) &&
         canFocusTerminal(explicitlyRequested)
       ) {
@@ -850,29 +1139,182 @@ export function TerminalView({
       }
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [active, focusRequestSequence, platform, tab.id, tab.preserveFocusOnAttach])
+  }, [active, focusRequestSequence, monitoring, platform, tab.id, tab.preserveFocusOnAttach])
 
   useEffect(() => {
     if (active) return
+    closeFind(false)
     selectAllArmedRef.current = false
     setInputHelpOpen(false)
     setInputSelectionArmed(false)
     setSelectionReply(null)
     setLinkMenu(null)
     setLinkPreview(null)
-  }, [active])
+  }, [active, closeFind])
 
   return (
     <div
-      className={`terminal-view${active ? " is-active" : ""}`}
-      onMouseDown={() => terminalRef.current?.focus()}
+      className={`terminal-view${active ? " is-active" : monitoring ? " is-monitor" : ""}`}
+      onMouseDown={() => {
+        if (active) terminalRef.current?.focus()
+      }}
     >
       <div className="terminal-host" ref={containerRef} />
-      {scrolledUp && (
+      <span className="sr-only" id={focusEscapeHelpId}>
+        {t(language, "terminalFocusEscapeHelp")}
+      </span>
+      {active && (
+        <div className="terminal-output-mark" onMouseDown={(event) => event.stopPropagation()}>
+          <button
+            aria-label={t(language, "terminalMarkVisibleTop")}
+            aria-disabled={!outputMarkReady || outputMarkState === "fullscreen"}
+            className="terminal-input-help-trigger"
+            onClick={() => outputMarkActions.current?.mark()}
+            title={t(
+              language,
+              outputMarkState === "fullscreen"
+                ? "terminalMarkFullscreen"
+                : outputMarkReady
+                  ? "terminalMarkVisibleTop"
+                  : "terminalMarkLoading",
+            )}
+            type="button"
+          >
+            <Icon name="pin" size={13} />
+          </button>
+          <button
+            aria-disabled={!outputMarkReady || outputMarkState !== "marked"}
+            aria-label={t(language, "terminalMarkJump")}
+            className="terminal-input-help-trigger"
+            onClick={() => outputMarkActions.current?.jump()}
+            title={t(
+              language,
+              !outputMarkReady
+                ? "terminalMarkLoading"
+                : outputMarkState === "marked"
+                  ? "terminalMarkJump"
+                  : outputMarkState === "lost"
+                    ? "terminalMarkLost"
+                    : outputMarkState === "fullscreen"
+                      ? "terminalMarkFullscreen"
+                      : "terminalMarkPlaceFirst",
+            )}
+            type="button"
+          >
+            <Icon name="history" size={13} />
+          </button>
+          {tab.kind === "agent" && (
+            <button
+              aria-controls={findId}
+              aria-keyshortcuts="Control+Shift+F Meta+Shift+F"
+              aria-expanded={findOpen}
+              aria-label={t(language, "terminalFindTitle")}
+              className="terminal-buffer-find-trigger"
+              onClick={() => (findOpen ? closeFind(true) : openFind())}
+              onMouseDown={(event) => event.stopPropagation()}
+              title={t(language, "terminalFindTitle")}
+              type="button"
+            >
+              <Icon name="search" size={14} />
+            </button>
+          )}
+          <span className="terminal-output-mark-status" role="status">
+            {outputMarkState === "marked"
+              ? t(language, "terminalMarkSaved")
+              : outputMarkState === "lost"
+                ? t(language, "terminalMarkLost")
+                : outputMarkState === "fullscreen"
+                  ? t(language, "terminalMarkFullscreen")
+                  : ""}
+          </span>
+        </div>
+      )}
+      <section
+        aria-label={t(language, "terminalFindTitle")}
+        className="terminal-buffer-find"
+        hidden={!findOpen}
+        id={findId}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === "Escape") {
+            event.preventDefault()
+            event.stopPropagation()
+            closeFind(true)
+          } else if (event.key === "Enter" && event.target === findInputRef.current) {
+            event.preventDefault()
+            event.stopPropagation()
+            find(event.shiftKey)
+          }
+        }}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="terminal-buffer-find-controls">
+          <input
+            aria-label={t(language, "terminalFindQuery")}
+            maxLength={256}
+            onChange={(event) => {
+              finderRef.current?.clear()
+              setFindQuery(event.currentTarget.value)
+              setFindStatus(null)
+            }}
+            placeholder={t(language, "terminalFindQuery")}
+            ref={findInputRef}
+            type="search"
+            value={findQuery}
+          />
+          <button
+            className="icon-button"
+            disabled={!findQuery}
+            aria-label={t(language, "terminalFindPrevious")}
+            onClick={() => find(true)}
+            title={t(language, "terminalFindPrevious")}
+            type="button"
+          >
+            <Icon name="arrow" size={15} />
+          </button>
+          <button
+            className="icon-button"
+            disabled={!findQuery}
+            aria-label={t(language, "terminalFindNext")}
+            onClick={() => find(false)}
+            title={t(language, "terminalFindNext")}
+            type="button"
+          >
+            <Icon name="arrow" size={15} />
+          </button>
+          <button
+            className="icon-button"
+            aria-label={t(language, "close")}
+            onClick={() => closeFind(true)}
+            title={t(language, "close")}
+            type="button"
+          >
+            <Icon name="close" size={15} />
+          </button>
+        </div>
+        <div className="terminal-buffer-find-status">
+          <span>{t(language, "terminalFindScope")}</span>
+          <span role="status">
+            {findStatus &&
+              t(
+                language,
+                (
+                  {
+                    found: "terminalFindFound",
+                    missing: "terminalFindMissing",
+                    unavailable: "terminalFindUnavailable",
+                    limited: "terminalFindLimited",
+                  } as const
+                )[findStatus],
+              )}
+          </span>
+        </div>
+      </section>
+      {active && scrolledUp && (
         <button
           aria-label={t(language, "terminalScrollToBottom")}
           className="terminal-scroll-bottom"
-          onClick={() => jumpToBottomRef.current?.()}
+          onClick={() => jumpToBottomRef.current?.(true)}
           title={t(language, "terminalScrollToBottom")}
           type="button"
         >

@@ -18,6 +18,7 @@ const session = {
   title: "Removed worktree",
   cwd: "/gone/worktree",
   filePath: "/synthetic/sessions/old.jsonl",
+  createdAt: "2026-09-13T00:00:00Z",
 } as SessionSummary
 const bootstrap = {
   settings: {
@@ -153,6 +154,115 @@ afterEach(() => {
   opener.remove()
 })
 describe("Session copy confirmation", () => {
+  it.each([
+    ["imported", false, true],
+    ["copied", false, true],
+    ["copied", true, true],
+    ["skipped", false, false],
+  ] as const)(
+    "does not confuse local-file warning with copy status (%s, refresh=%s)",
+    async (status, refreshFailed, warns) => {
+      const result: ImportBatchPayload = {
+        ...success,
+        items: [{ ...success.items[0], status, message: "session_copy_local_links_may_not_open" }],
+        ...(refreshFailed
+          ? {
+              bootstrap: null,
+              refreshError: {
+                code: "session_import_refresh_failed",
+                message: "Refresh not available",
+                details: null,
+              },
+            }
+          : {}),
+      }
+      vi.mocked(importSessions).mockResolvedValue(result)
+      await mount()
+      await choose()
+      await copy()
+      const feedback = container.querySelector('[role="status"]')?.textContent
+      expect(feedback).toContain(status === "skipped" ? "Skipped" : "Copies created")
+      const warning = "Some links to local files may not open in the copy."
+      if (warns) expect(feedback).toContain(warning)
+      else expect(feedback).not.toContain(warning)
+      expect(container.querySelector('[role="alert"]')?.textContent ?? "").toBe(
+        refreshFailed ? "Refresh not available" : "",
+      )
+      if (refreshFailed) expect(imported).not.toHaveBeenCalled()
+      else expect(imported).toHaveBeenCalledExactlyOnceWith(result)
+    },
+  )
+
+  it("does not render an unrecognized success message as a warning", async () => {
+    vi.mocked(importSessions).mockResolvedValue({
+      ...success,
+      items: [{ ...success.items[0], message: "unrecognized fixture text" }],
+    })
+    await mount()
+    await choose()
+    await copy()
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Copies created")
+    expect(container.textContent).not.toContain("unrecognized fixture text")
+  })
+
+  it("offers Open new copy after a confirmed copy and requires a separate click", async () => {
+    const exact = bootstrap.sessions[0]
+    const onOpenCopy = vi.fn(() => true)
+    const result = {
+      ...success,
+      items: [
+        {
+          ...success.items[0],
+          destinationPath: exact.filePath,
+          status: "copied" as const,
+          committedCopy: {
+            id: exact.id,
+            cwd: exact.cwd,
+            createdAt: exact.createdAt,
+            sourceId: session.id,
+            sourceCwd: session.cwd,
+            writeNonce: "11111111111111111111111111111111",
+          },
+        },
+      ],
+    }
+    vi.mocked(importSessions).mockResolvedValue(result)
+    await mount({ canOpenCopy: true, onOpenCopy })
+    await choose()
+    const mode = container.querySelector<HTMLSelectElement>(".import-mode-field select")!
+    await act(async () => {
+      mode.value = "copy"
+      mode.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    const originalConfirm = button("Create copy")
+    originalConfirm.focus()
+    await copy()
+    expect(originalConfirm.isConnected).toBe(false)
+    expect(document.activeElement).not.toBe(button("Open new copy"))
+    expect(imported).toHaveBeenCalledExactlyOnceWith(result)
+    expect(onOpenCopy).not.toHaveBeenCalled()
+    await act(async () => button("Open new copy").click())
+    expect(onOpenCopy).toHaveBeenCalledExactlyOnceWith({
+      ...exact,
+      copyWriteNonce: "11111111111111111111111111111111",
+    })
+    expect(importSessions).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not offer launch for a skipped result even if its path is present", async () => {
+    const exact = bootstrap.sessions[0]
+    const onOpenCopy = vi.fn(() => true)
+    vi.mocked(importSessions).mockResolvedValue({
+      ...success,
+      items: [{ ...success.items[0], destinationPath: exact.filePath, status: "skipped" }],
+    })
+    await mount({ canOpenCopy: true, onOpenCopy })
+    await choose()
+    await copy()
+    expect(container.textContent).not.toContain("Open new copy")
+    expect(onOpenCopy).not.toHaveBeenCalled()
+  })
+
   it("accepts explicit null warnings and extra fields without defaulting the snapshot", async () => {
     const extra = {
       ...success,

@@ -92,22 +92,44 @@ export type PendingRuntimeTab = Pick<TerminalTab, "id"> &
       TerminalTab,
       | "currentModel"
       | "currentModelRole"
+      | "resumeModelUnconfirmed"
       | "currentThinking"
       | "currentThinkingConfigured"
       | "activity"
       | "completedResponseVersion"
+      | "toolApprovalScope"
+      | "toolApprovalPendingScope"
     >
   >
+
+export function isWaitingForToolApproval(tab: TerminalTab): boolean {
+  return (
+    tab.status === "running" &&
+    tab.toolApprovalScope !== undefined &&
+    tab.toolApprovalPendingScope === tab.toolApprovalScope
+  )
+}
 
 export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
   tab: T,
   event: PtyRuntimeEvent,
 ): T {
   if (tab.id !== event.terminalId) return tab
+  if (event.kind === "toolApprovalPending" || event.kind === "toolApprovalCleared") {
+    const scope = event.toolApprovalScope
+    if (
+      scope === undefined ||
+      (tab.toolApprovalScope !== undefined && tab.toolApprovalScope !== scope)
+    )
+      return tab
+    if (event.kind === "toolApprovalCleared" && tab.toolApprovalPendingScope !== scope) return tab
+    return { ...tab, toolApprovalPendingScope: event.kind === "toolApprovalPending" ? scope : null }
+  }
 
   return {
     ...tab,
     currentModel: event.model ?? tab.currentModel,
+    ...(event.model && tab.resumeModelUnconfirmed ? { resumeModelUnconfirmed: false } : {}),
     currentModelRole:
       event.model === null
         ? tab.currentModelRole

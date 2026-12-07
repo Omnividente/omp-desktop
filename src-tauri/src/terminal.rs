@@ -3,6 +3,7 @@ use crate::sessions::normalize_windows_verbatim_path;
 use crate::{
     diagnostics,
     omp_command::GITHUB_AUTH_ENV_KEYS,
+    runtime_approval::RuntimeApprovals,
     session_lease::{SessionLease, SessionLeasePurpose},
     sessions::{
         apply_handoff_title_pins, apply_session_primary_provider_pin, apply_session_title_pin,
@@ -26,7 +27,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -61,6 +62,7 @@ const PTY_INPUT_QUEUE_CAPACITY: usize = 64;
 const PTY_INPUT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 static NEXT_TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_OUTPUT_GENERATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_TOOL_APPROVAL_SCOPE: AtomicU64 = AtomicU64::new(1);
 // Deliberate 4 Hz polling: watchers exist only while the PTY is alive, and polling avoids
 // platform-specific rename/replacement gaps for OMP's append-only runtime files.
 const SESSION_DISCOVERY_INTERVAL: Duration = Duration::from_millis(250);
@@ -476,6 +478,7 @@ impl OutputReplay {
 
 #[derive(Default)]
 pub struct TerminalState {
+    pub(crate) close_gate: crate::window_close::WindowCloseGate,
     processes: Mutex<HashMap<String, TerminalProcess>>,
     session_files: Mutex<()>,
 }
@@ -487,6 +490,8 @@ struct TerminalProcess {
     writer: Option<Arc<TerminalWriter>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     process_id: Option<u32>,
+    launched_at: OffsetDateTime,
+    tool_approval_scope: u64,
     cwd: String,
     resume_path: Option<String>,
     pending_resume_path: Option<String>,
@@ -680,6 +685,10 @@ impl TerminalState {
         crate::sessions::import_sessions(requests, root, &active_paths)
     }
 
+    pub(crate) fn has_live_terminals(&self) -> bool {
+        lock_processes(self).values().any(|process| !process.exited)
+    }
+
     pub fn shutdown_all(&self) {
         let processes = std::mem::take(&mut *lock_processes(self));
         drop(processes);
@@ -794,15 +803,93 @@ fn try_lock_session_files(state: &TerminalState) -> Option<std::sync::MutexGuard
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ResumeIdentity {
+    id: String,
+    cwd: String,
+    created_at: String,
+    copy_write_nonce: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LaunchRequest {
     pub cwd: String,
+    #[serde(default)]
+    pub startup_model: Option<StartupModelSelection>,
     pub resume_path: Option<String>,
+    #[serde(default)]
+    pub resume_model_selector: Option<String>,
+    #[serde(default)]
+    pub resume_identity: Option<ResumeIdentity>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
     #[serde(default)]
     pub force_session_lease: bool,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartupModelSelection {
+    pub selector: String,
+    pub thinking_level: Option<String>,
+}
+
+impl StartupModelSelection {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let Some((provider, id)) = self.selector.split_once('/') else {
+            return Err("Модель для запуска должна иметь формат provider/model".to_owned());
+        };
+        if provider.is_empty()
+            || id.is_empty()
+            || self.selector.starts_with('-')
+            || self.selector.len() > 512
+            || self.selector.chars().any(|c| {
+                c.is_control()
+                    || c.is_whitespace()
+                    || matches!(c, '*' | '?' | '[' | ']' | '{' | '}')
+            })
+            || id.rsplit_once(':').is_some_and(|(_, suffix)| {
+                THINKING_LEVELS
+                    .iter()
+                    .any(|level| level.eq_ignore_ascii_case(suffix))
+            })
+        {
+            return Err("Некорректная модель для запуска".to_owned());
+        }
+        if self
+            .thinking_level
+            .as_deref()
+            .is_some_and(|level| !THINKING_LEVELS.contains(&level))
+        {
+            return Err("Некорректный режим рассуждения для запуска".to_owned());
+        }
+        Ok(())
+    }
+
+    fn append_args(&self, args: &mut Vec<String>) {
+        args.extend(["--model".to_owned(), self.selector.clone()]);
+        if let Some(level) = &self.thinking_level {
+            args.extend(["--thinking".to_owned(), level.clone()]);
+        }
+    }
+}
+
+impl LaunchRequest {
+    fn validated_startup_model(&self) -> Result<Option<&StartupModelSelection>, String> {
+        let Some(startup_model) = &self.startup_model else {
+            return Ok(None);
+        };
+        if self.resume_path.is_some()
+            || self.force_session_lease
+            || self.args.as_ref().is_some_and(|args| !args.is_empty())
+        {
+            return Err("Выбор модели при запуске доступен только для новой сессии".to_owned());
+        }
+        startup_model.validate()?;
+        Ok(Some(startup_model))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -928,6 +1015,7 @@ pub struct SwitchInputRecoveryRequest {
 #[serde(rename_all = "camelCase")]
 pub struct TerminalStarted {
     pub terminal_id: String,
+    pub tool_approval_scope: u64,
     pub process_id: Option<u32>,
     pub cwd: String,
 }
@@ -1030,6 +1118,7 @@ struct PtyExitSignal {
 #[serde(rename_all = "camelCase")]
 struct PtySessionEvent {
     terminal_id: String,
+    tool_approval_scope: u64,
     session: crate::models::SessionSummary,
 }
 
@@ -1044,6 +1133,8 @@ struct PtySessionTitleEvent {
 #[serde(rename_all = "camelCase")]
 enum PtyRuntimeEventKind {
     Activity,
+    ToolApprovalPending,
+    ToolApprovalCleared,
     RuntimeError,
     ModelChange,
     RetryFallbackApplied,
@@ -1066,6 +1157,12 @@ struct PtyRuntimeEvent {
     fallback_to: Option<String>,
     fallback_role: Option<String>,
     resolved_model_is_fallback: Option<bool>,
+    #[serde(skip)]
+    saved_answer: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_answer_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_approval_scope: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1074,12 +1171,143 @@ struct PtyUpdateEvent {
     terminal_id: String,
 }
 
-fn validated_resume_path(path: &str, session_root: &Path, cwd: &str) -> Result<String, String> {
-    let path = validated_session_file(path, session_root)?;
-    let session = parse_session(&path)?
-        .ok_or_else(|| format!("В файле нет session header: {}", path.display()))?;
-    if session.project_key != path_key(cwd) {
-        return Err("Сессия принадлежит другой папке проекта".to_owned());
+const MAX_REOPEN_HEADER_BYTES: usize = 64 * 1024;
+const REOPEN_SESSION_UNAVAILABLE: &str =
+    "[reopen_session_unavailable] Сохранённая сессия отсутствует или изменилась";
+
+fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(rename = "type")]
+        kind: String,
+        id: String,
+        cwd: String,
+        timestamp: String,
+        #[serde(rename = "importSource")]
+        import_source: Option<Value>,
+    }
+
+    // The session starts with a JSONL header. Do not consult the length/mtime
+    // summary cache: a replaced file can carry the same timestamp and size.
+    let read_header = || -> Option<Header> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+        }
+        let file = options.open(path).ok()?;
+        let file_type = file.metadata().ok()?.file_type();
+        if !file_type.is_file() || file_type.is_symlink() {
+            return None;
+        }
+        let mut reader = BufReader::new(file).take((MAX_REOPEN_HEADER_BYTES + 1) as u64);
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).ok()?;
+        // Current Oh My Pi and Desktop imports reserve one fixed-width title
+        // record before the session header; legacy journals start with the header.
+        // Do not search arbitrary subsequent records for a matching identity.
+        if line.len() == crate::sessions::TITLE_SLOT_BYTES
+            && line.ends_with(b"\n")
+            && serde_json::from_slice::<Value>(&line).is_ok_and(|slot| {
+                slot.get("type").and_then(Value::as_str) == Some("title")
+                    && slot.get("v").and_then(Value::as_u64) == Some(1)
+                    && ["title", "updatedAt", "pad"]
+                        .iter()
+                        .all(|key| slot.get(key).and_then(Value::as_str).is_some())
+                    && slot
+                        .get("source")
+                        .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+            })
+        {
+            line.clear();
+            reader.read_until(b'\n', &mut line).ok()?;
+        }
+        if reader.limit() == 0 {
+            return None;
+        }
+        let header = serde_json::from_slice(&line).ok()?;
+        if identity.copy_write_nonce.is_some() {
+            // Revalidate the currently opened file, not just the imported snapshot.
+            // Do not launch a copy if automatic scheduled sends could have been added.
+            let mut rows = reader
+                .into_inner()
+                .take(crate::sessions::MAX_VERIFIED_COPY_RESUME_BYTES + 1);
+            loop {
+                line.clear();
+                let size = rows.read_until(b'\n', &mut line).ok()?;
+                if rows.limit() == 0 {
+                    return None;
+                }
+                if size == 0 {
+                    break;
+                }
+                if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+                    continue;
+                }
+                let value = serde_json::from_slice::<Value>(&line).ok()?;
+                if crate::sessions::is_saved_schedule_snapshot(&value) {
+                    return None;
+                }
+            }
+        }
+        Some(header)
+    };
+
+    if !identity.id.is_empty()
+        && !identity.created_at.is_empty()
+        && read_header().is_some_and(|header| {
+            header.kind == "session"
+                && header.id == identity.id
+                && header.cwd == identity.cwd
+                && header.timestamp == identity.created_at
+                && path_key(&header.cwd) == path_key(cwd)
+                && identity.copy_write_nonce.as_deref().is_none_or(|expected| {
+                    !expected.is_empty()
+                        && header
+                            .import_source
+                            .as_ref()
+                            .and_then(|source| source.get("copyWriteNonce"))
+                            .and_then(Value::as_str)
+                            == Some(expected)
+                })
+        })
+    {
+        Ok(())
+    } else {
+        Err(REOPEN_SESSION_UNAVAILABLE.to_owned())
+    }
+}
+
+fn validated_resume_path(
+    path: &str,
+    session_root: &Path,
+    cwd: &str,
+    identity: Option<&ResumeIdentity>,
+) -> Result<String, String> {
+    let path = validated_session_file(path, session_root).map_err(|error| {
+        if identity.is_some() {
+            REOPEN_SESSION_UNAVAILABLE.to_owned()
+        } else {
+            error
+        }
+    })?;
+    if let Some(identity) = identity {
+        check_reopen_header(&path, identity, cwd)?;
+    } else {
+        let session = parse_session(&path)?
+            .ok_or_else(|| format!("В файле нет session header: {}", path.display()))?;
+        if session.project_key != path_key(cwd) {
+            return Err("Сессия принадлежит другой папке проекта".to_owned());
+        }
     }
     Ok(path.to_string_lossy().into_owned())
 }
@@ -1102,17 +1330,25 @@ fn start_terminal_blocking(
     request: LaunchRequest,
     app: AppHandle,
 ) -> Result<TerminalStarted, String> {
+    let startup_model = request.validated_startup_model()?.cloned();
     let terminals = app.state::<TerminalState>();
+    let _operation = terminals.close_gate.terminal_operation()?;
     let settings_state = app.state::<SettingsState>();
     let settings = settings_snapshot(&app, &settings_state)?;
     let _session_file_guard = lock_session_files(&terminals);
     let cwd = canonical_project_path(&request.cwd)?;
     let cwd = cwd.to_string_lossy().into_owned();
     let session_root = crate::settings::session_root(&app, &settings)?;
+    let restartable = request.args.as_ref().is_none_or(Vec::is_empty);
+    if request.resume_identity.is_some() && (request.resume_path.is_none() || !restartable) {
+        return Err(REOPEN_SESSION_UNAVAILABLE.to_owned());
+    }
     let resume_path = request
         .resume_path
         .as_deref()
-        .map(|path| validated_resume_path(path, &session_root, &cwd))
+        .map(|path| {
+            validated_resume_path(path, &session_root, &cwd, request.resume_identity.as_ref())
+        })
         .transpose()?;
 
     let omp = resolve_omp(&app, &settings);
@@ -1123,7 +1359,11 @@ fn start_terminal_blocking(
         ));
     }
 
-    let restartable = request.args.as_ref().is_none_or(Vec::is_empty);
+    let resume_model_selector = validate_resume_model_override(
+        request.resume_model_selector.as_deref(),
+        resume_path.as_deref(),
+        restartable,
+    )?;
     let proxy_overlay = if restartable {
         ensure_proxy_provider_overlay(&app, &settings.proxy_providers)?
     } else {
@@ -1142,16 +1382,23 @@ fn start_terminal_blocking(
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-    let args = if restartable {
-        initial_terminal_args_with_config(
+    let mut args = if restartable {
+        let mut args = initial_terminal_args_with_config(
             &cwd,
             resume_path.as_deref(),
             &config_paths,
             &session_root,
-        )?
+        )?;
+        if let Some(selector) = resume_model_selector {
+            args.extend(["--model".to_owned(), selector.to_owned()]);
+        }
+        args
     } else {
         request.args.unwrap_or_default()
     };
+    if let Some(startup_model) = startup_model {
+        startup_model.append_args(&mut args);
+    }
     spawn_terminal_process(
         &app,
         &terminals,
@@ -1168,6 +1415,7 @@ fn start_terminal_blocking(
         },
         restartable,
         request.force_session_lease,
+        request.resume_identity.as_ref(),
     )
 }
 
@@ -1190,6 +1438,7 @@ fn set_terminal_primary_provider_pin_blocking(
     app: AppHandle,
 ) -> Result<TerminalStarted, String> {
     let terminals = app.state::<TerminalState>();
+    let _operation = terminals.close_gate.terminal_operation()?;
     let settings_state = app.state::<SettingsState>();
     let (known_resume_path, cwd, terminal_sessions_dir, breadcrumb_snapshot, breadcrumb_name) = {
         let processes = lock_processes(&terminals);
@@ -1234,7 +1483,7 @@ fn set_terminal_primary_provider_pin_blocking(
                 )
             })
             .ok_or_else(|| "Сессия OMP ещё не готова к перезапуску".to_owned())?;
-        let resume_path = validated_resume_path(&resume_path, &session_root, &cwd)?;
+        let resume_path = validated_resume_path(&resume_path, &session_root, &cwd, None)?;
         if !Path::new(&resume_path).is_file() {
             return Err(format!("Файл сессии не найден: {resume_path}"));
         }
@@ -1272,6 +1521,7 @@ fn set_terminal_primary_provider_pin_blocking(
             },
             true,
             false,
+            None,
         )
         .map_err(terminal_restart_stopped_error)?;
 
@@ -1320,6 +1570,10 @@ fn switch_terminal_blocking(
 ) -> Result<TerminalRuntime, TerminalSwitchError> {
     validate_switch_request(&request).map_err(TerminalSwitchError::from)?;
     let terminals = app.state::<TerminalState>();
+    let _operation = terminals
+        .close_gate
+        .terminal_operation()
+        .map_err(TerminalSwitchError::from)?;
     let (
         known_resume_path,
         pending_resume_path,
@@ -2232,6 +2486,35 @@ fn initial_agent_args_with_config(
     args
 }
 
+fn validate_resume_model_override<'a>(
+    selector: Option<&'a str>,
+    resume_path: Option<&str>,
+    restartable: bool,
+) -> Result<Option<&'a str>, String> {
+    let Some(selector) = selector else {
+        return Ok(None);
+    };
+    if !restartable || resume_path.is_none() {
+        return Err("Модель можно указать только при возобновлении сохранённой сессии".to_owned());
+    }
+    let Some((provider, model)) = selector.split_once('/') else {
+        return Err("Selector модели должен иметь формат provider/model".to_owned());
+    };
+    if !provider
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || model.is_empty()
+        || selector.len() > 512
+        || selector
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || ",*?[]".contains(c))
+    {
+        return Err("Некорректный selector модели для возобновления".to_owned());
+    }
+    Ok(Some(selector))
+}
+
 fn initial_terminal_args_with_config(
     cwd: &str,
     resume_path: Option<&str>,
@@ -2297,6 +2580,7 @@ fn spawn_terminal_process(
     size: PtySize,
     restartable: bool,
     force_session_lease: bool,
+    resume_identity: Option<&ResumeIdentity>,
 ) -> Result<TerminalStarted, String> {
     let terminal_id = format!(
         "terminal-{}-{}",
@@ -2319,6 +2603,12 @@ fn spawn_terminal_process(
     } else {
         None
     };
+    if let Some(identity) = resume_identity {
+        let path = resume_path
+            .as_deref()
+            .ok_or_else(|| REOPEN_SESSION_UNAVAILABLE.to_owned())?;
+        check_reopen_header(Path::new(path), identity, &cwd)?;
+    }
     let command = build_omp_command(executable, &cwd, &terminal_id, provider_env, &args);
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -2344,6 +2634,7 @@ fn spawn_terminal_process(
             ));
         }
     };
+    let launched_at = OffsetDateTime::now_utc();
     let mut child = pair
         .slave
         .spawn_command(command)
@@ -2446,6 +2737,7 @@ fn spawn_terminal_process(
         ));
     }
     let runtime_session_path = resume_path.clone();
+    let tool_approval_scope = NEXT_TOOL_APPROVAL_SCOPE.fetch_add(1, Ordering::Relaxed);
     let (exit_sender, exit_receiver) = mpsc::sync_channel(1);
     let output = Arc::new(Mutex::new(TerminalOutputState::new(
         NEXT_OUTPUT_GENERATION.fetch_add(1, Ordering::Relaxed),
@@ -2456,6 +2748,8 @@ fn spawn_terminal_process(
         writer: Some(writer),
         killer: Some(killer),
         process_id,
+        launched_at,
+        tool_approval_scope,
         cwd: cwd.clone(),
         resume_path,
         pending_resume_path: None,
@@ -2503,13 +2797,20 @@ fn spawn_terminal_process(
     }
     if restartable {
         if let Some(session_path) = runtime_session_path {
-            spawn_runtime_watcher(app.clone(), terminal_id.clone(), session_path, output);
+            spawn_runtime_watcher(
+                app.clone(),
+                terminal_id.clone(),
+                session_path,
+                output,
+                tool_approval_scope,
+            );
         }
         spawn_session_watcher(app.clone(), terminal_id.clone());
     }
 
     Ok(TerminalStarted {
         terminal_id,
+        tool_approval_scope,
         process_id,
         cwd,
     })
@@ -2833,15 +3134,13 @@ fn publish_discovered_session<F>(
     output: &SharedTerminalOutput,
     session_lease: SessionLease,
     publish: F,
-) -> bool
+) -> Option<u64>
 where
-    F: FnOnce(),
+    F: FnOnce(u64),
 {
-    let previous_lease = {
+    let (previous_lease, scope) = {
         let mut processes = lock_processes(state);
-        let Some(process) = processes.get_mut(terminal_id) else {
-            return false;
-        };
+        let process = processes.get_mut(terminal_id)?;
         if !process.restartable
             || process.exited
             || process.exit_pending
@@ -2849,19 +3148,21 @@ where
             || !process.discovery_pending
             || process.resume_path.as_deref() != previous_path
         {
-            return false;
+            return None;
         }
         process.pending_resume_path = None;
         process.discovery_pending = false;
         process.resume_path = Some(resume_path.to_owned());
+        let scope = NEXT_TOOL_APPROVAL_SCOPE.fetch_add(1, Ordering::Relaxed);
+        process.tool_approval_scope = scope;
         let previous_lease = process.session_lease.replace(session_lease);
         // Event publication is serialized with close/exit and the path+lease transition.
         // The callback must not reacquire processes/session_files/settings.
-        publish();
-        previous_lease
+        publish(scope);
+        (previous_lease, scope)
     };
     drop(previous_lease);
-    true
+    Some(scope)
 }
 
 fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathPoll) -> bool {
@@ -2912,24 +3213,31 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
     } else {
         apply_known_session_title_pin(app, &mut session);
     }
-    if publish_discovered_session(
+    if let Some(scope) = publish_discovered_session(
         &state,
         terminal_id,
         &resume_path,
         previous_path.as_deref(),
         &output,
         session_lease,
-        || {
+        |scope| {
             let _ = app.emit(
                 "pty-session",
                 PtySessionEvent {
                     terminal_id: terminal_id.to_owned(),
                     session,
+                    tool_approval_scope: scope,
                 },
             );
         },
     ) {
-        spawn_runtime_watcher(app.clone(), terminal_id.to_owned(), resume_path, output);
+        spawn_runtime_watcher(
+            app.clone(),
+            terminal_id.to_owned(),
+            resume_path,
+            output,
+            scope,
+        );
     }
     false
 }
@@ -3152,6 +3460,7 @@ struct RuntimeWatchCursor {
     watermark: RuntimeEventWatermark,
     baseline_snapshot: Option<RuntimeBaselineSnapshot>,
     initial_history_complete: bool,
+    approval_replayed_through: u64,
     checkpoint_from_tail: bool,
     baseline_session_title: Option<String>,
     baseline_fallback_title: Option<String>,
@@ -3189,14 +3498,15 @@ struct RuntimeRecovery {
     length: u64,
     cursor: RuntimeWatchCursor,
     filter: Option<RuntimeRecoveryFilter>,
+    scanned_length: u64,
 }
 
 impl RuntimeWatchCursor {
-    fn at_end(path: &Path) -> Self {
+    fn at_end(path: &Path, approvals: Option<&mut RuntimeApprovals>) -> Self {
         let Ok(file) = fs::File::open(path) else {
             return Self::default();
         };
-        Self::baseline(file).unwrap_or_default()
+        Self::baseline(file, approvals).unwrap_or_default()
     }
 
     fn take_baseline_session_title(&mut self) -> (Option<String>, bool) {
@@ -3206,7 +3516,7 @@ impl RuntimeWatchCursor {
         (generated.or(fallback), generated_seen)
     }
 
-    fn baseline(mut file: fs::File) -> Option<Self> {
+    fn baseline(mut file: fs::File, mut approvals: Option<&mut RuntimeApprovals>) -> Option<Self> {
         let metadata = file.metadata().ok()?;
         let identity = RuntimeFileIdentity::from_file(&file, &metadata);
         let length = metadata.len();
@@ -3246,26 +3556,36 @@ impl RuntimeWatchCursor {
                 // A dense prefix must not consume the tail's title lookup budget. A current
                 // title slot in the prefix remains authoritative over legacy tail records.
                 baseline_lines_remaining = RUNTIME_TITLE_BASELINE_LINES;
+                if let Some(approvals) = approvals.as_deref_mut() {
+                    approvals.invalidate();
+                }
             }
             let mut observe = |bytes: &[u8]| {
-                let valid = observe_runtime_line(checkpoint, watermark, bytes);
-                if valid && separated_tail {
+                let read_title = baseline_lines_remaining > 0;
+                baseline_lines_remaining = baseline_lines_remaining.saturating_sub(1);
+                let Some(value) = serde_json::from_slice::<Value>(bytes).ok() else {
+                    return false;
+                };
+                let next = runtime_checkpoint_from_value(&value, bytes);
+                watermark.observe(&next);
+                *checkpoint = Some(next);
+                if let Some(approvals) = approvals.as_deref_mut() {
+                    approvals.observe(&value);
+                }
+                if separated_tail {
                     checkpoint_from_tail = true;
                 }
-                if baseline_lines_remaining > 0 {
-                    baseline_lines_remaining -= 1;
-                    if valid {
-                        if accept_generated_title {
-                            if let Some(title) = session_title_from_line(bytes) {
-                                baseline_session_title = Some(title);
-                            }
-                        }
-                        if baseline_fallback_title.is_none() {
-                            baseline_fallback_title = session_title_fallback_from_line(bytes);
+                if read_title {
+                    if accept_generated_title {
+                        if let Some(title) = session_title_from_line(bytes) {
+                            baseline_session_title = Some(title);
                         }
                     }
+                    if baseline_fallback_title.is_none() {
+                        baseline_fallback_title = session_title_fallback_from_line(bytes);
+                    }
                 }
-                valid
+                true
             };
             file.seek(SeekFrom::Start(start)).ok()?;
             let mut remaining = end - start;
@@ -3357,6 +3677,7 @@ impl RuntimeWatchCursor {
             watermark: RuntimeEventWatermark::default(),
             baseline_snapshot: None,
             initial_history_complete: true,
+            approval_replayed_through: 0,
             checkpoint_from_tail: true,
             baseline_session_title: None,
             baseline_fallback_title: None,
@@ -3415,29 +3736,20 @@ fn record_runtime_anchor(anchor: &mut Vec<u8>, data: &[u8]) {
 
 fn runtime_line_checkpoint(line: &[u8]) -> Option<RuntimeLineCheckpoint> {
     let value = serde_json::from_slice::<Value>(line).ok()?;
+    Some(runtime_checkpoint_from_value(&value, line))
+}
+
+fn runtime_checkpoint_from_value(value: &Value, line: &[u8]) -> RuntimeLineCheckpoint {
     let timestamp_nanos = value
         .get("timestamp")
         .and_then(Value::as_str)
         .or_else(|| value.pointer("/message/timestamp").and_then(Value::as_str))
         .and_then(|timestamp| OffsetDateTime::parse(timestamp, &Rfc3339).ok())
         .map(OffsetDateTime::unix_timestamp_nanos);
-    Some(RuntimeLineCheckpoint {
-        key: RuntimeLineKey::from_value_and_line(&value, line),
+    RuntimeLineCheckpoint {
+        key: RuntimeLineKey::from_value_and_line(value, line),
         timestamp_nanos,
-    })
-}
-
-fn observe_runtime_line(
-    checkpoint: &mut Option<RuntimeLineCheckpoint>,
-    watermark: &mut RuntimeEventWatermark,
-    line: &[u8],
-) -> bool {
-    let Some(next) = runtime_line_checkpoint(line) else {
-        return false;
-    };
-    watermark.observe(&next);
-    *checkpoint = Some(next);
-    true
+    }
 }
 
 fn scan_runtime_file<F>(mut file: fs::File, on_line: F) -> Option<RuntimeFileScan>
@@ -3516,6 +3828,7 @@ where
 fn recover_runtime_cursor(
     file: fs::File,
     cursor: &mut RuntimeWatchCursor,
+    mut approvals: Option<&mut RuntimeApprovals>,
 ) -> Option<RuntimeRecovery> {
     let metadata = file.metadata().ok()?;
     let history_complete =
@@ -3532,9 +3845,13 @@ fn recover_runtime_cursor(
     let mut baseline_watermark = RuntimeEventWatermark::default();
     let mut checkpoint_watermark = RuntimeEventWatermark::default();
     let mut scanned = scan_runtime_file(file, |start, end, line| {
-        let Some(candidate) = runtime_line_checkpoint(line) else {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
             return;
         };
+        if let Some(approvals) = approvals.as_deref_mut() {
+            approvals.observe(&value);
+        }
+        let candidate = runtime_checkpoint_from_value(&value, line);
         baseline_watermark.observe(&candidate);
         if previous_checkpoint
             .as_ref()
@@ -3607,6 +3924,7 @@ fn recover_runtime_cursor(
         length,
         cursor: next,
         filter,
+        scanned_length: scanned.scanned_length,
     })
 }
 
@@ -3615,12 +3933,18 @@ fn process_runtime_line<F>(
     watermark: &mut RuntimeEventWatermark,
     recovery_filter: Option<&RuntimeRecoveryFilter>,
     line: &[u8],
+    approvals: Option<&mut RuntimeApprovals>,
     on_line: &mut F,
 ) -> bool
 where
     F: FnMut(&[u8]),
 {
-    let candidate = runtime_line_checkpoint(line);
+    let candidate = serde_json::from_slice::<Value>(line).ok().map(|value| {
+        if let Some(approvals) = approvals {
+            approvals.observe(&value);
+        }
+        runtime_checkpoint_from_value(&value, line)
+    });
     let should_emit = recovery_filter
         .map(|filter| filter.should_emit(candidate.as_ref()))
         .unwrap_or(true);
@@ -3640,22 +3964,38 @@ fn read_runtime_tail<F>(
     length: u64,
     cursor: &mut RuntimeWatchCursor,
     recovery_filter: Option<&RuntimeRecoveryFilter>,
+    mut approvals: Option<&mut RuntimeApprovals>,
     on_line: &mut F,
-) where
+) -> bool
+where
     F: FnMut(&[u8]),
 {
-    if length <= cursor.offset || file.seek(SeekFrom::Start(cursor.offset)).is_err() {
-        return;
+    if length <= cursor.offset {
+        return true;
+    }
+    if file.seek(SeekFrom::Start(cursor.offset)).is_err() {
+        return false;
     }
     let mut remaining = length - cursor.offset;
     let mut buffer = [0_u8; 8192];
     while remaining > 0 {
-        let chunk = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
+        let mut bytes = remaining.min(buffer.len() as u64);
+        let mut live_approvals = None;
+        if let Some(tracker) = approvals.as_deref_mut() {
+            if cursor.offset < cursor.approval_replayed_through {
+                // Recovery already reconstructed the approval state up to its
+                // captured EOF. Do not feed replayed lines back into that state.
+                bytes = bytes.min(cursor.approval_replayed_through - cursor.offset);
+            } else {
+                live_approvals = Some(tracker);
+            }
+        }
+        let chunk = usize::try_from(bytes).unwrap_or(buffer.len());
         let Ok(read) = file.read(&mut buffer[..chunk]) else {
-            return;
+            return false;
         };
         if read == 0 {
-            return;
+            return false;
         }
         let data = &buffer[..read];
         cursor.offset = cursor.offset.saturating_add(read as u64);
@@ -3675,6 +4015,7 @@ fn read_runtime_tail<F>(
                 watermark,
                 recovery_filter,
                 runtime_line,
+                live_approvals.as_deref_mut(),
                 on_line,
             ) {
                 *checkpoint_from_tail = true;
@@ -3688,11 +4029,13 @@ fn read_runtime_tail<F>(
     {
         let mut completed = Vec::with_capacity(cursor.line.capacity());
         std::mem::swap(&mut completed, &mut cursor.line);
+        let live_approvals = approvals.filter(|_| cursor.offset > cursor.approval_replayed_through);
         if process_runtime_line(
             &mut cursor.checkpoint,
             &mut cursor.watermark,
             recovery_filter,
             &completed,
+            live_approvals,
             on_line,
         ) {
             cursor.checkpoint_from_tail = true;
@@ -3700,29 +4043,46 @@ fn read_runtime_tail<F>(
         completed.clear();
         cursor.line = completed;
     }
+    true
 }
 
-fn poll_runtime_file<F, R>(
+#[cfg(test)]
+fn poll_runtime_file<F, R>(path: &Path, cursor: &mut RuntimeWatchCursor, on_reset: R, on_line: F)
+where
+    F: FnMut(&[u8]),
+    R: FnMut(),
+{
+    poll_runtime_file_with_approvals(path, cursor, None, on_reset, on_line);
+}
+
+fn poll_runtime_file_with_approvals<F, R>(
     path: &Path,
     cursor: &mut RuntimeWatchCursor,
+    approvals: Option<&mut RuntimeApprovals>,
     mut on_reset: R,
     mut on_line: F,
-) where
+) -> bool
+where
     F: FnMut(&[u8]),
     R: FnMut(),
 {
     let Ok(mut file) = fs::File::open(path) else {
-        return;
+        return false;
     };
     if !cursor.initialized {
-        if let Some(next) = RuntimeWatchCursor::baseline(file) {
-            *cursor = next;
+        let mut rebuilt = approvals.as_deref().map(RuntimeApprovals::fresh);
+        let Some(next) = RuntimeWatchCursor::baseline(file, rebuilt.as_mut()) else {
+            return false;
+        };
+        if let Some((tracking, snapshot)) = approvals.zip(rebuilt) {
+            *tracking = snapshot;
         }
-        return;
+        *cursor = next;
+        return true;
     }
 
     let Ok(metadata) = file.metadata() else {
-        return;
+        return false;
     };
     let identity = RuntimeFileIdentity::from_file(&file, &metadata);
     let length = metadata.len();
@@ -3731,20 +4091,33 @@ fn poll_runtime_file<F, R>(
         || !cursor.anchor_matches(&mut file);
     if reset {
         on_reset();
-        let Some(recovery) = recover_runtime_cursor(file, cursor) else {
-            return;
+        let mut rebuilt = approvals.as_deref().map(RuntimeApprovals::fresh);
+        let Some(recovery) = recover_runtime_cursor(file, cursor, rebuilt.as_mut()) else {
+            return false;
         };
         let RuntimeRecovery {
             mut file,
             length,
             cursor: next,
             filter,
+            scanned_length,
         } = recovery;
         *cursor = next;
-        read_runtime_tail(&mut file, length, cursor, filter.as_ref(), &mut on_line);
-        return;
+        let approvals = approvals.zip(rebuilt).map(|(tracking, snapshot)| {
+            *tracking = snapshot;
+            cursor.approval_replayed_through = scanned_length;
+            tracking
+        });
+        return read_runtime_tail(
+            &mut file,
+            length,
+            cursor,
+            filter.as_ref(),
+            approvals,
+            &mut on_line,
+        );
     }
-    read_runtime_tail(&mut file, length, cursor, None, &mut on_line);
+    read_runtime_tail(&mut file, length, cursor, None, approvals, &mut on_line)
 }
 
 fn runtime_event_for_emit(thinking: &mut bool, event: PtyRuntimeEvent) -> Option<PtyRuntimeEvent> {
@@ -3761,13 +4134,29 @@ fn runtime_event_for_emit(thinking: &mut bool, event: PtyRuntimeEvent) -> Option
     }
 }
 
-fn emit_runtime_event(app: &AppHandle, event: PtyRuntimeEvent) {
+fn emit_runtime_event(
+    app: &AppHandle,
+    mut event: PtyRuntimeEvent,
+    watcher: Option<(&str, &SharedTerminalOutput)>,
+) {
     let event = {
         let state = app.state::<TerminalState>();
         let mut processes = lock_processes(&state);
         let Some(process) = processes.get_mut(&event.terminal_id) else {
             return;
         };
+        if let Some((session_path, output)) = watcher {
+            if process.exited
+                || process.exit_pending
+                || !Arc::ptr_eq(&process.output, output)
+                || process.resume_path.as_deref() != Some(session_path)
+            {
+                return;
+            }
+            if event.saved_answer {
+                event.saved_answer_path = Some(session_path.to_owned());
+            }
+        }
         runtime_event_for_emit(&mut process.thinking, event)
     };
     if let Some(event) = event {
@@ -3781,6 +4170,8 @@ fn emit_runtime_error(app: &AppHandle, terminal_id: &str, message: String) {
         PtyRuntimeEvent {
             terminal_id: terminal_id.to_owned(),
             kind: PtyRuntimeEventKind::RuntimeError,
+            saved_answer: false,
+            saved_answer_path: None,
             model: None,
             model_role: None,
             thinking_level: None,
@@ -3791,6 +4182,55 @@ fn emit_runtime_error(app: &AppHandle, terminal_id: &str, message: String) {
             fallback_to: None,
             fallback_role: None,
             resolved_model_is_fallback: None,
+            tool_approval_scope: None,
+        },
+        None,
+    );
+}
+
+fn emit_tool_approval_status(
+    app: &AppHandle,
+    terminal_id: &str,
+    session_path: &str,
+    output: &SharedTerminalOutput,
+    scope: u64,
+    pending: bool,
+) {
+    let state = app.state::<TerminalState>();
+    let processes = lock_processes(&state);
+    if !processes.get(terminal_id).is_some_and(|process| {
+        !process.exited
+            && !process.exit_pending
+            && Arc::ptr_eq(&process.output, output)
+            && process.resume_path.as_deref() == Some(session_path)
+            && process.tool_approval_scope == scope
+    }) {
+        return;
+    }
+    // Serialized with session handoff and exit so the retired watcher can never
+    // put the old cue back on the terminal after a new path has been published.
+    let _ = app.emit(
+        "pty-runtime",
+        PtyRuntimeEvent {
+            terminal_id: terminal_id.to_owned(),
+            kind: if pending {
+                PtyRuntimeEventKind::ToolApprovalPending
+            } else {
+                PtyRuntimeEventKind::ToolApprovalCleared
+            },
+            model: None,
+            model_role: None,
+            thinking_level: None,
+            configured_thinking_level: None,
+            activity: None,
+            error_message: None,
+            fallback_from: None,
+            fallback_to: None,
+            fallback_role: None,
+            resolved_model_is_fallback: None,
+            tool_approval_scope: Some(scope),
+            saved_answer: false,
+            saved_answer_path: None,
         },
     );
 }
@@ -3800,27 +4240,43 @@ fn spawn_runtime_watcher(
     terminal_id: String,
     session_path: String,
     output: SharedTerminalOutput,
+    scope: u64,
 ) {
     let error_app = app.clone();
     let error_terminal_id = terminal_id.clone();
     if let Err(error) = thread::Builder::new()
         .name(format!("runtime-watcher-{terminal_id}"))
         .spawn(move || {
-            // Close/exit/handoff may have occurred between publication and thread startup.
-            {
+            // Close, exit or handoff can win before this watcher starts.
+            let launched_at = {
                 let state = app.state::<TerminalState>();
                 let processes = lock_processes(&state);
-                if !processes.get(&terminal_id).is_some_and(|process| {
+                let Some(process) = processes.get(&terminal_id).filter(|process| {
                     !process.exited
                         && !process.exit_pending
                         && Arc::ptr_eq(&process.output, &output)
                         && process.resume_path.as_deref() == Some(session_path.as_str())
-                }) {
+                        && process.tool_approval_scope == scope
+                }) else {
                     return;
-                }
-            }
+                };
+                process.launched_at
+            };
             let path = PathBuf::from(&session_path);
-            let mut cursor = RuntimeWatchCursor::at_end(&path);
+            let mut approvals = RuntimeApprovals::new(launched_at);
+            let mut cursor = RuntimeWatchCursor::at_end(&path, Some(&mut approvals));
+            if !cursor.initialized {
+                approvals.invalidate();
+            }
+            let mut reported_wait = approvals.waiting();
+            emit_tool_approval_status(
+                &app,
+                &terminal_id,
+                &session_path,
+                &output,
+                scope,
+                reported_wait,
+            );
             let (initial_title, mut generated_title_seen) = cursor.take_baseline_session_title();
             let mut fallback_title_seen = initial_title.is_some() && !generated_title_seen;
             let mut emitted_title = initial_title;
@@ -3843,6 +4299,7 @@ fn spawn_runtime_watcher(
                     };
                     if !Arc::ptr_eq(&process.output, &output)
                         || process.resume_path.as_deref() != Some(session_path.as_str())
+                        || process.tool_approval_scope != scope
                     {
                         return;
                     }
@@ -3852,9 +4309,10 @@ fn spawn_runtime_watcher(
                     return;
                 }
 
-                poll_runtime_file(
+                let healthy = poll_runtime_file_with_approvals(
                     &path,
                     &mut cursor,
+                    Some(&mut approvals),
                     || {},
                     |runtime_line| {
                         if let Some(title) = session_title_for_emit(
@@ -3874,10 +4332,24 @@ fn spawn_runtime_watcher(
                             emitted_title = Some(title);
                         }
                         if let Some(event) = runtime_event_from_line(&terminal_id, runtime_line) {
-                            emit_runtime_event(&app, event);
+                            emit_runtime_event(&app, event, Some((session_path.as_str(), &output)));
                         }
                     },
                 );
+                // Hide an uncertain cue but keep the exact append cursor and
+                // state to resume correctly if the same file can be read again.
+                let waiting = healthy && approvals.waiting();
+                if waiting != reported_wait {
+                    emit_tool_approval_status(
+                        &app,
+                        &terminal_id,
+                        &session_path,
+                        &output,
+                        scope,
+                        waiting,
+                    );
+                    reported_wait = waiting;
+                }
                 thread::sleep(SESSION_DISCOVERY_INTERVAL);
             }
         })
@@ -4037,13 +4509,19 @@ fn session_title_for_emit(
 
 fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeEvent> {
     let value = serde_json::from_slice::<Value>(line).ok()?;
-    let activity = activity_from_value(&value).map(str::to_owned);
+    runtime_event_from_value(terminal_id, &value)
+}
+
+fn runtime_event_from_value(terminal_id: &str, value: &Value) -> Option<PtyRuntimeEvent> {
+    let activity = activity_from_value(value).map(str::to_owned);
     match value.get("type").and_then(Value::as_str)? {
         "retry_fallback_applied" => {
             let fallback_to = value.get("to").and_then(Value::as_str).map(str::to_owned);
             Some(PtyRuntimeEvent {
                 terminal_id: terminal_id.to_owned(),
                 kind: PtyRuntimeEventKind::RetryFallbackApplied,
+                saved_answer: false,
+                saved_answer_path: None,
                 model: fallback_to.as_deref().map(strip_thinking_suffix),
                 model_role: None,
                 thinking_level: None,
@@ -4054,11 +4532,14 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
                 fallback_to,
                 fallback_role: value.get("role").and_then(Value::as_str).map(str::to_owned),
                 resolved_model_is_fallback: None,
+                tool_approval_scope: None,
             })
         }
         "model_change" => Some(PtyRuntimeEvent {
             terminal_id: terminal_id.to_owned(),
             kind: PtyRuntimeEventKind::ModelChange,
+            saved_answer: false,
+            saved_answer_path: None,
             model: value
                 .get("model")
                 .and_then(Value::as_str)
@@ -4074,6 +4555,7 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
             resolved_model_is_fallback: value
                 .get("resolvedModelIsFallback")
                 .and_then(Value::as_bool),
+            tool_approval_scope: None,
         }),
         "thinking_level_change" => {
             let thinking_level = value
@@ -4088,6 +4570,8 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
             Some(PtyRuntimeEvent {
                 terminal_id: terminal_id.to_owned(),
                 kind: PtyRuntimeEventKind::ThinkingLevelChange,
+                saved_answer: false,
+                saved_answer_path: None,
                 model: None,
                 model_role: None,
                 thinking_level,
@@ -4098,10 +4582,11 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
                 fallback_to: None,
                 fallback_role: None,
                 resolved_model_is_fallback: None,
+                tool_approval_scope: None,
             })
         }
         "message" | "custom" => {
-            let error_message = runtime_error_message(&value);
+            let error_message = runtime_error_message(value);
             activity.map(|activity| PtyRuntimeEvent {
                 terminal_id: terminal_id.to_owned(),
                 kind: if error_message.is_some() {
@@ -4113,12 +4598,16 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
                 model_role: None,
                 thinking_level: None,
                 configured_thinking_level: None,
+                saved_answer: activity == "idle"
+                    && crate::sessions::is_completed_assistant_answer(value),
+                saved_answer_path: None,
                 activity: Some(activity),
                 error_message,
                 fallback_from: None,
                 fallback_to: None,
                 fallback_role: None,
                 resolved_model_is_fallback: None,
+                tool_approval_scope: None,
             })
         }
         _ => None,
@@ -4463,6 +4952,78 @@ pub fn close_terminal(
     terminals: State<'_, TerminalState>,
 ) -> Result<(), String> {
     close_terminal_in_state(&terminal_id, &terminals)
+}
+
+#[tauri::command]
+pub async fn close_saved_terminal(
+    terminal_id: String,
+    app: AppHandle,
+) -> Result<bool, crate::models::AppError> {
+    crate::run_blocking(
+        "закрытия сохранённой сессии",
+        "saved_terminal_close_failed",
+        "Не удалось подтвердить завершение сессии",
+        move || {
+            close_saved_terminal_in_state(
+                &terminal_id,
+                &app.state::<TerminalState>(),
+                TERMINAL_STOP_TIMEOUT,
+            )
+        },
+    )
+    .await
+}
+
+fn close_saved_terminal_in_state(
+    terminal_id: &str,
+    terminals: &TerminalState,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let (exit_waiter, writer) = {
+        let mut processes = lock_processes(terminals);
+        let process = processes
+            .get_mut(terminal_id)
+            .ok_or_else(|| "Терминал больше не открыт".to_owned())?;
+        if process.exited {
+            let confirmed = process.exit_code.is_some();
+            drop(processes.remove(terminal_id));
+            return Ok(confirmed);
+        }
+        if process.exit_waiter.is_none() {
+            return Err("Остановка процесса OMP уже выполняется".to_owned());
+        }
+        if !process.exit_pending {
+            let killer = process
+                .killer
+                .as_mut()
+                .ok_or_else(|| "Процесс OMP нельзя остановить".to_owned())?;
+            killer
+                .kill()
+                .map_err(|error| format!("Не удалось остановить процесс OMP: {error}"))?;
+            process.exit_pending = true;
+        }
+        (process.exit_waiter.take(), process.writer.clone())
+    };
+    if let Some(writer) = writer {
+        writer.close();
+    }
+    let exit_waiter =
+        exit_waiter.ok_or_else(|| "Остановка процесса OMP уже выполняется".to_owned())?;
+    let _ = exit_waiter.recv_timeout(timeout);
+    let mut processes = lock_processes(terminals);
+    let process = processes
+        .get_mut(terminal_id)
+        .ok_or_else(|| "Терминал больше не открыт".to_owned())?;
+    if !process.exited {
+        // A timeout is not permission to drop a still-tracked process/lease.
+        process.exit_waiter = Some(exit_waiter);
+        return Err("Завершение процесса OMP не подтверждено".to_owned());
+    }
+    // An already finalized wait error can be dismissed like an ordinary close,
+    // but the caller must not offer reopening without a confirmed process exit.
+    let confirmed = process.exit_code.is_some();
+    drop(processes.remove(terminal_id));
+    Ok(confirmed)
 }
 
 fn close_terminal_in_state(terminal_id: &str, terminals: &TerminalState) -> Result<(), String> {
@@ -5453,13 +6014,15 @@ mod tests {
             previous_path.as_deref(),
             &output,
             session_lease,
-            || {
+            |scope| {
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
+                    tool_approval_scope: scope,
                     session: *session,
                 });
             }
-        ));
+        )
+        .is_some());
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].terminal_id, "terminal-1");
         assert_eq!(events[0].session.id, "fresh-id");
@@ -5548,15 +6111,16 @@ mod tests {
                 }
             }
             let mut publications = 0;
-            assert!(!publish_discovered_session(
+            assert!(publish_discovered_session(
                 &state,
                 "terminal-1",
                 &resume_path,
                 previous_path.as_deref(),
                 &output,
                 session_lease,
-                || publications += 1
-            ));
+                |_| publications += 1
+            )
+            .is_none());
             assert_eq!(publications, 0);
             let owner = SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).unwrap();
             drop(owner);
@@ -5617,7 +6181,7 @@ mod tests {
             previous_path.as_deref(),
             &output,
             session_lease,
-            || {
+            |scope| {
                 for path in [&previous, &next] {
                     let error = SessionLease::acquire(path, SessionLeasePurpose::Resume, false)
                         .err()
@@ -5626,11 +6190,14 @@ mod tests {
                 }
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
+                    tool_approval_scope: scope,
                     session: *session,
                 });
             }
-        ));
+        )
+        .is_some());
         assert_eq!(events.len(), 1);
+        assert_ne!(events[0].tool_approval_scope, 0);
         assert_eq!(events[0].session.id, "next-id");
         let owner = SessionLease::acquire(&previous, SessionLeasePurpose::Resume, false).unwrap();
         drop(owner);
@@ -5814,6 +6381,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn watcher_baseline_distinguishes_new_activation_from_an_old_unresolved_approval() {
+        let nonce = super::OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let path =
+            std::env::temp_dir().join(format!("omp-approval-{}-{nonce}.jsonl", std::process::id()));
+        let launch =
+            super::OffsetDateTime::parse("2026-11-30T16:06:42.200Z", &super::Rfc3339).unwrap();
+        let old = r#"{"type":"custom","customType":"session_activation","timestamp":"2026-11-29T16:06:42.335Z"}
+{"type":"custom","customType":"tool_approval_requested","data":{"toolCallId":"old","requestedAt":"2026-11-29T16:06:42.437Z"}}
+"#;
+        let new = r#"{"type":"custom","customType":"session_activation","timestamp":"2026-11-30T16:06:42.335Z"}
+{"type":"custom","customType":"tool_approval_requested","data":{"toolCallId":"fresh","requestedAt":"2026-11-30T16:06:42.437Z"}}
+"#;
+        let mut approvals = super::RuntimeApprovals::new(launch);
+        fs::write(&path, old).unwrap();
+        let cursor = RuntimeWatchCursor::at_end(&path, Some(&mut approvals));
+        assert!(cursor.initialized);
+        assert!(!approvals.waiting());
+        fs::write(&path, format!("{old}{new}")).unwrap();
+        let cursor = RuntimeWatchCursor::at_end(&path, Some(&mut approvals));
+        assert!(cursor.initialized);
+        assert!(approvals.waiting());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn approval_poll_recovers_first_attach_transient_loss_and_replacement() {
+        let nonce = super::OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("omp-approval-poll-{}-{nonce}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("active.jsonl");
+        let held = directory.join("held.jsonl");
+        let launch =
+            super::OffsetDateTime::parse("2026-11-30T16:06:42.200Z", &super::Rfc3339).unwrap();
+        let mut tracker = super::RuntimeApprovals::new(launch);
+        let mut cursor = RuntimeWatchCursor::default();
+        let poll = |cursor: &mut RuntimeWatchCursor, tracker: &mut super::RuntimeApprovals| {
+            super::poll_runtime_file_with_approvals(&path, cursor, Some(tracker), || {}, |_| {})
+        };
+        assert!(!poll(&mut cursor, &mut tracker));
+        let activation = r#"{"type":"custom","customType":"session_activation","timestamp":"2026-11-30T16:06:42.335Z"}
+"#;
+        let request = r#"{"type":"custom","customType":"tool_approval_requested","timestamp":"2026-11-30T16:06:42.437Z","data":{"toolCallId":"first","requestedAt":"2026-11-30T16:06:42.437Z"}}
+"#;
+        let resolved = r#"{"type":"custom","customType":"tool_approval_resolved","timestamp":"2026-11-30T16:07:00.000Z","data":{"toolCallId":"first","approved":false}}
+"#;
+        fs::write(&path, format!("{activation}{request}")).unwrap();
+        assert!(poll(&mut cursor, &mut tracker) && tracker.waiting());
+        fs::rename(&path, &held).unwrap();
+        assert!(!poll(&mut cursor, &mut tracker));
+        {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().append(true).open(&held).unwrap();
+            file.write_all(resolved.as_bytes()).unwrap();
+        }
+        fs::rename(&held, &path).unwrap();
+        assert!(poll(&mut cursor, &mut tracker) && !tracker.waiting());
+        fs::rename(&path, &held).unwrap();
+        let next = request
+            .replace("first", "second")
+            .replace("16:06:42.437Z", "16:07:01.100Z");
+        fs::write(&path, format!("{activation}{request}{resolved}{next}")).unwrap();
+        assert!(poll(&mut cursor, &mut tracker) && tracker.waiting());
+        {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(resolved.replace("first", "second").as_bytes())
+                .unwrap();
+        }
+        assert!(poll(&mut cursor, &mut tracker) && !tracker.waiting());
+        drop(cursor);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     fn terminal_process(
         resume_path: Option<String>,
         writer: Option<Box<dyn Write + Send>>,
@@ -5832,6 +6474,8 @@ mod tests {
             }),
             killer: None,
             process_id: Some(7),
+            launched_at: super::OffsetDateTime::UNIX_EPOCH,
+            tool_approval_scope: 0,
             cwd: "/tmp/project".to_owned(),
             resume_path,
             pending_resume_path: None,
@@ -6988,6 +7632,36 @@ mod tests {
     }
 
     #[test]
+    fn resume_model_override_is_exact_and_only_valid_for_saved_agent_sessions() {
+        let file = Some("/tmp/Проект A/old chat.jsonl");
+        let selector = "new-provider/family/model:high";
+        assert_eq!(
+            super::validate_resume_model_override(None, file, true),
+            Ok(None)
+        );
+        assert_eq!(
+            super::validate_resume_model_override(Some(selector), file, true),
+            Ok(Some(selector))
+        );
+        assert!(super::validate_resume_model_override(Some(selector), None, true).is_err());
+        assert!(super::validate_resume_model_override(Some(selector), file, false).is_err());
+        for invalid in [
+            "--model/option",
+            "provider/",
+            "bare-alias",
+            "provider/has space",
+            "provider/new,another/model",
+            "provider/*",
+            "provider/model
+",
+        ] {
+            assert!(super::validate_resume_model_override(Some(invalid), file, true).is_err());
+        }
+        let overlong = format!("provider/{}", "a".repeat(600));
+        assert!(super::validate_resume_model_override(Some(&overlong), file, true).is_err());
+    }
+
+    #[test]
     fn initial_args_always_use_exact_resume_path() {
         assert_eq!(
             initial_agent_args_with_config("/tmp/project", Some("/tmp/session.jsonl"), &[]),
@@ -7026,6 +7700,85 @@ mod tests {
             .any(|arg| arg == "--resume" || arg == "--session"));
 
         fs::remove_dir_all(&root).expect("session fixture should be removable");
+    }
+
+    #[test]
+    fn startup_selection_is_only_valid_on_the_managed_fresh_route() {
+        let mut request: super::LaunchRequest = serde_json::from_value(serde_json::json!({
+            "cwd": "/tmp/project", "cols": 120, "rows": 36,
+            "startupModel": {"selector": "fixture/bravo", "thinkingLevel": "auto"},
+        }))
+        .unwrap();
+        let selection = request.validated_startup_model().unwrap().unwrap();
+        let mut args = vec![
+            "--cwd".to_owned(),
+            "project".to_owned(),
+            "--config".to_owned(),
+            "proxy.yml".to_owned(),
+            "--session-dir".to_owned(),
+            "sessions".to_owned(),
+        ];
+        selection.append_args(&mut args);
+        assert_eq!(
+            args,
+            [
+                "--cwd",
+                "project",
+                "--config",
+                "proxy.yml",
+                "--session-dir",
+                "sessions",
+                "--model",
+                "fixture/bravo",
+                "--thinking",
+                "auto"
+            ],
+        );
+
+        request.resume_path = Some("existing.jsonl".to_owned());
+        assert!(request.validated_startup_model().is_err());
+        request.resume_path = None;
+        request.args = Some(vec!["update".to_owned()]);
+        assert!(request.validated_startup_model().is_err());
+        request.args = None;
+        request.force_session_lease = true;
+        assert!(request.validated_startup_model().is_err());
+        request.force_session_lease = false;
+        request.startup_model = None;
+        assert!(request.validated_startup_model().unwrap().is_none());
+    }
+
+    #[test]
+    fn startup_selection_rejects_patterns_ambiguous_efforts_and_invalid_values() {
+        for selector in [
+            "fixture/*",
+            "fixture/brav?",
+            "--set/x",
+            "fixture/x:high",
+            "fixture/x\n",
+            "fi xture/x",
+            "fixture/",
+        ] {
+            assert!(
+                super::StartupModelSelection {
+                    selector: selector.to_owned(),
+                    thinking_level: None,
+                }
+                .validate()
+                .is_err(),
+                "{selector:?}"
+            );
+        }
+        let mut selection = super::StartupModelSelection {
+            selector: "fixture/demo:free".to_owned(),
+            thinking_level: Some("next-level".to_owned()),
+        };
+        assert!(selection.validate().is_err());
+        selection.thinking_level = None;
+        assert!(selection.validate().is_ok());
+        let mut args = Vec::new();
+        selection.append_args(&mut args);
+        assert_eq!(args, ["--model", "fixture/demo:free"]);
     }
 
     #[test]
@@ -7512,7 +8265,7 @@ mod tests {
         )
         .expect("runtime title fixture should be writable");
 
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let (initial_title, mut generated_title_seen) = cursor.take_baseline_session_title();
         let mut fallback_title_seen = initial_title.is_some() && !generated_title_seen;
         assert_eq!(
@@ -7694,6 +8447,30 @@ mod tests {
     }
 
     #[test]
+    fn runtime_reports_only_new_saved_visible_answers_for_the_marker() {
+        let parse = |message: serde_json::Value| {
+            let line =
+                serde_json::json!({ "type": "message", "id": "fixture", "message": message })
+                    .to_string();
+            runtime_event_from_line("terminal", line.as_bytes())
+                .unwrap()
+                .saved_answer
+        };
+        assert!(parse(serde_json::json!({
+            "role": "assistant", "stopReason": "stop", "content": [{ "type": "text", "text": "Visible answer" }]
+        })));
+        for message in [
+            serde_json::json!({"role":"assistant","stopReason":"aborted","content":"Not a complete result"}),
+            serde_json::json!({"role":"assistant","stopReason":"error","errorMessage":"synthetic","content":"Oops"}),
+            serde_json::json!({"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","name":"synthetic"}]}),
+            serde_json::json!({"role":"assistant","stopReason":"stop","content":[{"type":"thinking","thinking":"only reasoning"}]}),
+            serde_json::json!({"role":"user","content":"Synthetic prompt"}),
+        ] {
+            assert!(!parse(message));
+        }
+    }
+
+    #[test]
     fn runtime_lines_report_only_unrecovered_model_errors() {
         let failed = runtime_event_from_line(
             "terminal-1",
@@ -7731,7 +8508,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"error-1\",\"timestamp\":\"2026-08-09T10:00:00Z\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"old failure\"}}\n",
         )
         .expect("historical error fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut events = Vec::new();
         poll_runtime_file(&path, &mut cursor, || {}, |line| events.push(line.to_vec()));
 
@@ -7762,7 +8539,7 @@ mod tests {
             "omp-desktop-runtime-absent-{}-{nonce}.jsonl",
             std::process::id()
         ));
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut events = Vec::new();
 
         fs::write(
@@ -7807,7 +8584,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"user-1\",\"timestamp\":\"2026-08-09T10:00:01Z\",\"message\":{\"role\":\"user\"}}\n"
         );
         fs::write(&path, baseline).expect("baseline fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::write(
             &path,
             format!(
@@ -7850,7 +8627,7 @@ mod tests {
         let path = directory.join("session.jsonl");
         let checkpoint = "{\"type\":\"message\",\"id\":\"checkpoint\",\"timestamp\":\"2026-08-09T10:00:03Z\",\"message\":{\"role\":\"user\"}}\n";
         fs::write(&path, checkpoint).expect("exact filter baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::write(
             &path,
             format!(
@@ -7895,7 +8672,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"old-1\",\"timestamp\":\"2026-08-09T10:00:00Z\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("old segment should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("session.old.jsonl"))
             .expect("old segment should be rotatable");
         fs::write(
@@ -7938,7 +8715,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"old-user\",\"timestamp\":\"2026-08-09T10:00:03Z\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("watermark baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("session.old.jsonl"))
             .expect("watermark baseline should be rotatable");
         fs::write(
@@ -7986,7 +8763,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"shared\",\"timestamp\":\"2026-08-09T10:00:03Z\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("reused id baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("baseline.jsonl"))
             .expect("reused id baseline should be rotatable");
         fs::write(
@@ -8035,7 +8812,7 @@ mod tests {
             ),
         )
         .expect("ambiguous checkpoint baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("baseline.jsonl"))
             .expect("ambiguous checkpoint baseline should be rotatable");
         fs::write(
@@ -8083,7 +8860,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"old-user\",\"timestamp\":\"2026-08-09T10:00:00Z\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("double rotation baseline should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         fs::rename(&path, directory.join("baseline.jsonl"))
             .expect("double rotation baseline should be rotatable");
         fs::write(
@@ -8106,7 +8883,8 @@ mod tests {
             length,
             cursor: next,
             filter,
-        } = recover_runtime_cursor(held_file, &mut cursor)
+            ..
+        } = recover_runtime_cursor(held_file, &mut cursor, None)
             .expect("held replacement should recover as one snapshot");
         cursor = next;
         let mut ids = Vec::new();
@@ -8115,6 +8893,7 @@ mod tests {
             length,
             &mut cursor,
             filter.as_ref(),
+            None,
             &mut |line| {
                 let value = serde_json::from_slice::<serde_json::Value>(line)
                     .expect("recovered line should stay valid JSON");
@@ -8197,7 +8976,7 @@ mod tests {
             b"{\"type\":\"message\",\"message\":{\"role\":\"user\"}}\n",
         )
         .expect("initial runtime fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut resets = 0;
         let mut activities = Vec::new();
 
@@ -8522,7 +9301,7 @@ mod tests {
             file.write_all(b"\n{\"type\":\"title_change\",\"title\":\"Tail title\"}\n")
                 .expect("tail title should be writable");
             drop(file);
-            let mut cursor = RuntimeWatchCursor::at_end(&path);
+            let mut cursor = RuntimeWatchCursor::at_end(&path, None);
             assert_eq!(
                 cursor.take_baseline_session_title(),
                 (Some(title_slot.unwrap_or("Tail title").to_owned()), true)
@@ -8591,7 +9370,7 @@ mod tests {
                     .expect("final historical record should be writable");
             }
             drop(file);
-            let mut cursor = RuntimeWatchCursor::at_end(&path);
+            let mut cursor = RuntimeWatchCursor::at_end(&path, None);
             assert_eq!(
                 cursor.take_baseline_session_title(),
                 (Some("Large session".to_owned()), true)
@@ -8678,7 +9457,7 @@ mod tests {
             ),
         )
         .expect("pending event fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut file = fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -8734,7 +9513,7 @@ mod tests {
             b"{\"type\":\"message\",\"id\":\"idle-1\",\"timestamp\":\"2026-08-09T10:00:00Z\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\"}}",
         );
         fs::write(&path, contents).expect("activity fixture should be writable");
-        let mut cursor = RuntimeWatchCursor::at_end(&path);
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
         let mut activities = Vec::new();
         poll_runtime_file(
             &path,
@@ -9039,6 +9818,62 @@ mod tests {
         );
     }
     #[test]
+    fn saved_terminal_close_waits_for_confirmed_exit_without_dropping_lease_on_timeout() {
+        let root =
+            std::env::temp_dir().join(format!("omp-saved-close-{:032x}", rand::random::<u128>()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.jsonl");
+        fs::write(&path, b"synthetic").unwrap();
+        let state = TerminalState::default();
+        let id = "saved-close-test";
+        let mut process = terminal_process(Some(path.to_string_lossy().into_owned()), None);
+        process.session_lease =
+            Some(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).unwrap());
+        // Controlled boundary: stop already requested, wait/exit acknowledgement withheld.
+        process.exit_pending = true;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        process.exit_waiter = Some(receiver);
+        let output = process.output.clone();
+        lock_processes(&state).insert(id.to_owned(), process);
+
+        assert!(super::close_saved_terminal_in_state(id, &state, Duration::ZERO).is_err());
+        assert!(lock_processes(&state)
+            .get(id)
+            .unwrap()
+            .exit_waiter
+            .is_some());
+        assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_err());
+
+        let confirmed = PtyExitEvent {
+            terminal_id: id.to_owned(),
+            exit_code: Some(1),
+            success: false,
+            error: None,
+            output_truncated: false,
+        };
+        assert!(super::finalize_terminal_exit_in_state(
+            &state, id, &output, &confirmed
+        ));
+        sender.send(()).unwrap();
+        assert!(super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap());
+        assert!(lock_processes(&state).get(id).is_none());
+        assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saved_terminal_close_dismisses_a_finalized_wait_error_without_confirming_exit() {
+        let state = TerminalState::default();
+        let id = "saved-close-finalized-wait-error";
+        let mut process = terminal_process(None, None);
+        process.exited = true;
+        process.exit_code = None;
+        lock_processes(&state).insert(id.to_owned(), process);
+        assert!(!super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap());
+        assert!(lock_processes(&state).get(id).is_none());
+    }
+
+    #[test]
     fn resume_path_must_be_internal_and_match_the_project() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -9056,35 +9891,182 @@ mod tests {
         fs::create_dir_all(&other_project).expect("other project should be writable");
         let project_path = project.to_string_lossy().into_owned();
         let body = format!(
-            "{{\"type\":\"session\",\"id\":\"resume-test\",\"cwd\":{}}}\n",
+            "{{\"type\":\"session\",\"id\":\"resume-test\",\"timestamp\":\"2026-11-29T15:00:00.000Z\",\"cwd\":{}}}\n",
             serde_json::to_string(&project_path).expect("project path should serialize")
         );
         let internal = session_root.join("session.jsonl");
         let external = root.join("external.jsonl");
         fs::write(&internal, &body).expect("internal fixture should be writable");
-        fs::write(&external, body).expect("external fixture should be writable");
+        fs::write(&external, &body).expect("external fixture should be writable");
 
         assert!(validated_resume_path(
             internal.to_string_lossy().as_ref(),
             &session_root,
             &project_path,
+            None,
         )
         .is_ok());
         assert!(validated_resume_path(
             external.to_string_lossy().as_ref(),
             &session_root,
             &project_path,
+            None,
         )
         .is_err());
         assert!(validated_resume_path(
             internal.to_string_lossy().as_ref(),
             &session_root,
             other_project.to_string_lossy().as_ref(),
+            None,
         )
         .is_err());
 
+        let expected = super::ResumeIdentity {
+            id: "resume-test".to_owned(),
+            cwd: project_path.clone(),
+            created_at: "2026-11-29T15:00:00.000Z".to_owned(),
+            copy_write_nonce: None,
+        };
+        let path = internal.to_str().expect("test path should be Unicode");
+        assert!(validated_resume_path(path, &session_root, &project_path, Some(&expected)).is_ok());
+        let altered_spelling = super::ResumeIdentity {
+            cwd: format!("{project_path}/"),
+            ..expected
+        };
+        assert!(
+            validated_resume_path(path, &session_root, &project_path, Some(&altered_spelling))
+                .is_err()
+        );
+        let expected = super::ResumeIdentity {
+            cwd: project_path.clone(),
+            ..altered_spelling
+        };
+        let before = fs::metadata(&internal).unwrap();
+        fs::write(
+            &internal,
+            body.replace("2026-11-29T15:00:00.000Z", "2026-11-29T16:00:00.000Z"),
+        )
+        .expect("replacement fixture should be writable");
+        fs::File::options()
+            .write(true)
+            .open(&internal)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(before.modified().unwrap()))
+            .unwrap();
+        let after = fs::metadata(&internal).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+        assert!(
+            validated_resume_path(path, &session_root, &project_path, Some(&expected)).is_err()
+        );
+        assert!(validated_resume_path(path, &session_root, &project_path, None).is_ok());
+
+        let oversized_header = body.replace(
+            "resume-test",
+            &"x".repeat(super::MAX_REOPEN_HEADER_BYTES + 1),
+        );
+        fs::write(&internal, oversized_header).unwrap();
+        assert!(
+            validated_resume_path(path, &session_root, &project_path, Some(&expected)).is_err()
+        );
+
         fs::remove_dir_all(root).expect("fixture should be removable");
     }
+    #[test]
+    fn exact_resume_accepts_the_fixed_title_slot_but_not_other_preludes() {
+        let root = std::env::temp_dir().join(format!(
+            "omp-reopen-title-slot-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("saved.jsonl");
+        let cwd = root.to_str().unwrap();
+        let created_at = "2026-11-29T15:00:00.000Z";
+        let identity = super::ResumeIdentity {
+            id: "slot-id".to_owned(),
+            cwd: cwd.to_owned(),
+            created_at: created_at.to_owned(),
+            copy_write_nonce: None,
+        };
+        let header = |id: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "type": "session",
+                    "id": id,
+                    "cwd": cwd,
+                    "timestamp": created_at,
+                })
+            )
+        };
+        let slot = |kind: &str| {
+            let mut value = serde_json::json!({
+                "type": kind,
+                "v": 1,
+                "title": "Имя",
+                "updatedAt": created_at,
+                "source": "user",
+                "pad": "",
+            });
+            let bytes = crate::sessions::TITLE_SLOT_BYTES - value.to_string().len() - 1;
+            value["pad"] = serde_json::Value::String(" ".repeat(bytes));
+            format!("{value}\n")
+        };
+        let valid_slot = slot("title");
+        let correct_header = header("slot-id");
+        fs::write(&path, format!("{valid_slot}{correct_header}")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_ok());
+
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, format!("{valid_slot}{}", header("fake-id"))).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().len() as usize,
+            valid_slot.len() + correct_header.len()
+        );
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+
+        for preceding in [
+            slot("custom"),
+            format!("{valid_slot}{valid_slot}"),
+            "{\"type\":\"title\"}\n".to_owned(),
+        ] {
+            fs::write(&path, format!("{preceding}{correct_header}")).unwrap();
+            assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        }
+
+        let excessive = " ".repeat(super::MAX_REOPEN_HEADER_BYTES - valid_slot.len());
+        fs::write(&path, format!("{valid_slot}{excessive}{correct_header}")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+
+        let identity = super::ResumeIdentity {
+            copy_write_nonce: Some("original-copy-write".to_string()),
+            ..identity
+        };
+        let mut saved: serde_json::Value = serde_json::from_str(&correct_header).unwrap();
+        fs::write(&path, format!("{valid_slot}{saved}\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        saved["importSource"] = serde_json::json!({ "copyWriteNonce": "original-copy-write" });
+        fs::write(&path, format!("{valid_slot}{saved}\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_ok());
+        let scheduled = serde_json::json!({ "type": "custom", "customType": "scheduled_prompts", "data": {"prompts": []}});
+        fs::write(&path, format!("{valid_slot}{saved}\n{scheduled}\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        fs::write(&path, format!("{valid_slot}{saved}\ninvalid-line\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        saved["importSource"]["copyWriteNonce"] = serde_json::json!("recreated-copy-write");
+        fs::write(&path, format!("{valid_slot}{saved}\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn update_notice_detection_handles_ansi_and_split_chunks() {
         use super::detect_update_notice;

@@ -62,7 +62,7 @@ it.each(["en", "ru"] as const)("labels the Home resume target without changing i
     onReveal: vi.fn(),
     onOpenFolder: vi.fn(),
   }
-  const resume = () => container.querySelector<HTMLButtonElement>(".hero-actions .secondary")!
+  const resume = () => container.querySelector<HTMLButtonElement>(".workspace-resume")!
   try {
     act(() => root.render(<WorkspaceHome {...props} />))
     act(() => resume().click())
@@ -75,6 +75,13 @@ it.each(["en", "ru"] as const)("labels the Home resume target without changing i
       act(() => resume().click())
       expect(props.onLaunch).toHaveBeenLastCalledWith(latest)
     }
+    act(() => root.render(<WorkspaceHome {...props} sessions={[latest]} selectedSession={null} />))
+    expect(container.querySelector(".workspace-recent")).toBeNull()
+    const read = container.querySelector<HTMLButtonElement>(
+      ".workspace-continuation button[aria-label]",
+    )!
+    act(() => read.click())
+    expect(props.onReadTranscript).toHaveBeenCalledExactlyOnceWith(latest.filePath)
     act(() => root.render(<WorkspaceHome {...props} sessions={[]} selectedSession={null} />))
     expect(resume()).toBeNull()
   } finally {

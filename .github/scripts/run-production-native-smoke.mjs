@@ -40,7 +40,7 @@ const result = {
   installers: [],
   limits: [
     "Fresh hosted VM synthetic data only; real runtime setup/help but no provider inference or credentials.",
-    "Shipped stable12 NSIS/AppImage replacement and same-source diagnostic PROBE12 SDK upgrade are distinct proofs.",
+    "Shipped v0.9.16 NSIS/AppImage replacement and same-source diagnostic PROBE SDK upgrade are distinct proofs.",
     "Stable-only discovery must stay on the baseline; the candidate requires explicit durable prerelease opt-in.",
     "Native accessibility/window unavailability fails closed; no target testfeature/CDP/marker fallback.",
   ],
@@ -500,11 +500,11 @@ async function receipt() {
   assert(same(file, join(evidence, "verified-production-assets.json")))
   const value = JSON.parse(await readFile(file, "utf8"))
   assert.equal(value.repository, "Omnividente/omp-desktop")
-  assert.equal(value.base.version, "0.9.12")
-  assert.equal(value.base.tag, "v0.9.12")
-  assert.equal(value.base.commit, "dba7f41a77c4b957b45527a591cdfdb0be5f252f")
-  assert.equal(value.base.tagObjectSha, "c6a574bfccad037bd66cf52b8c8294cdf598e477")
-  assert.equal(value.base.releaseId, 438773398)
+  assert.equal(value.base.version, "0.9.16")
+  assert.equal(value.base.tag, "v0.9.16")
+  assert.equal(value.base.commit, "88a950ab3394b763d835ec2c120c6109acca54f3")
+  assert.equal(value.base.tagObjectSha, "3e15c3b8ab28e5413ce577c1e081f1f6184b2f44")
+  assert.equal(value.base.releaseId, 453930784)
   assert.equal(value.target.version, TARGET_VERSION)
   assert.equal(value.target.tag, TARGET_TAG)
   assert.equal(value.target.commit, required("PRODUCTION_TARGET_SHA"))
@@ -992,7 +992,7 @@ async function main() {
   let targetExeHash
   if (windows) {
     // Independent exact NSIS byte oracle also runs the genuine first-user journey.
-    // Uninstall it before the shipped stable12 baseline; never copy reference bytes into SDK install.
+    // Uninstall it before the shipped v0.9.16 baseline; never copy reference bytes into SDK install.
     const referenceDir = join(work, "target-reference")
     assert.equal((await registrations()).length, 0, "Existing native installation")
     const referenceExe = await install(assets.target, referenceDir, "target-reference-only")
@@ -1021,12 +1021,12 @@ async function main() {
   stage = "separate-synthetic-state-fixture"
   const f = await fixture()
   if (windows)
-    executable = await install(assets.base, join(work, "installed"), "shipped-stable12-baseline")
+    executable = await install(assets.base, join(work, "installed"), "shipped-stable-v0.9.16-baseline")
   else await replaceImage(assets.base.linuxAppImage.path, assets.base.linuxAppImage.sha256)
   stage = "baseline-native-ui-save"
-  const baselinePid = await start("base-initial", "0.9.12")
+  const baselinePid = await start("base-initial", "0.9.16")
   await preferences(f, true)
-  const expected = await state(f, "0.9.12", "base-initial")
+  const expected = await state(f, "0.9.16", "base-initial")
   await close()
   assert.deepEqual(preferencesView(JSON.parse(await readFile(f.settingsFile, "utf8"))), expected)
   if (mode === "normal") {
@@ -1047,7 +1047,7 @@ async function main() {
     assert.equal(sourceProof.probeSource, required("PRODUCTION_HARNESS_SHA"))
     assert.equal(sourceProof.trust, "unchanged-production")
     assert.equal(sourceProof.targetVersion, TARGET_VERSION)
-    assert.equal(sourceProof.probeVersion, "0.9.12")
+    assert.equal(sourceProof.probeVersion, "0.9.16")
     assert.equal(sourceProof.releaseId, required("PRODUCTION_TARGET_RELEASE_ID"))
     const probe = resolve(required("PRODUCTION_PROBE_PATH"))
     assert(!same(probe, executable))
@@ -1059,14 +1059,14 @@ async function main() {
     if (windows) await copyFile(probe, executable)
     else await replaceImage(probe, probeHash)
     assert.equal(await hash(executable), probeHash)
-    if (windows) await pe(executable, "0.9.12")
+    if (windows) await pe(executable, "0.9.16")
     const marker = join(work, "production-probe-events.jsonl")
     const guard = {
       targetSha: required("PRODUCTION_TARGET_SHA"),
       harnessSha: required("PRODUCTION_HARNESS_SHA"),
       releaseId: required("PRODUCTION_TARGET_RELEASE_ID"),
       targetVersion: TARGET_VERSION,
-      probeVersion: "0.9.12",
+      probeVersion: "0.9.16",
       settingsFile: f.settingsFile,
     }
     await writeFile(join(work, "production-probe-guard.json"), `${JSON.stringify(guard)}\n`, {
@@ -1126,7 +1126,7 @@ async function main() {
       rows.indexOf(stableOnly) < rows.indexOf(candidate),
       "Opt-in bypassed stable-only discovery",
     )
-    assert.equal(started.version, "0.9.12")
+    assert.equal(started.version, "0.9.16")
     assert.notEqual(started.pid, baselinePid, "Diagnostic probe reused the baseline PID")
     assert.equal(started.detail.targetSource, guard.targetSha)
     assert.equal(started.detail.probeSource, guard.harnessSha)

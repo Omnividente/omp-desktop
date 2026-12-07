@@ -14,8 +14,8 @@ import { createServer } from "node:net"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { callWebviewFunction, TARGET_VERSION, webviewValue } from "./production-smoke-guards.mjs"
 
-const BASE_COMMIT = "dba7f41a77c4b957b45527a591cdfdb0be5f252f"
-const BASE_TAG_OBJECT = "c6a574bfccad037bd66cf52b8c8294cdf598e477"
+const BASE_COMMIT = "88a950ab3394b763d835ec2c120c6109acca54f3"
+const BASE_TAG_OBJECT = "3e15c3b8ab28e5413ce577c1e081f1f6184b2f44"
 const WEBVIEW2_DOC =
   "https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/debug-visual-studio-code#using-an-environment-variable"
 // Microsoft documents WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port
@@ -947,12 +947,12 @@ async function main() {
   )
   const receipt = JSON.parse(await readFile(receiptPath, "utf8"))
   requireThat(receipt.repository === "Omnividente/omp-desktop", "Receipt repository mismatch")
-  await validateRelease(receipt.base, "0.9.12")
+  await validateRelease(receipt.base, "0.9.16")
   await validateRelease(receipt.target, TARGET_VERSION)
   requireThat(
     receipt.base.commit === BASE_COMMIT &&
       receipt.base.tagObjectSha === BASE_TAG_OBJECT &&
-      String(receipt.base.releaseId) === "438773398",
+      String(receipt.base.releaseId) === "453930784",
     "Fixed base identity mismatch",
   )
   requireThat(

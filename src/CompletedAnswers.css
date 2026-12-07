@@ -9,15 +9,29 @@
   background: var(--panel);
 }
 
+.completed-answers.is-expanded {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+.completed-answers.is-expanded .completed-answer-body {
+  flex: 1 1 auto;
+}
+
+/* display:none keeps the terminal at its current grid instead of refitting it to zero height. */
+.completed-answers.is-expanded + .terminal-pane-console {
+  display: none;
+}
+
 .completed-answers-toolbar {
   display: flex;
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
+  gap: 6px;
+  padding: 4px 12px;
   color: var(--text-soft);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .completed-answers-toolbar > strong {
@@ -45,8 +59,13 @@
   cursor: pointer;
 }
 
+.completed-answers-toolbar button {
+  min-height: 28px;
+  padding: 3px 8px;
+}
+
 .completed-answers-toolbar button:hover:not(:disabled),
-.completed-answer-warning button:hover {
+.completed-answer-warning button:hover:not(:disabled) {
   color: var(--text);
   border-color: var(--accent);
 }

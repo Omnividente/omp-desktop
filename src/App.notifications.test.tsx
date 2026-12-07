@@ -125,6 +125,7 @@ const bootstrap: BootstrapPayload = {
     language: "ru",
     desktopTheme: "dark",
     desktopUpdatePrereleases: false,
+    completedAnswersExpandFill: false,
     appFontFamily: "Inter",
     appFontSize: 16,
     terminalFontFamily: "monospace",
@@ -227,7 +228,7 @@ describe("terminal completion notification payloads", () => {
       sessions: [{ ...bootstrap.sessions[0], title: label }],
     })
     await act(async () => root.render(<App />))
-    const resume = container.querySelector<HTMLButtonElement>(".recent-resume")
+    const resume = container.querySelector<HTMLButtonElement>(".workspace-resume")
     expect(resume).not.toBeNull()
     await act(async () => resume!.click())
     expect(api.startTerminal).toHaveBeenCalledTimes(1)

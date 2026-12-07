@@ -142,6 +142,12 @@
   tab-size: 4;
 }
 
+/* Presentation only: Markdown tokens and literal clipboard text stay untouched. */
+.is-code-wrapped .markdown-content .markdown-code-block pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .markdown-content .markdown-code-block pre code {
   padding: 0;
   border: 0;

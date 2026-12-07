@@ -8,7 +8,9 @@ import type { TerminalTab } from "./types"
 import { reorderTerminalTabs } from "./uiUtils"
 
 vi.mock("./TerminalView", () => ({
-  TerminalView: ({ terminalId }: { terminalId: string }) => <div data-terminal-view={terminalId} />,
+  TerminalView: ({ tab, terminalFontSize }: { tab: TerminalTab; terminalFontSize: number }) => (
+    <div data-terminal-view={tab.id} data-font-size={terminalFontSize} />
+  ),
 }))
 
 ;(
@@ -50,6 +52,9 @@ function Harness({
   activeTabId = "terminal-1",
   focusRequest = null,
   visibleTabs,
+  terminalFontSize = 14,
+  launching = null,
+  onSetTabWorkingLabel,
 }: {
   startingTabs?: TerminalTab[]
   closeResult?: Promise<boolean>
@@ -58,6 +63,9 @@ function Harness({
   activeTabId?: string | null
   focusRequest?: { terminalId: string; sequence: number } | null
   visibleTabs?: TerminalTab[]
+  terminalFontSize?: number
+  launching?: string | null
+  onSetTabWorkingLabel?: (terminalId: string, value: string | null) => void
 } = {}) {
   const [tabs, setTabs] = useState(startingTabs)
   return (
@@ -65,9 +73,10 @@ function Harness({
       activeTabId={activeTabId}
       focusRequest={focusRequest}
       language="en"
+      completedAnswersExpandFill={false}
       terminalFontFamily="monospace"
-      terminalFontSize={14}
-      launching={null}
+      terminalFontSize={terminalFontSize}
+      launching={launching}
       installingDesktopUpdate={false}
       ompConfig={null}
       runtime={{
@@ -123,6 +132,14 @@ function Harness({
       onSwitch={vi.fn()}
       onTogglePrimaryProviderPin={vi.fn()}
       onToggleTitlePin={vi.fn()}
+      onSetTabTextSize={(id, textSizeOverride) =>
+        setTabs((current) =>
+          current.map((currentTab) =>
+            currentTab.id === id ? { ...currentTab, textSizeOverride } : currentTab,
+          ),
+        )
+      }
+      onSetTabWorkingLabel={onSetTabWorkingLabel}
     />
   )
 }
@@ -171,6 +188,115 @@ describe("TerminalWorkspace tab drag and drop", () => {
     act(() => dispatchDrag(tabs()[2]!, tabs()[0]!))
     expect(labels()).toEqual(["First", "Second", "Third"])
   })
+})
+
+describe("TerminalWorkspace temporary text size", () => {
+  it("uses the current default until overridden, isolates open tabs, and suspends the control while a launch is pending", () => {
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const render = (activeTabId: string, terminalFontSize = 14, launching: string | null = null) =>
+      act(() => root.render(<Harness {...{ activeTabId, terminalFontSize, launching }} />))
+    const select = () =>
+      container.querySelector<HTMLSelectElement>('select[aria-label="Text size in this tab"]')!
+    const change = (value: string) => {
+      const field = select()
+      field.value = value
+      act(() => field.dispatchEvent(new Event("change", { bubbles: true })))
+    }
+    const size = (id: string) =>
+      container
+        .querySelector(`[data-terminal-view="terminal-${id}"]`)
+        ?.getAttribute("data-font-size")
+
+    try {
+      render("terminal-1")
+      expect(select().selectedOptions[0]?.textContent).toBe("Default: 14 px")
+      change("24")
+      expect([size("1"), size("2")]).toEqual(["24", "14"])
+      const firstTerminal = container.querySelector('[data-terminal-view="terminal-1"]')
+      render("terminal-2", 16)
+      expect(select().value).toBe("")
+      expect([size("1"), size("2")]).toEqual(["24", "16"])
+      change("8")
+      render("terminal-1", 16)
+      expect(select().value).toBe("24")
+      expect(container.querySelector('[data-terminal-view="terminal-1"]')).toBe(firstTerminal)
+      change("")
+      expect([size("1"), size("2")]).toEqual(["16", "8"])
+      render("terminal-1", 16, "new")
+      expect(select().disabled).toBe(true)
+      render("terminal-3", 16)
+      expect([select().disabled, select().value, size("3")]).toEqual([false, "", "16"])
+      expect(size("2")).toBe("8")
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+})
+
+it("revokes the working-name editor when its original tab ceases to be active", () => {
+  const box = document.createElement("div")
+  document.body.appendChild(box)
+  const root = createRoot(box)
+  const save = vi.fn()
+  const render = (activeTabId: string) =>
+    act(() => root.render(<Harness activeTabId={activeTabId} onSetTabWorkingLabel={save} />))
+  try {
+    render("terminal-1")
+    act(() => box.querySelector<HTMLButtonElement>(".terminal-tab-label-trigger")!.click())
+    const original = box.querySelector<HTMLFormElement>(".terminal-tab-label-form")!
+    expect(original.isConnected).toBe(true)
+    render("terminal-2")
+    expect(box.querySelector(".terminal-tab-label-dialog")).toBeNull()
+    act(() => original.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+    expect(save).not.toHaveBeenCalled()
+    render("terminal-1")
+    expect(box.querySelector(".terminal-tab-label-dialog")).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    box.remove()
+  }
+})
+
+it("uses the working name for previous-tab navigation and keeps its automatic name searchable", () => {
+  const box = document.createElement("div")
+  document.body.appendChild(box)
+  const root = createRoot(box)
+  const startingTabs = [
+    { ...tab("terminal-1", "Automatic original"), workingLabel: "Investigate startup" },
+    tab("terminal-2", "Other"),
+  ]
+  const render = (activeTabId: string) =>
+    act(() => root.render(<Harness {...{ startingTabs, activeTabId }} />))
+  try {
+    render("terminal-1")
+    render("terminal-2")
+    const previous = box.querySelector<HTMLButtonElement>(".terminal-previous-tab")!
+    expect(previous.title).toBe("Return to tab “Investigate startup”")
+    act(() => previous.click())
+    expect(document.activeElement).toBe(previous)
+    act(() => box.querySelector<HTMLButtonElement>(".terminal-tab-picker-trigger")!.click())
+    const picker = box.querySelector<HTMLElement>(".terminal-tab-picker")!
+    const input = picker.querySelector<HTMLInputElement>("input[type=search]")!
+    for (const needle of ["Investigate startup", "Automatic original"]) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          needle,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      const results = picker.querySelectorAll(".terminal-tab-picker-results button")
+      expect(results).toHaveLength(1)
+      expect(results[0].textContent).toContain("Investigate startup")
+      expect(results[0].textContent).toContain("Automatic original")
+    }
+  } finally {
+    act(() => root.unmount())
+    box.remove()
+  }
 })
 
 describe("TerminalWorkspace keyboard tab reorder", () => {
@@ -409,7 +535,7 @@ describe("TerminalWorkspace last-tab focus", () => {
     closeButton().focus()
     act(() => closeButton().click())
     expect(primaryAction().disabled).toBe(true)
-    expect(document.activeElement).toBe(container.querySelector(".hero-path"))
+    expect(document.activeElement).toBe(container.querySelector(".workspace-path"))
   })
 
   it("preserves focus moved outside while an async close is pending", async () => {
