@@ -26,6 +26,7 @@ import {
   checkOmpUpdate,
   closeSavedTerminal,
   closeTerminal,
+  copyWorkspaceLaunchPreset,
   discardSwitchInputRecovery,
   deleteSession,
   errorMessage,
@@ -2391,6 +2392,53 @@ function App() {
     }
   }, [isInstallingClientUpdate, lang, lastClosedSavedTab, launchSession, payload, showError])
 
+  const copyProjectPreset = useCallback(
+    async (
+      source: WorkspaceSummary,
+      destination: WorkspaceSummary,
+      preset: WorkspaceLaunchPreset,
+    ) => {
+      if (currentWorkspacePathRef.current !== source.path) return false
+      try {
+        const copied = await copyWorkspaceLaunchPreset({
+          sourcePath: source.path,
+          sourceKey: source.key,
+          destinationPath: destination.path,
+          destinationKey: destination.key,
+          preset,
+        })
+        setPayload((current) => {
+          if (
+            !current?.workspaces.some(
+              (workspace) =>
+                workspace.key === destination.key &&
+                workspace.path === destination.path &&
+                workspace.pinned,
+            )
+          )
+            return current
+          const presets = current.settings.workspaceLaunchPresets ?? {}
+          const existing = presets[destination.key] ?? []
+          if (existing.length >= 8 || existing.some((item) => item.name === copied.name))
+            return current
+          return {
+            ...current,
+            settings: {
+              ...current.settings,
+              workspaceLaunchPresets: { ...presets, [destination.key]: [...existing, copied] },
+            },
+          }
+        })
+        showNotice(t(lang, "projectLaunchPresetCopied"))
+        return true
+      } catch (error) {
+        showError(errorMessage(error, lang))
+        return false
+      }
+    },
+    [lang, showError, showNotice],
+  )
+
   const openAndRereadSession = useCallback(
     async (session: SessionSummary) => {
       if (
@@ -4023,6 +4071,16 @@ function App() {
             )
           }
           onSave={(previous, preset) => saveProjectPreset(presetEditorWorkspace, previous, preset)}
+          copyTargets={
+            presetEditorWorkspace.pinned
+              ? payload.workspaces.filter(
+                  (workspace) => workspace.pinned && workspace.key !== presetEditorWorkspace.key,
+                )
+              : []
+          }
+          onCopy={(destination, preset) =>
+            copyProjectPreset(presetEditorWorkspace, destination, preset)
+          }
           presets={projectPresets}
           initialPreset={savedProjectPreset ?? projectPresets[0] ?? null}
           workspaceName={presetEditorWorkspace.name}

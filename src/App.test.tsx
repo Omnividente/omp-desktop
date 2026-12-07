@@ -61,6 +61,7 @@ vi.mock("./api", async (importOriginal) => ({
   bootstrap: vi.fn(),
   resolveStartupWorkspace: vi.fn(),
   addWorkspace: vi.fn(),
+  copyWorkspaceLaunchPreset: vi.fn(),
   removeWorkspace: vi.fn(),
   deleteSession: vi.fn(),
   readSessionAnswers: vi.fn(),
@@ -3127,6 +3128,95 @@ describe("App lifecycle serialization", () => {
       false,
       second.model,
     )
+  })
+
+  it("copies only an explicitly chosen saved preset to an added project without switching or starting", async () => {
+    const source = { ...bootstrap.workspaces[0], pinned: true }
+    const destination = { ...source, key: "target", path: "C:/fixture/target", pinned: true }
+    const another = { ...destination, key: "another", path: "C:/fixture/another" }
+    const inferred = { ...destination, key: "inferred", path: "C:/fixture/inferred", pinned: false }
+    const preset = {
+      name: "Review",
+      model: { selector: "provider/Initial", thinkingLevel: "auto" },
+    }
+    const initial: BootstrapPayload = {
+      ...bootstrap,
+      workspaces: [source, destination, another, inferred],
+      settings: {
+        ...bootstrap.settings,
+        lastWorkspace: source.path,
+        recentWorkspaces: [source.path, destination.path, another.path],
+        workspaceLaunchPresets: { [source.key]: [preset] },
+      },
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    vi.mocked(api.copyWorkspaceLaunchPreset)
+      .mockRejectedValueOnce({
+        code: "workspace_preset_copy_duplicate",
+        message: "do not show this raw fallback",
+      })
+      .mockResolvedValue(preset)
+    await act(async () => root.render(<App />))
+    const button = (where: string, label: string) =>
+      Array.from(element<HTMLElement>(where).querySelectorAll<HTMLButtonElement>("button")).find(
+        (candidate) => candidate.textContent === label,
+      )!
+    await act(async () => button(".project-preset-actions", t("ru", "projectLaunchPreset")).click())
+    const dialog = ".project-preset-dialog"
+    const copyTrigger = () => button(dialog, t("ru", "projectLaunchPresetCopy"))
+    await act(async () => copyTrigger().click())
+    const target = () => element<HTMLSelectElement>(dialog + " select")
+    expect(document.activeElement).toBe(target())
+    expect(Array.from(target().options, (option) => option.value)).toEqual([
+      "",
+      destination.key,
+      another.key,
+    ])
+    expect(target().options[1].textContent).toContain(destination.path)
+    expect(target().options[2].textContent).toContain(another.path)
+    const submit = () => button(dialog, t("ru", "projectLaunchPresetCopyAction"))
+    expect(submit().disabled).toBe(true)
+    await act(async () => {
+      target().value = destination.key
+      target().dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    const readablePath = element<HTMLElement>(dialog + " .project-preset-target-path")
+    expect(readablePath.textContent).toBe(destination.path)
+    expect(target().getAttribute("aria-describedby")).toBe(readablePath.id)
+    expect(api.copyWorkspaceLaunchPreset).not.toHaveBeenCalled()
+    await act(async () => button(dialog, t("ru", "cancel")).click())
+    expect(document.activeElement).toBe(copyTrigger())
+    expect(api.copyWorkspaceLaunchPreset).not.toHaveBeenCalled()
+    await act(async () => copyTrigger().click())
+    expect(target().value).toBe("")
+    await act(async () => {
+      target().value = destination.key
+      target().dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    vi.mocked(api.saveWorkspaceSelection).mockClear()
+    vi.mocked(api.bootstrap).mockClear()
+    vi.mocked(api.loadOmpConfig).mockClear()
+    await act(async () => submit().click())
+    expect(container.textContent).toContain("Он не изменён.")
+    expect(container.textContent).not.toContain("do not show this raw fallback")
+    expect(target().value).toBe(destination.key)
+    expect(api.copyWorkspaceLaunchPreset).toHaveBeenCalledTimes(1)
+    vi.mocked(api.copyWorkspaceLaunchPreset).mockClear()
+    await act(async () => submit().click())
+    expect(api.copyWorkspaceLaunchPreset).toHaveBeenCalledExactlyOnceWith({
+      sourcePath: source.path,
+      sourceKey: source.key,
+      destinationPath: destination.path,
+      destinationKey: destination.key,
+      preset,
+    })
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    expect(api.saveWorkspaceSelection).not.toHaveBeenCalled()
+    expect(api.bootstrap).not.toHaveBeenCalled()
+    expect(api.loadOmpConfig).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(copyTrigger())
+    expect(container.textContent).toContain(t("ru", "projectLaunchPresetCopied"))
   })
 
   it("requires a fresh selection when a preset changes under the same name", async () => {

@@ -130,6 +130,10 @@ fn parse_internal_error_code(default_code: &str, error: &str) -> (String, String
             | "omp_command_failed"
             | "terminal_restart_stopped"
             | "reopen_session_unavailable"
+            | "workspace_preset_copy_project_changed"
+            | "workspace_preset_copy_stale"
+            | "workspace_preset_copy_duplicate"
+            | "workspace_preset_copy_full"
     ) {
         return (default_code.to_owned(), error.to_owned());
     }
@@ -255,6 +259,16 @@ where
             .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
             .collect(),
     ))
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceLaunchPresetCopy {
+    pub source_path: String,
+    pub source_key: String,
+    pub destination_path: String,
+    pub destination_key: String,
+    pub preset: WorkspaceLaunchPreset,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
