@@ -7,6 +7,7 @@ import type {
   ImportSessionRequest,
   OmpConfigSnapshot,
   OmpUpdateInfo,
+  ProjectInstructionFile,
   SessionTranscript,
   ResourceHealthSnapshot,
   RuntimeInfo,
@@ -183,6 +184,14 @@ export function addWorkspace(path: string): Promise<BootstrapPayload> {
 
 export function renameWorkspace(path: string, name: string): Promise<BootstrapPayload> {
   return invokeBootstrap("rename_workspace", { path, name })
+}
+
+export function setWorkspaceGroup(
+  path: string,
+  expectedKey: string,
+  group: string | null,
+): Promise<string | null> {
+  return invokeBootstrap("set_workspace_group", { path, expectedKey, group })
 }
 
 export function removeWorkspace(path: string): Promise<BootstrapPayload> {
@@ -435,6 +444,11 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     en: "Failed to rename the project",
 
     zh: "重命名项目失败",
+  },
+  workspace_group_failed: {
+    ru: "Не удалось изменить группу проекта",
+    en: "Failed to change the project group",
+    zh: "无法更改项目分组",
   },
   workspace_remove_failed: {
     ru: "Не удалось удалить проект из списка",
@@ -771,4 +785,8 @@ function parseBackendError(error: unknown): BackendError {
     }
   }
   return { message: raw || undefined }
+}
+
+export function readProjectInstructions(path: string, workspaceKey: string) {
+  return invoke<ProjectInstructionFile[]>("read_project_instructions", { path, workspaceKey })
 }

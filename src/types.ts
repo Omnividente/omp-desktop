@@ -61,6 +61,7 @@ export interface AppSettings {
   lastWorkspace: string | null
   workspaceNames: Record<string, string>
   workspaceLaunchPresets?: Record<string, WorkspaceLaunchPreset[]>
+  workspaceGroups?: Record<string, string>
   hiddenWorkspaces: string[]
   sessionTitlePins: Record<string, string>
   primaryProviderPins: string[]
@@ -188,6 +189,13 @@ export interface SessionTranscript {
   malformedRecords: number
   incompleteLastRecord: boolean
   savedSchedule?: { count: number; earliestDueAt: number }
+}
+
+export interface ProjectInstructionFile {
+  name: string
+  preview:
+    | { status: "ready"; text: string }
+    | { status: "missing" | "unavailable" | "too_large" | "not_utf8" }
 }
 
 export interface WorkspaceSummary {

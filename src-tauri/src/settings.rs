@@ -702,6 +702,11 @@ fn recover_settings_fields(original: &[u8]) -> AppSettings {
             .take(MAX_RECOVERED_SETTINGS_ITEMS)
             .collect();
     }
+    if let Some(values) =
+        recover_top_level_json_field::<BTreeMap<String, String>>(&text, "workspaceGroups")
+    {
+        recovered.workspace_groups = crate::models::sanitize_workspace_groups(values);
+    }
     if let Some(mut values) = recover_top_level_json_field::<Vec<String>>(&text, "hiddenWorkspaces")
     {
         values.truncate(MAX_RECOVERED_SETTINGS_ITEMS);
@@ -2252,6 +2257,7 @@ mod tests {
           "sessionRoot": "C:/private/sessions",
           "recentWorkspaces": ["C:/work/project"],
           "workspaceNames": {"C:/work/project": "Project"},
+          "workspaceGroups": {"C:/work/project": "  Group  ", "C:/bad": "x\ny"},
           "hiddenWorkspaces": ["C:/work/hidden"],
           "sessionTitlePins": {"C:/private/sessions/a.jsonl": "Pinned"},
           "primaryProviderPins": ["C:/private/sessions/a.jsonl"],
@@ -2281,6 +2287,8 @@ mod tests {
             recovered.workspace_names.get("C:/work/project"),
             Some(&"Project".to_owned())
         );
+        assert_eq!(recovered.workspace_groups.len(), 1);
+        assert_eq!(recovered.workspace_groups["C:/work/project"], "Group");
         assert_eq!(recovered.hidden_workspaces, ["C:/work/hidden"]);
         let session_key = crate::sessions::path_key("C:/private/sessions/a.jsonl");
         assert_eq!(
