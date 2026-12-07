@@ -2555,6 +2555,85 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("opens an empty project from the compact rail without launching a terminal", async () => {
+    const fixture = workspacePayload("Alpha", "Beta")
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: fixture.workspaces.map((project) =>
+        project.key === "beta" ? { ...project, sessionCount: 0 } : project,
+      ),
+      sessions: fixture.sessions.filter((session) => session.projectKey !== "beta"),
+      settings: { ...fixture.settings, language: "en", railMode: "collapsed" },
+    })
+    await act(async () => root.render(<App />))
+    const trigger = element(".project-switcher-trigger")
+    element(".rail-open-folder").focus()
+    await act(async () => trigger.click())
+    const input = element<HTMLInputElement>(".project-switcher input")
+    expect(document.activeElement).toBe(input)
+    expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(2)
+    await act(async () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    )
+    expect(container.querySelector(".project-switcher")).not.toBeNull()
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set
+      setValue?.call(input, "C:/fixture/Beta")
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(container.querySelector(".project-switcher")).toBeNull()
+    expect(element(".topbar-context").textContent).toContain("Beta")
+    expect(element("#workspace-main").textContent).toContain("Beta")
+    expect(element(".project-rail").classList.contains("is-compact")).toBe(true)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(trigger)
+
+    await act(async () => trigger.click())
+    const reopened = element<HTMLInputElement>(".project-switcher input")
+    expect(reopened.value).toBe("")
+    await act(async () =>
+      reopened.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it("keeps a running terminal while the project switcher opens another overview", async () => {
+    const fixture = workspacePayload("Fixture", "Other")
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: [bootstrap.workspaces[0], fixture.workspaces[1]],
+      sessions: [bootstrap.sessions[0], fixture.sessions[1]],
+      settings: { ...fixture.settings, language: "en", railMode: "autoHide" },
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".workspace-continuation .workspace-resume").click())
+    const pane = element(".terminal-pane.is-active")
+    element(".terminal-tab > button").focus()
+    const trigger = element(".project-switcher-trigger")
+    await act(async () => trigger.click())
+    const result = [
+      ...container.querySelectorAll<HTMLButtonElement>(".project-switcher-result"),
+    ].find((button) => button.textContent?.includes("C:/fixture/Other"))
+    expect(result).toBeDefined()
+    await act(async () => result!.click())
+    expect(element(".workspace-home h1").textContent).toBe("Other")
+    expect(document.activeElement).toBe(trigger)
+    expect(element(".terminal-pane")).toBe(pane)
+    expect(container.querySelector(".terminal-pane.is-active")).toBeNull()
+    expect(invokeMock.mock.calls.some(([command]) => command === "close_terminal")).toBe(false)
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    await act(async () => element(".terminal-tab > button").click())
+    expect(element(".terminal-pane.is-active")).toBe(pane)
+  })
+
   it.each([
     ["expanded", "ru", ".project-actions button:first-child"],
     ["expanded", "ru", ".project-remove"],

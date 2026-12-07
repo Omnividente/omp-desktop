@@ -69,6 +69,7 @@ import { sessionModelSelection } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
+import { ProjectSwitcher } from "./ProjectSwitcher"
 import { ProjectRail } from "./ProjectRail"
 import {
   hasMatchingProjectPresetEvidence,
@@ -318,6 +319,7 @@ function App() {
   } | null>(null)
   const [dialogueSearchWorkspaceKey, setDialogueSearchWorkspaceKey] = useState<string | null>(null)
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string | null>(null)
+  const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false)
   const selectedWorkspace = useMemo(() => {
     if (!payload || !selectedWorkspaceKey) return null
     return payload.workspaces.find((workspace) => workspace.key === selectedWorkspaceKey) ?? null
@@ -3524,6 +3526,7 @@ function App() {
     !pendingOmpImportPath &&
     !transcriptSession &&
     !dialogueSearchOpen &&
+    !projectSwitcherOpen &&
     !showInstructions &&
     !presetEditorWorkspace &&
     !navigationTabPickerOpen,
@@ -3588,6 +3591,7 @@ function App() {
         incidentCenterOpen ||
         presetEditorWorkspace ||
         dialogueSearchOpen ||
+        projectSwitcherOpen ||
         resourceHealthOpen ||
         settingsOpen ||
         codexOpen ||
@@ -3651,6 +3655,7 @@ function App() {
     navigationOpen,
     navigationTabPickerOpen,
     dialogueSearchOpen,
+    projectSwitcherOpen,
     launchSession,
     openFolder,
     ompFilePickerOpen,
@@ -3770,9 +3775,51 @@ function App() {
         onUpdate={() => void launchUpdate()}
         refreshing={refreshing}
         runtime={payload.runtime}
+        canSwitchProject={payload.workspaces.length > 0}
+        projectSwitcherOpen={projectSwitcherOpen}
+        onOpenProjectSwitcher={(trigger) => {
+          if (
+            document.querySelector('[aria-modal="true"]') ||
+            launchingRef.current ||
+            isInstallingClientUpdate()
+          )
+            return
+          // WebView pointer and assistive activation need not focus a clicked button.
+          trigger.focus({ preventScroll: true })
+          setProjectSwitcherOpen(true)
+        }}
         selectedWorkspace={selectedWorkspace}
         updateInfo={updateInfo}
       />
+
+      {projectSwitcherOpen && (
+        <ProjectSwitcher
+          language={lang}
+          projects={payload.workspaces}
+          currentKey={selectedWorkspace?.key ?? null}
+          onClose={() => setProjectSwitcherOpen(false)}
+          onSelect={(key, fromEnter) => {
+            if (
+              launchingRef.current ||
+              isInstallingClientUpdate() ||
+              !payload.workspaces.some((project) => project.key === key)
+            )
+              return
+            ++workspaceSelectionRequestRef.current
+            ++sessionSelectionRequestRef.current
+            ++tabSelectionRequestRef.current
+            for (const [terminalId, pending] of pendingLaunchDiscoveriesRef.current) {
+              pendingLaunchDiscoveriesRef.current.set(terminalId, { ...pending, superseded: true })
+            }
+            setSelectedWorkspaceKey(key)
+            setSelectedSessionPath(null)
+            setSearch("")
+            setActiveTabId(null)
+            navigationEnterHeld.current = fromEnter
+            setProjectSwitcherOpen(false)
+          }}
+        />
+      )}
 
       <div className="app-notices">
         {(ompConfigLoading || ompConfigError) && (
@@ -3860,6 +3907,7 @@ function App() {
         <ProjectRail
           autoHidePaused={
             dialogueSearchOpen ||
+            projectSwitcherOpen ||
             codexOpen ||
             ompFilePickerOpen ||
             copySession !== null ||
