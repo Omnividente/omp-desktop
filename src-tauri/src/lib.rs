@@ -4,6 +4,7 @@
 mod content_links;
 mod desktop_updater;
 mod diagnostics;
+mod dialogue_export;
 mod models;
 mod omp_bridge;
 mod omp_command;
@@ -2166,6 +2167,7 @@ pub fn run() {
             import_sessions,
             list_codex_sessions,
             read_session_transcript,
+            dialogue_export::save_loaded_dialogue,
             read_session_answers,
             read_project_instructions,
             read_transcript_page,

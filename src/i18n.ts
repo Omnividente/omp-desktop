@@ -576,12 +576,16 @@ export const UI_TEXT = {
     copyMessage: "Копировать текст",
     copyMarkdown: "Копировать Markdown",
     transcriptCopyDialogue: "Копировать загруженный диалог (Markdown)",
+    transcriptSaveDialogue: "Сохранить диалог (.md)…",
+    transcriptSaveDialogueBusy: "Сохраняем диалог…",
+    transcriptSaveDialogueSuccess: "Сохранено: {filename}",
+    transcriptSaveDialogueError: "Не удалось сохранить диалог. Попробуйте другую папку.",
     transcriptCopyHint:
-      "В системный буфер попадёт весь загруженный диалог, включая личные данные. Поиск и фильтры не ограничивают копию.",
+      "Копирование помещает диалог в буфер, сохранение создаёт новый файл в выбранной папке. Личные данные остаются, поиск и фильтры не ограничивают содержимое.",
     transcriptCopyTooLarge:
-      "Диалог слишком велик для копирования целиком. Копируйте отдельные сообщения.",
+      "Диалог слишком велик для копирования или сохранения целиком. Копируйте отдельные сообщения.",
     transcriptCopyScope:
-      "Загруженный диалог: исходный Markdown сообщений пользователя и ассистента в отдельных блоках. Это не полный экспорт сессии. Служебные записи и вложения не включены; поиск и вид отображения не ограничивают копию.",
+      "Загруженный диалог: исходный Markdown сообщений пользователя и ассистента в отдельных блоках. Это не полный экспорт сессии. Служебные записи и вложения не включены; поиск и вид отображения не ограничивают содержимое.",
     copying: "Копируем…",
     clipboardCopied: "Скопировано",
     completedAnswer: "Готовый ответ",
@@ -1672,12 +1676,16 @@ export const UI_TEXT = {
     copyMessage: "Copy text",
     copyMarkdown: "Copy Markdown",
     transcriptCopyDialogue: "Copy loaded dialogue (Markdown)",
+    transcriptSaveDialogue: "Save loaded dialogue (.md)…",
+    transcriptSaveDialogueBusy: "Saving dialogue…",
+    transcriptSaveDialogueSuccess: "Saved as {filename}",
+    transcriptSaveDialogueError: "Could not save the dialogue. Try another folder.",
     transcriptCopyHint:
-      "Copies all loaded dialogue to the system clipboard, including private data. Search and filters don’t affect what’s copied.",
+      "Copy uses the system clipboard; Save creates a new file in the selected folder. Both include any private data. Search and display filters do not limit the contents.",
     transcriptCopyTooLarge:
-      "The dialogue is too large to copy at once. Copy individual messages instead.",
+      "The dialogue is too large to copy or save at once. Copy individual messages instead.",
     transcriptCopyScope:
-      "Loaded dialogue: original user and assistant Markdown in separate source blocks. This is not a complete session export. Service records and attachments are excluded; search and appearance do not limit the copy.",
+      "Loaded dialogue: original user and assistant Markdown in separate source blocks. This is not a complete session export. Service records and attachments are excluded; search and appearance do not limit the contents.",
     copying: "Copying…",
     clipboardCopied: "Copied",
     completedAnswer: "Completed answer",
@@ -2761,11 +2769,15 @@ export const UI_TEXT = {
     copyMessage: "复制文本",
     copyMarkdown: "复制 Markdown",
     transcriptCopyDialogue: "复制已加载对话（Markdown）",
+    transcriptSaveDialogue: "保存已加载对话（.md）…",
+    transcriptSaveDialogueBusy: "正在保存对话…",
+    transcriptSaveDialogueSuccess: "已保存为 {filename}",
+    transcriptSaveDialogueError: "无法保存对话。请尝试其他文件夹。",
     transcriptCopyHint:
-      "整个已加载对话都会复制到系统剪贴板，包括其中的隐私数据。搜索和显示筛选不会限制复制内容。",
-    transcriptCopyTooLarge: "对话过大，无法整体复制。请逐条复制消息。",
+      "复制会使用系统剪贴板，保存会在所选文件夹中创建新文件。内容可能包含隐私数据，不受搜索和筛选限制。",
+    transcriptCopyTooLarge: "对话过大，无法整体复制或保存。请逐条复制消息。",
     transcriptCopyScope:
-      "已加载对话：用户和助手消息的原始 Markdown，分块保留原文。这不是完整的会话导出。不包含服务记录和附件；搜索和显示方式不会限制复制内容。",
+      "已加载对话：用户和助手消息的原始 Markdown，分块保留原文。这不是完整的会话导出。不包含服务记录和附件；搜索和显示方式不会限制内容。",
     copying: "正在复制…",
     clipboardCopied: "已复制",
     completedAnswer: "已完成回答",

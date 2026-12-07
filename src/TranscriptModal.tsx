@@ -11,6 +11,7 @@ import { MarkdownContent } from "./MarkdownContent"
 import { TranscriptContentCache } from "./transcriptContentCache"
 import { tryCreateTranscriptSearch } from "./transcriptSearch"
 import { CopyButton } from "./CopyButton"
+import { SaveDialogueButton } from "./SaveDialogueButton"
 import { loadedDialogue } from "./loadedDialogue"
 import { ContentActionMenu } from "./ContentActionMenu"
 import { errorMessage, openContentLink } from "./api"
@@ -1095,6 +1096,12 @@ export function TranscriptModal({
                       scope={transcript ?? undefined}
                       lang={lang}
                       onError={onError}
+                    />
+                    <SaveDialogueButton
+                      markdown={dialogueCopyText}
+                      scope={transcriptToken}
+                      lang={lang}
+                      describedBy="transcript-copy-hint"
                     />
                     <span id="transcript-copy-hint">{t(lang, "transcriptCopyHint")}</span>
                   </>
