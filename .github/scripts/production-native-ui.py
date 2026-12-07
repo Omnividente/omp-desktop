@@ -703,7 +703,6 @@ def main(q):
         edit(control(label, "edit"), q["text"])
     elif operation == "shortcut":
         shortcuts = {
-            "previous-control": ("+{TAB}", ["shift+Tab"]),
             "open-folder": ("^+o", ["ctrl+shift+o"]),
             "new-session": ("^n", ["ctrl+n"]),
         }

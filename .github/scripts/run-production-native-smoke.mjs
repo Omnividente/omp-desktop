@@ -462,7 +462,8 @@ async function state(fixture, version, label) {
   await observe([basename(fixture.project), fixture.title], `${label}-workspace`, {
     expectedVersion: version,
   })
-  await click("Open transcript")
+  const historyAction = version === TARGET_VERSION ? "Read history" : "Open transcript"
+  await click(`${historyAction}: ${fixture.title}`)
   await observe([fixture.title, ...fixture.messages.map(({ text }) => text)], `${label}-transcript`)
   await native({ operation: "escape", pid: activePid })
   const settings = JSON.parse(await readFile(fixture.settingsFile, "utf8"))
@@ -720,9 +721,13 @@ async function installRuntime() {
   })
 }
 async function revealRuntimeField() {
-  // The native tree only exposes the lower settings fields after keyboard navigation.
-  await native({ operation: "focus", pid: activePid, name: "Cancel", kind: "button" })
-  await native({ operation: "shortcut", pid: activePid, name: "previous-control" })
+  await native({
+    operation: "focus",
+    pid: activePid,
+    name: "OMP executable",
+    controlId: "omp-executable",
+    kind: "edit",
+  })
 }
 
 async function firstUserJourney() {
@@ -754,9 +759,11 @@ async function firstUserJourney() {
     ["OMP unavailable", "Set the executable path below"],
     "new-user-actionable-discovery-error",
   )
-  // The list label is accessibility metadata, not part of the rendered text.
+  stage = "new-user-runtime-remediation"
+  // Scroll to the actions beside the diagnostic list before checking its accessible name.
+  await native({ operation: "focus", pid: activePid, name: "How to install OMP", kind: "button" })
   await native({ operation: "observe", pid: activePid, texts: ["OMP probe failures"] }, true)
-  await revealRuntimeField()
+  await click("Set OMP executable path")
   await native(
     {
       operation: "value",
@@ -770,7 +777,8 @@ async function firstUserJourney() {
   )
   await observe(["Leave empty to auto-detect"], "new-user-discovery-recovery-guidance")
   await click("Cancel")
-  const hint = "OMP Desktop will launch the agent in the selected folder"
+  stage = "new-user-native-appearance"
+  const hint = "Sessions from this folder appear here. New sessions start in this folder."
   await observe(["Open project folder", hint], "new-user-dark-first-screen-hint", { theme: "dark" })
   await click("Settings")
   await native({ operation: "select", pid: activePid, name: "Interface theme", index: 1 })
@@ -786,7 +794,7 @@ async function firstUserJourney() {
   await close()
   await start("new-user-Chinese-native-restart", TARGET_VERSION, [firstPid])
   await observe(
-    ["打开项目文件夹", "OMP Desktop 将在所选文件夹中启动智能体"],
+    ["打开项目文件夹", "此文件夹中的会话会显示在这里。新会话也会在这里启动。"],
     "new-user-Chinese-persisted",
   )
   await click("设置")
