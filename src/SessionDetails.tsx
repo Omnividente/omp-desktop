@@ -9,11 +9,13 @@ export function SessionDetails({
   lang,
   onError,
   detailsRef,
+  onExpand,
 }: {
   session: SessionSummary
   lang: Lang
   onError: (message: string) => void
   detailsRef?: Ref<HTMLDetailsElement>
+  onExpand?: () => void
 }) {
   const fields = [
     [t(lang, "sessionDetailsId"), session.id],
@@ -25,7 +27,13 @@ export function SessionDetails({
   ]
 
   return (
-    <details className="session-details" ref={detailsRef}>
+    <details
+      className="session-details"
+      onToggle={(event) => {
+        if (event.currentTarget.open) onExpand?.()
+      }}
+      ref={detailsRef}
+    >
       <summary>{t(lang, "sessionDetails")}</summary>
       <div className="session-details-content" tabIndex={0}>
         <p>{t(lang, "sessionDetailsHelp")}</p>

@@ -2645,7 +2645,11 @@ fn parse_transcript_region(
                     continue;
                 }
                 if entry_filter.allows(&value) {
-                    if let Some(mut entry) = transcript_entry_from_value(&value, current_index) {
+                    if let Some(mut entry) = transcript_entry_with_timing(
+                        &value,
+                        current_index,
+                        entry_filter == TranscriptEntryFilter::All,
+                    ) {
                         entry.bookmarkable = bookmark_id.is_some()
                             && entry.category == TranscriptEntryCategory::Dialogue;
                         if entry.dialogue_text.is_some()
@@ -2763,6 +2767,35 @@ fn saved_answer_outcome(role: &str, message: &Value) -> Option<SavedAnswerOutcom
 }
 
 fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<TranscriptEntry> {
+    transcript_entry_with_timing(value, line_index, false)
+}
+
+fn recorded_answer_timing(value: &Value) -> Option<crate::models::TranscriptAnswerTiming> {
+    let message = value.get("message")?;
+    let measured_ms = |name| {
+        message
+            .get(name)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0 && *value <= f64::from(u32::MAX))
+    };
+    let request_ms = measured_ms("duration")?;
+    // Only a completed text answer, not the aborted/error/tool turns around it.
+    if message.get("stopReason").and_then(Value::as_str) != Some("stop")
+        || !is_completed_assistant_answer(value)
+    {
+        return None;
+    }
+    Some(crate::models::TranscriptAnswerTiming {
+        request_ms,
+        first_token_ms: measured_ms("ttft").filter(|value| *value <= request_ms),
+    })
+}
+
+fn transcript_entry_with_timing(
+    value: &Value,
+    line_index: usize,
+    include_timing: bool,
+) -> Option<TranscriptEntry> {
     let event_type = value.get("type").and_then(Value::as_str)?;
     let id = value
         .get("id")
@@ -2817,6 +2850,9 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 context_tokens_before: None,
                 context_tokens_after: None,
                 compaction_method: None,
+                answer_timing: include_timing
+                    .then(|| recorded_answer_timing(value))
+                    .flatten(),
                 model: message
                     .get("model")
                     .and_then(Value::as_str)
@@ -2845,6 +2881,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 context_tokens_after: None,
                 compaction_method: None,
                 model: Some(model),
+                answer_timing: None,
             })
         }
         "compaction" => {
@@ -2869,6 +2906,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 dialogue_text: None,
                 category: TranscriptEntryCategory::Compaction,
                 kind: None,
+                answer_timing: None,
                 context_tokens_before: count("tokensBefore"),
                 context_tokens_after: count("tokensAfter"),
                 compaction_method: match value.get("method").and_then(Value::as_str) {
@@ -2901,6 +2939,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 context_tokens_after: None,
                 compaction_method: None,
                 model: None,
+                answer_timing: None,
             })
         }
         "custom" | "custom_message" => {
@@ -2946,6 +2985,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 context_tokens_after: None,
                 compaction_method: None,
                 model: None,
+                answer_timing: None,
             })
         }
         _ => None,
@@ -7658,6 +7698,60 @@ mod tests {
             &expected
         ));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn answer_timing_uses_only_valid_numbers_on_the_same_completed_answer() {
+        let row = serde_json::json!({
+            "type": "message",
+            "duration": 980.0,
+            "message": {
+                "role": "assistant", "content": [{"type":"text","text":"fixture"}],
+                "stopReason": "stop", "duration": 520.25, "ttft": 200.5
+            }
+        });
+        let timing = super::transcript_entry_with_timing(&row, 0, true)
+            .unwrap()
+            .answer_timing
+            .unwrap();
+        assert_eq!(timing.request_ms, 520.25);
+        assert_eq!(timing.first_token_ms, Some(200.5));
+        assert!(super::transcript_entry_with_timing(&row, 0, false)
+            .unwrap()
+            .answer_timing
+            .is_none());
+
+        for invalid in [
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!("5"),
+            serde_json::Value::Null,
+            serde_json::json!(1.0e11),
+        ] {
+            let mut changed = row.clone();
+            changed["message"]["duration"] = invalid;
+            assert!(super::recorded_answer_timing(&changed).is_none());
+        }
+        let mut coincident = row.clone();
+        coincident["message"]["ttft"] = serde_json::json!(520.25);
+        assert_eq!(
+            super::recorded_answer_timing(&coincident)
+                .unwrap()
+                .first_token_ms,
+            Some(520.25)
+        );
+        let mut changed = row.clone();
+        changed["message"]["ttft"] = serde_json::json!(980.0);
+        let value = serde_json::to_value(super::recorded_answer_timing(&changed).unwrap()).unwrap();
+        assert_eq!(value, serde_json::json!({"requestMs": 520.25}));
+        for reason in ["aborted", "error", "length", "toolUse"] {
+            let mut changed = row.clone();
+            changed["message"]["stopReason"] = serde_json::json!(reason);
+            assert!(super::recorded_answer_timing(&changed).is_none());
+        }
+        let mut non_answer = row;
+        non_answer["message"]["content"] = serde_json::json!([{"type":"toolCall","name":"read"}]);
+        assert!(super::recorded_answer_timing(&non_answer).is_none());
     }
 
     #[test]

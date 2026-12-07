@@ -171,6 +171,11 @@ export interface SessionSummary {
   primaryProviderPinned: boolean
 }
 
+export interface TranscriptAnswerTiming {
+  requestMs: number
+  firstTokenMs?: number
+}
+
 export interface TranscriptEntry {
   id: string
   bookmarkable?: boolean
@@ -185,6 +190,7 @@ export interface TranscriptEntry {
   kind?: string
   model?: string
   answerOutcome?: "interrupted" | "error" | "limit"
+  answerTiming?: TranscriptAnswerTiming
 }
 
 export interface SessionTranscript {

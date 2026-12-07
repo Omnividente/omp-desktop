@@ -1021,6 +1021,14 @@ pub enum SavedAnswerOutcome {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TranscriptAnswerTiming {
+    pub request_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
     pub id: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1040,6 +1048,8 @@ pub struct TranscriptEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compaction_method: Option<TranscriptCompactionMethod>,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_timing: Option<TranscriptAnswerTiming>,
 }
 
 /// Numeric metadata only; an unsent scheduled prompt is not transcript content.
