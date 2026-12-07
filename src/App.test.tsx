@@ -1780,6 +1780,32 @@ describe("App lifecycle serialization", () => {
     expect(container.querySelector(".project-dialogue-hit")).toBeNull()
   })
 
+  it.each(["ctrlKey", "metaKey"] as const)(
+    "keeps a running terminal open on Shift + %s + W but handles plain close",
+    async (modifier) => {
+      await mountAndResume()
+      vi.mocked(confirm).mockResolvedValue(false)
+      const dispatchClose = async (shiftKey: boolean) => {
+        const event = new KeyboardEvent("keydown", {
+          code: "KeyW",
+          [modifier]: true,
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+        })
+        await act(async () => element(".app-shell").dispatchEvent(event))
+        return event.defaultPrevented
+      }
+
+      expect(await dispatchClose(true)).toBe(false)
+      expect(confirm).not.toHaveBeenCalled()
+      expect(container.querySelectorAll(".terminal-tab")).toHaveLength(1)
+      expect(await dispatchClose(false)).toBe(true)
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(container.querySelectorAll(".terminal-tab")).toHaveLength(1)
+    },
+  )
+
   it("opens the selected project overview without closing its running terminal", async () => {
     await mountAndResume()
     const pane = element(".terminal-pane")
