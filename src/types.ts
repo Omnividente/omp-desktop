@@ -583,6 +583,7 @@ export type TerminalActivity = "idle" | "thinking" | "error"
 export interface TerminalTab {
   id: string
   label: string
+  workingLabel?: string
   pinnedTitle: string | null
   cwd: string
   processId: number | null

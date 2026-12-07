@@ -3538,9 +3538,16 @@ button:disabled {
 
 .terminal-tab-tools {
   display: flex;
+  align-items: stretch;
+}
+
+.terminal-tab-tools > button {
+  width: 35px;
+  padding: 0;
 }
 
 .terminal-previous-tab,
+.terminal-tab-label-trigger,
 .terminal-tab-picker-trigger {
   width: 35px;
   display: grid;
@@ -3556,6 +3563,7 @@ button:disabled {
 }
 
 .terminal-previous-tab:not(:disabled):hover,
+.terminal-tab-label-trigger:hover:not(:disabled),
 .terminal-tab-picker-trigger:hover {
   color: var(--accent);
   background: var(--chrome-hover-surface, #242925);
@@ -3635,6 +3643,7 @@ button:disabled {
   color: var(--chrome-text-soft, #7c857f);
 }
 
+.terminal-tab-label-trigger:focus-visible,
 .terminal-tab-picker-trigger:focus-visible,
 .terminal-tab-picker input:focus-visible,
 .terminal-tab-picker select:focus-visible,
@@ -6308,4 +6317,25 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
 
 .project-checkout button[aria-disabled="true"] {
   cursor: wait;
+}
+
+.terminal-tab-label-trigger:disabled {
+  cursor: default;
+}
+
+.terminal-tab-label-form {
+  display: grid;
+  gap: 8px;
+}
+
+.terminal-tab-label-original {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.terminal-tab-label-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }

@@ -6,6 +6,7 @@ import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import { SessionControls } from "./SessionControls"
 import { TerminalView } from "./TerminalView"
+import { TerminalTabLabelDialog } from "./TerminalTabLabelDialog"
 import { TerminalTabPicker } from "./TerminalTabPicker"
 import type { TerminalOutputReader } from "./terminalOutputSearch"
 import type {
@@ -17,7 +18,12 @@ import type {
   WorkspaceSummary,
 } from "./types"
 import { WorkspaceHome } from "./WorkspaceHome"
-import { buildSessionTree, isSuccessfulTerminalTab, latestSessionInTree } from "./uiUtils"
+import {
+  buildSessionTree,
+  isSuccessfulTerminalTab,
+  latestSessionInTree,
+  terminalTabLabel,
+} from "./uiUtils"
 
 interface TerminalWorkspaceProps {
   activeTabId: string | null
@@ -35,6 +41,7 @@ interface TerminalWorkspaceProps {
   selectedWorkspace: WorkspaceSummary | null
   tabs: TerminalTab[]
   workspaceSessions: SessionSummary[]
+  onSetTabWorkingLabel?: (terminalId: string, value: string | null) => void
   onReorderTabs?: (draggedId: string, targetId: string) => void
   onDiscardSwitchRecovery: (terminalId: string) => void
   onCloseTab: (terminalId: string) => void
@@ -134,6 +141,7 @@ export function TerminalWorkspace({
   onReadTranscript,
   onReady,
   onReorderTabs,
+  onSetTabWorkingLabel,
   onReveal,
   onSendSwitchRecovery,
   onSwitch,
@@ -180,6 +188,19 @@ export function TerminalWorkspace({
     if (reader) outputReaders.current.set(id, reader)
     else outputReaders.current.delete(id)
   }, [])
+
+  const [editingTabId, setEditingTabId] = useState<string | null>(null)
+  const editingTab =
+    editingTabId === activeTabId
+      ? tabs.find(
+          (tab) => tab.id === editingTabId && !tab.switching && !tab.primaryProviderPinPending,
+        )
+      : undefined
+  useLayoutEffect(() => {
+    if (editingTabId !== null && (!editingTab || launching !== null || installingDesktopUpdate)) {
+      setEditingTabId(null)
+    }
+  }, [editingTab, editingTabId, installingDesktopUpdate, launching])
   const successfulTabCount = tabs.filter(isSuccessfulTerminalTab).length
   const cleanupButtonRef = useRef<HTMLButtonElement>(null)
   const cleanupFocusRef = useRef(false)
@@ -508,7 +529,7 @@ export function TerminalWorkspace({
                     }}
                   >
                     <button
-                      aria-label={`${tab.label} — ${accessibleStatus}`}
+                      aria-label={`${terminalTabLabel(tab)} — ${accessibleStatus}`}
                       aria-keyshortcuts={
                         onReorderTabs ? "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight" : undefined
                       }
@@ -537,7 +558,7 @@ export function TerminalWorkspace({
                           t(language, "tabReordered")
                             .replace("{position}", String(nextIndex + 1))
                             .replace("{count}", String(tabs.length))
-                            .replace("{title}", () => tab.label),
+                            .replace("{title}", () => terminalTabLabel(tab)),
                         )
                       }}
                       title={
@@ -549,7 +570,9 @@ export function TerminalWorkspace({
                     >
                       <span className={`status-dot is-${tab.status} is-${visualStatus}`} />
                       <Icon name="terminal" size={14} />
-                      <span className="terminal-tab-label">{tab.label}</span>
+                      <span className="terminal-tab-label" title={tab.workingLabel}>
+                        {terminalTabLabel(tab)}
+                      </span>
                       {runtimeStatus === "normal" && tab.activity === "thinking" && (
                         <span aria-live="polite" className="terminal-tab-thinking">
                           <span className="thinking-pulse" />
@@ -640,9 +663,8 @@ export function TerminalWorkspace({
                 }}
                 title={
                   previousTab
-                    ? t(language, "terminalPreviousTabTarget").replace(
-                        "{title}",
-                        () => previousTab.label,
+                    ? t(language, "terminalPreviousTabTarget").replace("{title}", () =>
+                        terminalTabLabel(previousTab),
                       )
                     : t(language, "terminalPreviousTab")
                 }
@@ -662,6 +684,28 @@ export function TerminalWorkspace({
             >
               <Icon name="search" size={15} />
             </button>
+            {activeTab && onSetTabWorkingLabel && (
+              <button
+                aria-label={t(language, "terminalTabWorkingLabelTitle")}
+                aria-haspopup="dialog"
+                className="terminal-tab-label-trigger"
+                disabled={Boolean(
+                  launching !== null ||
+                  installingDesktopUpdate ||
+                  activeTab.switching ||
+                  activeTab.primaryProviderPinPending,
+                )}
+                onClick={(event) => {
+                  if (document.querySelector('[aria-modal="true"]')) return
+                  event.currentTarget.focus({ preventScroll: true })
+                  setEditingTabId(activeTab.id)
+                }}
+                title={t(language, "terminalTabWorkingLabelTitle")}
+                type="button"
+              >
+                <Icon name="edit" size={15} />
+              </button>
+            )}
             {onCloseSuccessfulTabs && (
               <button
                 aria-label={t(language, "closeSuccessfulTabs").replace(
@@ -809,6 +853,18 @@ export function TerminalWorkspace({
           )}
         </div>
       </div>
+      {editingTab && launching === null && !installingDesktopUpdate && onSetTabWorkingLabel && (
+        <TerminalTabLabelDialog
+          key={editingTab.id}
+          language={language}
+          onClose={() => setEditingTabId(null)}
+          onSave={(value) => {
+            onSetTabWorkingLabel(editingTab.id, value)
+            setEditingTabId(null)
+          }}
+          tab={editingTab}
+        />
+      )}
       {tabPickerOpen && (
         <TerminalTabPicker
           activeTabId={activeTabId}
