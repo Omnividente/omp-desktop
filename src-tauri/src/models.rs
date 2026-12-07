@@ -1048,6 +1048,21 @@ pub struct TranscriptOmpLabels {
     pub limited: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordedSessionExitKind {
+    Signal,
+    Fatal,
+    ProcessExit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedSessionExit {
+    pub kind: RecordedSessionExitKind,
+    pub recorded_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTranscript {
@@ -1059,6 +1074,8 @@ pub struct SessionTranscript {
     pub truncated: bool,
     pub malformed_records: usize,
     pub incomplete_last_record: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_exit: Option<RecordedSessionExit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_schedule: Option<SavedScheduleSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]

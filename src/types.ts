@@ -192,6 +192,7 @@ export interface SessionTranscript {
   truncated: boolean
   malformedRecords: number
   incompleteLastRecord: boolean
+  recordedExit?: { kind: "signal" | "fatal" | "processExit"; recordedAt: string }
   savedSchedule?: { count: number; earliestDueAt: number }
   matchedEntryIndex?: number
 }

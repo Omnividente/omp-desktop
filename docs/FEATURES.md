@@ -119,6 +119,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 
 - Large transcripts use bounded reads: the UI shows the beginning and latest entries and explicitly marks the omitted middle. Malformed records in the read portion and an incomplete final line are reported separately; reading never changes the source file.
+- A complete saved OMP transcript can show the process exit recorded as its last entry, with local time. No marker is inferred from missing output, and this is not live terminal status. Reading never resumes the session.
 
 - Show answer reveals a saved answer above the terminal, with Markdown, tables, code-block and whole-message copy controls, and answer navigation. New and restored answers start collapsed. The panel only appears once there is a saved answer or a read error. You can open a saved answer while OMP is running without losing the terminal or its draft; Reread file is unavailable during a run. The panel reads persisted answers from the current session’s JSONL, not terminal output, and excludes tool calls, reasoning and aborted answers. Saved answers are available when you resume a session after restarting Desktop.
 

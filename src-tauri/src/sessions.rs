@@ -4,10 +4,11 @@ use crate::{
         AppSettings, BootstrapPayload, CodexSessionSummary, CommittedSessionCopy, ImportItemResult,
         ImportItemStatus, ImportMode, ImportSessionRequest, ProjectDialogueAnchor,
         ProjectDialogueCandidate, ProjectDialogueHit, ProjectDialogueReadScope,
-        ProjectDialogueSearch, SavedAnswerOutcome, SavedScheduleSummary, SessionScanWarning,
-        SessionSummary, SessionTranscript, SessionTranscriptIdentity, TranscriptEntry,
-        TranscriptEntryCategory, TranscriptOmpLabel, TranscriptOmpLabels, TranscriptPage,
-        TranscriptPageMessage, TranscriptPageRequest, TranscriptPageRole, WorkspaceSummary,
+        ProjectDialogueSearch, RecordedSessionExit, RecordedSessionExitKind, SavedAnswerOutcome,
+        SavedScheduleSummary, SessionScanWarning, SessionSummary, SessionTranscript,
+        SessionTranscriptIdentity, TranscriptEntry, TranscriptEntryCategory, TranscriptOmpLabel,
+        TranscriptOmpLabels, TranscriptPage, TranscriptPageMessage, TranscriptPageRequest,
+        TranscriptPageRole, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -2151,6 +2152,17 @@ fn assemble_session_transcript(
             prefix_malformed + tail_malformed == 0 && !prefix_incomplete && !tail_incomplete
         })
         .and_then(|reader| reader.finish(&entries));
+    let recorded_exit = if matches!(entry_filter, TranscriptEntryFilter::All)
+        && !regions.truncated
+        && regions.whole_file_stamp_stable
+        && malformed_records == 0
+        && !incomplete_last_record
+    {
+        recorded_session_exit(&regions.prefix, &session)
+    } else {
+        None
+    };
+
     SessionTranscript {
         session,
         entries,
@@ -2159,6 +2171,7 @@ fn assemble_session_transcript(
         truncated: regions.truncated,
         malformed_records,
         incomplete_last_record,
+        recorded_exit,
         saved_schedule,
         matched_entry_index: prefix_match.or(tail_match),
     }
@@ -2219,6 +2232,81 @@ fn bookmark_id(value: Option<&Value>) -> Option<&str> {
             && id
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    })
+}
+
+// A historical annotation about the final physical record, not about the runtime state or
+// the branch an active process has selected. Require a matching native header in this snapshot;
+// never scan old exits or interpret absent output as a failure.
+fn recorded_session_exit(snapshot: &[u8], session: &SessionSummary) -> Option<RecordedSessionExit> {
+    if session.source != "omp" || snapshot.last() != Some(&b'\n') {
+        return None;
+    }
+    let mut rows = snapshot.split_inclusive(|byte| *byte == b'\n');
+    let first = rows.next()?;
+    if first.len() > 64 * 1024 {
+        return None;
+    }
+    let mut header: Value = serde_json::from_slice(first).ok()?;
+    if header.get("type").and_then(Value::as_str) == Some("title") {
+        if first.len() != TITLE_SLOT_BYTES
+            || header.get("v").and_then(Value::as_u64) != Some(1)
+            || header.get("title").and_then(Value::as_str).is_none()
+            || header.get("updatedAt").and_then(Value::as_str).is_none()
+            || !header
+                .get("pad")
+                .and_then(Value::as_str)
+                .is_some_and(|pad| pad.bytes().all(|byte| byte == b' '))
+            || header
+                .get("source")
+                .is_some_and(|source| !matches!(source.as_str(), Some("auto" | "user")))
+        {
+            return None;
+        }
+        let row = rows.next()?;
+        if row.len() > 64 * 1024 {
+            return None;
+        }
+        header = serde_json::from_slice(row).ok()?;
+    }
+    let tail = rows.rfind(|row| !row.iter().all(u8::is_ascii_whitespace))?;
+    if tail.len() > 64 * 1024 {
+        return None;
+    }
+    if header.get("type").and_then(Value::as_str) != Some("session")
+        || header.get("version").and_then(Value::as_u64) != Some(3)
+        || header.get("id").and_then(Value::as_str) != Some(session.id.as_str())
+        || header.get("cwd").and_then(Value::as_str) != Some(session.cwd.as_str())
+        || header.get("timestamp").and_then(Value::as_str) != Some(session.created_at.as_str())
+        || header
+            .get("parentSession")
+            .and_then(Value::as_str)
+            .is_some_and(|parent| parent.starts_with("codex:"))
+    {
+        return None;
+    }
+    let record: Value = serde_json::from_slice(tail).ok()?;
+    if record.get("type").and_then(Value::as_str) != Some("custom")
+        || record.get("customType").and_then(Value::as_str) != Some("session_exit")
+    {
+        return None;
+    }
+    let data = record.get("data")?;
+    data.get("reason")?.as_str()?;
+    let kind = match data.get("kind")?.as_str()? {
+        "signal" => RecordedSessionExitKind::Signal,
+        "fatal" => RecordedSessionExitKind::Fatal,
+        "process_exit" => RecordedSessionExitKind::ProcessExit,
+        _ => return None,
+    };
+    let recorded_at = data.get("recordedAt")?.as_str()?;
+    if recorded_at.len() > 35 || !recorded_at.ends_with('Z') {
+        return None;
+    }
+    OffsetDateTime::parse(recorded_at, &Rfc3339).ok()?;
+    Some(RecordedSessionExit {
+        kind,
+        recorded_at: recorded_at.to_owned(),
     })
 }
 
@@ -7511,6 +7599,78 @@ mod tests {
         assert_eq!(ids, ["first", "latest"]);
 
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn transcript_only_annotates_a_complete_recorded_native_abnormal_exit() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("omp-recorded-exit-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).expect("fixture root");
+        let path = root.join("session.jsonl");
+        let header = "{\"type\":\"session\",\"version\":3,\"id\":\"fixture\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-12-04T06:00:00.000Z\"}\n";
+        let exit = r#"{"type":"custom","customType":"session_exit","data":{"reason":"fixture-only-raw-reason","kind":"signal","recordedAt":"2026-12-04T06:05:00.000Z","pendingToolCalls":[{"args":"fixture-only-argument"}]}}"#;
+        let path_text = path.to_str().expect("fixture path");
+        let tail = format!("{header}{exit}\n");
+        fs::write(&path, &tail).expect("fixture");
+        let transcript = read_session_transcript(path_text, &root).expect("exit snapshot");
+        assert_eq!(
+            serde_json::to_value(transcript.recorded_exit).expect("narrow output"),
+            serde_json::json!({"kind":"signal","recordedAt":"2026-12-04T06:05:00.000Z"})
+        );
+        assert!(read_session_answers(path_text, &root)
+            .unwrap()
+            .recorded_exit
+            .is_none());
+        assert!(
+            read_session_transcript_with_limits(path_text, &root, 50, 90)
+                .unwrap()
+                .recorded_exit
+                .is_none()
+        );
+        // Native title-slot header is a documented variant.
+        let title = serialize_title_slot("Fixture", Some("user"), "2026-12-04T06:00:00Z").unwrap();
+        fs::write(&path, format!("{title}{tail}")).expect("title fixture");
+        assert!(read_session_transcript(path_text, &root)
+            .unwrap()
+            .recorded_exit
+            .is_some());
+
+        let summary = transcript.session;
+        let different_header = tail.replace("\"/tmp/project\"", "\"/tmp/different\"");
+        assert!(super::recorded_session_exit(different_header.as_bytes(), &summary).is_none());
+        let title_change = title
+            .trim_end()
+            .replace("\"type\":\"title\"", "\"type\":\"title_change\"");
+        for body in [
+            format!("\n{tail}"),
+            format!("{title}\n{tail}"),
+            format!("{title_change}\n{tail}"),
+            format!("{header}{exit}"), // an unterminated record may still be appended to
+            format!("{tail}{{\"type\":\"custom\",\"customType\":\"session_activation\"}}\n"),
+            format!("{tail}{{\"type\":\"message\""),
+            format!("{header}{{malformed}}\n{exit}\n"),
+            tail.replace("\"signal\"", "\"normal\""),
+            tail.replace("\"signal\"", "\"unknown\""),
+            tail.replace("2026-12-04T06:05:00.000Z", "fixture-only-date"),
+            tail.replace("\"session_exit\"", "\"some_other_event\""),
+            tail.replace("\"version\":3", "\"version\":2"),
+            tail.replace(
+                "\"version\":3",
+                "\"version\":3,\"parentSession\":\"codex:fixture\"",
+            ),
+            header.to_owned(),
+        ] {
+            fs::write(&path, body).expect("negative fixture");
+            assert!(read_session_transcript(path_text, &root)
+                .unwrap()
+                .recorded_exit
+                .is_none());
+        }
+        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
