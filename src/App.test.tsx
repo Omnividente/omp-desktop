@@ -5837,6 +5837,79 @@ describe("App lifecycle serialization", () => {
     expect(container.querySelector(".session-item.is-selected")).not.toBeNull()
   })
 
+  it("opens exactly the new copy only after a separate explicit action", async () => {
+    const source = bootstrap.sessions[0]
+    const exact = {
+      ...source,
+      id: "copy-in-reported-path",
+      hasMessages: true,
+      filePath: "C:/fixture/sessions/fresh-copy.jsonl",
+    }
+    const sameTitle = {
+      ...exact,
+      id: "a-different-copy",
+      filePath: "C:/fixture/sessions/other-copy.jsonl",
+      updatedAt: exact.updatedAt + 1000,
+    }
+    const result = {
+      bootstrap: { ...bootstrap, sessions: [...bootstrap.sessions, sameTitle, exact] },
+      items: [
+        {
+          sourcePath: source.filePath,
+          destinationPath: exact.filePath,
+          status: "copied",
+          committedCopy: {
+            id: exact.id,
+            cwd: exact.cwd,
+            createdAt: exact.createdAt,
+            sourceId: source.id,
+            sourceCwd: source.cwd,
+            writeNonce: "11111111111111111111111111111111",
+          },
+        },
+      ],
+    }
+    invokeMock.mockImplementation((command) =>
+      command === "import_sessions" ? Promise.resolve(result) : Promise.resolve(undefined),
+    )
+    vi.mocked(open).mockResolvedValue(exact.cwd)
+    vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: exact.cwd })
+    await act(async () => root.render(<App />))
+    await act(async () => element('[title="Копия сессии в другом проекте"]').click())
+    const dialog = '[aria-labelledby="session-copy-title"]'
+    await act(async () => element(dialog + " .settings-scroll button").click())
+    await act(async () => {
+      const mode = container.querySelector<HTMLSelectElement>(
+        dialog + " .import-mode-field:not(.session-copy-project-field) select",
+      )!
+      mode.value = "copy"
+      mode.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    await act(async () => element(dialog + " .primary").click())
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(element(dialog + " .primary").textContent).toBe("Открыть новую копию")
+    await act(async () => element(dialog + " .primary").click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      exact.cwd,
+      exact.filePath,
+      120,
+      36,
+      null,
+      false,
+      null,
+      undefined,
+      {
+        id: exact.id,
+        cwd: exact.cwd,
+        createdAt: exact.createdAt,
+        copyWriteNonce: "11111111111111111111111111111111",
+      },
+    )
+    expect(container.querySelector(dialog)).toBeNull()
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "write_terminal")).toHaveLength(0)
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "import_sessions")).toHaveLength(1)
+  })
+
   it("does not navigate back after newer workspace intent during a session copy", async () => {
     const backend = await workspaceBackend(workspacePayload("A", "B", "C"))
     const deliver = backend.hold("import_sessions")

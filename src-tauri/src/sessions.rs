@@ -1,13 +1,13 @@
 use crate::{
     diagnostics,
     models::{
-        AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, ProjectDialogueAnchor, ProjectDialogueCandidate,
-        ProjectDialogueHit, ProjectDialogueReadScope, ProjectDialogueSearch, SavedAnswerOutcome,
-        SavedScheduleSummary, SessionScanWarning, SessionSummary, SessionTranscript,
-        SessionTranscriptIdentity, TranscriptEntry, TranscriptEntryCategory, TranscriptOmpLabel,
-        TranscriptOmpLabels, TranscriptPage, TranscriptPageMessage, TranscriptPageRequest,
-        TranscriptPageRole, WorkspaceSummary,
+        AppSettings, BootstrapPayload, CodexSessionSummary, CommittedSessionCopy, ImportItemResult,
+        ImportItemStatus, ImportMode, ImportSessionRequest, ProjectDialogueAnchor,
+        ProjectDialogueCandidate, ProjectDialogueHit, ProjectDialogueReadScope,
+        ProjectDialogueSearch, SavedAnswerOutcome, SavedScheduleSummary, SessionScanWarning,
+        SessionSummary, SessionTranscript, SessionTranscriptIdentity, TranscriptEntry,
+        TranscriptEntryCategory, TranscriptOmpLabel, TranscriptOmpLabels, TranscriptPage,
+        TranscriptPageMessage, TranscriptPageRequest, TranscriptPageRole, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -953,6 +953,7 @@ pub fn import_sessions(
                     destination_path: None,
                     status: ImportItemStatus::Failed,
                     message: Some(message),
+                    committed_copy: None,
                 },
             },
         )
@@ -1020,6 +1021,7 @@ fn import_session_inactive(
         message: imported
             .local_links_may_not_open
             .then(|| "session_copy_local_links_may_not_open".to_owned()),
+        committed_copy: imported.committed_copy,
     })
 }
 
@@ -2395,7 +2397,10 @@ fn schedule_capture_matches_session(bytes: &[u8], session: &SessionSummary) -> b
         && value.get("timestamp").and_then(Value::as_str) == Some(session.created_at.as_str())
 }
 
-fn is_saved_schedule_snapshot(value: &Value) -> bool {
+// Copy remains available for larger or unverified journals, but not one-click resume.
+pub(crate) const MAX_VERIFIED_COPY_RESUME_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn is_saved_schedule_snapshot(value: &Value) -> bool {
     value.get("type").and_then(Value::as_str) == Some("custom")
         && value.get("customType").and_then(Value::as_str) == Some("scheduled_prompts")
 }
@@ -2917,6 +2922,7 @@ struct ImportedSession {
     path: PathBuf,
     status: ImportItemStatus,
     local_links_may_not_open: bool,
+    committed_copy: Option<CommittedSessionCopy>,
 }
 
 struct ImportDestination {
@@ -3949,6 +3955,7 @@ fn import_omp_session(
             path: destination.path,
             status: destination.status,
             local_links_may_not_open: false,
+            committed_copy: None,
         });
     }
 
@@ -3959,6 +3966,7 @@ fn import_omp_session(
         .map(str::to_owned)
         .or(title_slot)
         .unwrap_or_else(|| "Imported session".to_owned());
+    let source_cwd = header.get("cwd").and_then(Value::as_str).map(str::to_owned);
     header["id"] = Value::String(destination.session_id.clone());
     header["cwd"] = Value::String(target_cwd.to_owned());
     header["importSource"] = serde_json::json!({
@@ -3967,6 +3975,15 @@ fn import_omp_session(
         "fingerprint": format!("{:016x}", stable_import_hash(bytes)),
         "path": source.to_string_lossy(),
     });
+
+    let copy_write_nonce = matches!(
+        destination.status,
+        ImportItemStatus::Imported | ImportItemStatus::Copied
+    )
+    .then(|| format!("{:032x}", rand::random::<u128>()));
+    if let Some(nonce) = &copy_write_nonce {
+        header["importSource"]["copyWriteNonce"] = Value::String(nonce.clone());
+    }
 
     let mut body = serialize_title_slot(&title, Some("user"), &now)?;
     body.push_str(&serde_json::to_string(&header).unwrap_or_default());
@@ -3978,6 +3995,7 @@ fn import_omp_session(
         &destination.path,
     );
     let mut local_links_may_not_open = false;
+    let mut copy_can_open = true;
     for line in text.lines() {
         if line.trim().is_empty() {
             continue;
@@ -3992,6 +4010,13 @@ fn import_omp_session(
             if check_for_local_links && !local_links_may_not_open {
                 local_links_may_not_open = retained_omp_message_mentions_local_link(&value);
             }
+            // Oh My Pi may send retained scheduled prompts when resumed. Preserve
+            // the copy itself, but do not present it as safe to open here.
+            if is_saved_schedule_snapshot(&value) {
+                copy_can_open = false;
+            }
+        } else {
+            copy_can_open = false;
         }
         body.push_str(line);
         body.push('\n');
@@ -4013,10 +4038,34 @@ fn import_omp_session(
 
     let staged_artifacts = stage_import_artifacts(source, &destination.path)?;
     commit_import(&destination.path, body.as_bytes(), staged_artifacts)?;
+    // Bind the result to the header this writer just committed, not to whatever
+    // an independent catalog refresh may later find at the destination.
+    let committed_copy = source_cwd
+        .zip(
+            copy_write_nonce
+                .filter(|_| copy_can_open && body.len() as u64 <= MAX_VERIFIED_COPY_RESUME_BYTES),
+        )
+        .zip(
+            header
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty()),
+        )
+        .map(
+            |((source_cwd, write_nonce), created_at)| CommittedSessionCopy {
+                id: destination.session_id,
+                cwd: target_cwd.to_owned(),
+                created_at: created_at.to_owned(),
+                source_id,
+                source_cwd,
+                write_nonce,
+            },
+        );
     Ok(ImportedSession {
         path: destination.path,
         status: destination.status,
         local_links_may_not_open,
+        committed_copy,
     })
 }
 
@@ -4045,6 +4094,7 @@ fn import_codex_session(
             path: destination.path,
             status: destination.status,
             local_links_may_not_open: false,
+            committed_copy: None,
         });
     }
     let now = now_iso();
@@ -4204,6 +4254,7 @@ fn import_codex_session(
         path: destination.path,
         status: destination.status,
         local_links_may_not_open: false,
+        committed_copy: None,
     })
 }
 
@@ -8810,9 +8861,29 @@ mod tests {
             mode: ImportMode::Skip,
         };
 
+        let check_copy = |result: &crate::models::ImportItemResult| {
+            let path = result.destination_path.as_deref().unwrap();
+            let committed = result.committed_copy.as_ref().unwrap();
+            let raw = fs::read_to_string(path).unwrap();
+            let header: serde_json::Value =
+                serde_json::from_str(raw.lines().nth(1).unwrap()).unwrap();
+            assert_eq!(header["id"], committed.id);
+            assert_eq!(header["cwd"], committed.cwd);
+            assert_eq!(header["timestamp"], committed.created_at);
+            assert_eq!(committed.created_at, "2026-07-20T11:10:00Z");
+            assert_ne!(committed.id, "source-one");
+            assert_eq!(committed.source_id, "source-one");
+            assert_eq!(committed.source_cwd, "/tmp/source");
+            assert_eq!(
+                header["importSource"]["copyWriteNonce"],
+                committed.write_nonce
+            );
+            assert_eq!(committed.write_nonce.len(), 32);
+        };
         let first =
             import_session(&request, &session_root).expect("one-line session should import");
         assert_eq!(first.status, ImportItemStatus::Imported);
+        check_copy(&first);
         let first_path = first
             .destination_path
             .as_deref()
@@ -8828,6 +8899,7 @@ mod tests {
 
         let repeated = import_session(&request, &session_root).expect("repeat should be handled");
         assert_eq!(repeated.status, ImportItemStatus::Skipped);
+        assert!(repeated.committed_copy.is_none());
         assert_eq!(repeated.destination_path.as_deref(), Some(first_path));
 
         let moved_source = root.join("moved-source.jsonl");
@@ -8864,6 +8936,7 @@ mod tests {
         )
         .expect("update mode should replace the import");
         assert_eq!(updated.status, ImportItemStatus::Updated);
+        assert!(updated.committed_copy.is_none());
         let updated_path = updated
             .destination_path
             .as_deref()
@@ -8880,15 +8953,70 @@ mod tests {
         let copied = import_session(
             &ImportSessionRequest {
                 mode: ImportMode::Copy,
-                ..request
+                ..request.clone()
             },
             &session_root,
         )
         .expect("copy mode should create another import");
         assert_eq!(copied.status, ImportItemStatus::Copied);
+        check_copy(&copied);
         assert_ne!(copied.destination_path.as_deref(), Some(updated_path));
 
+        fs::remove_file(copied.destination_path.as_deref().unwrap()).unwrap();
+        let reimport = import_session(
+            &ImportSessionRequest {
+                mode: ImportMode::Copy,
+                ..request
+            },
+            &session_root,
+        )
+        .unwrap();
+        check_copy(&reimport);
+        assert_eq!(reimport.destination_path, copied.destination_path);
+        let before = copied.committed_copy.unwrap();
+        let after = reimport.committed_copy.unwrap();
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.created_at, after.created_at);
+        assert_ne!(before.write_nonce, after.write_nonce);
+
         fs::remove_dir_all(root).expect("fixture should be removable");
+    }
+
+    #[test]
+    fn copied_history_keeps_schedule_but_never_returns_an_immediate_open_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("project");
+        let source = root.path().join("source.jsonl");
+        fs::create_dir(&target).unwrap();
+        let schedule = serde_json::json!({
+            "type": "custom", "id": "scheduled", "customType": "scheduled_prompts",
+            "data": {"prompts": [{"id": 1, "dueAt": 1780000000000_i64, "text": "synthetic note"}]}
+        });
+        let header = serde_json::json!({ "type":"session", "id":"scheduled-source", "timestamp":"2026-07-20T11:10:00Z", "cwd":"/tmp/source" });
+        let source_body = format!("{header}\n{schedule}\n");
+        fs::write(&source, &source_body).unwrap();
+        let imported = import_session(
+            &ImportSessionRequest {
+                path: source.to_string_lossy().into_owned(),
+                target_cwd: target.to_string_lossy().into_owned(),
+                mode: ImportMode::Copy,
+            },
+            &root.path().join("sessions"),
+        )
+        .unwrap();
+        assert!(matches!(
+            imported.status,
+            ImportItemStatus::Imported | ImportItemStatus::Copied
+        ));
+        assert!(imported.committed_copy.is_none());
+        let copied = fs::read_to_string(imported.destination_path.unwrap()).unwrap();
+        assert!(copied
+            .lines()
+            .any(|line| serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .as_ref()
+                == Some(&schedule)));
+        assert_eq!(fs::read_to_string(source).unwrap(), source_body);
     }
 
     #[test]

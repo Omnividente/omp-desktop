@@ -2264,7 +2264,7 @@ function App() {
       startupModel?: StartupModelSelection,
       resumeModelSelector?: string,
       onStarted?: () => void,
-      resumeIdentity?: SavedSessionIdentity,
+      resumeIdentity?: SavedSessionIdentity & { copyWriteNonce?: string },
     ) => {
       if (
         !payload ||
@@ -2306,7 +2306,7 @@ function App() {
         )
           return
       }
-      if (session) {
+      if (session && !resumeIdentity?.copyWriteNonce) {
         const platform = payload.runtime.platform
         const existing = (resumeModelSelector === undefined ? tabs : tabsRef.current).find(
           (tab) =>
@@ -2363,6 +2363,9 @@ function App() {
                       id: resumeIdentity.id,
                       cwd: resumeIdentity.cwd,
                       createdAt: resumeIdentity.createdAt,
+                      ...(resumeIdentity.copyWriteNonce && {
+                        copyWriteNonce: resumeIdentity.copyWriteNonce,
+                      }),
                     },
                   )
                 : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
@@ -4508,6 +4511,42 @@ function App() {
               session: sessionSelectionRequestRef.current,
             }
             setCopySession(null)
+          }}
+          canOpenCopy={
+            payload.runtime.ompAvailable && launching === null && !installingClientUpdate
+          }
+          onOpenCopy={(selectedCopy) => {
+            // A later scan may have removed the copy or replaced its identity after success.
+            // Do not leave the dialog or start another session if this exact row is gone.
+            const matches = payload.sessions.filter(
+              (candidate) => candidate.filePath === selectedCopy.filePath,
+            )
+            const [currentCopy] = matches
+            if (
+              matches.length !== 1 ||
+              currentCopy.id !== selectedCopy.id ||
+              currentCopy.cwd !== selectedCopy.cwd ||
+              currentCopy.createdAt !== selectedCopy.createdAt ||
+              currentCopy.source !== "omp" ||
+              !currentCopy.hasMessages ||
+              tabsRef.current.some(
+                (tab) =>
+                  tab.status === "running" &&
+                  tabMatchesSession(tab, currentCopy, payload.runtime.platform),
+              ) ||
+              startupWorkspaceWarningRef.current ||
+              launchingRef.current ||
+              isInstallingClientUpdate() ||
+              !payload.runtime.ompAvailable
+            )
+              return false
+            const exact = savedSessionIdentity(currentCopy)
+            if (!exact) return false
+            void launchSession(currentCopy, undefined, undefined, undefined, () => setCopySession(null), {
+              ...exact,
+              copyWriteNonce: selectedCopy.copyWriteNonce,
+            })
+            return true
           }}
           onImported={(result) => {
             if (!result.bootstrap) return

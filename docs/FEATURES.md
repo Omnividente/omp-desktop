@@ -106,6 +106,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Session copy accepts a known project or the system folder picker and writes only after explicit confirmation. Invalid UTF-8 is rejected before creating a result, without lossy conversion. A post-write list refresh failure preserves known per-item outcomes with a separate warning rather than inviting a blind repeat of a confirmed success.
 
+- After creating a new copy, Open new copy starts the exact new file only on a separate click. Existing skipped destinations and copies missing from the refreshed list are never opened from this dialog. Desktop sends no prompt. This action is unavailable for copies that contain scheduler records, are too large to verify, or contain malformed records.
+
 ## History and completed answers
 
 - When opening a saved transcript, Desktop can show the count and earliest local due time from a complete, readable OMP 19.4 `/schedule` snapshot. OMP may send those prompts after resume. This is not live or delivery status; an absent notice does not establish an empty queue. Unsent prompt bodies in scheduler snapshots are omitted from service rows, search and transcript copies. Desktop does not change the queue or start OMP to read it.

@@ -284,6 +284,11 @@ export interface ImportItemResult {
   destinationPath: string | null
   status: ImportItemStatus
   message: string | null
+  committedCopy?: Omit<SavedSessionIdentity, "filePath"> & {
+    sourceId: string
+    sourceCwd: string
+    writeNonce: string
+  }
 }
 
 export interface ImportRefreshError {

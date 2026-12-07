@@ -4,6 +4,7 @@ import { errorMessage, importSessions } from "./api"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import { importFailureMessage } from "./importFailure"
+import { sessionCopyLaunchTarget, type VerifiedCopyLaunchTarget } from "./sessionCopyLaunchTarget"
 import type { ImportBatchPayload, SessionSummary, WorkspaceSummary } from "./types"
 import { useModalFocus } from "./useModalFocus"
 
@@ -12,6 +13,8 @@ interface SessionCopyModalProps {
   workspaces?: WorkspaceSummary[]
   language: Lang
   sourceBusy?: boolean
+  canOpenCopy?: boolean
+  onOpenCopy?: (copy: VerifiedCopyLaunchTarget) => boolean
   onClose: () => void
   onImported: (result: ImportBatchPayload) => void | Promise<void>
 }
@@ -106,6 +109,8 @@ export function SessionCopyModal({
   workspaces = [],
   language,
   sourceBusy = false,
+  canOpenCopy = false,
+  onOpenCopy,
   onClose,
   onImported,
 }: SessionCopyModalProps) {
@@ -123,6 +128,7 @@ export function SessionCopyModal({
     message: string
     localLinksMayNotOpen: boolean
   } | null>(null)
+  const [newCopy, setNewCopy] = useState<VerifiedCopyLaunchTarget | null>(null)
   const [refreshWarning, setRefreshWarning] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -169,6 +175,7 @@ export function SessionCopyModal({
     setImporting(true)
     setError(null)
     setFeedback(null)
+    setNewCopy(null)
     setRefreshWarning(null)
     try {
       const result = await importSessions([{ path: session.filePath, targetCwd: target, mode }])
@@ -215,7 +222,10 @@ export function SessionCopyModal({
         return
       }
       await onImported(result)
-      if (alive.current) setFeedback(confirmedFeedback)
+      if (alive.current) {
+        setFeedback(confirmedFeedback)
+        setNewCopy(sessionCopyLaunchTarget(result, session))
+      }
     } catch (cause) {
       if (alive.current) {
         // An IPC rejection may have arrived after a write. Do not offer a blind resend.
@@ -325,14 +335,34 @@ export function SessionCopyModal({
           <button className="button secondary" disabled={importing} onClick={close} type="button">
             {t(language, settled ? "close" : "cancel")}
           </button>
-          <button
-            className="button primary"
-            disabled={!target || picking || importing || settled || sourceBusy}
-            onClick={() => void copy()}
-            type="button"
-          >
-            {t(language, importing ? "saving" : "sessionCopyConfirm")}
-          </button>
+          {newCopy && onOpenCopy ? (
+            <button
+              className="button primary"
+              key="open-new-copy"
+              disabled={importing || !canOpenCopy}
+              onClick={() => {
+                if (busy.current || !canOpenCopy) return
+                if (onOpenCopy(newCopy)) setNewCopy(null)
+                else {
+                  setNewCopy(null)
+                  setError(t(language, "sessionCopyOpenUnavailable"))
+                }
+              }}
+              type="button"
+            >
+              {t(language, "sessionCopyOpen")}
+            </button>
+          ) : (
+            <button
+              className="button primary"
+              key="confirm-copy"
+              disabled={!target || picking || importing || settled || sourceBusy}
+              onClick={() => void copy()}
+              type="button"
+            >
+              {t(language, importing ? "saving" : "sessionCopyConfirm")}
+            </button>
+          )}
         </footer>
       </section>
     </div>

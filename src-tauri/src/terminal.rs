@@ -803,6 +803,7 @@ pub struct ResumeIdentity {
     id: String,
     cwd: String,
     created_at: String,
+    copy_write_nonce: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1168,6 +1169,8 @@ fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Res
         id: String,
         cwd: String,
         timestamp: String,
+        #[serde(rename = "importSource")]
+        import_source: Option<Value>,
     }
 
     // The session starts with a JSONL header. Do not consult the length/mtime
@@ -1217,7 +1220,32 @@ fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Res
         if reader.limit() == 0 {
             return None;
         }
-        serde_json::from_slice(&line).ok()
+        let header = serde_json::from_slice(&line).ok()?;
+        if identity.copy_write_nonce.is_some() {
+            // Revalidate the currently opened file, not just the imported snapshot.
+            // Do not launch a copy if automatic scheduled sends could have been added.
+            let mut rows = reader
+                .into_inner()
+                .take(crate::sessions::MAX_VERIFIED_COPY_RESUME_BYTES + 1);
+            loop {
+                line.clear();
+                let size = rows.read_until(b'\n', &mut line).ok()?;
+                if rows.limit() == 0 {
+                    return None;
+                }
+                if size == 0 {
+                    break;
+                }
+                if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+                    continue;
+                }
+                let value = serde_json::from_slice::<Value>(&line).ok()?;
+                if crate::sessions::is_saved_schedule_snapshot(&value) {
+                    return None;
+                }
+            }
+        }
+        Some(header)
     };
 
     if !identity.id.is_empty()
@@ -1228,6 +1256,15 @@ fn check_reopen_header(path: &Path, identity: &ResumeIdentity, cwd: &str) -> Res
                 && header.cwd == identity.cwd
                 && header.timestamp == identity.created_at
                 && path_key(&header.cwd) == path_key(cwd)
+                && identity.copy_write_nonce.as_deref().is_none_or(|expected| {
+                    !expected.is_empty()
+                        && header
+                            .import_source
+                            .as_ref()
+                            .and_then(|source| source.get("copyWriteNonce"))
+                            .and_then(Value::as_str)
+                            == Some(expected)
+                })
         })
     {
         Ok(())
@@ -9566,6 +9603,7 @@ mod tests {
             id: "resume-test".to_owned(),
             cwd: project_path.clone(),
             created_at: "2026-11-29T15:00:00.000Z".to_owned(),
+            copy_write_nonce: None,
         };
         let path = internal.to_str().expect("test path should be Unicode");
         assert!(validated_resume_path(path, &session_root, &project_path, Some(&expected)).is_ok());
@@ -9627,6 +9665,7 @@ mod tests {
             id: "slot-id".to_owned(),
             cwd: cwd.to_owned(),
             created_at: created_at.to_owned(),
+            copy_write_nonce: None,
         };
         let header = |id: &str| {
             format!(
@@ -9683,6 +9722,26 @@ mod tests {
         let excessive = " ".repeat(super::MAX_REOPEN_HEADER_BYTES - valid_slot.len());
         fs::write(&path, format!("{valid_slot}{excessive}{correct_header}")).unwrap();
         assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+
+        let identity = super::ResumeIdentity {
+            copy_write_nonce: Some("original-copy-write".to_string()),
+            ..identity
+        };
+        let mut saved: serde_json::Value = serde_json::from_str(&correct_header).unwrap();
+        fs::write(&path, format!("{valid_slot}{saved}\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        saved["importSource"] = serde_json::json!({ "copyWriteNonce": "original-copy-write" });
+        fs::write(&path, format!("{valid_slot}{saved}\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_ok());
+        let scheduled = serde_json::json!({ "type": "custom", "customType": "scheduled_prompts", "data": {"prompts": []}});
+        fs::write(&path, format!("{valid_slot}{saved}\n{scheduled}\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        fs::write(&path, format!("{valid_slot}{saved}\ninvalid-line\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+        saved["importSource"]["copyWriteNonce"] = serde_json::json!("recreated-copy-write");
+        fs::write(&path, format!("{valid_slot}{saved}\n")).unwrap();
+        assert!(super::check_reopen_header(&path, &identity, cwd).is_err());
+
         fs::remove_dir_all(root).unwrap();
     }
 
