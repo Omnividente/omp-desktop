@@ -269,10 +269,15 @@ export function WorkspaceHome({
             <div className="workspace-recent-heading">
               <h2>{t(lang, "recent")}</h2>
               {onCompareSavedAnswers && (
-                <button aria-haspopup="dialog" className="button secondary" onClick={(event) => {
-                  event.currentTarget.focus({ preventScroll: true })
-                  onCompareSavedAnswers()
-                }} type="button">
+                <button
+                  aria-haspopup="dialog"
+                  className="button secondary"
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true })
+                    onCompareSavedAnswers()
+                  }}
+                  type="button"
+                >
                   {t(lang, "answerCompareTitle")}
                 </button>
               )}

@@ -168,7 +168,8 @@ export function TranscriptModal({
     savedPanelRequest !== null &&
     savedPanelRequest.transcript === transcript &&
     savedPanelRequest.selected === transcriptSession &&
-    !transcriptLoading && !suspended
+    !transcriptLoading &&
+    !suspended
   const fileChangesTrigger = useRef<HTMLButtonElement>(null)
   const sideQuestionsTrigger = useRef<HTMLButtonElement>(null)
   const restoreSavedPanelTrigger = useRef<typeof savedPanelRequest>(null)
@@ -594,7 +595,8 @@ export function TranscriptModal({
     )
     if (index < 0) return
     if (
-      !initialRequest && messageRequest?.focusFrom &&
+      !initialRequest &&
+      messageRequest?.focusFrom &&
       visibleEntries.some((entry, other) => other !== index && entry.id === messageRequest.entryId)
     )
       return
@@ -639,7 +641,9 @@ export function TranscriptModal({
         return scroll?.querySelector<HTMLElement>(
           `article[data-virtual-index="${pending.entryIndex}"]`,
         )
-      const marks = scroll?.querySelectorAll<HTMLElement>(`mark[data-match-index="${pending.index}"]`)
+      const marks = scroll?.querySelectorAll<HTMLElement>(
+        `mark[data-match-index="${pending.index}"]`,
+      )
       return marks?.[pending.fragment ?? 0] ?? marks?.[0]
     })()
     if (!scroll || !target) return
@@ -940,7 +944,8 @@ export function TranscriptModal({
             </button>
           </div>
         </header>
-        {!branchView && !bookmarkReader &&
+        {!branchView &&
+          !bookmarkReader &&
           transcript &&
           runtimeAvailable &&
           onResumeWithModel &&
@@ -1004,26 +1009,28 @@ export function TranscriptModal({
             onError={onError}
           />
         )}
-        {!branchView && !transcriptLoading && transcript?.session.filePath === transcriptSession.filePath && (
-          <HistoryReadReport
-            key={`loaded:${transcriptSession.filePath}`}
-            onExpand={() => {
-              // The share preview doesn't need raw fields and should not fight
-              // their expanded panel for vertical space in a small window.
-              if (sessionDetailsRef.current) sessionDetailsRef.current.open = false
-              setTimingsToken(null)
-            }}
-            facts={{
-              kind: "loaded",
-              entries: transcript.entries.length,
-              malformedRecords: transcript.malformedRecords,
-              sizeLimited: transcript.truncated,
-              incompleteLastRecord: transcript.incompleteLastRecord,
-            }}
-            lang={lang}
-            onError={onError}
-          />
-        )}
+        {!branchView &&
+          !transcriptLoading &&
+          transcript?.session.filePath === transcriptSession.filePath && (
+            <HistoryReadReport
+              key={`loaded:${transcriptSession.filePath}`}
+              onExpand={() => {
+                // The share preview doesn't need raw fields and should not fight
+                // their expanded panel for vertical space in a small window.
+                if (sessionDetailsRef.current) sessionDetailsRef.current.open = false
+                setTimingsToken(null)
+              }}
+              facts={{
+                kind: "loaded",
+                entries: transcript.entries.length,
+                malformedRecords: transcript.malformedRecords,
+                sizeLimited: transcript.truncated,
+                incompleteLastRecord: transcript.incompleteLastRecord,
+              }}
+              lang={lang}
+              onError={onError}
+            />
+          )}
         {!branchView && !transcriptLoading && !transcript && transcriptError && (
           <HistoryReadReport
             key={`failed:${transcriptSession.filePath}`}
@@ -1103,7 +1110,9 @@ export function TranscriptModal({
           </div>
         )}
 
-        {!branchView && !paging && transcript?.session.filePath === transcriptSession.filePath &&
+        {!branchView &&
+          !paging &&
+          transcript?.session.filePath === transcriptSession.filePath &&
           !transcriptLoading &&
           !transcriptError && (
             <TranscriptAnswerTimings
@@ -1164,7 +1173,9 @@ export function TranscriptModal({
 
         {(branchView || (transcript && transcript.entries.length > 0)) && (
           <div className="transcript-toolbar">
-            {branchView && <p className="transcript-mode-hint">{t(lang, "transcriptSavedBranchHelp")}</p>}
+            {branchView && (
+              <p className="transcript-mode-hint">{t(lang, "transcriptSavedBranchHelp")}</p>
+            )}
             <div className="transcript-search-row">
               <div className="transcript-search-field" role="search">
                 <Icon name="search" size={14} />
@@ -1540,7 +1551,9 @@ export function TranscriptModal({
           ) : !transcript || transcript.entries.length === 0 ? (
             <div className="transcript-state" role="status">
               <Icon name="history" size={24} />
-              <strong>{t(lang, branchView ? "transcriptSavedBranchUnavailable" : "transcriptEmpty")}</strong>
+              <strong>
+                {t(lang, branchView ? "transcriptSavedBranchUnavailable" : "transcriptEmpty")}
+              </strong>
             </div>
           ) : visibleEntries.length === 0 ? (
             <div className="transcript-state" role="status">
@@ -1589,10 +1602,10 @@ export function TranscriptModal({
                     <header>
                       <div className="transcript-speaker">
                         <strong>
-                        {entry.category === "compaction"
-                          ? t(lang, "transcriptCompaction")
-                          : transcriptRoleLabelLocal(entry.role, lang)}
-                      </strong>
+                          {entry.category === "compaction"
+                            ? t(lang, "transcriptCompaction")
+                            : transcriptRoleLabelLocal(entry.role, lang)}
+                        </strong>
                         <SavedAnswerOutcome outcome={entry.answerOutcome} lang={lang} />
                       </div>
                       <div className="transcript-entry-meta">
@@ -1651,8 +1664,7 @@ export function TranscriptModal({
                         {entry.category !== "compaction" && (
                           <CopyButton
                             text={
-                              (transcriptMode === "all" ? entry.text : entry.dialogueText) ??
-                              ""
+                              (transcriptMode === "all" ? entry.text : entry.dialogueText) ?? ""
                             }
                             label={t(lang, "copyMarkdown")}
                             lang={lang}

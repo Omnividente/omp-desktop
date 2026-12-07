@@ -30,7 +30,12 @@ function findPick(sessions: Map<string, SessionSummary>, pick: Pick | null) {
 
 async function loadSavedAnswer(session: SessionSummary): Promise<SideResult> {
   try {
-    const preview = await readSavedAnswerPreview(session.filePath, session.id, session.projectKey, session.createdAt)
+    const preview = await readSavedAnswerPreview(
+      session.filePath,
+      session.id,
+      session.projectKey,
+      session.createdAt,
+    )
     return { state: "loaded", ...preview }
   } catch {
     return { state: "unavailable" }
@@ -214,7 +219,8 @@ export function SavedAnswerComparison({
   const options = matching.slice(0, MAX_CANDIDATES)
   const one = findPick(byPath, first)
   const two = findPick(byPath, second)
-  const visibleResults = one && two && results?.first === first && results?.second === second ? results : null
+  const visibleResults =
+    one && two && results?.first === first && results?.second === second ? results : null
   const compare = async () => {
     if (inFlight.current || !first || !second || !one || !two || first.path === second.path) return
     inFlight.current = true

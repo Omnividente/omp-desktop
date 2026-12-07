@@ -512,7 +512,12 @@ export function readSavedAnswerPreview(
   expectedProjectKey: string,
   expectedCreatedAt: string,
 ): Promise<SavedAnswerPreview> {
-  return invoke("read_saved_answer_preview", { path, expectedId, expectedProjectKey, expectedCreatedAt })
+  return invoke("read_saved_answer_preview", {
+    path,
+    expectedId,
+    expectedProjectKey,
+    expectedCreatedAt,
+  })
 }
 
 export function openContentLink(

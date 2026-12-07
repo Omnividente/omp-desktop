@@ -4116,7 +4116,12 @@ function App() {
         onOpenFileReferences={
           selectedWorkspace && ["linux", "windows"].includes(payload.runtime.platform)
             ? () => {
-                if (document.querySelector('[aria-modal="true"]') || launchingRef.current || isInstallingClientUpdate()) return
+                if (
+                  document.querySelector('[aria-modal="true"]') ||
+                  launchingRef.current ||
+                  isInstallingClientUpdate()
+                )
+                  return
                 setFileReferencesPath(selectedWorkspace.path)
               }
             : undefined
@@ -4161,7 +4166,9 @@ function App() {
             if (
               launchingRef.current ||
               isInstallingClientUpdate() ||
-              !payload.workspaces.some((project) => project.key === key && !project.favoriteUnavailable)
+              !payload.workspaces.some(
+                (project) => project.key === key && !project.favoriteUnavailable,
+              )
             )
               return
             ++workspaceSelectionRequestRef.current
@@ -4533,7 +4540,8 @@ function App() {
           onCompareSavedAnswers={
             selectedWorkspace && canCompareSavedAnswers && !installingClientUpdate
               ? () => {
-                  if (!document.querySelector('[aria-modal="true"]')) setAnswerComparisonKey(selectedWorkspace.key)
+                  if (!document.querySelector('[aria-modal="true"]'))
+                    setAnswerComparisonKey(selectedWorkspace.key)
                 }
               : undefined
           }
@@ -4552,7 +4560,11 @@ function App() {
           }}
           transcriptReaderOpen={transcriptSession !== null}
           onOpenProjectPromptDraft={() => {
-            if (selectedWorkspace && !installingClientUpdate && !document.querySelector('[aria-modal="true"]')) {
+            if (
+              selectedWorkspace &&
+              !installingClientUpdate &&
+              !document.querySelector('[aria-modal="true"]')
+            ) {
               setProjectPromptDraft({ path: selectedWorkspace.path, name: selectedWorkspace.name })
             }
           }}
@@ -4963,10 +4975,17 @@ function App() {
               return false
             const exact = savedSessionIdentity(currentCopy)
             if (!exact) return false
-            void launchSession(currentCopy, undefined, undefined, undefined, () => setCopySession(null), {
-              ...exact,
-              copyWriteNonce: selectedCopy.copyWriteNonce,
-            })
+            void launchSession(
+              currentCopy,
+              undefined,
+              undefined,
+              undefined,
+              () => setCopySession(null),
+              {
+                ...exact,
+                copyWriteNonce: selectedCopy.copyWriteNonce,
+              },
+            )
             return true
           }}
           onImported={(result) => {

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { backendErrorCode, errorMessage, readScopedSessionTranscript, readSessionTranscript } from "./api"
+import {
+  backendErrorCode,
+  errorMessage,
+  readScopedSessionTranscript,
+  readSessionTranscript,
+} from "./api"
 import { t, type Lang } from "./i18n"
 import { matchesOtherProjectHistory } from "./otherProjectHistoryModel"
 import type { ProjectDialogueAnchor, SessionSummary, SessionTranscript } from "./types"
@@ -47,10 +52,14 @@ export interface TranscriptState {
 }
 
 function sourceForBranch(snapshot: SessionTranscript): SessionSummary | null {
-  return snapshot.session.source === "omp" && !snapshot.truncated &&
-    !snapshot.incompleteLastRecord && !snapshot.malformedRecords &&
-    snapshot.entries.length && snapshot.session.createdAt
-    ? snapshot.session : null
+  return snapshot.session.source === "omp" &&
+    !snapshot.truncated &&
+    !snapshot.incompleteLastRecord &&
+    !snapshot.malformedRecords &&
+    snapshot.entries.length &&
+    snapshot.session.createdAt
+    ? snapshot.session
+    : null
 }
 
 export function useTranscript(language: Lang): TranscriptState {
@@ -218,7 +227,8 @@ export function useTranscript(language: Lang): TranscriptState {
             }
             setTranscriptDialogueTarget({ index, query: target.query })
           }
-          branchSourceRef.current = !restricted && !bookmark && !target ? sourceForBranch(next) : null
+          branchSourceRef.current =
+            !restricted && !bookmark && !target ? sourceForBranch(next) : null
           sessionPathRef.current = path
           setTranscript(next)
           setTranscriptSession(next.session)
@@ -314,7 +324,8 @@ export function useTranscript(language: Lang): TranscriptState {
     async (session = transcriptSession ?? undefined) => {
       const branchSource = branchSourceRef.current
       if (transcriptModeRef.current === "savedBranch") {
-        if (branchSource && session?.filePath === branchSource.filePath) await loadScoped(branchSource, "savedBranch")
+        if (branchSource && session?.filePath === branchSource.filePath)
+          await loadScoped(branchSource, "savedBranch")
         return
       }
       if (session)

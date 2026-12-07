@@ -2490,7 +2490,12 @@ describe("App lifecycle serialization", () => {
   )
 
   it("clears all history filters from zero results and returns focus to search", async () => {
-    const alpha = { ...bootstrap.sessions[0], title: "History Alpha", model: "alpha/model", updatedAt: Date.now() }
+    const alpha = {
+      ...bootstrap.sessions[0],
+      title: "History Alpha",
+      model: "alpha/model",
+      updatedAt: Date.now(),
+    }
     const bravo = {
       ...alpha,
       id: "session-2",
@@ -7232,7 +7237,9 @@ describe("App lifecycle serialization", () => {
       }
       await act(async () => root.render(<App />))
       expect(element(".project-item").textContent).toContain("Folder not found")
-      expect(element(".workspace-home .workspace-runtime-note[role=status]").textContent).toContain("Folder not found")
+      expect(element(".workspace-home .workspace-runtime-note[role=status]").textContent).toContain(
+        "Folder not found",
+      )
       expect(element(".workspace-heading .workspace-new").textContent).toBe("Choose new folder")
       await act(async () => element(".workspace-heading .workspace-new").click())
       expect(vi.mocked(confirm).mock.calls[0]?.[0]).toContain(

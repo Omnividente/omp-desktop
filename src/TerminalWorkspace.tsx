@@ -781,7 +781,9 @@ export function TerminalWorkspace({
               type="button"
             >
               <Icon name="search" size={15} />
-              {tabsWithNewAnswers.size > 0 && <span aria-hidden="true" className="new-answer-dot" />}
+              {tabsWithNewAnswers.size > 0 && (
+                <span aria-hidden="true" className="new-answer-dot" />
+              )}
             </button>
             {activeTab && onSetTabWorkingLabel && (
               <button
@@ -808,7 +810,10 @@ export function TerminalWorkspace({
             <button
               aria-expanded={monitoredTab ? undefined : tabPicker === "monitor"}
               aria-haspopup={monitoredTab ? undefined : "dialog"}
-              aria-label={t(language, monitoredTab ? "terminalMonitorClear" : "terminalMonitorPick")}
+              aria-label={t(
+                language,
+                monitoredTab ? "terminalMonitorClear" : "terminalMonitorPick",
+              )}
               className={`terminal-tab-picker-trigger terminal-monitor-trigger${monitoredTab ? " is-set" : ""}`}
               disabled={
                 launching !== null ||

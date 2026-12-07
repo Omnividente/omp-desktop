@@ -78,7 +78,9 @@ it("keeps four other sessions with separate read and resume actions", () => {
     expect(document.activeElement).toBe(promptButton)
     expect(prompt).toHaveBeenCalledOnce()
     expect(launch).not.toHaveBeenCalled()
-    const compare = container.querySelector<HTMLButtonElement>('.workspace-recent-heading [aria-haspopup="dialog"]')!
+    const compare = container.querySelector<HTMLButtonElement>(
+      '.workspace-recent-heading [aria-haspopup="dialog"]',
+    )!
     act(() => compare.click())
     expect(openComparison).toHaveBeenCalledTimes(1)
     expect(openComparison.mock.results[0].value).toBe(compare)

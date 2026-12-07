@@ -504,7 +504,12 @@ it("clears the visible model filter to reveal a different pinned OMP model", asy
   const target = allSessions[0]
   const settle = vi.fn()
   const request = { ...target, selectionRequest: 1, workspaceRequest: 1 }
-  await render({ allSessions, visibleSessions: allSessions, onOpenNativePins: noop, onNativePinSettled: settle })
+  await render({
+    allSessions,
+    visibleSessions: allSessions,
+    onOpenNativePins: noop,
+    onNativePinSettled: settle,
+  })
   const select = container.querySelector<HTMLSelectElement>(".session-model-filter select")!
   await act(async () => {
     select.value = JSON.stringify("fixture/current")

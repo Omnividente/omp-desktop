@@ -416,7 +416,13 @@ export function TerminalView({
     }
     let connectionFailed = false
     const sendInput = (data: string) => {
-      if (connectionFailed || exitHandled || deferredExit !== null || inputBlockedRef.current || monitoringRef.current)
+      if (
+        connectionFailed ||
+        exitHandled ||
+        deferredExit !== null ||
+        inputBlockedRef.current ||
+        monitoringRef.current
+      )
         return
       void writeTerminal(tab.id, data).catch((error) => {
         onErrorRef.current(errorMessage(error, languageRef.current))
@@ -941,7 +947,13 @@ export function TerminalView({
 
     const dataSubscription = terminal.onData(sendInput)
     const binarySubscription = terminal.onBinary((data) => {
-      if (connectionFailed || exitHandled || deferredExit !== null || inputBlockedRef.current || monitoringRef.current)
+      if (
+        connectionFailed ||
+        exitHandled ||
+        deferredExit !== null ||
+        inputBlockedRef.current ||
+        monitoringRef.current
+      )
         return
       void writeTerminalBinary(tab.id, btoa(data)).catch((error) => {
         onErrorRef.current(errorMessage(error, languageRef.current))

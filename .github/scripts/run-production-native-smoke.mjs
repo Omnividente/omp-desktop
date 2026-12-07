@@ -40,7 +40,7 @@ const result = {
   installers: [],
   limits: [
     "Fresh hosted VM synthetic data only; real runtime setup/help but no provider inference or credentials.",
-    "Shipped stable12 NSIS/AppImage replacement and same-source diagnostic PROBE12 SDK upgrade are distinct proofs.",
+    "Shipped v0.9.16 NSIS/AppImage replacement and same-source diagnostic PROBE SDK upgrade are distinct proofs.",
     "Stable-only discovery must stay on the baseline; the candidate requires explicit durable prerelease opt-in.",
     "Native accessibility/window unavailability fails closed; no target testfeature/CDP/marker fallback.",
   ],
@@ -992,7 +992,7 @@ async function main() {
   let targetExeHash
   if (windows) {
     // Independent exact NSIS byte oracle also runs the genuine first-user journey.
-    // Uninstall it before the shipped stable12 baseline; never copy reference bytes into SDK install.
+    // Uninstall it before the shipped v0.9.16 baseline; never copy reference bytes into SDK install.
     const referenceDir = join(work, "target-reference")
     assert.equal((await registrations()).length, 0, "Existing native installation")
     const referenceExe = await install(assets.target, referenceDir, "target-reference-only")
@@ -1021,7 +1021,7 @@ async function main() {
   stage = "separate-synthetic-state-fixture"
   const f = await fixture()
   if (windows)
-    executable = await install(assets.base, join(work, "installed"), "shipped-stable12-baseline")
+    executable = await install(assets.base, join(work, "installed"), "shipped-stable-v0.9.16-baseline")
   else await replaceImage(assets.base.linuxAppImage.path, assets.base.linuxAppImage.sha256)
   stage = "baseline-native-ui-save"
   const baselinePid = await start("base-initial", "0.9.16")

@@ -57,7 +57,8 @@ export function TerminalTabPicker({
 
   const outputMode = searchMode === "output"
   const scopedTabs = tabs.filter(
-    (tab) => (processState === "all" || tab.status === processState) &&
+    (tab) =>
+      (processState === "all" || tab.status === processState) &&
       (!onlyNewAnswers || tabsWithNewAnswers?.has(tab.id)),
   )
   const outputScope = JSON.stringify([activeTabId, language, scopedTabs.map((tab) => tab.id)])

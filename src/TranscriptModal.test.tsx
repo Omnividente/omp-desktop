@@ -4,7 +4,16 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readScopedSessionTranscript, readSessionTranscript, readRecordedFileChanges, readRecordedFileEdits, readSavedSideQuestions, readTranscriptPage, openContentLink, saveLoadedDialogue } from "./api"
+import {
+  readScopedSessionTranscript,
+  readSessionTranscript,
+  readRecordedFileChanges,
+  readRecordedFileEdits,
+  readSavedSideQuestions,
+  readTranscriptPage,
+  openContentLink,
+  saveLoadedDialogue,
+} from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -3026,7 +3035,11 @@ it("distinguishes no readable side history from a saved empty directory", async 
 })
 
 it("keeps keyboard selection and restricts search and actions to the requested saved branch", async () => {
-  const ordinary = { ...transcript, session: { ...transcript.session, source: "omp" }, entries: transcript.entries.slice(0, 3) }
+  const ordinary = {
+    ...transcript,
+    session: { ...transcript.session, source: "omp" },
+    entries: transcript.entries.slice(0, 3),
+  }
   vi.mocked(readSessionTranscript).mockResolvedValueOnce(ordinary)
   await click("Reread file")
   expect(container.querySelector(".transcript-panel")?.textContent).toContain("Message 1")

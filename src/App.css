@@ -3930,7 +3930,11 @@ button:disabled {
   font-size: 0.78rem;
 }
 
-.settings-backdrop:is(.terminal-tab-picker-backdrop, .project-dialogue-backdrop, .project-switcher-backdrop) {
+.settings-backdrop:is(
+  .terminal-tab-picker-backdrop,
+  .project-dialogue-backdrop,
+  .project-switcher-backdrop
+) {
   align-items: flex-start;
   justify-content: center;
   padding: 48px 12px 12px;
@@ -7138,6 +7142,8 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
 .project-prompt-draft-actions {
   flex-wrap: wrap;
   gap: 8px;
+}
+
 .settings-backdrop.recorded-files-backdrop {
   z-index: 101;
   background: color-mix(in srgb, var(--chrome-scrim, #0406059e) 65%, transparent);
