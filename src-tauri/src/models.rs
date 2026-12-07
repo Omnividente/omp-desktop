@@ -920,6 +920,14 @@ pub enum TranscriptEntryCategory {
     Service,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedAnswerOutcome {
+    Interrupted,
+    Error,
+    Limit,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
@@ -930,6 +938,8 @@ pub struct TranscriptEntry {
     pub dialogue_text: Option<String>,
     pub category: TranscriptEntryCategory,
     pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_outcome: Option<SavedAnswerOutcome>,
 
     pub model: Option<String>,
 }

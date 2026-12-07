@@ -2,8 +2,9 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SavedScheduleSummary, SessionScanWarning, SessionSummary,
-        SessionTranscript, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        ImportMode, ImportSessionRequest, SavedAnswerOutcome, SavedScheduleSummary,
+        SessionScanWarning, SessionSummary, SessionTranscript, TranscriptEntry,
+        TranscriptEntryCategory, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -1710,6 +1711,22 @@ fn has_dialogue_content(content: Option<&Value>) -> bool {
     })
 }
 
+fn saved_answer_outcome(role: &str, message: &Value) -> Option<SavedAnswerOutcome> {
+    if !role.trim().eq_ignore_ascii_case("assistant") {
+        return None;
+    }
+    let reason = message.get("stopReason")?.as_str()?.trim();
+    if reason.eq_ignore_ascii_case("aborted") || reason.eq_ignore_ascii_case("cancelled") {
+        Some(SavedAnswerOutcome::Interrupted)
+    } else if reason.eq_ignore_ascii_case("error") {
+        Some(SavedAnswerOutcome::Error)
+    } else if reason.eq_ignore_ascii_case("length") {
+        Some(SavedAnswerOutcome::Limit)
+    } else {
+        None
+    }
+}
+
 fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<TranscriptEntry> {
     let event_type = value.get("type").and_then(Value::as_str)?;
     let id = value
@@ -1753,6 +1770,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 TranscriptEntryCategory::Service
             };
             Some(TranscriptEntry {
+                answer_outcome: saved_answer_outcome(&role, message),
                 id,
                 timestamp,
                 role,
@@ -1775,6 +1793,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
         "model_change" => {
             let model = value.get("model").and_then(Value::as_str)?.to_owned();
             Some(TranscriptEntry {
+                answer_outcome: None,
                 id,
                 timestamp,
                 role: "system".to_owned(),
@@ -1791,6 +1810,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 .and_then(Value::as_str)
                 .or_else(|| value.get("configured").and_then(Value::as_str))?;
             Some(TranscriptEntry {
+                answer_outcome: None,
                 id,
                 timestamp,
                 role: "system".to_owned(),
@@ -1831,6 +1851,7 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
                 .or_else(|| value.get("data").map(render_json_value))
                 .filter(|text| !text.trim().is_empty())?;
             Some(TranscriptEntry {
+                answer_outcome: None,
                 id,
                 timestamp,
                 role: "event".to_owned(),
@@ -5158,6 +5179,38 @@ mod tests {
         assert_eq!(
             transcript.entries[0].dialogue_text.as_deref(),
             Some("# Answer\n\ncode")
+        );
+        assert_eq!(
+            transcript.entries[1].answer_outcome,
+            Some(super::SavedAnswerOutcome::Limit)
+        );
+        assert_eq!(transcript.entries[0].answer_outcome, None);
+        let all = read_session_transcript(path.to_string_lossy().as_ref(), &root)
+            .expect("full transcript should be readable");
+        let outcome = |id| {
+            all.entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .and_then(|entry| entry.answer_outcome)
+        };
+        assert_eq!(
+            outcome("aborted"),
+            Some(super::SavedAnswerOutcome::Interrupted)
+        );
+        assert_eq!(
+            outcome("cancelled"),
+            Some(super::SavedAnswerOutcome::Interrupted)
+        );
+        assert_eq!(outcome("error"), Some(super::SavedAnswerOutcome::Error));
+        assert_eq!(outcome("legacy"), None);
+        let unmarked = serde_json::to_value(&transcript.entries[0]).unwrap();
+        assert!(unmarked.get("answerOutcome").is_none());
+        let marked = serde_json::to_value(&transcript.entries[1]).unwrap();
+        assert_eq!(
+            marked
+                .get("answerOutcome")
+                .and_then(serde_json::Value::as_str),
+            Some("limit")
         );
         assert_eq!(transcript.malformed_records, 2);
         assert!(transcript.incomplete_last_record);

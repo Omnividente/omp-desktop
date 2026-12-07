@@ -1,0 +1,17 @@
+.transcript-speaker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.saved-answer-outcome {
+  border-radius: 6px;
+  border: 1px solid var(--chrome-warning-border, rgba(223, 177, 105, 0.3));
+  background: var(--chrome-warning-wash, rgba(223, 177, 105, 0.08));
+  color: var(--chrome-warning-text, var(--warning));
+  padding: 2px 6px;
+  font-size: 0.68rem;
+  overflow-wrap: anywhere;
+}

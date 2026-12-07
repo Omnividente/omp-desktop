@@ -9,6 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
 } from "react"
+import { SavedAnswerOutcome } from "./SavedAnswerOutcome"
 import { errorMessage, openContentLink, readSessionAnswers } from "./api"
 import { ContentActionMenu } from "./ContentActionMenu"
 import { CopyButton } from "./CopyButton"
@@ -221,6 +222,7 @@ export function CompletedAnswers({
     >
       <header className="completed-answers-toolbar">
         <strong>{t(lang, "completedAnswer")}</strong>
+        <SavedAnswerOutcome outcome={entry?.answerOutcome} lang={lang} />
         {entry && (
           <>
             <nav aria-label={t(lang, "completedAnswer")}>
