@@ -1059,6 +1059,8 @@ export const UI_TEXT = {
     sessionCopyConfirm: "Создать копию",
     sessionCopyUnknown:
       "Результат копирования не подтверждён. Проверьте историю проекта перед новой попыткой.",
+    sessionCopyLocalLinksMayNotOpen:
+      "Некоторые ссылки на локальные файлы могут не открыться в копии. Проверьте файлы в исходной сессии.",
     projectInstructions: "Инструкции проекта",
     projectInstructionsHelp:
       "Локальные файлы выбранной папки. Это не полный набор инструкций, который может загрузить OMP. Ссылки и вложения не открываются.",
@@ -2135,6 +2137,8 @@ export const UI_TEXT = {
     sessionCopyConfirm: "Create copy",
     sessionCopyUnknown:
       "Copy result was not confirmed. Check the project history before trying again.",
+    sessionCopyLocalLinksMayNotOpen:
+      "Some links to local files may not open in the copy. Check the files in the original session.",
     projectInstructions: "Project instructions",
     projectInstructionsHelp:
       "Local files in the selected folder. This is not the full set of instructions OMP may load. Links and imports are not opened.",
@@ -3147,6 +3151,8 @@ export const UI_TEXT = {
     sessionCopyChoose: "选择目标文件夹",
     sessionCopyConfirm: "创建副本",
     sessionCopyUnknown: "复制结果未确认。请先检查项目历史再重试。",
+    sessionCopyLocalLinksMayNotOpen:
+      "副本中的部分本地文件链接可能无法打开。请在原始会话中检查这些文件。",
     projectInstructions: "项目说明",
     projectInstructionsHelp:
       "仅显示所选文件夹中的本地文件，不代表 OMP 可能加载的完整说明。不会打开链接或导入的文件。",

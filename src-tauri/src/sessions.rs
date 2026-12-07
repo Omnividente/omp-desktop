@@ -1017,7 +1017,9 @@ fn import_session_inactive(
         source_path: request.path.clone(),
         destination_path: Some(imported.path.to_string_lossy().into_owned()),
         status: imported.status,
-        message: None,
+        message: imported
+            .local_links_may_not_open
+            .then(|| "session_copy_local_links_may_not_open".to_owned()),
     })
 }
 
@@ -2914,6 +2916,7 @@ fn deduplicate_codex_sessions(mut sessions: Vec<CodexSessionSummary>) -> Vec<Cod
 struct ImportedSession {
     path: PathBuf,
     status: ImportItemStatus,
+    local_links_may_not_open: bool,
 }
 
 struct ImportDestination {
@@ -3810,6 +3813,92 @@ fn import_transaction_error(primary: String, rollback_errors: Vec<String>) -> St
     }
 }
 
+pub(crate) fn windows_session_local_uses_temp(session: &Path) -> bool {
+    session
+        .with_extension("")
+        .join("local")
+        .to_string_lossy()
+        .encode_utf16()
+        .count()
+        >= 180
+}
+
+fn copy_local_links_may_not_open_on(
+    windows: bool,
+    status: ImportItemStatus,
+    source: &Path,
+    destination: &Path,
+) -> bool {
+    windows
+        && matches!(
+            status,
+            ImportItemStatus::Imported | ImportItemStatus::Copied
+        )
+        && (windows_session_local_uses_temp(source)
+            || windows_session_local_uses_temp(
+                &destination_with_canonical_parent(destination)
+                    .unwrap_or_else(|| destination.to_path_buf()),
+            ))
+}
+
+// Match the path representation used when opening a link, without requiring the
+// new file to exist or changing how the import writes it.
+fn destination_with_canonical_parent(destination: &Path) -> Option<PathBuf> {
+    Some(
+        destination
+            .parent()?
+            .canonicalize()
+            .ok()
+            .map(normalize_windows_verbatim_path)?
+            .join(destination.file_name()?),
+    )
+}
+
+// Check retained message text already parsed during the bounded import. This is a
+// warning about possible unavailable links, not a link resolver or a file probe.
+fn retained_omp_message_mentions_local_link(value: &Value) -> bool {
+    let content = match value.get("type").and_then(Value::as_str) {
+        Some("message") => value
+            .get("message")
+            .and_then(|message| message.get("content")),
+        Some("custom_message") if value.get("display").and_then(Value::as_bool) != Some(false) => {
+            value.get("content")
+        }
+        _ => None,
+    };
+    let mentions = |text: &str| {
+        const PREFIX: &[u8] = b"local://";
+        text.as_bytes()
+            .windows(PREFIX.len())
+            .enumerate()
+            .filter(|(_, bytes)| bytes.eq_ignore_ascii_case(PREFIX))
+            .any(|(offset, _)| {
+                // Matching the ASCII scheme also guarantees a UTF-8 boundary.
+                text[offset + PREFIX.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| {
+                        !next.is_whitespace() && !matches!(next, ')' | '>' | '"' | '\x60')
+                    })
+            })
+    };
+    content.is_some_and(|content| {
+        content.as_str().is_some_and(mentions)
+            || content.as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.as_str().is_some_and(mentions)
+                        || (matches!(
+                            item.get("type").and_then(Value::as_str),
+                            Some("text" | "input_text" | "output_text")
+                        ) && item
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .is_some_and(mentions))
+                })
+            })
+    })
+}
+
 fn import_omp_session(
     source: &Path,
     bytes: &[u8],
@@ -3859,6 +3948,7 @@ fn import_omp_session(
         return Ok(ImportedSession {
             path: destination.path,
             status: destination.status,
+            local_links_may_not_open: false,
         });
     }
 
@@ -3881,6 +3971,13 @@ fn import_omp_session(
     let mut body = serialize_title_slot(&title, Some("user"), &now)?;
     body.push_str(&serde_json::to_string(&header).unwrap_or_default());
     body.push('\n');
+    let check_for_local_links = copy_local_links_may_not_open_on(
+        cfg!(windows),
+        destination.status,
+        source,
+        &destination.path,
+    );
+    let mut local_links_may_not_open = false;
     for line in text.lines() {
         if line.trim().is_empty() {
             continue;
@@ -3891,6 +3988,9 @@ fn import_omp_session(
                 Some("title" | "session")
             ) {
                 continue;
+            }
+            if check_for_local_links && !local_links_may_not_open {
+                local_links_may_not_open = retained_omp_message_mentions_local_link(&value);
             }
         }
         body.push_str(line);
@@ -3916,6 +4016,7 @@ fn import_omp_session(
     Ok(ImportedSession {
         path: destination.path,
         status: destination.status,
+        local_links_may_not_open,
     })
 }
 
@@ -3943,6 +4044,7 @@ fn import_codex_session(
         return Ok(ImportedSession {
             path: destination.path,
             status: destination.status,
+            local_links_may_not_open: false,
         });
     }
     let now = now_iso();
@@ -4101,6 +4203,7 @@ fn import_codex_session(
     Ok(ImportedSession {
         path: destination.path,
         status: destination.status,
+        local_links_may_not_open: false,
     })
 }
 
@@ -8551,6 +8654,90 @@ mod tests {
             assert_eq!(fs::read_to_string(&source).unwrap(), bytes);
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_warning_eligibility_matches_the_windows_utf16_path_boundary() {
+        use super::{copy_local_links_may_not_open_on, windows_session_local_uses_temp};
+        let short_name = format!("{}.jsonl", "a".repeat(173));
+        let long_name = format!("{}.jsonl", "a".repeat(174));
+        let wide_name = format!("{}.jsonl", "😀".repeat(87));
+        let short = Path::new(&short_name);
+        let long = Path::new(&long_name);
+        assert!(!windows_session_local_uses_temp(short));
+        assert!(windows_session_local_uses_temp(long));
+        assert!(windows_session_local_uses_temp(Path::new(&wide_name)));
+        for status in [ImportItemStatus::Imported, ImportItemStatus::Copied] {
+            assert!(!copy_local_links_may_not_open_on(
+                true, status, short, short
+            ));
+            assert!(copy_local_links_may_not_open_on(true, status, short, long));
+            assert!(copy_local_links_may_not_open_on(true, status, long, short));
+            assert!(copy_local_links_may_not_open_on(true, status, long, long));
+            assert!(!copy_local_links_may_not_open_on(false, status, long, long));
+        }
+        for status in [
+            ImportItemStatus::Updated,
+            ImportItemStatus::Skipped,
+            ImportItemStatus::Failed,
+        ] {
+            assert!(!copy_local_links_may_not_open_on(true, status, long, long));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_warning_measures_the_resolved_destination_directory() {
+        use super::{copy_local_links_may_not_open_on, windows_session_local_uses_temp};
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("omp-link-{nonce}"));
+        let long_dir = root.join("x".repeat(180));
+        fs::create_dir_all(&long_dir).unwrap();
+        let short_alias = root.join("alias");
+        std::os::unix::fs::symlink(&long_dir, &short_alias).unwrap();
+        let short_destination = short_alias.join("new.jsonl");
+        assert!(!windows_session_local_uses_temp(&short_destination));
+        assert!(!short_destination.exists());
+        assert!(copy_local_links_may_not_open_on(
+            true,
+            ImportItemStatus::Copied,
+            Path::new("source.jsonl"),
+            &short_destination,
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_warning_reads_retained_message_text_not_artifact_paths_or_unrelated_metadata() {
+        use super::retained_omp_message_mentions_local_link as mentions;
+        for text in [
+            "[Log](local://42.log)",
+            "<local://Report file.md>",
+            "See local://out.log",
+        ] {
+            assert!(mentions(&serde_json::json!({
+                "type": "message", "message": {"content": [{"type": "text", "text": text}]}
+            })));
+        }
+        assert!(mentions(&serde_json::json!({
+            "type": "custom_message", "display": true, "content": "local://out.log"
+        })));
+        assert!(mentions(&serde_json::json!({
+            "type": "message", "message": {"content": "Résumé [report](LoCaL://out.log)"}
+        })));
+        for record in [
+            serde_json::json!({"type": "message", "message": {"content": "No link, only (local://)."}}),
+            serde_json::json!({"type": "message", "message": {"content": "artifact://42"}}),
+            serde_json::json!({"type": "message", "message": {"content": "local://"}}),
+            serde_json::json!({"type": "session", "cwd": "local://out.log"}),
+            serde_json::json!({"type": "custom_message", "display": false, "content": "local://out.log"}),
+            serde_json::json!({"type": "message", "message": {"content": [{"type": "image", "text": "local://out.log"}]}}),
+        ] {
+            assert!(!mentions(&record), "{record}");
+        }
     }
 
     #[test]
