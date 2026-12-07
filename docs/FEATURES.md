@@ -28,6 +28,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 
 - A project can keep up to eight named launch presets, each with a chat model and optional reasoning setting. In the Sessions panel, open **Launch preset** to add, edit or remove a preset; when there are several, choose one before clicking its named launch button. Desktop does not substitute a model absent from its loaded catalog. OMP resolves the selected model at launch. **New session** still uses normal OMP defaults; reopening history is unchanged. Launching a preset sends no message and does not edit global OMP configuration.
+- To reuse a saved launch preset, choose **Copy to project** in the preset editor, select another added project by name and path, and confirm. This copies only the name, requested model and optional reasoning setting. The source preset and active project stay unchanged; no session starts. A matching name is not overwritten, and the same eight-preset limit applies.
 
 - From Home, **Request model in a new session** requests the model recorded in the same project’s selected or latest saved OMP session. Desktop requires one exact, available match in the loaded catalog. OMP resolves the request at launch; the toolbar distinguishes requested from confirmed. This is a new session: it does not carry over history, scheduled prompts, reasoning, or a session’s pin.
 

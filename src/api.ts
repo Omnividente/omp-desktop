@@ -19,6 +19,7 @@ import type {
   StartupModelSelection,
   TerminalRuntime,
   SwitchInputRecoveryMetadata,
+  WorkspaceLaunchPreset,
 } from "./types"
 import type { Lang } from "./i18n"
 
@@ -187,6 +188,16 @@ export function renameWorkspace(path: string, name: string): Promise<BootstrapPa
 
 export function removeWorkspace(path: string): Promise<BootstrapPayload> {
   return invokeBootstrap("remove_workspace", { path })
+}
+
+export function copyWorkspaceLaunchPreset(request: {
+  sourcePath: string
+  sourceKey: string
+  destinationPath: string
+  destinationKey: string
+  preset: WorkspaceLaunchPreset
+}): Promise<WorkspaceLaunchPreset> {
+  return invokeBootstrap("copy_workspace_launch_preset", { request })
 }
 
 export function saveWorkspaceSelection(path: string | null): Promise<void> {
@@ -435,6 +446,31 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     en: "Failed to rename the project",
 
     zh: "重命名项目失败",
+  },
+  workspace_preset_copy_failed: {
+    ru: "Не удалось скопировать пресет запуска.",
+    en: "Could not copy the launch preset.",
+    zh: "无法复制启动预设。",
+  },
+  workspace_preset_copy_project_changed: {
+    ru: "Папка проекта недоступна или изменилась. Выберите доступный добавленный проект.",
+    en: "A project folder changed or is unavailable. Choose an available added project.",
+    zh: "项目文件夹已更改或不可用。请选择可用的已添加项目。",
+  },
+  workspace_preset_copy_stale: {
+    ru: "Исходный пресет изменился. Откройте настройки пресетов заново.",
+    en: "The original preset changed. Reopen the preset editor.",
+    zh: "原预设已更改。请重新打开预设编辑器。",
+  },
+  workspace_preset_copy_duplicate: {
+    ru: "В выбранном проекте уже есть пресет с таким именем. Он не изменён.",
+    en: "The destination already has a preset with this name. It was not changed.",
+    zh: "目标项目已有同名预设，原预设未更改。",
+  },
+  workspace_preset_copy_full: {
+    ru: "В выбранном проекте уже восемь пресетов. Выберите другой проект.",
+    en: "The destination already has eight presets. Choose a different project.",
+    zh: "目标项目已有八个预设。请选择其他项目。",
   },
   workspace_remove_failed: {
     ru: "Не удалось удалить проект из списка",

@@ -5036,12 +5036,27 @@ button:disabled {
 .project-preset-form,
 .project-preset-form > label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 8px;
 }
 
 .project-preset-form {
   gap: 14px;
+}
+
+.project-preset-target-path {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
+  font-size: 0.75rem;
+  user-select: text;
+}
+
+.project-preset-form > .field-help {
+  overflow-wrap: anywhere;
 }
 
 .project-preset-form > label > :is(input, select) {
