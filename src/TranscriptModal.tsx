@@ -16,6 +16,7 @@ import { errorMessage, openContentLink } from "./api"
 import { useModalFocus } from "./useModalFocus"
 import { transcriptUserMessages } from "./transcriptNavigation"
 import { SessionDetails } from "./SessionDetails"
+import { TranscriptPages } from "./TranscriptPages"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -25,6 +26,8 @@ interface TranscriptModalProps {
   transcriptError: string | null
   transcriptSearch: string
   transcriptMode: "dialogue" | "all"
+  initialSourceMode?: boolean
+  dialogueTarget?: { index: number; query: string } | null
   initialPosition?: "start" | "end"
   launching: string | null
   runtimeAvailable: boolean
@@ -32,15 +35,18 @@ interface TranscriptModalProps {
   onResumeWithModel?: (selector: string) => void
   visibleEntries: Array<SessionTranscript["entries"][number]>
   onClose: () => void
-  onRefresh: () => void
+  onRefresh?: () => void
   onError: (message: string) => void
-  onReread: () => void
+  onReread?: () => void
   onSearchChange: (value: string) => void
   onClearSearch: () => void
   onModeChange: (mode: "dialogue" | "all") => void
 }
 
-const transcriptEntryKey = (entry: SessionTranscript["entries"][number]): string => entry.id
+// Some archived JSONL repeats an event ID. Keys must still identify distinct
+// rows in this snapshot so the exact match and measured heights do not alias.
+const transcriptEntryKey = (entry: SessionTranscript["entries"][number], index: number): string =>
+  `${index}:${entry.id}`
 
 interface ReadingPosition {
   entryId: string
@@ -72,6 +78,8 @@ export function TranscriptModal({
   transcriptSearch,
   transcriptMode,
   initialPosition = "start",
+  initialSourceMode = false,
+  dialogueTarget,
   launching,
   runtimeAvailable,
   resumeModels,
@@ -112,11 +120,33 @@ export function TranscriptModal({
         /^[A-Za-z0-9][^\s,*?\[\]]*\/[^\s,*?\[\]]+$/.test(model.selector),
     )
   }, [resumeModels])
-  const [sourceMode, setSourceMode] = useState(false)
+  const [sourceMode, setSourceMode] = useState(initialSourceMode)
   const [matchCase, setMatchCase] = useState(false)
+  const [suppressProjectTarget, setSuppressProjectTarget] = useState(false)
   const [latestRequest, setLatestRequest] = useState(0)
   // A small identity token invalidates pending jumps without retaining old content.
   const transcriptToken = useMemo(() => ({ path: transcript?.session.filePath }), [transcript])
+  const [pagedToken, setPagedToken] = useState<typeof transcriptToken | null>(null)
+  const pagesButtonRef = useRef<HTMLButtonElement>(null)
+  const returningFromPages = useRef(false)
+  const paging = transcript !== null && transcriptToken === pagedToken
+  // The overview's viewport is replaced while paging. Rebind the virtual
+  // list's scroll/resize observers when that viewport is mounted again.
+  const virtualScrollRef = useMemo(
+    () => ({
+      get current() {
+        return paging ? null : scrollRef.current
+      },
+    }),
+    [paging],
+  )
+
+  useLayoutEffect(() => {
+    if (!paging && returningFromPages.current) {
+      returningFromPages.current = false
+      pagesButtonRef.current?.focus({ preventScroll: true })
+    }
+  }, [paging])
   const [messageSelection, setMessageSelection] = useState({ path: "", entryId: "" })
   const [messageRequest, setMessageRequest] = useState<{
     path: string
@@ -147,7 +177,7 @@ export function TranscriptModal({
   )
   const { measureElement, virtualItems, totalHeight, scrollToIndex } = useVirtualList(
     visibleEntries,
-    scrollRef,
+    virtualScrollRef,
     {
       estimatedRowHeight: 92,
       getItemKey: transcriptEntryKey,
@@ -300,9 +330,20 @@ export function TranscriptModal({
     () => tryCreateTranscriptSearch(contents, transcriptSearch, searchMatchCase),
     [contents, transcriptSearch, searchMatchCase],
   )
-  const [navigation, setNavigation] = useState({ search, index: 0 })
-  if (navigation.search !== search) setNavigation({ search, index: 0 })
-  const currentIndex = search?.count ? (navigation.search === search ? navigation.index : 0) : -1
+  const targetEntry =
+    !suppressProjectTarget &&
+    sourceMode &&
+    transcriptMode === "dialogue" &&
+    dialogueTarget &&
+    dialogueTarget.query === transcriptSearch
+      ? transcript?.entries[dialogueTarget.index]
+      : undefined
+  const targetIndex = targetEntry ? visibleEntries.indexOf(targetEntry) : -1
+  const initialIndex = targetIndex >= 0 ? (search?.firstIndexForEntry(targetIndex) ?? -1) : 0
+  const [navigation, setNavigation] = useState({ search, targetEntry, index: initialIndex })
+  const currentNavigation = navigation.search === search && navigation.targetEntry === targetEntry
+  if (!currentNavigation) setNavigation({ search, targetEntry, index: initialIndex })
+  const currentIndex = search?.count ? (currentNavigation ? navigation.index : initialIndex) : -1
   // Retain only bounded highlight windows for currently mounted virtual rows.
   const renderedMatches = useMemo(
     () =>
@@ -322,15 +363,25 @@ export function TranscriptModal({
     if (!search?.count) return
     setNavigation({
       search,
-      index: (currentIndex + direction + search.count) % search.count,
+      targetEntry,
+      index:
+        currentIndex < 0
+          ? direction > 0
+            ? 0
+            : search.count - 1
+          : (currentIndex + direction + search.count) % search.count,
     })
   }
   const pendingMatchRef = useRef<{ index: number; entryIndex: number } | null>(null)
   useLayoutEffect(() => {
     pendingMatchRef.current =
       currentMatch ??
-      (!transcriptSearch && !pendingRestoreRef.current ? { index: -1, entryIndex: 0 } : null)
-  }, [currentMatch, navigation, transcriptSearch, transcriptMode, transcript])
+      (targetIndex >= 0
+        ? { index: -1, entryIndex: targetIndex }
+        : !transcriptSearch && !pendingRestoreRef.current
+          ? { index: -1, entryIndex: 0 }
+          : null)
+  }, [currentMatch, navigation, targetIndex, transcriptSearch, transcriptMode, transcript])
   useLayoutEffect(() => {
     if (!messageRequest || consumedMessageRequest.current === messageRequest) return
     consumedMessageRequest.current = messageRequest
@@ -372,18 +423,26 @@ export function TranscriptModal({
     // Reconcile estimated row offsets only while navigating. Later measurements
     // must not pull the reader back to the current match after manual scrolling.
     scrollToIndex(pending.entryIndex)
-    if (pending.index < 0) {
+    if (pending.index < 0 && targetIndex < 0) {
       pendingMatchRef.current = null
       return
     }
     const scroll = scrollRef.current
-    const mark = scroll?.querySelector<HTMLElement>(`mark[data-match-index="${pending.index}"]`)
-    if (!scroll || !mark) return
+    // Without a highlight (different Unicode folding), still wait for the
+    // selected virtual row to mount and measure. An estimate can be displaced
+    // by a tall message above the row.
+    const target = scroll?.querySelector<HTMLElement>(
+      pending.index < 0
+        ? `article[data-virtual-index="${pending.entryIndex}"]`
+        : `mark[data-match-index="${pending.index}"]`,
+    )
+    if (!scroll || !target) return
     const frame = window.requestAnimationFrame(() => {
       const bounds = scroll.getBoundingClientRect()
-      const matchBounds = mark.getBoundingClientRect()
-      if (matchBounds.top < bounds.top || matchBounds.bottom > bounds.bottom) {
-        scroll.scrollTop += matchBounds.top - bounds.top - scroll.clientHeight / 2
+      const matchBounds = target.getBoundingClientRect()
+      if (pending.index < 0 || matchBounds.top < bounds.top || matchBounds.bottom > bounds.bottom) {
+        scroll.scrollTop +=
+          matchBounds.top - bounds.top - (pending.index < 0 ? 0 : scroll.clientHeight / 2)
         scroll.dispatchEvent(new Event("scroll"))
       }
       pendingMatchRef.current = null
@@ -494,6 +553,7 @@ export function TranscriptModal({
     searchRef.current?.focus({ preventScroll: true })
   }
   const toggleMatchCase = () => {
+    setSuppressProjectTarget(true)
     if (transcriptSearch) {
       pendingRestoreRef.current = null
       pendingLatestRef.current = false
@@ -509,12 +569,28 @@ export function TranscriptModal({
   }
   const changeAppearance = (nextSourceMode: boolean) => {
     if (sourceMode === nextSourceMode) return
+    setSuppressProjectTarget(true)
     preservePosition()
     setSourceMode(nextSourceMode)
   }
   const refresh = () => {
+    if (!onRefresh) return
     preservePosition()
     onRefresh()
+  }
+
+  if (transcript && paging) {
+    return (
+      <TranscriptPages
+        lang={lang}
+        onBack={() => {
+          returningFromPages.current = true
+          setPagedToken(null)
+        }}
+        onClose={onClose}
+        transcript={transcript}
+      />
+    )
   }
 
   return (
@@ -551,18 +627,20 @@ export function TranscriptModal({
             </small>
           </div>
           <div className="transcript-header-actions">
-            <button
-              className="button secondary transcript-reread-button"
-              disabled={launching !== null || !runtimeAvailable}
-              onClick={onReread}
-              type="button"
-            >
-              <Icon name="terminal" size={14} />
-              {t(lang, "transcriptOpenAndReread")}
-            </button>
+            {onReread && (
+              <button
+                className="button secondary transcript-reread-button"
+                disabled={launching !== null || !runtimeAvailable}
+                onClick={onReread}
+                type="button"
+              >
+                <Icon name="terminal" size={14} />
+                {t(lang, "transcriptOpenAndReread")}
+              </button>
+            )}
             <button
               className={`icon-button${transcriptLoading ? " is-spinning" : ""}`}
-              disabled={transcriptLoading}
+              disabled={transcriptLoading || !onRefresh}
               onClick={refresh}
               title={t(lang, "transcriptRefresh")}
               type="button"
@@ -656,9 +734,23 @@ export function TranscriptModal({
             </div>
           )}
         {transcript?.truncated && (
-          <div className="transcript-truncated" role="status">
+          <div className="transcript-truncated transcript-page-launch">
             <Icon name="alert" size={14} />
-            <span>{t(lang, "transcriptTruncated")}</span>
+            <span role="status">{t(lang, "transcriptTruncated")}</span>
+            {!transcriptLoading && !transcriptError && (
+              <button
+                className="button secondary"
+                onClick={() => {
+                  dismissMenu(false)
+                  preservePosition()
+                  setPagedToken(transcriptToken)
+                }}
+                ref={pagesButtonRef}
+                type="button"
+              >
+                {t(lang, "transcriptBrowseParts")}
+              </button>
+            )}
           </div>
         )}
         {transcript && transcript.malformedRecords > 0 && (
@@ -930,10 +1022,12 @@ export function TranscriptModal({
               <Icon name="alert" size={22} />
               <strong>{t(lang, "transcriptError")}</strong>
               <span>{transcriptError}</span>
-              <button className="button secondary" onClick={refresh} type="button">
-                <Icon name="refresh" size={14} />
-                {t(lang, "retry")}
-              </button>
+              {onRefresh && (
+                <button className="button secondary" onClick={refresh} type="button">
+                  <Icon name="refresh" size={14} />
+                  {t(lang, "retry")}
+                </button>
+              )}
             </div>
           ) : !transcript || transcript.entries.length === 0 ? (
             <div className="transcript-state" role="status">
@@ -959,7 +1053,7 @@ export function TranscriptModal({
                 const entry = vi.item
                 return (
                   <article
-                    key={entry.id}
+                    key={transcriptEntryKey(entry, vi.index)}
                     className="transcript-entry"
                     data-category={entry.category}
                     data-role={entry.role}

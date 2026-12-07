@@ -188,6 +188,43 @@ export interface SessionTranscript {
   malformedRecords: number
   incompleteLastRecord: boolean
   savedSchedule?: { count: number; earliestDueAt: number }
+  matchedEntryIndex?: number
+}
+
+export interface TranscriptPageCursor {
+  index: number
+  snapshot: string
+}
+
+export interface TranscriptPage extends TranscriptPageCursor {
+  total: number
+  dialogue: Array<{ role: "user" | "assistant"; text: string }>
+  skippedLongRecord: boolean
+  unreadableRecords: number
+}
+
+export interface ProjectDialogueAnchor {
+  byteOffset: string
+  rowSha256: string
+}
+
+export interface ProjectDialogueReadScope {
+  workspacePath: string
+  sessionId: string
+  cwd: string
+  createdAt: string
+}
+
+export interface ProjectDialogueSearch {
+  hits: {
+    path: string
+    role: "user" | "assistant"
+    excerpt: string
+    anchor: ProjectDialogueAnchor
+  }[]
+  scannedSessions: number
+  partialSessions: number
+  skippedSessions: number
 }
 
 export interface WorkspaceSummary {

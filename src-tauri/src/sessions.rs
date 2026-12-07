@@ -2,13 +2,17 @@ use crate::{
     diagnostics,
     models::{
         AppSettings, BootstrapPayload, CodexSessionSummary, ImportItemResult, ImportItemStatus,
-        ImportMode, ImportSessionRequest, SavedScheduleSummary, SessionScanWarning, SessionSummary,
-        SessionTranscript, TranscriptEntry, TranscriptEntryCategory, WorkspaceSummary,
+        ImportMode, ImportSessionRequest, ProjectDialogueAnchor, ProjectDialogueCandidate,
+        ProjectDialogueHit, ProjectDialogueReadScope, ProjectDialogueSearch, SavedScheduleSummary,
+        SessionScanWarning, SessionSummary, SessionTranscript, SessionTranscriptIdentity,
+        TranscriptEntry, TranscriptEntryCategory, TranscriptPage, TranscriptPageMessage,
+        TranscriptPageRequest, TranscriptPageRole, WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -28,6 +32,10 @@ const CODEX_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
 const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;
 const TRANSCRIPT_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 const TRANSCRIPT_TAIL_BYTES: usize = 12 * 1024 * 1024;
+const PROJECT_DIALOGUE_MAX_SESSIONS: usize = 20;
+const PROJECT_DIALOGUE_PREFIX_BYTES: usize = 48 * 1024;
+const PROJECT_DIALOGUE_TAIL_BYTES: usize = 144 * 1024;
+const PROJECT_DIALOGUE_EXCERPT_CHARS: usize = 160;
 const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_ENTRIES: usize = 10_000;
@@ -1114,6 +1122,7 @@ fn validated_external_import_source(path: &str) -> Result<PathBuf, String> {
 struct TranscriptRegions {
     prefix: Vec<u8>,
     tail: Vec<u8>,
+    tail_record_start: u64,
     truncated: bool,
     tail_reaches_end: bool,
     whole_file_stamp_stable: bool,
@@ -1285,6 +1294,292 @@ impl<'de> serde::Deserialize<'de> for AnswerRecordHeader {
     }
 }
 
+pub(crate) fn search_project_dialogue(
+    workspace_path: &str,
+    candidates: &[ProjectDialogueCandidate],
+    query: &str,
+    session_root: &Path,
+) -> Result<ProjectDialogueSearch, String> {
+    let query = query.trim();
+    if !(2..=100).contains(&query.chars().count()) || query.chars().any(char::is_control) {
+        return Err("Для поиска нужен текст от 2 до 100 символов".to_owned());
+    }
+    if candidates.len() > PROJECT_DIALOGUE_MAX_SESSIONS
+        || workspace_path.len() > 16_384
+        || !Path::new(workspace_path).is_absolute()
+        || candidates.iter().any(|candidate| {
+            candidate.path.len() > 16_384
+                || !Path::new(&candidate.path).is_absolute()
+                || candidate.session_id.is_empty()
+                || candidate.session_id.len() > 1024
+        })
+    {
+        return Err("Некорректная область поиска по проекту".to_owned());
+    }
+    // No follow-up operation may queue multiple transcript scans at once.
+    static ACTIVE: Mutex<()> = Mutex::new(());
+    let _guard = ACTIVE
+        .try_lock()
+        .map_err(|_| "Поиск по истории уже выполняется".to_owned())?;
+    search_project_dialogue_in_files(workspace_path, candidates, query, session_root)
+}
+
+fn search_project_dialogue_in_files(
+    workspace_path: &str,
+    candidates: &[ProjectDialogueCandidate],
+    query: &str,
+    session_root: &Path,
+) -> Result<ProjectDialogueSearch, String> {
+    let expected_cwd = normalize_windows_verbatim_path(PathBuf::from(workspace_path));
+    let canonical_cwd = canonical_project_path(workspace_path).ok();
+    let canonical_root = session_root
+        .canonicalize()
+        .map(normalize_windows_verbatim_path)
+        .map_err(|_| "Папка сессий недоступна".to_owned())?;
+    let folded_query = fold_dialogue_query(query);
+    let mut result = ProjectDialogueSearch::default();
+    let mut seen = HashSet::new();
+    for candidate in candidates {
+        let requested_path = &candidate.path;
+        let Ok(path) = validated_session_file(requested_path, session_root) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Ok(mut file) = open_regular_session_snapshot(&path, &canonical_root) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        let matches = |bytes: &[u8]| {
+            project_dialogue_header(bytes).is_some_and(|(id, cwd)| {
+                id == candidate.session_id
+                    && (cwd == expected_cwd || canonical_cwd.as_ref() == Some(&cwd))
+            })
+        };
+        // Check the project and session on this descriptor before reading the tail.
+        // Never canonicalize a path that came from untrusted session content.
+        let read_header = |file: &mut fs::File| -> io::Result<Vec<u8>> {
+            file.seek(SeekFrom::Start(0))?;
+            let mut header = Vec::new();
+            Read::by_ref(file)
+                .take(PROJECT_DIALOGUE_PREFIX_BYTES as u64)
+                .read_to_end(&mut header)?;
+            file.seek(SeekFrom::Start(0))?;
+            Ok(header)
+        };
+        if !read_header(&mut file).is_ok_and(|header| matches(&header)) {
+            result.skipped_sessions += 1;
+            continue;
+        }
+        let Ok(regions) = read_transcript_regions_from_file(
+            &mut file,
+            &path,
+            PROJECT_DIALOGUE_PREFIX_BYTES,
+            PROJECT_DIALOGUE_TAIL_BYTES,
+            false,
+        ) else {
+            result.skipped_sessions += 1;
+            continue;
+        };
+        // A concurrent rewrite between reading the header and the retained
+        // regions must not move a result into a different project.
+        if !matches(&regions.prefix) || !read_header(&mut file).is_ok_and(|header| matches(&header))
+        {
+            result.skipped_sessions += 1;
+            continue;
+        }
+        result.scanned_sessions += 1;
+        if regions.truncated {
+            result.partial_sessions += 1;
+        }
+        if let Some(hit) = recent_dialogue_match(&regions, &folded_query, requested_path) {
+            result.hits.push(hit);
+        }
+    }
+    Ok(result)
+}
+
+fn project_dialogue_header_record(prefix: &[u8]) -> Option<Value> {
+    prefix
+        .split(|byte| *byte == b'\n')
+        .filter(|row| !row.iter().all(u8::is_ascii_whitespace))
+        .take(12)
+        .filter_map(|row| serde_json::from_slice::<Value>(row).ok())
+        .find(|value| value.get("type").and_then(Value::as_str) == Some("session"))
+}
+
+fn project_dialogue_header(prefix: &[u8]) -> Option<(String, PathBuf)> {
+    let value = project_dialogue_header_record(prefix)?;
+    let id = value.get("id")?.as_str()?.to_owned();
+    let cwd = PathBuf::from(value.get("cwd")?.as_str()?);
+    cwd.is_absolute()
+        .then(|| (id, normalize_windows_verbatim_path(cwd)))
+}
+
+fn fold_dialogue_query(query: &str) -> String {
+    query.chars().flat_map(char::to_lowercase).collect()
+}
+
+fn record_fingerprint(row: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(64);
+    for byte in Sha256::digest(row.strip_suffix(b"\n").unwrap_or(row)) {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn reverse_records(region: &[u8], start: u64) -> impl Iterator<Item = (u64, &[u8])> {
+    let mut remaining = region.len();
+    region.rsplit(|byte| *byte == b'\n').map(move |row| {
+        remaining = remaining.saturating_sub(row.len());
+        let offset = start + remaining as u64;
+        remaining = remaining.saturating_sub(1);
+        (offset, row)
+    })
+}
+
+fn recent_dialogue_match(
+    regions: &TranscriptRegions,
+    query: &str,
+    path: &str,
+) -> Option<ProjectDialogueHit> {
+    for (offset, row) in reverse_records(&regions.tail, regions.tail_record_start)
+        .chain(reverse_records(&regions.prefix, 0))
+    {
+        let Ok(value) = serde_json::from_slice::<Value>(row) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let message = value.get("message").unwrap_or(&value);
+        let Some(role) = message
+            .get("role")
+            .and_then(Value::as_str)
+            .map(|role| role.trim().to_ascii_lowercase())
+            .filter(|role| matches!(role.as_str(), "user" | "assistant"))
+        else {
+            continue;
+        };
+        let (_, dialogue) = transcript_content_texts(message.get("content"));
+        if let Some(excerpt) = project_dialogue_excerpt(&dialogue, query) {
+            return Some(ProjectDialogueHit {
+                path: path.to_owned(),
+                role,
+                excerpt,
+                anchor: ProjectDialogueAnchor {
+                    byte_offset: offset.to_string(),
+                    row_sha256: record_fingerprint(row),
+                },
+            });
+        }
+    }
+    None
+}
+
+fn project_dialogue_excerpt(dialogue: &str, query: &str) -> Option<String> {
+    let folded = fold_dialogue_query(dialogue);
+    let byte_offset = folded.find(query)?;
+    let focus = folded[..byte_offset].chars().count();
+    let origin = dialogue
+        .chars()
+        .scan(0, |offset, ch| {
+            *offset += ch.to_lowercase().count();
+            Some(*offset)
+        })
+        .position(|end| focus < end)?;
+    let left = origin.saturating_sub(36);
+    let mut chars = dialogue.chars().skip(left);
+    let text: String = chars
+        .by_ref()
+        .take(PROJECT_DIALOGUE_EXCERPT_CHARS)
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(format!(
+        "{}{}{}",
+        if left != 0 { "…" } else { "" },
+        text,
+        if chars.next().is_some() { "…" } else { "" },
+    ))
+}
+
+fn open_regular_session_snapshot(path: &Path, canonical_root: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular session file",
+        ));
+    }
+    let final_path = opened_session_snapshot_path(&file)?;
+    if final_path != path || !final_path.starts_with(canonical_root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "session file identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn opened_session_snapshot_path(file: &fs::File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(windows)]
+fn opened_session_snapshot_path(file: &fs::File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut units = vec![0_u16; 32_768];
+    // Both the open handle and writable UTF-16 buffer outlive this call.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            units.as_mut_ptr(),
+            units.len() as u32,
+            0,
+        )
+    } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= units.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session path is too long",
+        ));
+    }
+    Ok(normalize_windows_verbatim_path(PathBuf::from(
+        std::ffi::OsString::from_wide(&units[..len]),
+    )))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn opened_session_snapshot_path(_file: &fs::File) -> io::Result<PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "session snapshot platform",
+    ))
+}
+
 pub fn read_session_transcript(
     path: &str,
     session_root: &Path,
@@ -1297,6 +1592,97 @@ pub fn read_session_transcript(
     )
 }
 
+pub(crate) fn read_session_transcript_at_match(
+    path: &str,
+    session_root: &Path,
+    anchor: &ProjectDialogueAnchor,
+) -> Result<SessionTranscript, String> {
+    read_session_transcript_with_filter(
+        path,
+        session_root,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        TranscriptEntryFilter::All,
+        Some(anchor),
+    )
+}
+
+pub(crate) fn read_scoped_project_dialogue(
+    requested: &str,
+    session_root: &Path,
+    scope: &ProjectDialogueReadScope,
+    anchor: Option<&ProjectDialogueAnchor>,
+) -> Result<SessionTranscript, String> {
+    let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
+    if scope.session_id.is_empty()
+        || scope.session_id.len() > 1024
+        || scope.created_at.len() > 1024
+        || scope.cwd.len() > 16_384
+        || !Path::new(&scope.cwd).is_absolute()
+        || scope.workspace_path.len() > 16_384
+        || !Path::new(&scope.workspace_path).is_absolute()
+    {
+        return Err(unverified());
+    }
+    let cwd = normalize_windows_verbatim_path(PathBuf::from(&scope.cwd));
+    let workspace = normalize_windows_verbatim_path(PathBuf::from(&scope.workspace_path));
+    if cwd != workspace && canonical_project_path(&scope.workspace_path).ok().as_ref() != Some(&cwd)
+    {
+        return Err(unverified());
+    }
+    let path = validated_session_file(requested, session_root)?;
+    let root = session_root
+        .canonicalize()
+        .map(normalize_windows_verbatim_path)
+        .map_err(|_| unverified())?;
+    let mut file = open_regular_session_snapshot(&path, &root).map_err(|_| unverified())?;
+    let stamp = |file: &fs::File| -> io::Result<SessionFileStamp> {
+        let metadata = file.metadata()?;
+        Ok(SessionFileStamp {
+            size: metadata.len(),
+            modified: metadata.modified()?,
+        })
+    };
+    let before = stamp(&file).map_err(|_| unverified())?;
+    let regions = read_transcript_regions_from_file(
+        &mut file,
+        &path,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        false, // Scoped reads never surface saved launch schedules.
+    )?;
+    let header = project_dialogue_header_record(&regions.prefix).ok_or_else(unverified)?;
+    if stamp(&file).ok() != Some(before)
+        || opened_session_snapshot_path(&file).ok().as_ref() != Some(&path)
+        || header.get("id").and_then(Value::as_str) != Some(scope.session_id.as_str())
+        || header.get("cwd").and_then(Value::as_str) != Some(scope.cwd.as_str())
+        || header
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            != scope.created_at
+    {
+        return Err(unverified());
+    }
+    // Both metadata and dialogue come from the same captured bytes. Never attach
+    // a matching summary read from a previous file to a replacement's messages.
+    let session = parse_session_regions(&path, &load_codex_thread_names(), &regions)?
+        .filter(|session| {
+            session.id == scope.session_id
+                && session.cwd == scope.cwd
+                && session.created_at == scope.created_at
+        })
+        .ok_or_else(unverified)?;
+    let transcript =
+        assemble_session_transcript(&path, session, regions, TranscriptEntryFilter::All, anchor);
+    if anchor.is_some() && transcript.matched_entry_index.is_none() {
+        return Err(
+            "[project_dialogue_match_stale] Исходное совпадение больше недоступно".to_owned(),
+        );
+    }
+    Ok(transcript)
+}
+
 pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTranscript, String> {
     read_session_transcript_with_filter(
         path,
@@ -1304,6 +1690,7 @@ pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTr
         TRANSCRIPT_PREFIX_BYTES,
         TRANSCRIPT_TAIL_BYTES,
         TranscriptEntryFilter::CompletedAnswers,
+        None,
     )
 }
 
@@ -1319,7 +1706,333 @@ fn read_session_transcript_with_limits(
         prefix_limit,
         tail_limit,
         TranscriptEntryFilter::All,
+        None,
     )
+}
+
+pub(crate) fn read_verified_session_transcript(
+    requested: &str,
+    session_root: &Path,
+    expected: &SessionTranscriptIdentity,
+) -> Result<SessionTranscript, String> {
+    let (path, mut file) = open_verified_transcript(requested, session_root)?;
+    let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
+    let before = open_transcript_stamp(&file).ok_or_else(unverified)?;
+    let regions = read_transcript_regions_from_file(
+        &mut file,
+        &path,
+        TRANSCRIPT_PREFIX_BYTES,
+        TRANSCRIPT_TAIL_BYTES,
+        false, // Cross-project reading does not surface saved launch schedules.
+    )?;
+    // Bind both the metadata and the returned body to the captured bytes.
+    // Prefix and tail use the same open file; cached discovery is not evidence.
+    if open_transcript_stamp(&file) != Some(before)
+        || !transcript_header_matches(&regions.prefix, expected)
+        || validated_session_file(requested, session_root)? != path
+    {
+        return Err(unverified());
+    }
+    let session = parse_session_regions(&path, &load_codex_thread_names(), &regions)?
+        .filter(|session| {
+            session.id == expected.id
+                && session.cwd == expected.cwd
+                && session.created_at == expected.created_at
+        })
+        .ok_or_else(unverified)?;
+    Ok(assemble_session_transcript(
+        &path,
+        session,
+        regions,
+        TranscriptEntryFilter::All,
+        None,
+    ))
+}
+
+fn open_verified_transcript(
+    requested: &str,
+    session_root: &Path,
+) -> Result<(PathBuf, fs::File), String> {
+    let path = validated_session_file(requested, session_root)?;
+    let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
+    if path.to_str() != Some(requested) {
+        return Err(unverified());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(&path).map_err(|_| unverified())?;
+    Ok((path, file))
+}
+
+fn open_transcript_stamp(file: &fs::File) -> Option<SessionFileStamp> {
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return None;
+        }
+    }
+    Some(SessionFileStamp {
+        size: metadata.len(),
+        modified: metadata.modified().ok()?,
+    })
+}
+
+fn transcript_header_matches(bytes: &[u8], expected: &SessionTranscriptIdentity) -> bool {
+    if expected.id.is_empty() || expected.cwd.is_empty() || expected.created_at.is_empty() {
+        return false;
+    }
+    let parse_header = |row: &[u8]| {
+        (row.len() <= 16 * 1024 && row.last() == Some(&b'\n'))
+            .then(|| serde_json::from_slice::<Value>(row).ok())
+            .flatten()
+    };
+    let mut rows = bytes.split_inclusive(|byte| *byte == b'\n');
+    let Some(row) = rows.next() else {
+        return false;
+    };
+    let Some(first) = parse_header(row) else {
+        return false;
+    };
+    let header = if row.len() == TITLE_SLOT_BYTES
+        && first.get("type").and_then(Value::as_str) == Some("title")
+        && first.get("v").and_then(Value::as_u64) == Some(1)
+        && ["title", "updatedAt", "pad"]
+            .iter()
+            .all(|key| first.get(key).is_some_and(Value::is_string))
+        && first
+            .get("source")
+            .is_none_or(|source| matches!(source.as_str(), Some("auto" | "user")))
+    {
+        let Some(header) = rows.next().and_then(parse_header) else {
+            return false;
+        };
+        header
+    } else {
+        first
+    };
+    header.get("type").and_then(Value::as_str) == Some("session")
+        && header.get("id").and_then(Value::as_str) == Some(expected.id.as_str())
+        && header.get("cwd").and_then(Value::as_str) == Some(expected.cwd.as_str())
+        && header.get("timestamp").and_then(Value::as_str) == Some(expected.created_at.as_str())
+}
+
+const TRANSCRIPT_PAGE_BYTES: u64 = 1024 * 1024;
+const TRANSCRIPT_PAGE_ROW_BYTES: usize = 256 * 1024;
+const TRANSCRIPT_PAGE_HEADER_BYTES: u64 = 257 + 16 * 1024;
+
+pub(crate) fn read_transcript_page(
+    request: &TranscriptPageRequest,
+    session_root: &Path,
+) -> Result<TranscriptPage, String> {
+    let changed = || "Не удалось открыть часть истории: файл изменился или недоступен".to_owned();
+    let (path, mut file) = open_verified_transcript(&request.path, session_root)?;
+    let stamp = open_transcript_stamp(&file).ok_or_else(changed)?;
+    let modified = stamp
+        .modified
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| changed())?;
+    if stamp.size <= (TRANSCRIPT_PREFIX_BYTES + TRANSCRIPT_TAIL_BYTES) as u64
+        || modified.as_millis() != u128::from(request.overview_updated_at)
+    {
+        return Err(changed());
+    }
+    let mut header = Vec::new();
+    Read::by_ref(&mut file)
+        .take(TRANSCRIPT_PAGE_HEADER_BYTES)
+        .read_to_end(&mut header)
+        .map_err(|_| changed())?;
+    if !transcript_header_matches(&header, &request.expected_identity) {
+        return Err(changed());
+    }
+    let identity = transcript_page_file_identity(&file).ok_or_else(changed)?;
+    let mut token = Sha256::new();
+    token.update(request.path.as_bytes());
+    token.update([0]);
+    token.update(identity.as_bytes());
+    token.update(stamp.size.to_le_bytes());
+    token.update(modified.as_nanos().to_le_bytes());
+    let mut snapshot = String::with_capacity(64);
+    for byte in token.finalize() {
+        use std::fmt::Write as _;
+        write!(&mut snapshot, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    let index = match &request.continuation {
+        Some(next) if next.snapshot == snapshot => next.index,
+        Some(_) => return Err(changed()),
+        None => TRANSCRIPT_PREFIX_BYTES as u64 / TRANSCRIPT_PAGE_BYTES,
+    };
+    let total = stamp.size.div_ceil(TRANSCRIPT_PAGE_BYTES);
+    if index >= total {
+        return Err(changed());
+    }
+    let start = index * TRANSCRIPT_PAGE_BYTES;
+    let owned = (stamp.size - start).min(TRANSCRIPT_PAGE_BYTES) as usize;
+    let amount = (stamp.size - start).min(TRANSCRIPT_PAGE_BYTES + TRANSCRIPT_PAGE_ROW_BYTES as u64);
+    let aligned = if start == 0 {
+        file.seek(SeekFrom::Start(0)).map_err(|_| changed())?;
+        true
+    } else {
+        file.seek(SeekFrom::Start(start - 1))
+            .map_err(|_| changed())?;
+        let mut preceding = [0];
+        file.read_exact(&mut preceding).map_err(|_| changed())?;
+        preceding[0] == b'\n'
+    };
+    let mut bytes = vec![0; amount as usize];
+    file.read_exact(&mut bytes).map_err(|_| changed())?;
+    let (dialogue, skipped_long_record, unreadable_records) =
+        parse_transcript_page(&bytes, owned, aligned, start + amount == stamp.size);
+    let (same_path, current) = open_verified_transcript(&request.path, session_root)?;
+    if same_path != path
+        || open_transcript_stamp(&file) != Some(stamp)
+        || open_transcript_stamp(&current) != Some(stamp)
+        || transcript_page_file_identity(&file).as_ref() != Some(&identity)
+        || transcript_page_file_identity(&current).as_ref() != Some(&identity)
+    {
+        return Err(changed());
+    }
+    Ok(TranscriptPage {
+        index,
+        total,
+        snapshot,
+        dialogue,
+        skipped_long_record,
+        unreadable_records,
+    })
+}
+
+fn transcript_page_file_identity(file: &fs::File) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata().ok()?;
+        Some(format!(
+            "{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        ))
+    }
+    #[cfg(windows)]
+    {
+        use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) }
+            == 0
+        {
+            return None;
+        }
+        let info = unsafe { information.assume_init() };
+        Some(format!(
+            "{}:{}:{}:{}:{}",
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+            info.ftCreationTime.dwHighDateTime,
+            info.ftCreationTime.dwLowDateTime,
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+fn parse_transcript_page(
+    bytes: &[u8],
+    owned: usize,
+    aligned: bool,
+    reaches_end: bool,
+) -> (Vec<TranscriptPageMessage>, bool, usize) {
+    // Each complete row belongs to the page containing its first byte. Lookahead
+    // completes ordinary boundary rows. A giant row cannot block later pages.
+    let mut entries = Vec::new();
+    let mut offset = if aligned {
+        0
+    } else {
+        let Some(end) = bytes[..owned].iter().position(|byte| *byte == b'\n') else {
+            // A short final fragment may already have been returned by its owner.
+            return (entries, owned > TRANSCRIPT_PAGE_ROW_BYTES, 0);
+        };
+        end + 1
+    };
+    let mut skipped_long = offset > TRANSCRIPT_PAGE_ROW_BYTES;
+    let mut unreadable = 0;
+    while offset < owned {
+        let capped_end = (offset + TRANSCRIPT_PAGE_ROW_BYTES + 1).min(bytes.len());
+        let next = bytes[offset..capped_end]
+            .iter()
+            .position(|byte| *byte == b'\n');
+        let end = match next {
+            Some(end) => offset + end + 1,
+            None if reaches_end && capped_end == bytes.len() => bytes.len(),
+            None => {
+                skipped_long = true;
+                // The remaining owned portion may still contain the end of the giant row.
+                let Some(end) = bytes[capped_end..owned.max(capped_end)]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                else {
+                    break;
+                };
+                offset = capped_end + end + 1;
+                continue;
+            }
+        };
+        let start = offset;
+        offset = end;
+        let row = &bytes[start..end];
+        if row.len() > TRANSCRIPT_PAGE_ROW_BYTES {
+            skipped_long = true;
+        } else if !row.iter().all(u8::is_ascii_whitespace) {
+            match serde_json::from_slice::<Value>(row) {
+                Ok(value) if value.get("type").and_then(Value::as_str) == Some("message") => {
+                    if let Some(message) = transcript_page_message(&value, start) {
+                        entries.push(message);
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+    }
+    (entries, skipped_long, unreadable)
+}
+
+fn transcript_page_message(value: &Value, row_offset: usize) -> Option<TranscriptPageMessage> {
+    let entry = transcript_entry_from_value(value, row_offset)?;
+    let role = match entry.role.trim().to_ascii_lowercase().as_str() {
+        "user" => TranscriptPageRole::User,
+        "assistant" => TranscriptPageRole::Assistant,
+        _ => return None,
+    };
+    Some(TranscriptPageMessage {
+        role,
+        text: entry.dialogue_text?,
+    })
 }
 
 fn read_session_transcript_with_filter(
@@ -1328,6 +2041,7 @@ fn read_session_transcript_with_filter(
     prefix_limit: usize,
     tail_limit: usize,
     entry_filter: TranscriptEntryFilter,
+    anchor: Option<&ProjectDialogueAnchor>,
 ) -> Result<SessionTranscript, String> {
     let path = validated_session_file(path, session_root)?;
     let session = parse_session(&path)?
@@ -1338,24 +2052,57 @@ fn read_session_transcript_with_filter(
         tail_limit,
         entry_filter == TranscriptEntryFilter::All,
     )?;
+    Ok(assemble_session_transcript(
+        &path,
+        session,
+        regions,
+        entry_filter,
+        anchor,
+    ))
+}
+
+fn assemble_session_transcript(
+    path: &Path,
+    session: SessionSummary,
+    regions: TranscriptRegions,
+    entry_filter: TranscriptEntryFilter,
+    anchor: Option<&ProjectDialogueAnchor>,
+) -> SessionTranscript {
+    let anchor = anchor.and_then(|anchor| {
+        let offset = anchor.byte_offset.parse::<u64>().ok()?;
+        if anchor.byte_offset.len() > 20
+            || anchor.row_sha256.len() != 64
+            || !anchor.row_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        // Verify against the header in the same retained bytes as the match.
+        let (id, cwd) = project_dialogue_header(&regions.prefix)?;
+        (id == session.id && cwd == normalize_windows_verbatim_path(PathBuf::from(&session.cwd)))
+            .then_some((offset, anchor.row_sha256.as_str()))
+    });
     let mut entries = Vec::new();
     let mut line_index = 0_usize;
     let mut saved_schedule = None;
-    let (prefix_malformed, prefix_incomplete) = parse_transcript_region(
+    let (prefix_malformed, prefix_incomplete, prefix_match) = parse_transcript_region(
         &regions.prefix,
+        0,
         !regions.truncated,
         &mut line_index,
         &mut entries,
         entry_filter,
         &mut saved_schedule,
+        anchor,
     );
-    let (tail_malformed, tail_incomplete) = parse_transcript_region(
+    let (tail_malformed, tail_incomplete, tail_match) = parse_transcript_region(
         &regions.tail,
+        regions.tail_record_start,
         regions.tail_reaches_end,
         &mut line_index,
         &mut entries,
         entry_filter,
         &mut saved_schedule,
+        anchor,
     );
 
     let malformed_records = prefix_malformed + tail_malformed;
@@ -1370,18 +2117,37 @@ fn read_session_transcript_with_filter(
         saved_schedule = None;
     }
 
-    Ok(SessionTranscript {
+    SessionTranscript {
         session,
         entries,
-        updated_at: modified_millis(&path),
+        updated_at: modified_millis(path),
         truncated: regions.truncated,
         malformed_records,
         incomplete_last_record,
         saved_schedule,
-    })
+        matched_entry_index: prefix_match.or(tail_match),
+    }
 }
 
 fn read_transcript_regions(
+    path: &Path,
+    prefix_limit: usize,
+    tail_limit: usize,
+    observe_whole_stamp: bool,
+) -> Result<TranscriptRegions, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
+    read_transcript_regions_from_file(
+        &mut file,
+        path,
+        prefix_limit,
+        tail_limit,
+        observe_whole_stamp,
+    )
+}
+
+fn read_transcript_regions_from_file(
+    file: &mut fs::File,
     path: &Path,
     prefix_limit: usize,
     tail_limit: usize,
@@ -1393,8 +2159,6 @@ fn read_transcript_regions(
     let total_limit = prefix_limit
         .checked_add(tail_limit)
         .ok_or_else(|| "Лимит чтения транскрипта слишком велик".to_owned())?;
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
     let before = file.metadata().map_err(|error| {
         format!(
             "Не удалось прочитать метаданные {}: {error}",
@@ -1405,7 +2169,7 @@ fn read_transcript_regions(
 
     if declared_size <= total_limit as u64 {
         let mut full = Vec::new();
-        Read::by_ref(&mut file)
+        Read::by_ref(file)
             .take(total_limit as u64 + 1)
             .read_to_end(&mut full)
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
@@ -1421,6 +2185,7 @@ fn read_transcript_regions(
                     }),
                 prefix: full,
                 tail: Vec::new(),
+                tail_record_start: 0,
                 truncated: false,
                 tail_reaches_end: false,
             });
@@ -1430,7 +2195,7 @@ fn read_transcript_regions(
     file.seek(SeekFrom::Start(0))
         .map_err(|error| format!("Не удалось перейти к началу {}: {error}", path.display()))?;
     let mut prefix = Vec::with_capacity(prefix_limit);
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(prefix_limit as u64)
         .read_to_end(&mut prefix)
         .map_err(|error| format!("Не удалось прочитать начало {}: {error}", path.display()))?;
@@ -1456,7 +2221,7 @@ fn read_transcript_regions(
     let mut tail = Vec::with_capacity(tail_limit + 1);
     // Probe one byte beyond the budget: concurrent append can turn the old EOF into
     // an artificial boundary. Never report the clipped record as file corruption.
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(tail_limit as u64 + 1)
         .read_to_end(&mut tail)
         .map_err(|error| format!("Не удалось прочитать конец {}: {error}", path.display()))?;
@@ -1465,8 +2230,10 @@ fn read_transcript_regions(
         tail.truncate(tail_limit);
         trim_trailing_partial_line(&mut tail);
     }
+    let mut tail_record_start = tail_start;
     if !starts_at_record {
         if let Some(first_newline) = tail.iter().position(|byte| *byte == b'\n') {
+            tail_record_start += first_newline as u64 + 1;
             tail.drain(..=first_newline);
         } else {
             tail.clear();
@@ -1476,6 +2243,7 @@ fn read_transcript_regions(
     Ok(TranscriptRegions {
         prefix,
         tail,
+        tail_record_start,
         truncated: true,
         tail_reaches_end,
         whole_file_stamp_stable: false,
@@ -1575,17 +2343,24 @@ fn saved_schedule_summary(value: &Value) -> Option<SavedScheduleSummary> {
     })
 }
 
+#[allow(clippy::too_many_arguments)] // Shared bounded reader state across prefix and tail.
 fn parse_transcript_region(
     region: &[u8],
+    start: u64,
     reaches_end: bool,
     line_index: &mut usize,
     entries: &mut Vec<TranscriptEntry>,
     entry_filter: TranscriptEntryFilter,
     saved_schedule: &mut Option<SavedScheduleSummary>,
-) -> (usize, bool) {
+    anchor: Option<(u64, &str)>,
+) -> (usize, bool, Option<usize>) {
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
+    let mut matched_entry = None;
+    let mut offset = start;
     for row in region.split_inclusive(|byte| *byte == b'\n') {
+        let row_offset = offset;
+        offset = offset.saturating_add(row.len() as u64);
         let current_index = *line_index;
         *line_index = line_index.saturating_add(1);
         let terminated = row.last() == Some(&b'\n');
@@ -1619,6 +2394,13 @@ fn parse_transcript_region(
                 }
                 if entry_filter.allows(&value) {
                     if let Some(entry) = transcript_entry_from_value(&value, current_index) {
+                        if entry.dialogue_text.is_some()
+                            && anchor.is_some_and(|(offset, fingerprint)| {
+                                row_offset == offset && record_fingerprint(row) == fingerprint
+                            })
+                        {
+                            matched_entry = Some(entries.len());
+                        }
                         entries.push(entry);
                     }
                 }
@@ -1627,7 +2409,7 @@ fn parse_transcript_region(
             Err(_) => malformed_records += 1,
         }
     }
-    (malformed_records, incomplete_last_record)
+    (malformed_records, incomplete_last_record, matched_entry)
 }
 
 impl TranscriptEntryFilter {
@@ -3372,18 +4154,26 @@ fn parse_session_with_names(
     path: &Path,
     thread_names: &HashMap<String, String>,
 ) -> Result<Option<SessionSummary>, String> {
-    #[derive(serde::Deserialize)]
-    struct RecordType<'a> {
-        #[serde(rename = "type", borrow)]
-        kind: Cow<'a, str>,
-    }
-
     let regions = read_transcript_regions(
         path,
         SESSION_SUMMARY_REGION_BYTES,
         SESSION_SUMMARY_REGION_BYTES,
         false,
     )?;
+    parse_session_regions(path, thread_names, &regions)
+}
+
+fn parse_session_regions(
+    path: &Path,
+    thread_names: &HashMap<String, String>,
+    regions: &TranscriptRegions,
+) -> Result<Option<SessionSummary>, String> {
+    #[derive(serde::Deserialize)]
+    struct RecordType<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: Cow<'a, str>,
+    }
+
     let mut line_index = 0_usize;
     let mut id = None;
     let mut cwd = None;
@@ -4213,6 +5003,419 @@ mod tests {
                 names.replace(self.0.take());
             });
         }
+    }
+
+    struct ProjectDialogueFixture(std::path::PathBuf);
+
+    impl ProjectDialogueFixture {
+        fn new() -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "omp-project-dialogue-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir_all(path.join("sessions")).unwrap();
+            fs::create_dir_all(path.join("project")).unwrap();
+            Self(path)
+        }
+
+        fn write_session(&self, name: &str, cwd: &Path, records: &[serde_json::Value]) -> String {
+            let path = self.0.join(name);
+            let mut file = fs::File::create(&path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type": "session", "id": "fixture", "cwd": cwd})
+            )
+            .unwrap();
+            for record in records {
+                writeln!(file, "{record}").unwrap();
+            }
+            path.to_string_lossy().into_owned()
+        }
+
+        fn workspace(&self) -> String {
+            self.0.join("project").to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for ProjectDialogueFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project_dialogue_candidate(path: String) -> super::ProjectDialogueCandidate {
+        super::ProjectDialogueCandidate {
+            path,
+            session_id: "fixture".to_owned(),
+        }
+    }
+
+    #[test]
+    fn project_dialogue_prefers_latest_dialogue_ignoring_tools_and_other_projects() {
+        let fixture = ProjectDialogueFixture::new();
+        let project = fixture.0.join("project");
+        let visible = fixture.write_session("sessions/visible.jsonl", &project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"старый протокол"}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":[
+                {"type":"text","text":"Новый ПРОТОКОЛ"},
+                {"type":"thinking","thinking":"fixture-shadow-diagnostic"}
+            ]}}),
+            serde_json::json!({"type":"message","message":{"role":"toolResult","content":"протокол скрытого инструмента"}}),
+        ]);
+        let other = fixture.write_session("sessions/other.jsonl", &fixture.0.join("other"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"протокол другого проекта"}}),
+        ]);
+        let outside = fixture.write_session("outside.jsonl", &project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"протокол внешней сессии"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[other, visible.clone(), visible.clone(), outside].map(project_dialogue_candidate),
+            "Протокол",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                result.scanned_sessions,
+                result.partial_sessions,
+                result.skipped_sessions
+            ),
+            (1, 0, 2)
+        );
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].path, visible);
+        assert_eq!(result.hits[0].role, "assistant");
+        assert_eq!(result.hits[0].excerpt, "Новый ПРОТОКОЛ");
+    }
+
+    #[test]
+    fn project_dialogue_reopens_the_reported_record_not_the_earlier_repeat() {
+        let fixture = ProjectDialogueFixture::new();
+        let path = fixture.write_session("sessions/repeat.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","id":"repeat","message":{"role":"user","content":"needle early"}}),
+            serde_json::json!({"type":"message","id":"repeat","message":{"role":"assistant","content":"needle later"}}),
+        ]);
+        // A valid final JSON record without LF, following CRLF records.
+        let bytes = fs::read_to_string(&path).unwrap();
+        fs::write(&path, bytes.trim_end_matches('\n').replace('\n', "\r\n")).unwrap();
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "needle",
+            &root,
+        )
+        .unwrap();
+        let hit = &result.hits[0];
+        assert_eq!(hit.excerpt, "needle later");
+        let hit_transcript =
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor).unwrap();
+        assert_eq!(hit_transcript.matched_entry_index, Some(1));
+        assert_eq!(
+            hit_transcript.entries[1].dialogue_text.as_deref(),
+            Some("needle later")
+        );
+        assert!(read_session_transcript(&path, &root)
+            .unwrap()
+            .matched_entry_index
+            .is_none());
+        // Keep the session header, row ID and byte length unchanged. A row
+        // digest mismatch must never fall back to the other matching message.
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, original.replace("needle later", "needle newer")).unwrap();
+        assert_eq!(
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor)
+                .unwrap()
+                .matched_entry_index,
+            None,
+        );
+    }
+
+    #[test]
+    fn project_dialogue_anchor_survives_a_different_retained_window_and_append() {
+        let fixture = ProjectDialogueFixture::new();
+        let wide =
+            "x".repeat(super::PROJECT_DIALOGUE_PREFIX_BYTES + super::PROJECT_DIALOGUE_TAIL_BYTES);
+        let path = fixture.write_session("sessions/window.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"needle early"}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":wide}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":"needle retained row"}}),
+        ]);
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "needle",
+            &root,
+        )
+        .unwrap();
+        assert_eq!(result.partial_sessions, 1);
+        let hit = &result.hits[0];
+        assert_eq!(hit.excerpt, "needle retained row");
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", serde_json::json!({"type":"message","message":{"role":"user","content":"needle after search"}})).unwrap();
+        let transcript =
+            super::read_session_transcript_at_match(&path, &root, &hit.anchor).unwrap();
+        assert!(!transcript.truncated);
+        let selected = transcript.matched_entry_index.unwrap();
+        assert_eq!(selected, 2);
+        assert_eq!(
+            transcript.entries[selected].dialogue_text.as_deref(),
+            Some("needle retained row")
+        );
+        // Change the transcript budget so the record now falls in the omitted gap.
+        let before = fs::read(&path).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", serde_json::json!({"type":"message","message":{"role":"user","content":"z".repeat(1024)}})).unwrap();
+        let truncated = super::read_session_transcript_with_filter(
+            &path,
+            &root,
+            512,
+            300,
+            super::TranscriptEntryFilter::All,
+            Some(&hit.anchor),
+        )
+        .unwrap();
+        assert!(truncated.truncated && truncated.matched_entry_index.is_none());
+        assert_eq!(
+            truncated.entries[0].dialogue_text.as_deref(),
+            Some("needle early")
+        );
+        assert!(fs::read(&path).unwrap().starts_with(&before));
+    }
+
+    #[test]
+    fn scoped_dialogue_binds_both_results_and_refresh_to_the_expected_header() {
+        let fixture = ProjectDialogueFixture::new();
+        let workspace = fixture.workspace();
+        let message = serde_json::json!({
+            "type": "message",
+            "message": { "role": "assistant", "content": "synthetic result" }
+        });
+        let schedule = serde_json::json!({
+            "type": "custom", "customType": "scheduled_prompts",
+            "data": {"nextId": 2, "prompts": [
+                {"id": 1, "dueAt": 1000, "createdAt": 500, "text": "PRIVATE_PENDING_FIXTURE"}
+            ]}
+        });
+        let path = fixture.write_session(
+            "sessions/current.jsonl",
+            Path::new(&workspace),
+            &[message, schedule],
+        );
+        let timestamp = "2026-07-22T00:00:00Z";
+        let initial = fs::read_to_string(&path).unwrap();
+        let (header, remaining) = initial.split_once('\n').unwrap();
+        let mut header: serde_json::Value = serde_json::from_str(header).unwrap();
+        header["timestamp"] = serde_json::json!(timestamp);
+        fs::write(&path, format!("{header}\n{remaining}")).unwrap();
+        let root = fixture.0.join("sessions");
+        let scope = super::ProjectDialogueReadScope {
+            workspace_path: workspace.clone(),
+            session_id: "fixture".to_owned(),
+            cwd: workspace.clone(),
+            created_at: timestamp.to_owned(),
+        };
+        let found = super::search_project_dialogue_in_files(
+            &workspace,
+            &[project_dialogue_candidate(path.clone())],
+            "synthetic",
+            &root,
+        )
+        .unwrap();
+        let anchor = &found.hits[0].anchor;
+        let result = super::read_scoped_project_dialogue(&path, &root, &scope, Some(anchor))
+            .expect("exact record opens");
+        assert_eq!(result.matched_entry_index, Some(0));
+        assert!(result.saved_schedule.is_none());
+        let serialized = serde_json::to_string(&result).unwrap();
+        assert!(!serialized.contains("PRIVATE_PENDING_FIXTURE"));
+        assert!(!serialized.contains("savedSchedule"));
+        let refreshed = super::read_scoped_project_dialogue(&path, &root, &scope, None).unwrap();
+        assert!(refreshed.saved_schedule.is_none());
+        let ordinary = super::read_session_transcript(&path, &root).unwrap();
+        assert_eq!(
+            ordinary.saved_schedule.map(|schedule| schedule.count),
+            Some(1)
+        );
+
+        let original = fs::read_to_string(&path).unwrap();
+        let (header, remaining) = original.split_once('\n').unwrap();
+        let mut header: serde_json::Value = serde_json::from_str(header).unwrap();
+        header["timestamp"] = serde_json::json!("replacement");
+        fs::write(&path, format!("{header}\n{remaining}")).unwrap();
+        assert!(super::read_scoped_project_dialogue(&path, &root, &scope, None).is_err());
+        assert!(super::read_scoped_project_dialogue(&path, &root, &scope, Some(anchor)).is_err());
+
+        fs::write(
+            &path,
+            original.replace("synthetic result", "synthetic change"),
+        )
+        .unwrap();
+        let stale = super::read_scoped_project_dialogue(&path, &root, &scope, Some(anchor))
+            .expect_err("an obsolete match does not return a replacement transcript");
+        let fault = crate::models::AppError::from_internal(
+            "transcript_read_failed",
+            "Could not read the transcript",
+            stale,
+        );
+        assert_eq!(fault.code, "project_dialogue_match_stale");
+    }
+
+    #[test]
+    fn project_dialogue_skips_replaced_session_at_same_path_and_workspace() {
+        let fixture = ProjectDialogueFixture::new();
+        let path = fixture.write_session("sessions/replaced.jsonl", &fixture.0.join("project"), &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"phrase from new history"}}),
+        ]);
+        let candidate = super::ProjectDialogueCandidate {
+            path,
+            session_id: "old-id".to_owned(),
+        };
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[candidate],
+            "phrase",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.skipped_sessions, 1);
+    }
+
+    #[test]
+    fn project_dialogue_reports_long_sessions_as_partial_and_does_not_read_the_middle() {
+        let fixture = ProjectDialogueFixture::new();
+        let cwd = fixture.0.join("project");
+        let large =
+            "x".repeat(super::PROJECT_DIALOGUE_PREFIX_BYTES + super::PROJECT_DIALOGUE_TAIL_BYTES);
+        let message = |text: &str| serde_json::json!({"type":"message","message":{"role":"assistant","content":text}});
+        let path = fixture.write_session(
+            "sessions/large.jsonl",
+            &cwd,
+            &[
+                message("visible at start"),
+                message(&large),
+                message("hidden in middle"),
+                message(&large),
+                message("visible at end"),
+            ],
+        );
+        let root = fixture.0.join("sessions");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path.clone())],
+            "visible",
+            &root,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                result.scanned_sessions,
+                result.partial_sessions,
+                result.skipped_sessions
+            ),
+            (1, 1, 0)
+        );
+        assert_eq!(result.hits[0].excerpt, "visible at end");
+        let result = super::search_project_dialogue_in_files(
+            &fixture.workspace(),
+            &[project_dialogue_candidate(path)],
+            "hidden in middle",
+            &root,
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.partial_sessions, 1);
+    }
+
+    #[test]
+    fn project_dialogue_validates_query_and_request_budget_before_reading() {
+        let p = std::env::temp_dir();
+        let cwd = p.to_string_lossy();
+        assert!(super::search_project_dialogue(&cwd, &[], "x", &p).is_err());
+        assert!(super::search_project_dialogue(&cwd, &[], "line\nbreak", &p).is_err());
+        assert!(super::search_project_dialogue(&cwd, &[], &"x".repeat(101), &p).is_err());
+        assert!(super::search_project_dialogue(
+            &cwd,
+            &[project_dialogue_candidate("relative.jsonl".to_owned())],
+            "query",
+            &p
+        )
+        .is_err());
+        assert!(super::search_project_dialogue(
+            &cwd,
+            &(0..21)
+                .map(|_| project_dialogue_candidate(cwd.to_string()))
+                .collect::<Vec<_>>(),
+            "query",
+            &p
+        )
+        .is_err());
+        let result = super::search_project_dialogue(&cwd, &[], "query", &p).unwrap();
+        assert_eq!(result.scanned_sessions, 0);
+    }
+
+    #[test]
+    fn project_dialogue_excerpt_maps_unicode_lowercase_back_to_original_character() {
+        let dialogue = format!(
+            "{}{} \n  ПрОвЕрКа {}",
+            "α".repeat(70),
+            "İ".repeat(70),
+            "文".repeat(170)
+        );
+        let excerpt = super::project_dialogue_excerpt(&dialogue, "проверка").unwrap();
+        assert!(excerpt.contains("ПрОвЕрКа"));
+        assert!(excerpt.starts_with('…') && excerpt.ends_with('…'));
+        assert!(excerpt.chars().count() <= super::PROJECT_DIALOGUE_EXCERPT_CHARS + 2);
+        assert!(!excerpt.contains('\n'));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn project_dialogue_accepts_a_known_project_alias_with_its_canonical_session_path() {
+        let fixture = ProjectDialogueFixture::new();
+        let actual = fixture.0.join("project");
+        let alias = fixture.0.join("project-alias");
+        std::os::unix::fs::symlink(&actual, &alias).unwrap();
+        let path = fixture.write_session("sessions/alias.jsonl", &actual, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"synthetic alias marker"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &alias.to_string_lossy(),
+            &[project_dialogue_candidate(path)],
+            "alias",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert_eq!(result.scanned_sessions, 1);
+        assert_eq!(result.hits[0].excerpt, "synthetic alias marker");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_dialogue_does_not_coalesce_literal_backslashes_with_directories() {
+        let fixture = ProjectDialogueFixture::new();
+        let wrong_project = fixture.0.join(r"parent\child");
+        let chosen = fixture.0.join("parent").join("child");
+        let path = fixture.write_session("sessions/backslash.jsonl", &wrong_project, &[
+            serde_json::json!({"type":"message","message":{"role":"user","content":"synthetic secret marker"}}),
+        ]);
+        let result = super::search_project_dialogue_in_files(
+            &chosen.to_string_lossy(),
+            &[project_dialogue_candidate(path)],
+            "marker",
+            &fixture.0.join("sessions"),
+        )
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert_eq!(result.skipped_sessions, 1);
     }
 
     #[test]
@@ -5293,6 +6496,23 @@ mod tests {
             format!("{header}\n{first}\n").as_bytes(),
             &snapshot.session,
         ));
+        let selected_path = super::validated_session_file(path_str, &root).unwrap();
+        let other_project_view = super::read_verified_session_transcript(
+            selected_path.to_str().unwrap(),
+            &root,
+            &super::SessionTranscriptIdentity {
+                id: snapshot.session.id.clone(),
+                cwd: snapshot.session.cwd.clone(),
+                created_at: snapshot.session.created_at.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(other_project_view.session.id, snapshot.session.id);
+        assert!(other_project_view.saved_schedule.is_none());
+        assert!(other_project_view
+            .entries
+            .iter()
+            .any(|entry| entry.dialogue_text.as_deref() == Some("The actual user message")));
         let wire = serde_json::to_value(snapshot).unwrap();
         assert_eq!(
             wire["savedSchedule"],
@@ -5392,6 +6612,210 @@ mod tests {
         assert!(read_session_transcript(external.to_string_lossy().as_ref(), &root).is_err());
         fs::remove_file(external).expect("external fixture should be removable");
         fs::remove_dir_all(root).expect("fixture root should be removable");
+    }
+
+    #[test]
+    fn bounded_page_owns_rows_by_start_and_can_move_past_large_rows() {
+        let q = br#"{"type":"message","message":{"role":"user","content":"Boundary question"}}"#;
+        let a = br#"{"type":"message","message":{"role":"assistant","content":"Next answer"}}"#;
+        let mut bytes = q.to_vec();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(a);
+        let boundary = q.len() - 3;
+        let (first, skipped, bad) = super::parse_transcript_page(&bytes, boundary, true, true);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].text, "Boundary question");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+        let tail = &bytes[boundary..];
+        let (second, skipped, bad) = super::parse_transcript_page(tail, tail.len(), false, true);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].text, "Next answer");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+
+        let limit = super::TRANSCRIPT_PAGE_ROW_BYTES;
+        let mut giant = vec![b'x'; limit + 40];
+        giant.push(b'\n');
+        giant.extend_from_slice(a);
+        let (found, skipped, bad) = super::parse_transcript_page(&giant, giant.len(), true, true);
+        assert!(skipped);
+        assert_eq!(bad, 0);
+        assert_eq!(found[0].text, "Next answer");
+        let (empty, split, bad) =
+            super::parse_transcript_page(&giant[..limit + 1], limit + 1, false, false);
+        assert!(empty.is_empty());
+        assert!(split);
+        assert_eq!(bad, 0);
+
+        let final_boundary = a.len() - 3;
+        let (owner, skipped, bad) = super::parse_transcript_page(a, final_boundary, true, true);
+        assert_eq!(owner[0].text, "Next answer");
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+        let (last, skipped, bad) =
+            super::parse_transcript_page(&a[final_boundary..], 3, false, true);
+        assert!(last.is_empty());
+        assert!(!skipped);
+        assert_eq!(bad, 0);
+    }
+
+    #[test]
+    fn bounded_page_reaches_missing_middle_and_invalidates_changed_snapshot() {
+        use super::{read_transcript_page, TranscriptPageRequest, TRANSCRIPT_PAGE_BYTES};
+        use crate::models::{SessionTranscriptIdentity, TranscriptPageCursor};
+        use std::io::{Seek, SeekFrom, Write};
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("omp-bounded-page-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let path = base.join("fixture.jsonl");
+        let timestamp = "2026-12-01T10:00:00.000Z";
+        {
+            let mut file = std::fs::File::create(&path).unwrap();
+            let header = serde_json::json!({
+                "type": "session", "cwd": "/synthetic", "id": "test-key", "timestamp": timestamp
+            });
+            writeln!(file, "{header}").unwrap();
+            file.seek(SeekFrom::Start(4 * TRANSCRIPT_PAGE_BYTES - 1))
+                .unwrap();
+            writeln!(file).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"message","id":"middle","message":{
+                    "role":"user","content":"Середина"
+                }})
+            )
+            .unwrap();
+            file.seek(SeekFrom::Start(17 * TRANSCRIPT_PAGE_BYTES))
+                .unwrap();
+            writeln!(file).unwrap();
+        }
+        let path = super::validated_session_file(path.to_str().unwrap(), &base).unwrap();
+        let mut request = TranscriptPageRequest {
+            path: path.to_str().unwrap().to_owned(),
+            expected_identity: SessionTranscriptIdentity {
+                id: "test-key".to_owned(),
+                cwd: "/synthetic".to_owned(),
+                created_at: timestamp.to_owned(),
+            },
+            overview_updated_at: super::modified_millis(&path),
+            continuation: None,
+        };
+        let page = read_transcript_page(&request, &base).unwrap();
+        assert_eq!(page.index, 4);
+        assert_eq!(page.total, 18);
+        assert_eq!(page.dialogue[0].text, "Середина");
+        request.continuation = Some(TranscriptPageCursor {
+            index: 5,
+            snapshot: page.snapshot,
+        });
+        assert!(read_transcript_page(&request, &base).is_ok());
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
+        request.overview_updated_at = super::modified_millis(&path);
+        assert!(read_transcript_page(&request, &base).is_err());
+        request.continuation = None;
+        request.expected_identity.id = "new-file".to_owned();
+        assert!(read_transcript_page(&request, &base).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn bounded_page_wire_contains_neither_private_blocks_nor_session_metadata() {
+        let row = serde_json::json!({
+            "type": "message",
+            "id": "PRIVATE_ID",
+            "timestamp": "PRIVATE_TIME",
+            "message": {
+                "role": " ASSISTANT ", "model": "PRIVATE_MODEL",
+                "content": [
+                    {"type":"text","text":"visible"},
+                    {"type":"thinking","thinking":"PRIVATE_THOUGHT"},
+                    {"type":"toolCall","id":"tool","name":"PRIVATE_TOOL","arguments":{"v":"hidden"}}
+                ]
+            }
+        })
+        .to_string();
+        let (page, skipped, unreadable) =
+            super::parse_transcript_page(row.as_bytes(), row.len(), true, true);
+        assert!(!skipped);
+        assert_eq!(unreadable, 0);
+        assert_eq!(
+            serde_json::to_value(page).unwrap(),
+            serde_json::json!([
+                {"role": "assistant", "text": "visible"}
+            ])
+        );
+    }
+
+    #[test]
+    fn verified_transcript_reads_the_selected_body_and_rejects_replaced_history() {
+        let _names = IsolatedCodexThreadNames::new();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-verified-transcript-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("session.jsonl");
+        let timestamp = "2026-07-22T00:00:00Z";
+        let expected = super::SessionTranscriptIdentity {
+            id: "original".to_owned(),
+            cwd: "/tmp/first-workspace".to_owned(),
+            created_at: timestamp.to_owned(),
+        };
+        let slot = serialize_title_slot("Saved title", Some("user"), timestamp).unwrap();
+        let contents = |id: &str, cwd: &str, text: &str| {
+            let header = serde_json::json!({
+                "type": "session", "id": id, "cwd": cwd, "timestamp": timestamp,
+            });
+            let body = serde_json::json!({
+                "type": "message", "id": "m1", "timestamp": timestamp,
+                "message": {"role": "assistant", "content": text},
+            });
+            format!("{slot}{header}\n{body}\n")
+        };
+        let original = contents(&expected.id, &expected.cwd, "Saved answer");
+        let replacement = contents("replacement", "/tmp/another-workspace", "Unrelated answer");
+        fs::write(&path, &original).unwrap();
+        let path = super::validated_session_file(path.to_str().unwrap(), &root).unwrap();
+        let read =
+            || super::read_verified_session_transcript(path.to_str().unwrap(), &root, &expected);
+        let saved = read().unwrap();
+        assert_eq!(saved.session.title, "Saved title");
+        assert_eq!(
+            saved.entries[0].dialogue_text.as_deref(),
+            Some("Saved answer")
+        );
+        // Discovery previously accepted the original path and metadata, not this new body.
+        fs::write(&path, &replacement).unwrap();
+        assert!(read().is_err());
+        assert!(!super::transcript_header_matches(
+            replacement.as_bytes(),
+            &expected
+        ));
+        assert!(super::transcript_header_matches(
+            original.as_bytes(),
+            &expected
+        ));
+        let artificial_preamble = format!("{{}}\n{original}");
+        assert!(!super::transcript_header_matches(
+            artificial_preamble.as_bytes(),
+            &expected
+        ));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -50,6 +50,12 @@ export class TranscriptSearch {
     return low
   }
 
+  /** First global match in one exact entry, if the entry has any matches. */
+  firstIndexForEntry(entryIndex: number): number | null {
+    const start = this.entryStarts[entryIndex]
+    return start < this.entryStarts[entryIndex + 1] ? start : null
+  }
+
   /** Fresh bounded window around the active global index, or the entry's first window. */
   matchesForEntry(entryIndex: number, currentIndex: number): TextMatch[] {
     const start = this.entryStarts[entryIndex]

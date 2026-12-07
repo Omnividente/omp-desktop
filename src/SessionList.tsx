@@ -33,6 +33,7 @@ export interface SessionListProps {
   search: string
   onSearchChange: (value: string) => void
   onClearSearch: () => void
+  onSearchDialogue?: () => void
   selectedSessionId: string | null
   launching: string | null
   renamingSessionId: string | null
@@ -68,6 +69,7 @@ export function SessionList({
   search,
   onSearchChange,
   onClearSearch,
+  onSearchDialogue,
   selectedSessionId,
   launching,
   renamingSessionId,
@@ -352,6 +354,21 @@ export function SessionList({
           <div className="session-header-actions">
             {selectedWorkspacePath && (
               <>
+                {onSearchDialogue && (
+                  <button
+                    aria-haspopup="dialog"
+                    aria-label={t(lang, "projectDialogueTrigger")}
+                    className="icon-button compact project-dialogue-trigger"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      onSearchDialogue()
+                    }}
+                    title={t(lang, "projectDialogueTitle")}
+                    type="button"
+                  >
+                    <Icon name="search" size={15} />
+                  </button>
+                )}
                 <button
                   className="icon-button compact"
                   onClick={onOpenCodex}

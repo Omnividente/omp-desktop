@@ -26,9 +26,11 @@ mod updater_e2e;
 pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
-    ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ResourceHealthSnapshot,
-    SessionTranscript, SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
-    StartupWorkspaceWarning, WorkspaceLaunchPresetUpdate, MAX_WORKSPACE_LAUNCH_PRESETS,
+    ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ProjectDialogueCandidate,
+    ProjectDialogueSearch, ResourceHealthSnapshot, SessionTranscript, SessionTranscriptIdentity,
+    SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
+    StartupWorkspaceWarning, TranscriptPage, TranscriptPageRequest, WorkspaceLaunchPresetUpdate,
+    MAX_WORKSPACE_LAUNCH_PRESETS,
 };
 use sessions::{build_bootstrap, path_key};
 use settings::{
@@ -1385,9 +1387,27 @@ async fn list_codex_sessions() -> Result<Vec<CodexSessionSummary>, AppError> {
     .await
 }
 
+fn check_dialogue_workspace_visible(settings: &AppSettings, path: &str) -> Result<(), String> {
+    if path.len() > 16_384 || !Path::new(path).is_absolute() {
+        return Err("Некорректная область поиска по проекту".to_owned());
+    }
+    let key = path_key(path);
+    if settings
+        .hidden_workspaces
+        .iter()
+        .any(|hidden| path_key(hidden) == key)
+    {
+        return Err("Выбранный проект больше не виден".to_owned());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn read_session_transcript(
     path: String,
+    expected_identity: Option<SessionTranscriptIdentity>,
+    dialogue_anchor: Option<models::ProjectDialogueAnchor>,
+    project_dialogue_scope: Option<models::ProjectDialogueReadScope>,
     app: AppHandle,
 ) -> Result<SessionTranscript, AppError> {
     run_blocking(
@@ -1398,7 +1418,39 @@ async fn read_session_transcript(
             let settings = app.state::<SettingsState>();
             let snapshot = settings_snapshot(&app, &settings)?;
             let root = settings::session_root(&app, &snapshot)?;
-            let mut transcript = sessions::read_session_transcript(&path, &root)?;
+            if expected_identity.is_some()
+                && (project_dialogue_scope.is_some() || dialogue_anchor.is_some())
+            {
+                return Err("Не удалось подтвердить выбранную сессию".to_owned());
+            }
+            let mut transcript = if let Some(scope) = &project_dialogue_scope {
+                check_dialogue_workspace_visible(&snapshot, &scope.workspace_path)?;
+                let transcript = sessions::read_scoped_project_dialogue(
+                    &path,
+                    &root,
+                    scope,
+                    dialogue_anchor.as_ref(),
+                )?;
+                check_dialogue_workspace_visible(
+                    &settings_snapshot(&app, &settings)?,
+                    &scope.workspace_path,
+                )?;
+                transcript
+            } else if let Some(expected) = &expected_identity {
+                let key = path_key(&expected.cwd);
+                if snapshot
+                    .hidden_workspaces
+                    .iter()
+                    .any(|hidden| path_key(hidden) == key)
+                {
+                    return Err("Не удалось подтвердить выбранную сессию".to_owned());
+                }
+                sessions::read_verified_session_transcript(&path, &root, expected)?
+            } else if let Some(anchor) = dialogue_anchor.as_ref() {
+                sessions::read_session_transcript_at_match(&path, &root, anchor)?
+            } else {
+                sessions::read_session_transcript(&path, &root)?
+            };
             sessions::apply_session_title_pin(
                 &mut transcript.session,
                 &snapshot.session_title_pins,
@@ -1408,6 +1460,61 @@ async fn read_session_transcript(
                 &snapshot.primary_provider_pins,
             );
             Ok(transcript)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_transcript_page(
+    request: TranscriptPageRequest,
+    app: AppHandle,
+) -> Result<TranscriptPage, AppError> {
+    run_blocking(
+        "чтения части истории",
+        "transcript_page_read_failed",
+        "Не удалось прочитать часть истории",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            let key = path_key(&request.expected_identity.cwd);
+            if snapshot
+                .hidden_workspaces
+                .iter()
+                .any(|hidden| path_key(hidden) == key)
+            {
+                return Err("Не удалось подтвердить выбранную сессию".to_owned());
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            sessions::read_transcript_page(&request, &root)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn search_project_dialogue(
+    workspace_path: String,
+    candidates: Vec<ProjectDialogueCandidate>,
+    query: String,
+    app: AppHandle,
+) -> Result<ProjectDialogueSearch, AppError> {
+    run_blocking(
+        "поиска по истории проекта",
+        "project_dialogue_search_failed",
+        "Не удалось выполнить поиск по истории проекта",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let snapshot = settings_snapshot(&app, &settings)?;
+            check_dialogue_workspace_visible(&snapshot, &workspace_path)?;
+            let root = settings::session_root(&app, &snapshot)?;
+            let result =
+                sessions::search_project_dialogue(&workspace_path, &candidates, &query, &root)?;
+            check_dialogue_workspace_visible(
+                &settings_snapshot(&app, &settings)?,
+                &workspace_path,
+            )?;
+            Ok(result)
         },
     )
     .await
@@ -1567,6 +1674,8 @@ pub fn run() {
             list_codex_sessions,
             read_session_transcript,
             read_session_answers,
+            read_transcript_page,
+            search_project_dialogue,
             content_links::open_content_link,
             project_prompts::list_project_prompts,
             project_worktrees::list_project_worktrees,

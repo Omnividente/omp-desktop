@@ -3980,6 +3980,39 @@ button:disabled {
   font-size: 0.5625rem;
 }
 
+.other-project-history summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 620;
+}
+
+.other-project-history p,
+.other-project-history-read {
+  color: var(--chrome-text-soft, #9ea9a3);
+  font-size: 0.75rem;
+}
+
+.other-project-title-search {
+  margin-bottom: 8px;
+}
+
+.other-project-history-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.other-project-history-list button {
+  width: 100%;
+}
+
+.other-project-history-read {
+  flex: none;
+  margin-left: auto;
+}
+
 .inline-empty {
   display: flex;
   align-items: center;
@@ -4152,7 +4185,7 @@ button:disabled {
   background: var(--chrome-hover-surface, #242925);
 }
 
-.settings-backdrop.terminal-tab-picker-backdrop {
+.settings-backdrop:is(.terminal-tab-picker-backdrop, .project-dialogue-backdrop) {
   align-items: flex-start;
   justify-content: center;
   padding: 48px 12px 12px;
@@ -4160,7 +4193,7 @@ button:disabled {
   backdrop-filter: none;
 }
 
-.settings-panel.terminal-tab-picker {
+.settings-panel:is(.terminal-tab-picker, .project-dialogue) {
   width: min(36rem, 100%);
   height: auto;
   max-height: 100%;
@@ -4171,7 +4204,9 @@ button:disabled {
 }
 
 .terminal-tab-picker input,
-.terminal-tab-picker select {
+.terminal-tab-picker select,
+.project-dialogue input,
+.project-dialogue select {
   width: 100%;
   flex-shrink: 0;
   padding: 10px;
@@ -4179,6 +4214,36 @@ button:disabled {
   border: 1px solid var(--chrome-border, #303732);
   border-radius: 4px;
   background: var(--chrome-surface, #101312);
+}
+
+.project-dialogue-workspace {
+  overflow-wrap: anywhere;
+}
+
+label.project-dialogue-workspace {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.project-dialogue select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.project-dialogue-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.project-dialogue-form input {
+  min-width: 0;
+}
+
+.project-dialogue-hit > svg {
+  flex: none;
 }
 
 .terminal-tab-picker-state {
@@ -4192,12 +4257,12 @@ button:disabled {
   flex-shrink: 0;
 }
 
-.terminal-tab-picker-results {
+:is(.terminal-tab-picker-results, .project-dialogue-results) {
   min-height: 0;
   overflow-y: auto;
 }
 
-.terminal-tab-picker-result {
+:is(.terminal-tab-picker-result, .project-dialogue-hit) {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -4211,22 +4276,26 @@ button:disabled {
 }
 
 .terminal-tab-picker-result:hover,
+.project-dialogue-hit:hover,
 .terminal-tab-picker-result[aria-current="true"] {
   background: var(--chrome-hover-surface, #242925);
 }
 
-.terminal-tab-picker-result > span {
+:is(.terminal-tab-picker-result, .project-dialogue-hit) > span {
   display: grid;
   min-width: 0;
   gap: 4px;
   overflow-wrap: anywhere;
 }
 
-.terminal-tab-picker-result small {
+:is(.terminal-tab-picker-result, .project-dialogue-hit) small {
   color: var(--chrome-text-soft, #7c857f);
 }
 
 .terminal-tab-picker-trigger:focus-visible,
+.project-dialogue input:focus-visible,
+.project-dialogue select:focus-visible,
+.project-dialogue-hit:focus-visible,
 .terminal-tab-picker input:focus-visible,
 .terminal-tab-picker select:focus-visible,
 .terminal-tab-picker-result:focus-visible {
@@ -6906,4 +6975,31 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
 
 .project-checkout button[aria-disabled="true"] {
   cursor: wait;
+}
+
+.transcript-page-launch {
+  flex-wrap: wrap;
+}
+
+.transcript-page-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.transcript-page-controls button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.transcript-page-panel > p {
+  margin: 6px 0;
+  white-space: normal;
+}
+
+.transcript-page-message p {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

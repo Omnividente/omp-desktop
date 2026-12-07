@@ -130,6 +130,7 @@ fn parse_internal_error_code(default_code: &str, error: &str) -> (String, String
             | "omp_command_failed"
             | "terminal_restart_stopped"
             | "reopen_session_unavailable"
+            | "project_dialogue_match_stale"
     ) {
         return (default_code.to_owned(), error.to_owned());
     }
@@ -555,6 +556,14 @@ pub struct SessionSummary {
     pub primary_provider_pinned: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTranscriptIdentity {
+    pub id: String,
+    pub cwd: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSummary {
@@ -953,6 +962,91 @@ pub struct SessionTranscript {
     pub incomplete_last_record: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_schedule: Option<SavedScheduleSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_entry_index: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPageRequest {
+    pub path: String,
+    pub expected_identity: SessionTranscriptIdentity,
+    pub overview_updated_at: u64,
+    pub continuation: Option<TranscriptPageCursor>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPageCursor {
+    pub index: u64,
+    pub snapshot: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueCandidate {
+    pub path: String,
+    pub session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueReadScope {
+    pub workspace_path: String,
+    pub session_id: String,
+    pub cwd: String,
+    pub created_at: String,
+}
+
+// Relative to the file, not the bounded read window. String avoids JSON's
+// numeric precision loss on large byte offsets. Never interpreted as a path.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDialogueAnchor {
+    pub byte_offset: String,
+    pub row_sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPage {
+    pub index: u64,
+    pub total: u64,
+    pub snapshot: String,
+    pub dialogue: Vec<TranscriptPageMessage>,
+    pub skipped_long_record: bool,
+    pub unreadable_records: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptPageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TranscriptPageMessage {
+    pub role: TranscriptPageRole,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDialogueHit {
+    pub path: String,
+    pub role: String,
+    pub excerpt: String,
+    pub anchor: ProjectDialogueAnchor,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDialogueSearch {
+    pub hits: Vec<ProjectDialogueHit>,
+    pub scanned_sessions: usize,
+    pub partial_sessions: usize,
+    pub skipped_sessions: usize,
 }
 
 #[cfg(test)]

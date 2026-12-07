@@ -4,7 +4,7 @@ import { marked } from "marked"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { readSessionTranscript, openContentLink } from "./api"
+import { readSessionTranscript, readTranscriptPage, openContentLink } from "./api"
 import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 }))
 vi.mock("./api", () => ({
   readSessionTranscript: vi.fn(),
+  readTranscriptPage: vi.fn(),
   openContentLink: vi.fn().mockResolvedValue(undefined),
   errorMessage: (error: unknown) => String(error),
 }))
@@ -62,6 +63,16 @@ function Harness({
   return (
     <>
       <button onClick={() => void state.loadTranscript(session)}>Open transcript</button>
+      <button
+        onClick={() =>
+          void state.loadDialogueMatch(session, "needle", {
+            byteOffset: "42",
+            rowSha256: "a".repeat(64),
+          })
+        }
+      >
+        Open matched dialogue
+      </button>
       <button onClick={() => void state.loadTranscriptPath(session.filePath)}>
         Read current transcript
       </button>
@@ -77,6 +88,8 @@ function Harness({
           lang={lang}
           {...state}
           initialPosition={state.transcriptInitialPosition}
+          initialSourceMode={state.transcriptInitialSourceMode}
+          dialogueTarget={state.transcriptDialogueTarget}
           transcriptSession={state.transcriptSession}
           launching={null}
           runtimeAvailable
@@ -569,6 +582,53 @@ it("finds offscreen occurrences, scrolls inside one tall message and wraps in bo
   )
   await flushFrames()
   expect(currentOccurrence()?.dataset.matchIndex).toBe("2")
+})
+
+it("opens the exact selected offscreen project message instead of the earlier repeat", async () => {
+  const entries = transcript.entries.map((entry, index) => {
+    const text =
+      index === 1
+        ? "needle early fixture"
+        : index === 130
+          ? "needle selected fixture"
+          : `filler ${index}`
+    return { ...entry, category: "dialogue" as const, role: "assistant", text, dialogueText: text }
+  })
+  expect(entries.length).toBeGreaterThan(130)
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries,
+    matchedEntryIndex: 130,
+  })
+  await click("Close")
+  await click("Open matched dialogue")
+  expect(container.querySelector('[aria-label="Matches"]')?.textContent).toBe("2 / 2")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle selected fixture")
+  await click("Previous match")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle early fixture")
+})
+
+it("keeps the verified project row when local Unicode search produces no highlight there", async () => {
+  const entries = transcript.entries.map((entry, index) => {
+    const text =
+      index === 1
+        ? "needle early fixture"
+        : index === 130
+          ? "loaded exact fixture"
+          : `filler ${index}`
+    return { ...entry, category: "dialogue" as const, text, dialogueText: text }
+  })
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries,
+    matchedEntryIndex: 130,
+  })
+  await click("Close")
+  await click("Open matched dialogue")
+  expect(currentOccurrence()).toBeNull()
+  expect(readingRow().textContent).toContain("loaded exact fixture")
+  await click("Next match")
+  expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle early fixture")
 })
 
 it("reindexes rendered and source text without shifting Unicode highlights or selection", async () => {
@@ -1879,4 +1939,61 @@ it("shows saved schedule metadata without launching or copying, and removes stal
   await click("Open transcript")
   expect(container.textContent).not.toContain("OMP scheduled prompts in saved history")
   expect(writeText).not.toHaveBeenCalled()
+})
+
+it("opens only explicitly and navigates independent history parts without retaining stale content", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  vi.mocked(readTranscriptPage)
+    .mockResolvedValueOnce({
+      index: 4,
+      total: 25,
+      snapshot: "synthetic-token",
+      unreadableRecords: 0,
+      skippedLongRecord: false,
+      dialogue: [
+        {
+          role: "user",
+          text: "Question from the omitted middle",
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      index: 5,
+      total: 25,
+      snapshot: "synthetic-token",
+      unreadableRecords: 0,
+      skippedLongRecord: true,
+      dialogue: [],
+    })
+    .mockRejectedValueOnce(new Error("Snapshot changed"))
+  await click("Open transcript")
+  expect(readTranscriptPage).not.toHaveBeenCalled()
+  await click("Browse in parts")
+  expect(readTranscriptPage).toHaveBeenNthCalledWith(1, overview, null)
+  expect(container.textContent).toContain("Question from the omitted middle")
+  expect(container.textContent).toContain("Part 5 of 25")
+  expect(container.querySelector("input[type=search]")).toBeNull()
+  expect(container.querySelector(".transcript-reread-button")).toBeNull()
+  await click("Later")
+  expect(readTranscriptPage).toHaveBeenNthCalledWith(2, overview, {
+    index: 5,
+    snapshot: "synthetic-token",
+  })
+  expect(container.textContent).not.toContain("Question from the omitted middle")
+  expect(container.textContent).toContain("Part of a long record was skipped")
+  await click("Later")
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("refresh the overview")
+  expect(container.textContent).not.toContain("Part 6 of 25")
+  await act(async () =>
+    container
+      .querySelector('[role="dialog"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  )
+  expect(document.activeElement?.textContent).toBe("Browse in parts")
+  expect(container.querySelector("input[type=search]")).not.toBeNull()
+  await flushFrames()
+  const before = readingRow().dataset.virtualIndex
+  await scrollTo(3000)
+  expect(readingRow().dataset.virtualIndex).not.toBe(before)
 })

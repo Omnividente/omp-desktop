@@ -18,6 +18,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - On Home, the separate Read button beside each recent session opens its saved history without launching OMP. Resuming a session remains a separate action.
 
+- On a project’s Home, **Recent history in other projects** lists up to eight already discovered sessions from other visible projects. Opening one reads its saved history without switching projects or starting OMP. Type part of a session title to find an older entry in the existing snapshot. Only the eight most recent matching entries are shown. Message contents are not searched.
+
 - Home distinguishes the latest session from an explicitly selected resume target. Recent-session launch actions are disabled when OMP is unavailable or another launch is pending; the independent Read action remains available.
 
 - The last selected project is restored after a Desktop restart; an explicit `--project` takes precedence. If the launch folder is unavailable, Desktop retains the intent and offers Retry, another folder, or explicit continuation in the previous project. A background selection-save failure remains visible with its own retry action. Missing or hidden workspaces are not revived automatically, and no terminal starts without a user action.
@@ -107,6 +109,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 ## History and completed answers
 
 - When opening a saved transcript, Desktop can show the count and earliest local due time from a complete, readable OMP 19.4 `/schedule` snapshot. OMP may send those prompts after resume. This is not live or delivery status; an absent notice does not establish an empty queue. Unsent prompt bodies in scheduler snapshots are omitted from service rows, search and transcript copies. Desktop does not change the queue or start OMP to read it.
+- The search button in the project sessions header searches message text in up to 20 recent sessions, only after explicit submission. The current project is the default; choose another visible project by name and path without switching the workspace. Each search covers one project. It searches user and assistant dialogue; tool output and thinking are omitted. It reads small bounded windows at the start and end of long files and reports partial/skipped coverage. Open a match to filter its transcript by the same phrase without starting OMP.
 
 - Selecting or creating a terminal tab reveals its header horizontally. A new explicit request for the same tab also reveals it; ordinary updates preserve manual strip scrolling and do not scroll ancestor panels.
 
@@ -125,6 +128,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Transcripts render Markdown headings, lists, quotes, tables and separate code blocks. Copy block preserves its text, indentation and blank lines without fences; messages offer visible-text and original-Markdown copy actions. Source view and latest-message navigation are available. HTML stays literal, remote images are not loaded automatically, and links use Desktop's guarded actions.
 
 - Code-fence handling matches the installed Markdown lexer: a tab-suffixed fence remains in the body when the lexer does not recognize it as a close. The following text remains available for display, search and code-block copy.
+
+- In a large saved transcript, **Browse in parts** opens a section near the omitted middle. Earlier and Later read 1 MiB blocks with bounded boundary lookahead and display only plain-text questions and answers. Unreadable and oversized records are disclosed; the limited view does not run search, Desktop copy/export actions, or OMP. If the file changes between parts, return to the overview and refresh it. No session files are edited.
 
 - Transcript search scans all loaded visible text in the selected mode, not just onscreen rows: `Ctrl+F`, an occurrence counter, next/previous navigation and highlights across Markdown formatting and link labels. Queries are literal and Unicode case-insensitive; occurrence counts and navigation are not capped. A compact index stores UTF-16 offsets. Each mounted entry materializes at most 512 highlight ranges, centered around the current match in its entry; each entry renders at most 512 `mark` elements, including match fragments across Markdown nodes. The current match retains a highlight anchor; full text and copying are never truncated. `Escape` clears a nonempty query without closing the reader; with an empty query it closes the reader. The middle omitted by bounded file reads is not searched.
 

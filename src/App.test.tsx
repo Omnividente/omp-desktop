@@ -64,6 +64,7 @@ vi.mock("./api", async (importOriginal) => ({
   removeWorkspace: vi.fn(),
   deleteSession: vi.fn(),
   readSessionAnswers: vi.fn(),
+  searchProjectDialogue: vi.fn(),
   saveWorkspaceSelection: vi.fn(),
   loadOmpConfig: vi.fn(),
   saveSettingsBundle: vi.fn(),
@@ -1540,6 +1541,241 @@ describe("App lifecycle serialization", () => {
       await act(async () => element(".tab-close").click())
       expect(container.querySelector(control)).toBeNull()
     })
+  })
+
+  it("searches message content in the selected project and opens the matching transcript without a terminal", async () => {
+    const session = bootstrap.sessions[0]
+    const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+    const fixture = workspacePayload("Fixture", "Other")
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: [bootstrap.workspaces[0], fixture.workspaces[1]],
+      sessions: [session, fixture.sessions[1]],
+      settings: { ...fixture.settings, language: "en" },
+    })
+    vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
+      hits: [
+        {
+          path: session.filePath,
+          role: "assistant",
+          excerpt: "Fixed checksum after restart",
+          anchor,
+        },
+      ],
+      scannedSessions: 1,
+      partialSessions: 1,
+      skippedSessions: 0,
+    })
+    invokeMock.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "read_session_transcript") {
+        expect(args).toEqual({
+          path: session.filePath,
+          dialogueAnchor: anchor,
+          projectDialogueScope: {
+            workspacePath: session.cwd,
+            sessionId: session.id,
+            cwd: session.cwd,
+            createdAt: session.createdAt,
+          },
+        })
+        return {
+          session,
+          entries: [
+            {
+              id: "fixture-entry",
+              timestamp: "",
+              role: "assistant",
+              text: "Fixed checksum after restart",
+              dialogueText: "Fixed checksum after restart",
+              category: "dialogue",
+            },
+          ],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+          matchedEntryIndex: 0,
+        } as SessionTranscript
+      }
+      return undefined
+    })
+    await act(async () => root.render(<App />))
+    const trigger = element(".project-dialogue-trigger")
+    await act(async () => trigger.click())
+    const input = element<HTMLInputElement>(".project-dialogue input")
+    expect(document.activeElement).toBe(input)
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "checksum",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => element(".project-dialogue button[type=submit]").click())
+    expect(api.searchProjectDialogue).toHaveBeenCalledExactlyOnceWith(
+      session.cwd,
+      [{ path: session.filePath, sessionId: session.id }],
+      "checksum",
+    )
+    expect(element(".project-dialogue-results").textContent).toContain("Partial: 1")
+    await act(async () => element(".project-dialogue-hit").click())
+    expect(container.querySelector(".project-dialogue")).toBeNull()
+    expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("checksum")
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it.each(["visible", "hide-while-reading", "hide-after-reading"] as const)(
+    "reconciles an explicit other project without changing the current project (%s)",
+    async (scenario) => {
+      const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+      const fixture = workspacePayload("Fixture", "Other", "Hidden")
+      const currentProject = bootstrap.workspaces[0]
+      const session = fixture.sessions[1]
+      const initial: BootstrapPayload = {
+        ...fixture,
+        workspaces: [currentProject, fixture.workspaces[1]],
+        sessions: [bootstrap.sessions[0], session, fixture.sessions[2]],
+        settings: { ...fixture.settings, language: "en" },
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      const pending = deferred<SessionTranscript>()
+      vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
+        hits: [
+          {
+            path: session.filePath,
+            role: "assistant",
+            excerpt: "Fixed checksum after restart",
+            anchor,
+          },
+        ],
+        scannedSessions: 1,
+        partialSessions: 1,
+        skippedSessions: 0,
+      })
+      const result: SessionTranscript = {
+        session,
+        entries: [
+          {
+            id: "fixture-entry",
+            timestamp: "",
+            role: "assistant",
+            text: "Fixed checksum after restart",
+            dialogueText: "Fixed checksum after restart",
+            category: "dialogue",
+          },
+        ],
+        updatedAt: 1,
+        truncated: false,
+        malformedRecords: 0,
+        incompleteLastRecord: false,
+        matchedEntryIndex: 0,
+      }
+      invokeMock.mockImplementation(async (command: string, args: unknown) => {
+        if (command === "read_session_transcript") {
+          expect(args).toEqual({
+            path: session.filePath,
+            dialogueAnchor: anchor,
+            projectDialogueScope: {
+              workspacePath: session.cwd,
+              sessionId: session.id,
+              cwd: session.cwd,
+              createdAt: session.createdAt,
+            },
+          })
+          return scenario === "hide-while-reading" ? pending.promise : result
+        }
+        return undefined
+      })
+      await act(async () => root.render(<App />))
+      const trigger = element(".project-dialogue-trigger")
+      await act(async () => trigger.click())
+      const input = element<HTMLInputElement>(".project-dialogue input")
+      expect(document.activeElement).toBe(input)
+      const select = element<HTMLSelectElement>(".project-dialogue select")
+      expect(select.value).toBe(currentProject.key)
+      expect(Array.from(select.options, (option) => option.value)).toEqual([
+        currentProject.key,
+        fixture.workspaces[1].key,
+      ])
+      await act(async () => {
+        select.value = fixture.workspaces[1].key
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          "checksum",
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      await act(async () => element(".project-dialogue button[type=submit]").click())
+      expect(api.searchProjectDialogue).toHaveBeenCalledExactlyOnceWith(
+        session.cwd,
+        [{ path: session.filePath, sessionId: session.id }],
+        "checksum",
+      )
+      expect(element(".project-dialogue-results").textContent).toContain("Partial: 1")
+      await act(async () => element(".project-dialogue-hit").click())
+      expect(container.querySelector(".project-dialogue")).toBeNull()
+      if (scenario !== "hide-while-reading") {
+        expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("checksum")
+      }
+      expect(element<HTMLButtonElement>(".transcript-reread-button").disabled).toBe(true)
+      if (scenario !== "visible") {
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...initial, workspaces: [currentProject] })
+        await act(async () => element('button[title="Refresh list"]').click())
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        if (scenario === "hide-while-reading") {
+          await act(async () => pending.resolve(result))
+          expect(container.querySelector(".transcript-panel")).toBeNull()
+        }
+      }
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(element(".session-header h2").textContent).toBe(currentProject.name)
+    },
+  )
+
+  it("discards a project search result received after the dialog has closed", async () => {
+    const pending = deferred<Awaited<ReturnType<typeof api.searchProjectDialogue>>>()
+    vi.mocked(api.searchProjectDialogue).mockReturnValueOnce(pending.promise)
+    await act(async () => root.render(<App />))
+    const trigger = element(".project-dialogue-trigger")
+    await act(async () => trigger.click())
+    const input = element<HTMLInputElement>(".project-dialogue input")
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "fixture",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => element(".project-dialogue button[type=submit]").click())
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(document.activeElement).toBe(trigger)
+    await act(async () =>
+      pending.resolve({
+        hits: [
+          {
+            path: bootstrap.sessions[0].filePath,
+            role: "user",
+            excerpt: "fixture stale words",
+            anchor: { byteOffset: "42", rowSha256: "a".repeat(64) },
+          },
+        ],
+        scannedSessions: 1,
+        partialSessions: 0,
+        skippedSessions: 0,
+      }),
+    )
+    await act(async () => trigger.click())
+    expect(element<HTMLInputElement>(".project-dialogue input").value).toBe("")
+    expect(container.querySelector(".project-dialogue-hit")).toBeNull()
   })
 
   it("opens the selected project overview without closing its running terminal", async () => {
@@ -5360,6 +5596,97 @@ describe("App lifecycle serialization", () => {
       expect(api.saveSettingsBundle).not.toHaveBeenCalled()
     },
   )
+
+  it("reads a visible other project's exact saved session without selecting it or starting OMP", async () => {
+    const payload = workspacePayload("Fixture", "Other", "Hidden")
+    const other = { ...payload.sessions[1], title: "Archived synthetic review" }
+    const newer = Array.from({ length: 8 }, (_, index) => ({
+      ...other,
+      id: `new-${index}`,
+      filePath: `C:/fixture/sessions/new-${index}.jsonl`,
+      title: `Newer session ${index}`,
+      updatedAt: 20 - index,
+    }))
+    const hidden = { ...payload.sessions[2], title: other.title }
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, lastWorkspace: payload.workspaces[0].path },
+      workspaces: payload.workspaces.slice(0, 2),
+      sessions: [payload.sessions[0], ...newer, hidden, other],
+    })
+    await act(async () => root.render(<App />))
+    expect(container.querySelector(".topbar-context")?.textContent).toContain("Fixture")
+    const initialSelectionWrites = vi.mocked(api.saveWorkspaceSelection).mock.calls.length
+    const section = container.querySelector<HTMLDetailsElement>(".other-project-history")!
+    expect(section.open).toBe(false)
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([])
+    section.open = true
+    expect(section.textContent).toContain("C:/fixture/Other")
+    expect(section.textContent).not.toContain("C:/fixture/Hidden")
+    expect(section.textContent).not.toContain(other.title)
+    const input = section.querySelector("input")!
+    function type(value: string) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    }
+    input.focus()
+    type("missing title")
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(0)
+    expect(section.querySelector('[role="status"]')?.textContent).toBeTruthy()
+    act(() =>
+      section.querySelector<HTMLButtonElement>(".other-project-title-search button")!.click(),
+    )
+    expect(document.activeElement).toBe(input)
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(8)
+    type("  archived SYNTHETIC ")
+    expect(section.querySelectorAll(".recent-resume")).toHaveLength(1)
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([])
+    const read = section.querySelector<HTMLButtonElement>(".recent-resume")!
+    expect(read.textContent).toContain(other.title)
+    const loaded: SessionTranscript = {
+      session: other,
+      entries: [],
+      updatedAt: 1,
+      truncated: false,
+      malformedRecords: 0,
+      incompleteLastRecord: false,
+    }
+    invokeMock.mockResolvedValueOnce(loaded)
+    await act(async () => read.click())
+    const panel = element(".transcript-panel")
+    expect(panel.textContent).toContain(other.title)
+    expect(panel.querySelector(".transcript-reread-button")).toBeNull()
+    expect(panel.querySelector(".transcript-resume-model")).toBeNull()
+    expect(container.querySelector(".topbar-context")?.textContent).toContain("Fixture")
+    expect(
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+    ).toEqual([
+      [
+        "read_session_transcript",
+        {
+          path: other.filePath,
+          expectedIdentity: { id: other.id, cwd: other.cwd, createdAt: other.createdAt },
+        },
+        undefined,
+      ],
+    ])
+    await act(async () =>
+      panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    )
+    expect(container.querySelector(".transcript-panel")).toBeNull()
+    expect(document.activeElement).toBe(read)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveWorkspaceSelection).toHaveBeenCalledTimes(initialSelectionWrites)
+  })
 
   it("keeps old history dismissed after Settings closes and allows a fresh read", async () => {
     const pending = deferred<SessionTranscript>()
