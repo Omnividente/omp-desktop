@@ -415,6 +415,8 @@ describe("ProjectRail project search", () => {
     lang: "ru" | "en" = "en",
     renaming: string | null = null,
     autoOpen = false,
+    workspaces = projects,
+    platform: SessionListProps["platform"] = "windows",
   ) {
     act(() =>
       root.render(
@@ -423,9 +425,9 @@ describe("ProjectRail project search", () => {
           autoOpen={autoOpen}
           mode={mode}
           modeSaving={false}
-          workspaces={projects}
+          workspaces={workspaces}
           selectedWorkspace={workspace}
-          sessionList={{ ...sessionList(), lang }}
+          sessionList={{ ...sessionList(), lang, platform }}
           renamingWorkspaceKey={renaming}
           workspaceNameValue="App"
           workspaceBusyKey={null}
@@ -461,6 +463,70 @@ describe("ProjectRail project search", () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+  })
+  it("distinguishes same-named projects before search without making unique rows noisier", () => {
+    render()
+    const [current, other, unique] = rows()
+    const count = `2 ${t("en", "sessShort")}`
+    expect(current.getAttribute("aria-label")).toBe(`App, ${count}, D:/Projects/App`)
+    expect(other.getAttribute("aria-label")).toBe(`App, ${count}, D:/Archive/App`)
+    expect(current.textContent).toContain("D:/Projects/App")
+    expect(other.textContent).toContain("D:/Archive/App")
+    expect(other.textContent).toContain(count)
+    expect(unique.textContent).not.toContain("/projects/café")
+    expect(select).not.toHaveBeenCalled()
+
+    type("Archive")
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent?.match(/D:\/Archive\/App/g)).toHaveLength(1)
+    expect(rows()[0].getAttribute("aria-label")).toBe("App, D:/Archive/App")
+
+    render("collapsed")
+    expect(rows()[1].getAttribute("aria-label")).toBe(`App, ${count}, D:/Archive/App`)
+  })
+  it("shortens only the common directory prefix and keeps full paths accessible", () => {
+    const alpha = { ...workspace, path: "D:/Work/Shared/source/App" }
+    const bravo = { ...projects[1], path: "D:/Work/Shared/archive/App" }
+    const charlie = { ...projects[1], key: "third", path: "D:/Work/Shared/archive/nested/App" }
+    render("expanded", "en", null, false, [alpha, bravo, charlie])
+    const paths = rows().map(
+      (row) => row.querySelector(".project-disambiguation-path")?.textContent,
+    )
+    expect(paths).toEqual(["…/source/App", "…/archive/App", "…/archive/nested/App"])
+    expect(rows().map((row) => row.getAttribute("aria-label"))).toEqual(
+      [alpha, bravo, charlie].map((entry) => `App, 2 ${t("en", "sessShort")}, ${entry.path}`),
+    )
+    expect(rows()[1].title).toContain(bravo.path)
+  })
+  it.each([
+    [
+      "linux",
+      "/work/literal\\alpha/App",
+      "/work/literal\\beta/App",
+      "…/literal\\alpha/App",
+      "…/literal\\beta/App",
+    ],
+    ["linux", "/work/App/", "/work/App/nested/App", "…/App/", "…/App/nested/App"],
+    [
+      "windows",
+      "\\\\host\\shareA\\App",
+      "\\\\host\\shareB\\App",
+      "\\\\host\\shareA\\App",
+      "\\\\host\\shareB\\App",
+    ],
+    ["windows", "C:\\work\\alpha\\App", "C:\\work\\beta\\App", "…\\alpha\\App", "…\\beta\\App"],
+  ] as const)("preserves literal path components on %s", (platform, alpha, bravo, a, b) => {
+    const list = [
+      { ...workspace, path: alpha },
+      { ...projects[1], path: bravo },
+    ]
+    render("expanded", "en", null, false, list, platform)
+    expect(
+      rows().map((row) => row.querySelector(".project-disambiguation-path")?.textContent),
+    ).toEqual([a, b])
+    expect(rows().map((row) => row.getAttribute("aria-label"))).toEqual(
+      [alpha, bravo].map((path) => `App, 2 ${t("en", "sessShort")}, ${path}`),
+    )
   })
   it("finds duplicate-named projects by path without switching workspace, then selects the exact key", () => {
     render()
