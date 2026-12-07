@@ -178,7 +178,10 @@ export interface TranscriptEntry {
   role: string
   text: string
   dialogueText: string | null
-  category: "dialogue" | "service"
+  category: "dialogue" | "service" | "compaction"
+  contextTokensBefore?: number
+  contextTokensAfter?: number
+  compactionMethod?: "remote" | "snapcompact" | "handoff" | "shake" | "soft"
   kind?: string
   model?: string
   answerOutcome?: "interrupted" | "error" | "limit"

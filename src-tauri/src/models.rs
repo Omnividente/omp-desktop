@@ -998,6 +998,17 @@ pub struct CodexSessionSummary {
 pub enum TranscriptEntryCategory {
     Dialogue,
     Service,
+    Compaction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptCompactionMethod {
+    Remote,
+    Snapcompact,
+    Handoff,
+    Shake,
+    Soft,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1022,7 +1033,12 @@ pub struct TranscriptEntry {
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer_outcome: Option<SavedAnswerOutcome>,
-
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_before: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction_method: Option<TranscriptCompactionMethod>,
     pub model: Option<String>,
 }
 

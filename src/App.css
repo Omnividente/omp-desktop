@@ -3577,6 +3577,19 @@ button:disabled {
   background: var(--chrome-surface, #111412);
 }
 
+.transcript-entry[data-category="compaction"] {
+  border-style: dashed;
+  border-color: var(--chrome-info-border, rgba(121, 167, 227, 0.45));
+}
+
+.transcript-compaction-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  color: var(--text-soft);
+}
+
 .transcript-entry[data-role="user"] {
   border-color: var(--chrome-info-border, rgba(121, 167, 227, 0.22));
   background: var(--chrome-info-wash, rgba(121, 167, 227, 0.035));

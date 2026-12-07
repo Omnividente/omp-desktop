@@ -59,6 +59,14 @@ interface TranscriptModalProps {
 const transcriptEntryKey = (entry: SessionTranscript["entries"][number], index: number): string =>
   `${index}:${entry.id}`
 
+const recordedCompactionMethods = {
+  remote: "transcriptCompactionRemote",
+  snapcompact: "transcriptCompactionSnapcompact",
+  handoff: "transcriptCompactionHandoff",
+  shake: "transcriptCompactionShake",
+  soft: "transcriptCompactionSoft",
+} as const
+
 interface ReadingPosition {
   entryId: string
   index: number
@@ -416,6 +424,12 @@ export function TranscriptModal({
       sourceMode,
     ],
   )
+  const latestCompaction = useMemo(() => {
+    for (let index = visibleEntries.length - 1; index >= 0; index -= 1) {
+      if (visibleEntries[index].category === "compaction") return visibleEntries[index]
+    }
+    return undefined
+  }, [visibleEntries])
   const userOutline = useMemo(() => transcriptUserMessages(visibleEntries), [visibleEntries])
   const userMessages = userOutline.messages
   const selectedMessage =
@@ -1158,6 +1172,25 @@ export function TranscriptModal({
                 {t(lang, "transcriptWrapCode")}
               </button>
             )}
+            {latestCompaction &&
+              !transcriptLoading &&
+              !transcriptError &&
+              transcript?.session.filePath === transcriptSession.filePath && (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => {
+                    onClearSearch()
+                    setMessageRequest({
+                      path: transcriptSession.filePath,
+                      entryId: latestCompaction.id,
+                      token: transcriptToken,
+                    })
+                  }}
+                >
+                  {t(lang, "transcriptJumpToCompaction")}
+                </button>
+              )}
             <div className="transcript-jump-row">
               <select
                 aria-label={t(lang, "transcriptSelectUserMessage")}
@@ -1403,7 +1436,11 @@ export function TranscriptModal({
                   >
                     <header>
                       <div className="transcript-speaker">
-                        <strong>{transcriptRoleLabelLocal(entry.role, lang)}</strong>
+                        <strong>
+                        {entry.category === "compaction"
+                          ? t(lang, "transcriptCompaction")
+                          : transcriptRoleLabelLocal(entry.role, lang)}
+                      </strong>
                         <SavedAnswerOutcome outcome={entry.answerOutcome} lang={lang} />
                       </div>
                       <div className="transcript-entry-meta">
@@ -1437,7 +1474,7 @@ export function TranscriptModal({
                             onChange={() => toggleExcerptEntry(entry)}
                           />
                         )}
-                        {!sourceMode && (
+                        {entry.category !== "compaction" && !sourceMode && (
                           <CopyButton
                             text={contents[vi.index].text}
                             label={t(lang, "copyMessage")}
@@ -1445,42 +1482,72 @@ export function TranscriptModal({
                             onError={onError}
                           />
                         )}
-                        <CopyButton
-                          text={
-                            (transcriptMode === "dialogue" ? entry.dialogueText : entry.text) ?? ""
-                          }
-                          label={t(lang, "copyMarkdown")}
-                          lang={lang}
-                          onError={onError}
-                        />
+                        {entry.category !== "compaction" && (
+                          <CopyButton
+                            text={
+                              (transcriptMode === "dialogue" ? entry.dialogueText : entry.text) ??
+                              ""
+                            }
+                            label={t(lang, "copyMarkdown")}
+                            lang={lang}
+                            onError={onError}
+                          />
+                        )}
                       </div>
                     </header>
-                    <MarkdownContent
-                      lang={lang}
-                      onError={onError}
-                      onOpen={openLink}
-                      content={contents[vi.index]}
-                      matches={renderedMatches.get(vi.index)}
-                      currentMatch={currentIndex}
-                      onLinkContextMenu={(event, uri) => {
-                        const selection = window.getSelection()
-                        if (
-                          selection &&
-                          !selection.isCollapsed &&
-                          selection.rangeCount > 0 &&
-                          selection.getRangeAt(0).intersectsNode(event.currentTarget)
-                        )
-                          return
-                        event.preventDefault()
-                        event.stopPropagation()
-                        setMenu({
-                          left: event.clientX,
-                          top: event.clientY,
-                          uri,
-                          focus: event.currentTarget,
-                        })
-                      }}
-                    />
+                    {entry.category === "compaction" ? (
+                      <p className="transcript-compaction-details">
+                        {t(lang, "transcriptCompactionNote")}
+                        <span>
+                          {t(lang, "transcriptCompactionMethod")}{" "}
+                          {t(
+                            lang,
+                            (entry.compactionMethod &&
+                              recordedCompactionMethods[entry.compactionMethod]) ||
+                              "transcriptCompactionUnknown",
+                          )}
+                        </span>
+                        {entry.contextTokensBefore !== undefined && (
+                          <span>
+                            {t(lang, "transcriptCompactionBefore")}{" "}
+                            {entry.contextTokensBefore.toLocaleString(localeTag(lang))}
+                          </span>
+                        )}
+                        {entry.contextTokensAfter !== undefined && (
+                          <span>
+                            {t(lang, "transcriptCompactionAfter")}{" "}
+                            {entry.contextTokensAfter.toLocaleString(localeTag(lang))}
+                          </span>
+                        )}
+                      </p>
+                    ) : (
+                      <MarkdownContent
+                        lang={lang}
+                        onError={onError}
+                        onOpen={openLink}
+                        content={contents[vi.index]}
+                        matches={renderedMatches.get(vi.index)}
+                        currentMatch={currentIndex}
+                        onLinkContextMenu={(event, uri) => {
+                          const selection = window.getSelection()
+                          if (
+                            selection &&
+                            !selection.isCollapsed &&
+                            selection.rangeCount > 0 &&
+                            selection.getRangeAt(0).intersectsNode(event.currentTarget)
+                          )
+                            return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setMenu({
+                            left: event.clientX,
+                            top: event.clientY,
+                            uri,
+                            focus: event.currentTarget,
+                          })
+                        }}
+                      />
+                    )}
                   </article>
                 )
               })}
