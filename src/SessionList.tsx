@@ -490,6 +490,20 @@ function SessionListContent({
             ))}
           </select>
         </label>
+        {showEmpty && filtersActive && (
+          <button
+            className="button secondary reset-session-filters"
+            onClick={() => {
+              searchSelectionRef.current = null
+              setModelFilter({ workspace: selectedWorkspacePath, model: null })
+              onClearSearch()
+              searchInputRef.current?.focus()
+            }}
+            type="button"
+          >
+            {t(lang, "clearSessionFilters")}
+          </button>
+        )}
         {selectedModel !== null && (
           <p className="session-filter-summary" role="status">
             {t(lang, "sessionModelMatches").replace("{count}", String(matchingSessions.length))}{" "}
