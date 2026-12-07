@@ -130,6 +130,7 @@ fn parse_internal_error_code(default_code: &str, error: &str) -> (String, String
             | "omp_command_failed"
             | "terminal_restart_stopped"
             | "reopen_session_unavailable"
+            | "workspace_reconnect_destination_presets"
             | "workspace_preset_copy_project_changed"
             | "workspace_preset_copy_stale"
             | "workspace_preset_copy_duplicate"
@@ -632,6 +633,7 @@ pub struct WorkspaceSummary {
     pub pinned: bool,
     pub favorite: bool,
     pub favorite_unavailable: bool,
+    pub directory_missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

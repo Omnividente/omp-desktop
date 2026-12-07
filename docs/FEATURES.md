@@ -17,6 +17,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - On the project overview, **Prompt draft** keeps one explicitly saved text per project in the current Desktop profile. Copy is separate: opening, editing or saving the draft does not launch OMP, send text, or modify project files. Clear the editor and save to remove the saved draft. This is local storage, not a backup or a place for secrets.
 - In a verified saved history of the selected project, **Use text as project draft** opens the loaded user-message text in the editor without using the clipboard or starting OMP. An existing saved draft stays in the editor until you choose to replace it, and storage changes only on Save. Incomplete or unrecognized histories and another project's sessions do not offer the action.
 
+- If a remembered project folder is missing after an external move, select the old project and choose its new folder. Review both paths before confirming. Desktop updates its recent-project entry and retains a custom name saved against the exact old path. It may not recover a name saved through a previous link. Choose the directory itself, not a path through a link. Files and saved history are never moved by this action. Existing independently saved project entries are not overwritten.
+
 - To add projects, drop folders from the file manager onto the project sidebar. Drops outside the sidebar are ignored. **Open folder** remains available without drag and drop.
 
 - On Home, the separate Read button beside each recent session opens its saved history without launching OMP. Resuming a session remains a separate action.

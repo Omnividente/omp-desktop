@@ -290,6 +290,7 @@ fn registration(settings: &AppSettings, key: String, path: String) -> Registrati
             pinned: true,
             favorite,
             favorite_unavailable: false,
+            directory_missing: false,
         },
         recent_workspaces: settings.recent_workspaces.clone(),
         hidden_workspaces: settings.hidden_workspaces.clone(),

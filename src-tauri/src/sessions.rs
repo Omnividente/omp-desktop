@@ -139,7 +139,22 @@ pub fn build_bootstrap(
     app: &AppHandle,
     settings: &AppSettings,
 ) -> Result<BootstrapPayload, String> {
-    let mut bootstrap = build_bootstrap_excluding(app, settings, None)?;
+    build_project_bootstrap(app, settings, true)
+}
+
+pub(crate) fn build_reconnect_bootstrap(
+    app: &AppHandle,
+    settings: &AppSettings,
+) -> Result<BootstrapPayload, String> {
+    build_project_bootstrap(app, settings, false)
+}
+
+fn build_project_bootstrap(
+    app: &AppHandle,
+    settings: &AppSettings,
+    recover_history: bool,
+) -> Result<BootstrapPayload, String> {
+    let mut bootstrap = build_bootstrap_with_history_mode(app, settings, None, recover_history)?;
     // Remembered selection never adds a workspace or revives one hidden by the user.
     bootstrap.settings.last_workspace = settings.last_workspace.as_ref().and_then(|path| {
         let key = path_key(path);
@@ -157,11 +172,20 @@ pub(crate) fn build_bootstrap_excluding(
     settings: &AppSettings,
     excluded_session_key: Option<&str>,
 ) -> Result<BootstrapPayload, String> {
+    build_bootstrap_with_history_mode(app, settings, excluded_session_key, true)
+}
+
+fn build_bootstrap_with_history_mode(
+    app: &AppHandle,
+    settings: &AppSettings,
+    excluded_session_key: Option<&str>,
+    recover_history: bool,
+) -> Result<BootstrapPayload, String> {
     let runtime = runtime_info(app, settings)?;
     let SessionScan {
         mut sessions,
         mut warnings,
-    } = scan_sessions(Path::new(&runtime.session_root))?;
+    } = scan_sessions_with_mode(Path::new(&runtime.session_root), recover_history)?;
     if let Some(excluded) = excluded_session_key {
         sessions.retain(|session| path_key(&session.file_path) != excluded);
         warnings.retain(|warning| path_key(&warning.path) != excluded);
@@ -4830,7 +4854,12 @@ pub(crate) fn scan_deletion_fixture(
     Ok((scan.sessions, scan.warnings))
 }
 
+#[cfg(test)]
 fn scan_sessions(root: &Path) -> Result<SessionScan, String> {
+    scan_sessions_with_mode(root, true)
+}
+
+fn scan_sessions_with_mode(root: &Path, recover_history: bool) -> Result<SessionScan, String> {
     match fs::metadata(root) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(SessionScan::default());
@@ -4855,10 +4884,20 @@ fn scan_sessions(root: &Path) -> Result<SessionScan, String> {
 
     let mut scan = SessionScan::default();
     let mut blocked = HashSet::new();
-    crate::session_deletion::recover_tree(root, 0, &mut scan.warnings, &mut blocked);
-    recover_interrupted_imports(root, &mut scan.warnings, &mut blocked);
+    if recover_history {
+        crate::session_deletion::recover_tree(root, 0, &mut scan.warnings, &mut blocked);
+        recover_interrupted_imports(root, &mut scan.warnings, &mut blocked);
+    }
     let mut files = Vec::new();
-    collect_jsonl_files_guarded(root, 0, 3, &mut files, &mut scan.warnings, &blocked)?;
+    collect_jsonl_files_guarded(
+        root,
+        0,
+        3,
+        &mut files,
+        &mut scan.warnings,
+        &blocked,
+        !recover_history,
+    )?;
     let current_files = files
         .iter()
         .filter(|path| !blocked.contains(*path))
@@ -4912,6 +4951,7 @@ fn collect_jsonl_files(
         files,
         warnings,
         &HashSet::new(),
+        false,
     )
 }
 
@@ -4922,6 +4962,7 @@ fn collect_jsonl_files_guarded(
     files: &mut Vec<PathBuf>,
     warnings: &mut Vec<SessionScanWarning>,
     blocked: &HashSet<PathBuf>,
+    refuse_pending_recovery: bool,
 ) -> Result<(), String> {
     let directory_entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -4970,6 +5011,14 @@ fn collect_jsonl_files_guarded(
 
     for (entry, file_type) in entries {
         let path = entry.path();
+        if refuse_pending_recovery
+            && (crate::session_deletion::is_private_directory_name(&entry.file_name())
+                || transaction_destination(&path).is_some())
+        {
+            return Err(
+                "В истории есть незавершённая операция. Сначала обновите список сессий".to_owned(),
+            );
+        }
         if blocked.contains(&path) {
             continue;
         }
@@ -5009,7 +5058,15 @@ fn collect_jsonl_files_guarded(
         };
 
         if file_type.is_dir() && depth < max_depth {
-            collect_jsonl_files_guarded(&path, depth + 1, max_depth, files, warnings, blocked)?;
+            collect_jsonl_files_guarded(
+                &path,
+                depth + 1,
+                max_depth,
+                files,
+                warnings,
+                blocked,
+                refuse_pending_recovery,
+            )?;
             continue;
         }
 
@@ -5526,6 +5583,20 @@ pub(crate) fn session_title_fallback_from_line(line: &[u8]) -> Option<String> {
     session_title_fallback_from_message(value.get("message").unwrap_or(&value))
 }
 
+pub(crate) fn workspace_lexical_path_key(path: &Path) -> String {
+    lexical_path_key(&normalize_windows_verbatim_path(path.to_path_buf()).to_string_lossy())
+}
+
+pub(crate) fn reconnect_path_has_legacy_collision(path: &str) -> bool {
+    cfg!(unix) && path.contains('\\')
+}
+
+pub(crate) fn workspace_directory_missing(path: &Path) -> bool {
+    path.is_absolute()
+        && std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<WorkspaceSummary> {
     let mut recent_rank = HashMap::<String, usize>::new();
     for (index, path) in settings.recent_workspaces.iter().enumerate() {
@@ -5564,6 +5635,8 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
                 session_count: 0,
                 last_active: 0,
                 pinned: true,
+                directory_missing: !reconnect_path_has_legacy_collision(path)
+                    && workspace_directory_missing(Path::new(path)),
             });
     }
 
@@ -5587,6 +5660,7 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
                 pinned: false,
                 favorite: favorites.contains_key(&session.project_key),
                 favorite_unavailable: false,
+                directory_missing: false,
             });
         workspace.session_count += 1;
         workspace.last_active = workspace.last_active.max(session.updated_at);
@@ -5614,6 +5688,7 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
                 pinned: false,
                 favorite: true,
                 favorite_unavailable: !Path::new(path).is_dir(),
+                directory_missing: false,
             },
         );
     }
@@ -7146,6 +7221,51 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].path, missing.to_string_lossy());
         assert!(collect_jsonl_files(&missing, 0, 3, &mut files, &mut warnings).is_err());
+    }
+
+    #[test]
+    fn read_only_project_scan_refuses_pending_history_operations_without_writing() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-project-reconnect-scan-{}-{nonce}",
+            std::process::id()
+        ));
+        let bucket = root.join("bucket");
+        fs::create_dir_all(&bucket).unwrap();
+        let history = bucket.join("project.jsonl");
+        let text = b"{\"type\":\"session\",\"id\":\"synthetic\",\"cwd\":\"/tmp/synthetic\"}\n";
+        fs::write(&history, text).unwrap();
+
+        let pending_import = bucket.join(".project.import-txn.synthetic");
+        fs::write(&pending_import, b"synthetic pending import marker").unwrap();
+        assert!(super::scan_sessions_with_mode(&root, false).is_err());
+        assert_eq!(
+            fs::read(&pending_import).unwrap(),
+            b"synthetic pending import marker"
+        );
+        assert_eq!(fs::read(&history).unwrap(), text);
+        fs::remove_file(pending_import).unwrap();
+
+        let pending_delete = bucket.join(".omp-delete-txn-0123456789abcdef0123456789abcdef");
+        fs::create_dir(&pending_delete).unwrap();
+        let receipt = pending_delete.join("manifest.json");
+        fs::write(&receipt, b"synthetic pending delete marker").unwrap();
+        assert!(super::scan_sessions_with_mode(&root, false).is_err());
+        assert_eq!(
+            fs::read(&receipt).unwrap(),
+            b"synthetic pending delete marker"
+        );
+        assert_eq!(fs::read(&history).unwrap(), text);
+        fs::remove_dir_all(pending_delete).unwrap();
+
+        let scan = super::scan_sessions_with_mode(&root, false).unwrap();
+        assert!(scan.warnings.is_empty());
+        assert_eq!(scan.sessions.len(), 1);
+        assert_eq!(scan.sessions[0].id, "synthetic");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

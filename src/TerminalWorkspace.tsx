@@ -72,6 +72,7 @@ interface TerminalWorkspaceProps {
   transcriptReaderOpen?: boolean
   onCompareSavedAnswers?: () => void
   onOpenProjectPromptDraft?: () => void
+  onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void
   onReveal: (path: string) => void
@@ -165,6 +166,7 @@ export function TerminalWorkspace({
   transcriptReaderOpen,
   onCompareSavedAnswers,
   onOpenProjectPromptDraft,
+  onReconnectWorkspace,
   onReadTranscript,
   onReady,
   onReorderTabs,
@@ -464,6 +466,7 @@ export function TerminalWorkspace({
           onOpenFolder={onOpenFolder}
           onCompareSavedAnswers={onCompareSavedAnswers}
           onOpenProjectPromptDraft={onOpenProjectPromptDraft}
+          onReconnectWorkspace={onReconnectWorkspace}
           onReadTranscript={onReadTranscript}
           onOpenBookmark={onOpenBookmark}
           transcriptReaderOpen={transcriptReaderOpen}
@@ -971,6 +974,7 @@ export function TerminalWorkspace({
               onOpenFolder={onOpenFolder}
               onCompareSavedAnswers={onCompareSavedAnswers}
               onOpenProjectPromptDraft={onOpenProjectPromptDraft}
+              onReconnectWorkspace={onReconnectWorkspace}
               onReadTranscript={onReadTranscript}
               onOpenBookmark={onOpenBookmark}
               transcriptReaderOpen={transcriptReaderOpen}

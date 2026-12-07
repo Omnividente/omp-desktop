@@ -330,3 +330,21 @@ describe("startup workspace resolution ordering", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, "bootstrap", undefined, undefined)
   })
 })
+
+it("localizes folder reconnect errors without exposing backend details", () => {
+  const error = {
+    code: "workspace_reconnect_destination_presets",
+    message: "Не удалось изменить папку проекта",
+    details: "synthetic backend detail",
+  }
+  expect(errorMessage(error, "ru")).toBe(
+    "В выбранной папке уже есть пресеты запуска. Папка проекта не изменена.",
+  )
+  expect(errorMessage(error, "en")).toBe(
+    "The selected folder already has launch presets. The project folder was not changed.",
+  )
+  expect(errorMessage(error, "zh")).toBe("所选文件夹已有启动预设，项目文件夹未更改。")
+  expect(errorMessage({ ...error, code: "workspace_reconnect_failed" }, "en")).toBe(
+    "Could not change the project folder",
+  )
+})

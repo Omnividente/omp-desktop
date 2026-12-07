@@ -206,6 +206,13 @@ export function setWorkspaceGroup(
   return invokeBootstrap("set_workspace_group", { path, expectedKey, group })
 }
 
+export function reconnectWorkspace(
+  previous: string,
+  destination: string,
+): Promise<BootstrapPayload> {
+  return invokeBootstrap("reconnect_workspace", { previous, destination })
+}
+
 export function removeWorkspace(path: string): Promise<BootstrapPayload> {
   return invokeBootstrap("remove_workspace", { path })
 }
@@ -623,6 +630,16 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     ru: "В выбранном проекте уже восемь пресетов. Выберите другой проект.",
     en: "The destination already has eight presets. Choose a different project.",
     zh: "目标项目已有八个预设。请选择其他项目。",
+  },
+  workspace_reconnect_failed: {
+    ru: "Не удалось изменить папку проекта",
+    en: "Could not change the project folder",
+    zh: "无法更改项目文件夹",
+  },
+  workspace_reconnect_destination_presets: {
+    ru: "В выбранной папке уже есть пресеты запуска. Папка проекта не изменена.",
+    en: "The selected folder already has launch presets. The project folder was not changed.",
+    zh: "所选文件夹已有启动预设，项目文件夹未更改。",
   },
   workspace_remove_failed: {
     ru: "Не удалось удалить проект из списка",

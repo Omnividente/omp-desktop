@@ -62,6 +62,7 @@ vi.mock("./api", async (importOriginal) => ({
   resolveStartupWorkspace: vi.fn(),
   addWorkspace: vi.fn(),
   copyWorkspaceLaunchPreset: vi.fn(),
+  reconnectWorkspace: vi.fn(),
   removeWorkspace: vi.fn(),
   deleteSession: vi.fn(),
   readSessionAnswers: vi.fn(),
@@ -3311,6 +3312,7 @@ describe("App lifecycle serialization", () => {
     vi.mocked(api.bootstrap).mockReset().mockResolvedValue(bootstrap)
     vi.mocked(api.resolveStartupWorkspace).mockReset()
     vi.mocked(api.addWorkspace).mockReset()
+    vi.mocked(api.reconnectWorkspace).mockReset()
     vi.mocked(api.removeWorkspace).mockReset()
     vi.mocked(api.deleteSession).mockReset()
     vi.mocked(api.readSessionAnswers).mockReset().mockResolvedValue({
@@ -7179,6 +7181,81 @@ describe("App lifecycle serialization", () => {
       expect(element(".project-item.is-active").textContent).toContain("C")
       expect(container.textContent).toContain("C session")
       expect(api.bootstrap).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(["cancel", "success", "failure"] as const)(
+    "reconnects a missing project only after confirming the exact paths (%s)",
+    async (outcome) => {
+      const old = {
+        ...bootstrap.workspaces[0],
+        path: "C:/fixture/old ",
+        name: "Remembered project",
+        pinned: true,
+        directoryMissing: true,
+        sessionCount: 0,
+      }
+      const newPath = "C:/fixture/ new {previous}"
+      const newProject = {
+        ...old,
+        key: newPath.toLowerCase(),
+        path: newPath,
+        directoryMissing: false,
+        sessionCount: 1,
+      }
+      const moved = { ...bootstrap.sessions[0], cwd: newPath, projectKey: newProject.key }
+      const settings: BootstrapPayload["settings"] = {
+        ...bootstrap.settings,
+        language: "en",
+        recentWorkspaces: [old.path],
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings,
+        workspaces: [old],
+        sessions: [],
+      })
+      const decision = deferred<boolean>()
+      vi.mocked(open).mockResolvedValue(newPath)
+      vi.mocked(confirm).mockReturnValue(decision.promise)
+      if (outcome === "failure") {
+        vi.mocked(api.reconnectWorkspace).mockRejectedValue(
+          new Error("Fixture destination changed"),
+        )
+      } else {
+        vi.mocked(api.reconnectWorkspace).mockResolvedValue({
+          ...bootstrap,
+          settings: { ...settings, recentWorkspaces: [newPath], lastWorkspace: newPath },
+          workspaces: [newProject],
+          sessions: [moved],
+        })
+      }
+      await act(async () => root.render(<App />))
+      expect(element(".project-item").textContent).toContain("Folder not found")
+      expect(element(".workspace-home .workspace-runtime-note[role=status]").textContent).toContain("Folder not found")
+      expect(element(".workspace-heading .workspace-new").textContent).toBe("Choose new folder")
+      await act(async () => element(".workspace-heading .workspace-new").click())
+      expect(vi.mocked(confirm).mock.calls[0]?.[0]).toContain(
+        `Old folder: ${old.path}\nNew folder: ${newPath}`,
+      )
+      expect(api.reconnectWorkspace).not.toHaveBeenCalled()
+      await act(async () => decision.resolve(outcome !== "cancel"))
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(api.addWorkspace).not.toHaveBeenCalled()
+      if (outcome === "cancel") {
+        expect(api.reconnectWorkspace).not.toHaveBeenCalled()
+      } else {
+        expect(api.reconnectWorkspace).toHaveBeenCalledExactlyOnceWith(old.path, newPath)
+      }
+      if (outcome === "success") {
+        expect(element(".workspace-heading h1").textContent).toBe(old.name)
+        expect(element(".workspace-heading .workspace-path span").textContent).toBe(newPath)
+        expect(element(".workspace-continuation button[aria-label^='Read']")).toBeTruthy()
+        expect(api.saveWorkspaceSelection).toHaveBeenLastCalledWith(newPath)
+      } else {
+        expect(element(".workspace-heading .workspace-path span").textContent).toBe(old.path)
+        expect(element(".workspace-heading .workspace-new").textContent).toBe("Choose new folder")
+      }
     },
   )
 

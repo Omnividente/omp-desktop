@@ -287,6 +287,7 @@ export interface WorkspaceSummary {
   pinned: boolean
   favorite?: boolean
   favoriteUnavailable?: boolean
+  directoryMissing?: boolean
 }
 
 export interface SessionScanWarning {

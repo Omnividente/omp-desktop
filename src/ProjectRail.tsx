@@ -632,7 +632,9 @@ export function ProjectRail({
             : null
           const detail = offlineStatus ?? (query
             ? workspace.path
-            : `${group && revealed ? `${group} · ` : ""}${workspace.sessionCount} ${t(lang, "sessShort")}`)
+            : workspace.directoryMissing
+              ? t(lang, "workspaceFolderMissing")
+              : `${group && revealed ? `${group} · ` : ""}${workspace.sessionCount} ${t(lang, "sessShort")}`)
           const prefixLength = repeatedNames.get(workspace.name.normalize("NFC").toLowerCase())
           const showPath = !query && prefixLength !== undefined
           const visiblePath = prefixLength

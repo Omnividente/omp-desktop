@@ -131,12 +131,6 @@ export function TranscriptModal({
   const boundedWarningId = useId()
   const sessionDetailsRef = useRef<HTMLDetailsElement>(null)
   const returnToDraftSource = useRef<HTMLButtonElement | null>(null)
-  useLayoutEffect(() => {
-    if (suspended) return
-    const action = returnToDraftSource.current
-    returnToDraftSource.current = null
-    if (action?.isConnected && !action.disabled) action.focus({ preventScroll: true })
-  }, [suspended])
   const [resumeSelection, setResumeSelection] = useState<{ path: string; selector: string } | null>(
     null,
   )
@@ -193,6 +187,12 @@ export function TranscriptModal({
     }
   }, [savedPanelRequest, savedPanelRequestIsCurrent, transcript, transcriptSession])
   const handleModalKeyDown = useModalFocus(panelRef, onClose, { enabled: !suspended })
+  useLayoutEffect(() => {
+    if (suspended) return
+    const action = returnToDraftSource.current
+    returnToDraftSource.current = null
+    if (action?.isConnected && !action.disabled) action.focus({ preventScroll: true })
+  }, [suspended])
   const [matchCase, setMatchCase] = useState(false)
   const [bookmarks, setBookmarks] = useState(() => readTranscriptBookmarks())
   const [suppressProjectTarget, setSuppressProjectTarget] = useState(false)

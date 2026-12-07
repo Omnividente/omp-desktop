@@ -35,6 +35,7 @@ interface WorkspaceHomeProps {
   otherProjectHistory?: ReactNode
   onOpenFolder: () => void
   onOpenProjectPromptDraft?: () => void
+  onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
 }
 
 function sessionDetails(session: SessionSummary, lang: Lang) {
@@ -66,6 +67,7 @@ export function WorkspaceHome({
   onOpenFolder,
   otherProjectHistory,
   onOpenProjectPromptDraft,
+  onReconnectWorkspace,
 }: WorkspaceHomeProps) {
   const savedModelDescriptionId = useId()
   if (!workspace) {
@@ -92,6 +94,7 @@ export function WorkspaceHome({
     )
   }
 
+  const missing = workspace.directoryMissing === true
   const latest = sessions[0] ?? null
   const focusSession = selectedSession ?? latest
   const savedModel =
@@ -103,7 +106,7 @@ export function WorkspaceHome({
   const savedModelUsable =
     focusSession && savedSessionModelStart(models ?? [], workspace.path, focusSession)
   const isSelected = selectedSession !== null && selectedSession.filePath !== latest?.filePath
-  const canLaunch = launching === null && runtime.ompAvailable
+  const canLaunch = !missing && launching === null && runtime.ompAvailable
   const recentSessions: SessionSummary[] = []
   for (const session of sessions) {
     if (session.filePath === focusSession?.filePath) continue
@@ -116,16 +119,28 @@ export function WorkspaceHome({
       <div className="workspace-sheet">
         <header className="workspace-heading">
           <h1>{workspace.name}</h1>
-          <button
-            className="button primary large workspace-new"
-            disabled={!canLaunch}
-            onClick={() => onLaunch()}
-            ref={primaryActionRef}
-            type="button"
-          >
-            <Icon name="plus" />
-            {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
-          </button>
+          {missing && onReconnectWorkspace ? (
+            <button
+              className="button primary large workspace-new"
+              onClick={() => onReconnectWorkspace(workspace)}
+              ref={primaryActionRef}
+              type="button"
+            >
+              <Icon name="folderOpen" />
+              {t(lang, "workspaceReconnect")}
+            </button>
+          ) : (
+            <button
+              className="button primary large workspace-new"
+              disabled={!canLaunch}
+              onClick={() => onLaunch()}
+              ref={primaryActionRef}
+              type="button"
+            >
+              <Icon name="plus" />
+              {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
+            </button>
+          )}
           {onOpenProjectPromptDraft && (
             <button
               aria-haspopup="dialog"
@@ -143,6 +158,7 @@ export function WorkspaceHome({
             <button
               aria-label={`${t(lang, "showInExplorer")}: ${workspace.path}`}
               className="workspace-path"
+              disabled={missing}
               onClick={() => onReveal(workspace.path)}
               title={`${t(lang, "showInExplorer")}\n${workspace.path}`}
               type="button"
@@ -176,7 +192,13 @@ export function WorkspaceHome({
             </dd>
           </div>
         </dl>
-        {!runtime.ompAvailable && (
+        {missing && (
+          <p className="workspace-runtime-note" role="status">
+            <strong>{t(lang, "workspaceFolderMissing")}. </strong>
+            {t(lang, "workspaceFolderMissingHelp")}
+          </p>
+        )}
+        {!runtime.ompAvailable && !missing && (
           <p className="workspace-runtime-note">{t(lang, "workspaceOmpHint")}</p>
         )}
 
@@ -212,7 +234,7 @@ export function WorkspaceHome({
                 <button
                   aria-describedby={savedModelDescriptionId}
                   className="button secondary"
-                  disabled={!savedModelUsable || launching !== null || !runtime.ompAvailable}
+                  disabled={!savedModelUsable || !canLaunch}
                   onClick={() => onLaunchWithSavedModel(focusSession)}
                   type="button"
                 >
@@ -297,7 +319,7 @@ export function WorkspaceHome({
             )}
           </section>
         )}
-        {workspace.pinned && (
+        {workspace.pinned && !missing && (
           <ProjectWorktrees
             key={"worktrees:" + workspace.path}
             workspacePath={workspace.path}
@@ -305,7 +327,7 @@ export function WorkspaceHome({
             onAdd={onAddWorktree}
           />
         )}
-        {workspace.pinned && (
+        {workspace.pinned && !missing && (
           <ProjectPromptTemplates
             key={"templates:" + workspace.path}
             workspacePath={workspace.path}

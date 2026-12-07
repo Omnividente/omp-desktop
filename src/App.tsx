@@ -39,6 +39,7 @@ import {
   openSettingsFolder,
   recheckOmpRuntime,
   removeWorkspace as removeWorkspaceFromList,
+  reconnectWorkspace,
   renameWorkspace,
   sampleResourceHealth,
   saveSettingsBundle,
@@ -204,6 +205,13 @@ type SessionLaunchTarget = Pick<
   | "configuredThinkingLevel"
   | "primaryProviderPinned"
 > & { createdAt?: string }
+
+function reconnectPathMatches(left: string, right: string, platform: string): boolean {
+  return platform === "windows"
+    ? normalizedPath(left, platform) === normalizedPath(right, platform)
+    : left.replace(/\/+$/, "") === right.replace(/\/+$/, "")
+}
+
 const MAX_ENDED_RUNTIME_TERMINALS = 256
 
 async function runWithSessionLeaseReclaim<T>(
@@ -348,6 +356,7 @@ function App() {
   const currentWorkspacePathRef = useRef(selectedWorkspacePath)
   currentWorkspacePathRef.current = selectedWorkspacePath
   const workspaceSelectionRequestRef = useRef(0)
+  const reconnectWorkspaceInFlightRef = useRef(false)
   const projectDropRequestRef = useRef(0)
   const projectDropSelectionRef = useRef<{ request: number; workspace: number } | null>(null)
   const workspaceSaveQueueRef = useRef<Promise<void> | null>(null)
@@ -2225,6 +2234,70 @@ function App() {
     [applyWorktreeRegistration, isInstallingClientUpdate],
   )
 
+  const handleReconnectWorkspace = useCallback(
+    async (workspace: WorkspaceSummary) => {
+      if (!workspace.directoryMissing || reconnectWorkspaceInFlightRef.current || workspaceBusyKey)
+        return
+      const request = workspaceSelectionRequestRef.current
+      const current = () =>
+        mountedRef.current &&
+        request === workspaceSelectionRequestRef.current &&
+        currentWorkspacePathRef.current === workspace.path &&
+        !startupWorkspaceWarningRef.current &&
+        !settingsRecoveryRef.current &&
+        !isInstallingClientUpdate()
+      const canReconnect = () => {
+        if (!current() || launchingRef.current) return false
+        const platform = runtimePlatformRef.current
+        if (
+          tabsRef.current.some(
+            (tab) =>
+              tab.status === "running" && reconnectPathMatches(tab.cwd, workspace.path, platform),
+          )
+        ) {
+          showError(t(lang, "workspaceReconnectRunning"))
+          return false
+        }
+        return true
+      }
+      if (!canReconnect()) return
+      reconnectWorkspaceInFlightRef.current = true
+      setWorkspaceBusyKey(workspace.key)
+      try {
+        const destination = await open({
+          directory: true,
+          multiple: false,
+          title: t(lang, "workspaceReconnect"),
+        })
+        if (typeof destination !== "string" || !current()) return
+        const accepted = await confirm(
+          t(lang, "workspaceReconnectConfirm").replace(/\{previous\}|\{destination\}/g, (token) =>
+            token === "{previous}" ? workspace.path : destination,
+          ),
+          { title: t(lang, "workspaceReconnect"), kind: "warning" },
+        )
+        if (!accepted || !canReconnect()) return
+        const revision = payloadRevisionRef.current
+        const next = await reconnectWorkspace(workspace.path, destination)
+        if (!mountedRef.current) return
+        if (!current() || revision !== payloadRevisionRef.current) {
+          if (!startupWorkspaceWarningRef.current && !settingsRecoveryRef.current)
+            showNotice(t(lang, "workspaceReconnectRefresh"))
+          return
+        }
+        applyPayload(next, destination)
+        setSelectedSessionPath(null)
+        setSearch("")
+      } catch (error) {
+        if (current()) showError(errorMessage(error, lang))
+      } finally {
+        reconnectWorkspaceInFlightRef.current = false
+        if (mountedRef.current) setWorkspaceBusyKey((key) => (key === workspace.key ? null : key))
+      }
+    },
+    [applyPayload, isInstallingClientUpdate, lang, showError, showNotice, workspaceBusyKey],
+  )
+
   const prepareDroppedProjects = useCallback(
     (paths: string[]) => {
       const allowed = () =>
@@ -2411,6 +2484,16 @@ function App() {
           if (initialInput) await queueInitialInput(existing.id, initialInput)
           return true
         }
+      }
+      if (
+        payload.workspaces.some(
+          (workspace) =>
+            workspace.directoryMissing &&
+            reconnectPathMatches(workspace.path, cwd, payload.runtime.platform),
+        )
+      ) {
+        showError(t(lang, "workspaceFolderMissingError"))
+        return
       }
       const launchKey = session?.id ?? "new"
       launchingRef.current = true
@@ -4330,6 +4413,7 @@ function App() {
                 }
               : undefined
           }
+          onReconnectWorkspace={(workspace) => void handleReconnectWorkspace(workspace)}
           onReadTranscript={readTerminalTranscript}
           bookmarkSessions={bookmarkSessions}
           onOpenBookmark={(session, bookmark) => {
