@@ -358,16 +358,46 @@ async function start(label, version, excludePids = []) {
   })
   return data.pid
 }
-async function close() {
+async function close(runtime) {
   const pid = activePid
   await native({ operation: "close", pid })
+  let terminalClose = null
+  if (runtime) {
+    const dialog = (name) => native({ operation: "terminal-close-dialog", pid, name })
+    const kept = await dialog("Keep open")
+    const stillRunning = await native(
+      { operation: "runtime-process", pid, runtime: runtime.path, project: runtime.cwd },
+      true,
+    )
+    assert.deepEqual(stillRunning.runtime, runtime, "Keeping the window open changed its terminal")
+    await native({ operation: "close", pid })
+    const confirmed = await dialog("Close and stop")
+    terminalClose = {
+      desktopPid: pid,
+      runtimePid: runtime.pid,
+      dismissedBy: kept.terminalCloseAction,
+      confirmedBy: confirmed.terminalCloseAction,
+    }
+  }
   await wait(
     "owned native graceful exit",
     async () => !(await processes()).some((p) => p.pid === pid),
     30_000,
   )
-  assert.equal((await processes()).length, 0, "Unexpected remaining OMP process")
+  assert.equal((await processes()).length, 0, "Unexpected remaining OMP Desktop process")
+  if (runtime) {
+    await wait("owned terminal runtime exit", () => {
+      try {
+        process.kill(runtime.pid, 0)
+        return false
+      } catch (error) {
+        if (error?.code === "ESRCH") return true
+        throw error
+      }
+    }, 30_000)
+  }
   activePid = null
+  return terminalClose
 }
 function preferencesView(settings) {
   assert(
@@ -844,7 +874,8 @@ async function firstUserJourney() {
     "Setup\\s+step\\s+1\\s+of\\s+6[\\s\\S]*Sign\\s+in\\s+to\\s+your\\s+providers",
   ])
   assert.equal(await hash(projectFile), projectHash)
-  await close()
+  stage = "new-user-confirm-terminal-close"
+  const terminalClose = await close(runtime.runtime)
   await proof("new-user-journey.json", {
     status: "PASS",
     candidate: TARGET_VERSION,
@@ -852,6 +883,7 @@ async function firstUserJourney() {
     firstInstalledCandidatePid: firstPid,
     projectSha256: projectHash,
     realPty: runtime.runtime,
+    terminalClose,
     externalOfficialInstall: true,
     sessionBoundary: "Actual first-run provider setup; no login or prompt submission",
     inferenceRequested: false,
@@ -944,11 +976,14 @@ async function completedAnswerJourney(fixture) {
     assert(Number.isFinite(before.runtime.createTime) && before.runtime.createTime > 0)
     assert.equal(after.runtime.createTime, before.runtime.createTime, "Windows reused the OMP PID")
   }
+  stage = "synthetic-answer-confirm-terminal-close"
+  const terminalClose = await close(after.runtime)
   await proof("minimal-251-native-synthetic-answer.json", {
     status: "PASS",
     defaultCollapsed: true,
     explicitExpandCollapse: true,
     realRuntime: after.runtime,
+    terminalClose,
     syntheticAnswer: true,
     modelResponseClaimed: false,
     consoleAndDraftVisibleAcrossToggle: true,
@@ -957,7 +992,6 @@ async function completedAnswerJourney(fixture) {
     boundary:
       "Separate fixture after strict production replacement/state checks; runtime resume may append session metadata",
   })
-  await close()
 }
 
 async function main() {

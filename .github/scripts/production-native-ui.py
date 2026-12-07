@@ -366,6 +366,32 @@ def main(q):
                 invoke.Invoke()  # The real IDOK, once; never click its logical owner or retry a response.
             require(wait_for(closed), "native-folder-dialog-not-closed")
 
+        def terminal_close_dialog(action):
+            def owned_dialog():
+                handle = win32gui.GetForegroundWindow()
+                if (not handle or handle == window.handle or not is_foreground(handle)
+                        or win32gui.GetWindowText(handle) != "Close OMP Desktop?"):
+                    return None
+                require(win32gui.GetClassName(handle) == "#32770"
+                        and win32gui.GetAncestor(handle, win32con.GA_ROOTOWNER) == window.handle,
+                        "native-terminal-close-dialog-owner")
+                return handle
+
+            handle = wait_for(owned_dialog)
+            require(handle, "native-terminal-close-dialog-unavailable")
+            dialog = Desktop(backend="uia").window(handle=handle).wrapper_object()
+            buttons = [n for n in dialog.descendants(control_type="Button")
+                       if name(n) == action and visible(n) and n.is_enabled()]
+            require(len(buttons) == 1, "native-terminal-close-button-count")
+            target = buttons[0].rectangle().mid_point()
+            guard(handle)
+            hit = win32gui.WindowFromPoint((target.x, target.y))
+            require(hit and win32gui.GetAncestor(hit, win32con.GA_ROOT) == handle,
+                    "native-terminal-close-click-owner")
+            mouse.click(coords=(target.x, target.y))
+            require(wait_for(lambda: not win32gui.IsWindow(handle) or not win32gui.IsWindowVisible(handle)),
+                    "native-terminal-close-dialog-still-open")
+
         def capture(path):
             from PIL import ImageGrab
             guard()
@@ -374,7 +400,8 @@ def main(q):
             image.save(path)
 
         def close():
-            window.close()
+            guard()
+            win32gui.PostMessage(window.handle, win32con.WM_CLOSE, 0, 0)
 
         identity = {"pid": pid, "path": str(executable), "hwnd": window.handle,
                     "backend": "Windows UI Automation", "visible": True,
@@ -637,6 +664,30 @@ def main(q):
             # If Return does not close the picker, do not accept another selection.
             require(wait_for(closed), "native-folder-dialog-not-closed")
 
+        def terminal_close_dialog(action):
+            def owned_dialog():
+                active = run("xdotool", "getactivewindow")
+                if (int(active, 0) == int(xid, 0) or not foreground(active)
+                        or run("xdotool", "getwindowname", active) != "Close OMP Desktop?"):
+                    return None
+                dialogs = [n for n in app if visible(n) and name(n) == "Close OMP Desktop?"]
+                require(len(dialogs) <= 1, "native-terminal-close-dialog-count")
+                return (active, dialogs[0]) if dialogs else None
+
+            result = wait_for(owned_dialog)
+            require(result, "native-terminal-close-dialog-unavailable")
+            handle, dialog = result
+            buttons = [n for n in nodes(dialog) if n.getRoleName() == "push button"
+                       and name(n) == action and visible(n) and enabled(n)]
+            require(len(buttons) == 1, "native-terminal-close-button-count")
+            button = buttons[0].queryAction()
+            require(button.nActions == 1, "native-terminal-close-button-action")
+            guard(handle)
+            require(button.doAction(0), "native-terminal-close-button-action")
+            require(wait_for(lambda: not any(int(line.split()[0], 16) == int(handle, 0)
+                                              for line in run("wmctrl", "-l").splitlines() if line.split())),
+                    "native-terminal-close-dialog-still-open")
+
         def capture(path):
             guard()
             run("import", "-window", xid, str(path))
@@ -835,6 +886,11 @@ def main(q):
                                "sha256": file_hash(runtime), "cwd": str(project), "pty": pty}
         if windows:
             identity["runtime"]["createTime"] = create_time
+    elif operation == "terminal-close-dialog":
+        require(q.get("pid") == pid and label in {"Keep open", "Close and stop"},
+                "native-terminal-close-dialog-request")
+        terminal_close_dialog(label)
+        identity["terminalCloseAction"] = label
     elif operation == "escape":
         keys("{ESC}" if windows else ["Escape"])
     elif operation == "close":
