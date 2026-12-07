@@ -3881,6 +3881,7 @@ button:disabled {
 .terminal-tab-label-trigger,
 .terminal-tab-picker-trigger {
   width: 35px;
+  position: relative;
   display: grid;
   place-items: center;
   color: var(--chrome-text-soft, #707973);
@@ -3902,6 +3903,33 @@ button:disabled {
   background: var(--chrome-hover-surface, #242925);
 }
 
+.terminal-tab-picker-trigger.has-new-answers,
+.terminal-tab-new-answer {
+  color: var(--accent);
+}
+
+.new-answer-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.terminal-tab-new-answer {
+  display: inline-flex;
+  flex: none;
+}
+
+.terminal-tab-picker-new-answers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
 .settings-backdrop:is(.terminal-tab-picker-backdrop, .project-dialogue-backdrop, .project-switcher-backdrop) {
   align-items: flex-start;
   justify-content: center;
@@ -3920,7 +3948,7 @@ button:disabled {
   animation: none;
 }
 
-.terminal-tab-picker input,
+.terminal-tab-picker input[type="search"],
 .terminal-tab-picker select,
 .project-dialogue input,
 .project-dialogue select,

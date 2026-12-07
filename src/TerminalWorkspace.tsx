@@ -49,6 +49,7 @@ interface TerminalWorkspaceProps {
   selectedSession: SessionSummary | null
   selectedWorkspace: WorkspaceSummary | null
   tabs: TerminalTab[]
+  tabsWithNewAnswers?: ReadonlySet<string>
   workspaceSessions: SessionSummary[]
   onSetTabWorkingLabel?: (terminalId: string, value: string | null) => void
   otherProjectHistory?: ReactNode
@@ -125,6 +126,8 @@ function setTabStripScroll(strip: HTMLDivElement, left: number) {
   strip.scrollLeft = left
 }
 
+const NO_NEW_ANSWER_TABS: ReadonlySet<string> = new Set()
+
 export function TerminalWorkspace({
   activeTabId,
   focusRequest,
@@ -140,6 +143,7 @@ export function TerminalWorkspace({
   selectedSession,
   selectedWorkspace,
   tabs,
+  tabsWithNewAnswers = NO_NEW_ANSWER_TABS,
   workspaceSessions,
   otherProjectHistory,
   onDiscardSwitchRecovery,
@@ -554,6 +558,7 @@ export function TerminalWorkspace({
             >
               {tabs.map((tab, index) => {
                 const runtimeStatus = runtimeStatusByTerminal[tab.id] ?? "normal"
+                const hasNewAnswer = tabsWithNewAnswers.has(tab.id)
                 const visualStatus =
                   runtimeStatus !== "normal"
                     ? runtimeStatus
@@ -590,7 +595,7 @@ export function TerminalWorkspace({
                     }}
                   >
                     <button
-                      aria-label={`${terminalTabLabel(tab)} — ${accessibleStatus}`}
+                      aria-label={`${terminalTabLabel(tab)} — ${accessibleStatus}${hasNewAnswer ? ` · ${t(language, "terminalNewAnswer")}` : ""}`}
                       aria-keyshortcuts={
                         onReorderTabs ? "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight" : undefined
                       }
@@ -634,6 +639,15 @@ export function TerminalWorkspace({
                       <span className="terminal-tab-label" title={tab.workingLabel}>
                         {terminalTabLabel(tab)}
                       </span>
+                      {hasNewAnswer && (
+                        <span
+                          aria-hidden="true"
+                          className="terminal-tab-new-answer"
+                          title={t(language, "terminalNewAnswer")}
+                        >
+                          <Icon name="check" size={11} />
+                        </span>
+                      )}
                       {runtimeStatus === "normal" && tab.activity === "thinking" && (
                         <span aria-live="polite" className="terminal-tab-thinking">
                           <span className="thinking-pulse" />
@@ -739,13 +753,18 @@ export function TerminalWorkspace({
               aria-keyshortcuts="Control+Shift+F6"
               ref={tabPickerTriggerRef}
               aria-haspopup="dialog"
-              aria-label={t(language, "terminalTabPickerTitle")}
-              className="terminal-tab-picker-trigger"
+              aria-label={
+                tabsWithNewAnswers.size > 0
+                  ? `${t(language, "terminalTabPickerTitle")} · ${t(language, "terminalNewAnswerTabs").replace("{count}", String(tabsWithNewAnswers.size))}`
+                  : t(language, "terminalTabPickerTitle")
+              }
+              className={`terminal-tab-picker-trigger${tabsWithNewAnswers.size ? " has-new-answers" : ""}`}
               onClick={() => setTabPicker("focus")}
               title={t(language, "terminalTabPickerTitle")}
               type="button"
             >
               <Icon name="search" size={15} />
+              {tabsWithNewAnswers.size > 0 && <span aria-hidden="true" className="new-answer-dot" />}
             </button>
             {activeTab && onSetTabWorkingLabel && (
               <button
@@ -993,6 +1012,7 @@ export function TerminalWorkspace({
             outputReaders.current.get(id)?.(needle, locale) ?? "unavailable"
           }
           tabs={tabPicker === "monitor" ? monitorCandidates : tabs}
+          tabsWithNewAnswers={tabsWithNewAnswers}
         />
       )}
     </main>

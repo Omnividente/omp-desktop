@@ -1238,6 +1238,62 @@ describe("App lifecycle serialization", () => {
       })
   }
 
+  it("classifies saved answers and visits in order even with held runtime frames", async () => {
+    await mountAndResume()
+    vi.mocked(api.startTerminal).mockResolvedValueOnce({
+      ...started,
+      terminalId: "terminal-2",
+      processId: 102,
+    })
+    await act(async () => element(".new-tab-button").click())
+    const [first, second] = container.querySelectorAll<HTMLButtonElement>(
+      ".terminal-tab > button:first-child",
+    )
+    await act(async () => first.click())
+    const scheduler = runtimeScheduler()
+    const send = runtimeInput()
+    const path = bootstrap.sessions[0].filePath
+
+    await act(async () => {
+      send({ savedAnswerPath: path })
+      second.click()
+    })
+    expect(scheduler.active.size).toBeGreaterThan(0)
+    expect(container.querySelector(".terminal-tab-new-answer")).toBeNull()
+    await act(async () => scheduler.flush())
+    expect(container.querySelector(".terminal-tab-new-answer")).toBeNull()
+
+    await act(async () => {
+      send({ savedAnswerPath: path })
+      first.click()
+      second.click()
+      scheduler.flush()
+    })
+    expect(container.querySelector(".terminal-tab-new-answer")).toBeNull()
+
+    await act(async () => send({ savedAnswerPath: path }))
+    expect(container.querySelectorAll(".terminal-tab-new-answer")).toHaveLength(1)
+    const subscription = vi.mocked(listen).mock.calls.find(([event]) => event === "pty-session")!
+    const receive = subscription[1] as EventCallback<PtySessionEvent>
+    await act(async () => {
+      receive({
+        event: "pty-session",
+        id: 1,
+        payload: {
+          terminalId: "terminal-1",
+          session: {
+            ...bootstrap.sessions[0],
+            id: "new-handoff",
+            filePath: "C:/fixture/sessions/new-handoff.jsonl",
+          },
+        },
+      })
+      send({ savedAnswerPath: path })
+      scheduler.flush()
+    })
+    expect(container.querySelector(".terminal-tab-new-answer")).toBeNull()
+  })
+
   it.each([63, 64, 65, 129])(
     "runtime FIFO commits threshold batches with %s held-frame events",
     async (count) => {

@@ -67,10 +67,12 @@ const initialTabs = Array.from({ length: 30 }, (_, index) => tab(index))
 
 function Harness({
   tabs = initialTabs,
+  tabsWithNewAnswers,
   language = "en",
   runtimeStatusByTerminal = {},
 }: {
   tabs?: TerminalTab[]
+  tabsWithNewAnswers?: ReadonlySet<string>
   language?: Lang
   runtimeStatusByTerminal?: Record<string, RuntimeHealthStatus>
 }) {
@@ -99,6 +101,7 @@ function Harness({
       selectedSession={null}
       selectedWorkspace={null}
       tabs={tabs}
+      tabsWithNewAnswers={tabsWithNewAnswers}
       workspaceSessions={[]}
       onCloseTab={effect}
       onDiscardSwitchRecovery={effect}
@@ -312,6 +315,25 @@ describe("open terminal tab search", () => {
     act(() => monitorButton.click())
     expect(container.querySelector(".terminal-pane.is-monitor")).toBeNull()
     expect(document.activeElement).toBe(monitorButton)
+  })
+
+  it("shows only marked results when filtering saved background answers", () => {
+    act(() => root.render(<Harness tabsWithNewAnswers={new Set(["terminal-29"])} />))
+    expect(trigger().getAttribute("aria-label")).toContain("Tabs with new answers: 1")
+    expect(container.querySelectorAll(".terminal-tab-new-answer")).toHaveLength(1)
+    expect(focus).not.toHaveBeenCalled()
+    open()
+    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(checkbox.parentElement?.textContent).toContain("Only tabs with new answers")
+    act(() => checkbox.click())
+    expect(results()).toHaveLength(1)
+    expect(results()[0].textContent).toContain("Task 29")
+    expect(results()[0].textContent).toContain("New answer")
+    search("project-0")
+    expect(results()).toHaveLength(0)
+    search("project-29")
+    act(() => results()[0].click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
     expect(mounted).toHaveBeenCalledTimes(30)
     expect(unmounted).not.toHaveBeenCalled()
   })
@@ -528,6 +550,9 @@ describe("open terminal tab search", () => {
   it("traps focus after an empty filter and starts unfiltered on reopening", () => {
     open()
     const select = filterProcessState("exited")
+    const onlyNew = dialog()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    act(() => onlyNew.click())
+    expect(onlyNew.checked).toBe(true)
     search("missing")
     expect(results()).toHaveLength(0)
     const reset = [...dialog()!.querySelectorAll("button")].find(
@@ -544,6 +569,7 @@ describe("open terminal tab search", () => {
     expect(document.activeElement).toBe(trigger())
     open()
     expect(input().value).toBe("")
+    expect(dialog()!.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false)
     expect(
       container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")?.value,
     ).toBe("all")

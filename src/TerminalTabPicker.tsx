@@ -16,6 +16,7 @@ import {
 
 interface TerminalTabPickerProps {
   tabs: TerminalTab[]
+  tabsWithNewAnswers?: ReadonlySet<string>
   activeTabId: string | null
   monitoring?: boolean
   language: Lang
@@ -27,6 +28,7 @@ interface TerminalTabPickerProps {
 
 export function TerminalTabPicker({
   tabs,
+  tabsWithNewAnswers,
   activeTabId,
   language,
   monitoring = false,
@@ -47,12 +49,16 @@ export function TerminalTabPicker({
   >(null)
   const [outputChanged, setOutputChanged] = useState(false)
   const resultEnterRef = useRef<string | null>(null)
+  const [onlyNewAnswers, setOnlyNewAnswers] = useState(false)
   const [processState, setProcessState] = useState<"all" | TerminalTab["status"]>("all")
   const onKeyDown = useModalFocus(panelRef, onClose)
   useLayoutEffect(() => inputRef.current?.focus({ preventScroll: true }), [])
 
   const outputMode = searchMode === "output"
-  const scopedTabs = tabs.filter((tab) => processState === "all" || tab.status === processState)
+  const scopedTabs = tabs.filter(
+    (tab) => (processState === "all" || tab.status === processState) &&
+      (!onlyNewAnswers || tabsWithNewAnswers?.has(tab.id)),
+  )
   const outputScope = JSON.stringify([activeTabId, language, scopedTabs.map((tab) => tab.id)])
   const currentOutputResult = outputResult?.scope === outputScope ? outputResult : null
   const needle = outputMode ? terminalOutputNeedle(query, language) : ""
@@ -206,6 +212,19 @@ export function TerminalTabPicker({
             <option value="exited">{t(language, "terminalTabPickerStateExited")}</option>
           </select>
         </label>
+        {tabsWithNewAnswers && (
+          <label className="terminal-tab-picker-new-answers">
+            <input
+              type="checkbox"
+              checked={onlyNewAnswers}
+              onChange={(event) => {
+                setOnlyNewAnswers(event.target.checked)
+                clearOutput()
+              }}
+            />
+            {t(language, "terminalNewAnswersOnly")}
+          </label>
+        )}
         {outputMode ? (
           <>
             <p className="field-help" id={outputHelpId}>
@@ -248,12 +267,13 @@ export function TerminalTabPicker({
           {!outputMode && results.length === 0 && (
             <div className="terminal-tab-picker-empty">
               <p>{t(language, "terminalTabPickerEmpty")}</p>
-              {tabs.length > 0 && (normalizedQuery || processState !== "all") && (
+              {tabs.length > 0 && (normalizedQuery || processState !== "all" || onlyNewAnswers) && (
                 <button
                   className="button secondary"
                   onClick={() => {
                     setQuery("")
                     setProcessState("all")
+                    setOnlyNewAnswers(false)
                     inputRef.current?.focus({ preventScroll: true })
                   }}
                   type="button"
@@ -316,6 +336,9 @@ export function TerminalTabPicker({
                 <span>
                   <strong>{terminalTabLabel(tab)}</strong>
                   {tab.workingLabel && tab.workingLabel !== tab.label && <small>{tab.label}</small>}
+                  {tabsWithNewAnswers?.has(tab.id) && (
+                    <small>{t(language, "terminalNewAnswer")}</small>
+                  )}
                   <small>{tab.cwd}</small>
                   <small>
                     {t(

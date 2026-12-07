@@ -1149,6 +1149,10 @@ struct PtyRuntimeEvent {
     fallback_to: Option<String>,
     fallback_role: Option<String>,
     resolved_model_is_fallback: Option<bool>,
+    #[serde(skip)]
+    saved_answer: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_answer_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4037,13 +4041,29 @@ fn runtime_event_for_emit(thinking: &mut bool, event: PtyRuntimeEvent) -> Option
     }
 }
 
-fn emit_runtime_event(app: &AppHandle, event: PtyRuntimeEvent) {
+fn emit_runtime_event(
+    app: &AppHandle,
+    mut event: PtyRuntimeEvent,
+    watcher: Option<(&str, &SharedTerminalOutput)>,
+) {
     let event = {
         let state = app.state::<TerminalState>();
         let mut processes = lock_processes(&state);
         let Some(process) = processes.get_mut(&event.terminal_id) else {
             return;
         };
+        if let Some((session_path, output)) = watcher {
+            if process.exited
+                || process.exit_pending
+                || !Arc::ptr_eq(&process.output, output)
+                || process.resume_path.as_deref() != Some(session_path)
+            {
+                return;
+            }
+            if event.saved_answer {
+                event.saved_answer_path = Some(session_path.to_owned());
+            }
+        }
         runtime_event_for_emit(&mut process.thinking, event)
     };
     if let Some(event) = event {
@@ -4057,6 +4077,8 @@ fn emit_runtime_error(app: &AppHandle, terminal_id: &str, message: String) {
         PtyRuntimeEvent {
             terminal_id: terminal_id.to_owned(),
             kind: PtyRuntimeEventKind::RuntimeError,
+            saved_answer: false,
+            saved_answer_path: None,
             model: None,
             model_role: None,
             thinking_level: None,
@@ -4068,6 +4090,7 @@ fn emit_runtime_error(app: &AppHandle, terminal_id: &str, message: String) {
             fallback_role: None,
             resolved_model_is_fallback: None,
         },
+        None,
     );
 }
 
@@ -4150,7 +4173,7 @@ fn spawn_runtime_watcher(
                             emitted_title = Some(title);
                         }
                         if let Some(event) = runtime_event_from_line(&terminal_id, runtime_line) {
-                            emit_runtime_event(&app, event);
+                            emit_runtime_event(&app, event, Some((session_path.as_str(), &output)));
                         }
                     },
                 );
@@ -4320,6 +4343,8 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
             Some(PtyRuntimeEvent {
                 terminal_id: terminal_id.to_owned(),
                 kind: PtyRuntimeEventKind::RetryFallbackApplied,
+                saved_answer: false,
+                saved_answer_path: None,
                 model: fallback_to.as_deref().map(strip_thinking_suffix),
                 model_role: None,
                 thinking_level: None,
@@ -4335,6 +4360,8 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
         "model_change" => Some(PtyRuntimeEvent {
             terminal_id: terminal_id.to_owned(),
             kind: PtyRuntimeEventKind::ModelChange,
+            saved_answer: false,
+            saved_answer_path: None,
             model: value
                 .get("model")
                 .and_then(Value::as_str)
@@ -4364,6 +4391,8 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
             Some(PtyRuntimeEvent {
                 terminal_id: terminal_id.to_owned(),
                 kind: PtyRuntimeEventKind::ThinkingLevelChange,
+                saved_answer: false,
+                saved_answer_path: None,
                 model: None,
                 model_role: None,
                 thinking_level,
@@ -4389,6 +4418,9 @@ fn runtime_event_from_line(terminal_id: &str, line: &[u8]) -> Option<PtyRuntimeE
                 model_role: None,
                 thinking_level: None,
                 configured_thinking_level: None,
+                saved_answer: activity == "idle"
+                    && crate::sessions::is_completed_assistant_answer(&value),
+                saved_answer_path: None,
                 activity: Some(activity),
                 error_message,
                 fallback_from: None,
@@ -8148,6 +8180,30 @@ mod tests {
                 "error", "thinking",
             ]
         );
+    }
+
+    #[test]
+    fn runtime_reports_only_new_saved_visible_answers_for_the_marker() {
+        let parse = |message: serde_json::Value| {
+            let line =
+                serde_json::json!({ "type": "message", "id": "fixture", "message": message })
+                    .to_string();
+            runtime_event_from_line("terminal", line.as_bytes())
+                .unwrap()
+                .saved_answer
+        };
+        assert!(parse(serde_json::json!({
+            "role": "assistant", "stopReason": "stop", "content": [{ "type": "text", "text": "Visible answer" }]
+        })));
+        for message in [
+            serde_json::json!({"role":"assistant","stopReason":"aborted","content":"Not a complete result"}),
+            serde_json::json!({"role":"assistant","stopReason":"error","errorMessage":"synthetic","content":"Oops"}),
+            serde_json::json!({"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","name":"synthetic"}]}),
+            serde_json::json!({"role":"assistant","stopReason":"stop","content":[{"type":"thinking","thinking":"only reasoning"}]}),
+            serde_json::json!({"role":"user","content":"Synthetic prompt"}),
+        ] {
+            assert!(!parse(message));
+        }
     }
 
     #[test]
