@@ -137,6 +137,7 @@ import type {
 } from "./types"
 import {
   isSuccessfulTerminalTab,
+  parseTerminalWorkingLabel,
   localeTag,
   mergeSessionIntoPayload,
   normalizedPath,
@@ -2894,6 +2895,22 @@ function App() {
     [changeUpdateSource, isInstallingClientUpdate, refresh, showError, showNotice],
   )
 
+  const setTabWorkingLabel = useCallback((tabId: string, value: string | null) => {
+    if (launchingRef.current || activeTabIdRef.current !== tabId) return
+    const workingLabel = value === null ? undefined : parseTerminalWorkingLabel(value)
+    if (workingLabel === null) return
+    setTabs((current) =>
+      current.map((tab) =>
+        tab.id === tabId &&
+        !tab.switching &&
+        !tab.primaryProviderPinPending &&
+        tab.workingLabel !== workingLabel
+          ? { ...tab, workingLabel }
+          : tab,
+      ),
+    )
+  }, [])
+
   const handleReorderTabs = useCallback((draggedId: string, targetId: string) => {
     setTabs((current) => reorderTerminalTabs(current, draggedId, targetId))
   }, [])
@@ -3721,6 +3738,7 @@ function App() {
           }
           onToggleTitlePin={toggleTabTitlePin}
           onSetTabTextSize={setTabTextSize}
+          onSetTabWorkingLabel={setTabWorkingLabel}
           runtime={payload.runtime}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
           selectedSession={selectedSession}
