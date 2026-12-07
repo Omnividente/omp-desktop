@@ -455,8 +455,9 @@ function SessionListContent({
       return
     }
     searchSelectionRef.current = null
-    if (selectedModel !== null) {
-      onModelFilterChange(null)
+    if (selectedModel !== null || selectedPeriod !== null) {
+      if (selectedModel !== null) onModelFilterChange(null)
+      if (selectedPeriod !== null) onDateFilterChange(null)
       return
     }
     const ancestors = sessionGroupExpansionIds(sessionTree, pending.id)
@@ -502,11 +503,13 @@ function SessionListContent({
   }, [
     nativePinLocate,
     onNativePinSettled,
+    onDateFilterChange,
     onModelFilterChange,
     selectedWorkspacePath,
     allSessions,
     search,
     selectedModel,
+    selectedPeriod,
     sessionTree,
     expandedSessionIds,
     flattenedSessions,

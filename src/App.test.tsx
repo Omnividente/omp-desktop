@@ -9423,7 +9423,7 @@ describe("App lifecycle serialization", () => {
     expect(confirm).toHaveBeenCalledTimes(2)
     expect(api.removeWorkspace).not.toHaveBeenCalled()
   })
-  it("finds a native pin in the sidebar without opening a terminal or transcript", async () => {
+  it("reveals and focuses a native pin hidden by the date filter", async () => {
     const projects = workspacePayload("A", "B")
     projects.settings = {
       ...projects.settings,
@@ -9431,13 +9431,20 @@ describe("App lifecycle serialization", () => {
       railMode: "expanded",
       language: "en",
     }
-    vi.mocked(api.bootstrap).mockResolvedValue(projects)
     const pinned = projects.sessions.find((session) => session.cwd === "C:/fixture/A")!
+    pinned.updatedAt = new Date(2000, 0, 1).getTime()
+    vi.mocked(api.bootstrap).mockResolvedValue(projects)
     invokeMock.mockImplementation(async (command: string) => {
       if (command === "pick_native_session_pins") return [pinned.id]
       return undefined
     })
     await act(async () => root.render(<App />))
+    const date = element<HTMLSelectElement>(".session-date-filter select")
+    await act(async () => {
+      date.value = "today"
+      date.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(container.querySelector(".session-select")).toBeNull()
     await act(async () => element('button[aria-label="Pinned in OMP"]').click())
     const dialog = element('section[aria-labelledby="native-session-pins-title"]')
     await act(async () => {
@@ -9457,6 +9464,7 @@ describe("App lifecycle serialization", () => {
     expect(
       container.querySelector('section[aria-labelledby="native-session-pins-title"]'),
     ).toBeNull()
+    expect(date.value).toBe("all")
     const active = element(".session-item.is-selected .session-select")
     expect(active.getAttribute("aria-label")).toBe(pinned.title)
     expect(document.activeElement).toBe(active)
