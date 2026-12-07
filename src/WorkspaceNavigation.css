@@ -235,6 +235,12 @@
   color: var(--muted);
 }
 
+.workspace-navigation-sessions .session-filters .session-model-filter {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  align-content: start;
+}
+
 .workspace-navigation-sessions .session-model-filter {
   min-width: 0;
   grid-template-columns: auto minmax(0, 1fr);

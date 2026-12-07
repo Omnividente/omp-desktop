@@ -46,6 +46,9 @@ let frames: Map<number, FrameRequestCallback>
 let nextFrame: number
 let sessionNumber = 0
 let rowHeights: Map<number, number>
+let wrappedRowHeights: Map<number, number>
+let wrappedMarkOffsets: Map<string, number>
+let plainMarkOffsets: Map<string, number>
 let viewportWidth: number
 let resizeObservers: Set<() => void>
 
@@ -206,6 +209,9 @@ beforeEach(async () => {
   vi.clearAllMocks()
   session.filePath = `/tmp/synthetic-${++sessionNumber}.jsonl`
   rowHeights = new Map([[120, 1200]])
+  wrappedRowHeights = new Map()
+  wrappedMarkOffsets = new Map()
+  plainMarkOffsets = new Map()
   viewportWidth = 800
   resizeObservers = new Set()
   vi.stubGlobal(
@@ -247,9 +253,22 @@ beforeEach(async () => {
     const article = this.closest<HTMLElement>("article")
     let top = article ? Number.parseFloat(article.style.top) - (scroll?.scrollTop ?? 0) : 0
     let height = this.classList.contains("transcript-scroll") ? 480 : 92
-    if (this.tagName === "ARTICLE") height = rowHeights.get(Number(this.dataset.virtualIndex)) ?? 92
+    if (this.tagName === "ARTICLE") {
+      const index = Number(this.dataset.virtualIndex)
+      const wrappedHeight = scroll?.classList.contains("is-code-wrapped")
+        ? wrappedRowHeights.get(index)
+        : undefined
+      height = wrappedHeight ?? rowHeights.get(index) ?? 92
+    }
     if (this.tagName === "MARK") {
-      top += this.dataset.matchIndex === "1" ? 1050 : 50
+      const index = this.dataset.matchIndex ?? ""
+      const fragments = article?.querySelectorAll(`mark[data-match-index="${index}"]`) ?? []
+      const fragment = Array.from(fragments).indexOf(this)
+      const offsets = scroll?.classList.contains("is-code-wrapped")
+        ? wrappedMarkOffsets
+        : plainMarkOffsets
+      const offset = offsets.get(`${index}:${fragment}`) ?? offsets.get(index)
+      top += offset ?? (index === "1" ? 1050 : 50)
       height = 16
     }
     return {
@@ -690,6 +709,87 @@ it("keeps the verified project row when local Unicode search produces no highlig
   expect(readingRow().textContent).toContain("loaded exact fixture")
   await click("Next match")
   expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle early fixture")
+})
+
+it("wraps only formatted code, preserving its literal copy and the active search occurrence", async () => {
+  const literal = "  \t" + "WideLine".repeat(75) + " NEEDLE_END\n  last line\n"
+  const source = "\`\`\`text\n" + literal + "\`\`\`"
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [{ ...transcript.entries[0], text: source, dialogueText: source }],
+  })
+  await click("Reread file")
+  await searchFor("NEEDLE_END")
+  const wrap = () => container.querySelector<HTMLButtonElement>(".transcript-code-wrap")
+  const scroller = () => container.querySelector(".transcript-scroll")
+  expect(wrap()?.getAttribute("aria-pressed")).toBe("false")
+  expect(scroller()?.classList.contains("is-code-wrapped")).toBe(false)
+  const code = container.querySelector("pre code")
+  expect(code?.textContent).toBe(literal)
+  expect(currentOccurrence()?.textContent).toBe("NEEDLE_END")
+  wrappedRowHeights.set(0, 1300)
+  wrappedMarkOffsets.set("0", 1000)
+  await click("Wrap code lines")
+  expect(currentOccurrence()!.getBoundingClientRect().top).toBeGreaterThanOrEqual(0)
+  expect(currentOccurrence()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(480)
+  expect(wrap()?.getAttribute("aria-pressed")).toBe("true")
+  expect(scroller()?.classList.contains("is-code-wrapped")).toBe(true)
+  expect(container.querySelector("pre code")?.textContent).toBe(literal)
+  expect(currentOccurrence()?.textContent).toBe("NEEDLE_END")
+  await click("Copy block")
+  expect(writeText).toHaveBeenLastCalledWith(literal)
+  await click("Source")
+  expect(wrap()).toBeNull()
+  expect(scroller()?.classList.contains("is-code-wrapped")).toBe(false)
+  expect(container.querySelector("pre.markdown-source")?.textContent).toBe(source)
+  await click("Formatted")
+  expect(wrap()?.getAttribute("aria-pressed")).toBe("true")
+  await click("Wrap code lines")
+  expect(scroller()?.classList.contains("is-code-wrapped")).toBe(false)
+})
+
+it("keeps the visible message when code wrapping changes cached and visible row heights", async () => {
+  await scrollTo(59 * 102 + 25)
+  expect(readingRow().dataset.virtualIndex).toBe("59")
+  wrappedRowHeights.set(58, 380)
+  wrappedRowHeights.set(59, 510)
+  await click("Wrap code lines")
+  expect(readingRow().dataset.virtualIndex).toBe("59")
+  await click("Wrap code lines")
+  expect(readingRow().dataset.virtualIndex).toBe("59")
+})
+
+it("does not return to a search match the reader scrolled away from before wrapping", async () => {
+  await searchFor("Message 11")
+  expect(currentOccurrence()?.textContent).toBe("Message 11")
+  await scrollTo(75 * 102 + 25)
+  expect(readingRow().dataset.virtualIndex).toBe("75")
+  wrappedRowHeights.set(74, 330)
+  await click("Wrap code lines")
+  expect(readingRow().dataset.virtualIndex).toBe("75")
+})
+
+it("keeps the visible fragment of a search match split by Markdown formatting", async () => {
+  const text = "split **found** here"
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    entries: [{ ...transcript.entries[0], text, dialogueText: text }],
+  })
+  await click("Reread file")
+  await searchFor("split found")
+  const marks = () => container.querySelectorAll<HTMLElement>("mark.is-current")
+  expect(Array.from(marks(), (mark) => mark.textContent)).toEqual(["split ", "found"])
+  plainMarkOffsets.set("0:0", -100)
+  plainMarkOffsets.set("0:1", 100)
+  wrappedMarkOffsets.set("0:0", -100)
+  wrappedMarkOffsets.set("0:1", 900)
+  wrappedRowHeights.set(0, 1300)
+  await scrollTo(0)
+  expect(marks()[0].getBoundingClientRect().bottom).toBeLessThan(0)
+  expect(marks()[1].getBoundingClientRect().top).toBe(100)
+  await click("Wrap code lines")
+  expect(marks()[1].getBoundingClientRect().top).toBeGreaterThanOrEqual(0)
+  expect(marks()[1].getBoundingClientRect().bottom).toBeLessThanOrEqual(480)
 })
 
 it("reindexes rendered and source text without shifting Unicode highlights or selection", async () => {

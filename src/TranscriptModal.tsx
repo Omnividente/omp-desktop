@@ -134,6 +134,8 @@ export function TranscriptModal({
     )
   }, [resumeModels])
   const [sourceMode, setSourceMode] = useState(initialSourceMode)
+  const [wrapCode, setWrapCode] = useState(false)
+  const wrappingCode = wrapCode && !sourceMode
   const [matchCase, setMatchCase] = useState(false)
   const [bookmarks, setBookmarks] = useState(() => readTranscriptBookmarks())
   const [suppressProjectTarget, setSuppressProjectTarget] = useState(false)
@@ -223,8 +225,8 @@ export function TranscriptModal({
   )
 
   const virtualLayoutKey = useMemo(
-    () => ({ lang, transcript, transcriptMode, sourceMode }),
-    [lang, transcript, transcriptMode, sourceMode],
+    () => ({ lang, transcript, transcriptMode, sourceMode, wrappingCode }),
+    [lang, transcript, transcriptMode, sourceMode, wrappingCode],
   )
   const { measureElement, virtualItems, totalHeight, scrollToIndex } = useVirtualList(
     visibleEntries,
@@ -465,7 +467,9 @@ export function TranscriptModal({
           : (currentIndex + direction + search.count) % search.count,
     })
   }
-  const pendingMatchRef = useRef<{ index: number; entryIndex: number } | null>(null)
+  const pendingMatchRef = useRef<{ index: number; entryIndex: number; fragment?: number } | null>(
+    null,
+  )
   useLayoutEffect(() => {
     pendingMatchRef.current =
       currentMatch ??
@@ -536,14 +540,15 @@ export function TranscriptModal({
       return
     }
     const scroll = scrollRef.current
-    // Without a highlight (different Unicode folding), still wait for the
-    // selected virtual row to mount and measure. An estimate can be displaced
-    // by a tall message above the row.
-    const target = scroll?.querySelector<HTMLElement>(
-      pending.index < 0
-        ? `article[data-virtual-index="${pending.entryIndex}"]`
-        : `mark[data-match-index="${pending.index}"]`,
-    )
+    // The exact history jump can target an article with no matching highlight.
+    const target = (() => {
+      if (pending.index < 0)
+        return scroll?.querySelector<HTMLElement>(
+          `article[data-virtual-index="${pending.entryIndex}"]`,
+        )
+      const marks = scroll?.querySelectorAll<HTMLElement>(`mark[data-match-index="${pending.index}"]`)
+      return marks?.[pending.fragment ?? 0] ?? marks?.[0]
+    })()
     if (!scroll || !target) return
     const frame = window.requestAnimationFrame(() => {
       const bounds = scroll.getBoundingClientRect()
@@ -652,12 +657,13 @@ export function TranscriptModal({
     void writeText(menu.text).catch((error) => onError(errorMessage(error, lang)))
     dismissMenu(true)
   }
-  const preservePosition = () => {
+  const preservePosition = (includeSearch = false) => {
     followLatestRef.current = false
     rememberPosition()
-    pendingRestoreRef.current = transcriptSearch
-      ? null
-      : (readingPositions.get(transcriptSession.filePath) ?? null)
+    pendingRestoreRef.current =
+      transcriptSearch && !includeSearch
+        ? null
+        : (readingPositions.get(transcriptSession.filePath) ?? null)
   }
   const clearSearch = () => {
     onClearSearch()
@@ -683,6 +689,37 @@ export function TranscriptModal({
     setSuppressProjectTarget(true)
     preservePosition()
     setSourceMode(nextSourceMode)
+  }
+  const toggleCodeWrap = () => {
+    const scroll = scrollRef.current
+    const viewport = scroll?.getBoundingClientRect()
+    const visibleFragment =
+      viewport && scroll && currentMatch
+        ? Array.from(
+            scroll.querySelectorAll<HTMLElement>(`mark[data-match-index="${currentMatch.index}"]`),
+          ).findIndex((fragment) => {
+            const bounds = fragment.getBoundingClientRect()
+            return bounds.bottom > viewport.top && bounds.top < viewport.bottom
+          })
+        : -1
+    pendingLatestRef.current = false
+    if (
+      currentMatch &&
+      (visibleFragment >= 0 || pendingMatchRef.current?.index === currentMatch.index)
+    ) {
+      // Keep the search target if the reader was looking at it, even when a
+      // single source line now wraps across more than one screen.
+      followLatestRef.current = false
+      pendingRestoreRef.current = null
+      pendingMatchRef.current = {
+        ...currentMatch,
+        fragment: visibleFragment >= 0 ? visibleFragment : pendingMatchRef.current?.fragment,
+      }
+    } else {
+      pendingMatchRef.current = null
+      preservePosition(true)
+    }
+    setWrapCode((current) => !current)
   }
   const refresh = () => {
     if (!onRefresh) return
@@ -1051,6 +1088,16 @@ export function TranscriptModal({
                 </button>
               </div>
             </div>
+            {!sourceMode && (
+              <button
+                aria-pressed={wrapCode}
+                className={`button secondary transcript-code-wrap${wrapCode ? " is-active" : ""}`}
+                onClick={toggleCodeWrap}
+                type="button"
+              >
+                {t(lang, "transcriptWrapCode")}
+              </button>
+            )}
             <div className="transcript-jump-row">
               <select
                 aria-label={t(lang, "transcriptSelectUserMessage")}
@@ -1194,7 +1241,7 @@ export function TranscriptModal({
         )}
 
         <div
-          className="transcript-scroll"
+          className={`transcript-scroll${wrappingCode ? " is-code-wrapped" : ""}`}
           ref={scrollRef}
           tabIndex={0}
           role="region"
