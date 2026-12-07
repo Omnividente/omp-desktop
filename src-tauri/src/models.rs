@@ -282,6 +282,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub recent_workspaces: Vec<String>,
     #[serde(default)]
+    pub favorite_workspaces: Vec<String>,
+    #[serde(default)]
     pub last_workspace: Option<String>,
     #[serde(default)]
     pub workspace_names: BTreeMap<String, String>,
@@ -332,6 +334,7 @@ impl Default for AppSettings {
             omp_executable: None,
             session_root: None,
             recent_workspaces: Vec::new(),
+            favorite_workspaces: Vec::new(),
             last_workspace: None,
             workspace_names: BTreeMap::new(),
             workspace_launch_presets: BTreeMap::new(),
@@ -371,6 +374,7 @@ impl fmt::Debug for AppSettings {
                 &self.workspace_launch_presets.len(),
             )
             .field("workspace_group_count", &self.workspace_groups.len())
+            .field("favorite_workspace_count", &self.favorite_workspaces.len())
             .field("hidden_workspace_count", &self.hidden_workspaces.len())
             .field("session_title_pin_count", &self.session_title_pins.len())
             .field(
@@ -624,6 +628,8 @@ pub struct WorkspaceSummary {
     pub session_count: usize,
     pub last_active: u64,
     pub pinned: bool,
+    pub favorite: bool,
+    pub favorite_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

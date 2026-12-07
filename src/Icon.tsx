@@ -27,6 +27,7 @@ export type IconName =
   | "search"
   | "settings"
   | "spark"
+  | "star"
   | "tag"
   | "terminal"
 
@@ -63,6 +64,7 @@ const paths: Record<Exclude<IconName, "logo">, string[]> = {
   ],
   history: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5", "M12 7v5l3 2"],
   panel: ["M4 4h16v16H4z", "M9 4v16"],
+  star: ["m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9L12 3Z"],
   pin: ["M12 17v5", "M5 3h14", "M7 3l1.5 7L5 14h14l-3.5-4L17 3"],
   play: ["m8 5 11 7-11 7Z"],
   plus: ["M12 5v14", "M5 12h14"],

@@ -45,6 +45,7 @@ import {
   setSessionTitlePin,
   setWorkspaceGroup,
   setTerminalPrimaryProviderPin,
+  setWorkspaceFavorite,
   sendSwitchInputRecovery,
   sessionLeaseConflictDetails,
   settingsUnavailableDetails,
@@ -323,7 +324,11 @@ function App() {
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false)
   const selectedWorkspace = useMemo(() => {
     if (!payload || !selectedWorkspaceKey) return null
-    return payload.workspaces.find((workspace) => workspace.key === selectedWorkspaceKey) ?? null
+    return (
+      payload.workspaces.find(
+        (workspace) => workspace.key === selectedWorkspaceKey && !workspace.favoriteUnavailable,
+      ) ?? null
+    )
   }, [payload, selectedWorkspaceKey])
   const showInstructions = Boolean(
     instructionsTarget &&
@@ -463,6 +468,8 @@ function App() {
   const workspaceRenameRequestRef = useRef(0)
   const workspaceRenamePendingRef = useRef<number | null>(null)
   const [workspaceBusyKey, setWorkspaceBusyKey] = useState<string | null>(null)
+  const favoriteRequestRef = useRef<string | null>(null)
+  const [favoriteBusyKey, setFavoriteBusyKey] = useState<string | null>(null)
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null)
   const [updateInfo, setUpdateInfo] = useState<OmpUpdateInfo | null>(null)
   const [updateSourceTerminalId, setUpdateSourceTerminalId] = useState<string | null>(null)
@@ -934,12 +941,13 @@ function App() {
           const preferredPathKey = normalizedPath(preferred, next.runtime.platform)
           const match = next.workspaces.find(
             (workspace) =>
-              workspace.key === preferred ||
-              normalizedPath(workspace.path, next.runtime.platform) === preferredPathKey,
+              !workspace.favoriteUnavailable &&
+              (workspace.key === preferred ||
+                normalizedPath(workspace.path, next.runtime.platform) === preferredPathKey),
           )
           if (match) return match.key
         }
-        return next.workspaces[0]?.key ?? null
+        return next.workspaces.find((workspace) => !workspace.favoriteUnavailable)?.key ?? null
       })
       setSelectedSessionPath((current) =>
         // Partial discovery cannot establish removal. Retain only the path intent;
@@ -1148,6 +1156,58 @@ function App() {
       }
     },
     [acceptStartupWorkspaceWarning, applyPayload, showError],
+  )
+
+  const toggleWorkspaceFavorite = useCallback(
+    async (workspace: WorkspaceSummary) => {
+      if (favoriteRequestRef.current || workspaceBusyKey === workspace.key) return
+      favoriteRequestRef.current = workspace.key
+      setFavoriteBusyKey(workspace.key)
+      try {
+        const next = await setWorkspaceFavorite(workspace.path, !workspace.favorite)
+        if (!mountedRef.current) return
+        const updated = next.workspaces.find((item) => item.key === workspace.key)
+        ++payloadRevisionRef.current
+        // Favorite acknowledgement is not a history refresh. It must not overwrite
+        // a newer terminal discovery, selected session, or unrelated project edit.
+        setPayload(
+          (current) =>
+            current && {
+              ...current,
+              settings: {
+                ...current.settings,
+                favoriteWorkspaces: next.settings.favoriteWorkspaces,
+              },
+              workspaces: current.workspaces.flatMap((item) =>
+                item.key !== workspace.key
+                  ? [item]
+                  : updated
+                    ? [
+                        {
+                          ...item,
+                          favorite: updated.favorite,
+                          favoriteUnavailable: updated.favoriteUnavailable,
+                        },
+                      ]
+                    : [],
+              ),
+            },
+        )
+        if (!updated || updated.favoriteUnavailable) {
+          setSelectedWorkspaceKey((current) =>
+            current === workspace.key
+              ? (next.workspaces.find((item) => !item.favoriteUnavailable)?.key ?? null)
+              : current,
+          )
+        }
+      } catch (error) {
+        if (mountedRef.current) showError(errorMessage(error, lang))
+      } finally {
+        favoriteRequestRef.current = null
+        if (mountedRef.current) setFavoriteBusyKey(null)
+      }
+    },
+    [lang, showError, workspaceBusyKey],
   )
 
   const runSettingsRecoveryAction = useCallback(
@@ -3788,7 +3848,7 @@ function App() {
         onUpdate={() => void launchUpdate()}
         refreshing={refreshing}
         runtime={payload.runtime}
-        canSwitchProject={payload.workspaces.length > 0}
+        canSwitchProject={payload.workspaces.some((workspace) => !workspace.favoriteUnavailable)}
         projectSwitcherOpen={projectSwitcherOpen}
         onOpenProjectSwitcher={(trigger) => {
           if (
@@ -3808,14 +3868,14 @@ function App() {
       {projectSwitcherOpen && (
         <ProjectSwitcher
           language={lang}
-          projects={payload.workspaces}
+          projects={payload.workspaces.filter((workspace) => !workspace.favoriteUnavailable)}
           currentKey={selectedWorkspace?.key ?? null}
           onClose={() => setProjectSwitcherOpen(false)}
           onSelect={(key, fromEnter) => {
             if (
               launchingRef.current ||
               isInstallingClientUpdate() ||
-              !payload.workspaces.some((project) => project.key === key)
+              !payload.workspaces.some((project) => project.key === key && !project.favoriteUnavailable)
             )
               return
             ++workspaceSelectionRequestRef.current
@@ -3940,6 +4000,8 @@ function App() {
           onModeChange={(mode) => void changeRailMode(mode)}
           onOpenFolder={() => void openFolder()}
           onSelectWorkspace={(key) => {
+            if (payload.workspaces.find((workspace) => workspace.key === key)?.favoriteUnavailable)
+              return
             ++workspaceSelectionRequestRef.current
             setSelectedWorkspaceKey(key)
             setSelectedSessionPath(null)
@@ -3948,6 +4010,8 @@ function App() {
           selectedWorkspace={selectedWorkspace}
           renamingWorkspaceKey={renamingWorkspaceKey}
           workspaceBusyKey={workspaceBusyKey}
+          favoriteBusyKey={favoriteBusyKey}
+          onToggleWorkspaceFavorite={(workspace) => void toggleWorkspaceFavorite(workspace)}
           workspaceNameValue={workspaceNameValue}
           onRemoveWorkspace={(workspace) => void removeWorkspace(workspace)}
           workspaceGroups={payload.settings.workspaceGroups}
@@ -4428,7 +4492,7 @@ function App() {
         <SessionCopyModal
           key={copySession.session.filePath}
           session={copySession.session}
-          workspaces={payload.workspaces}
+          workspaces={payload.workspaces.filter((workspace) => !workspace.favoriteUnavailable)}
           language={lang}
           sourceBusy={
             launching === copySession.session.id ||

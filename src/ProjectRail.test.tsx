@@ -1105,13 +1105,17 @@ describe("ProjectRail project groups", () => {
   function Fixture({
     collapse = false,
     replacement = false,
+    favorite = false,
   }: {
     collapse?: boolean
     replacement?: boolean
+    favorite?: boolean
   }) {
     const activeProjects = replacement
       ? [workspace, { ...other, path: "D:/Different/App" }]
-      : projects
+      : favorite
+        ? [workspace, { ...other, favorite: true }]
+        : projects
     const [groups, setGroups] = useState<Record<string, string>>({ [other.path]: "Work" })
     return (
       <ProjectRail
@@ -1147,6 +1151,16 @@ describe("ProjectRail project groups", () => {
       />
     )
   }
+  it("keeps the active project and respects group filtering when a favorite sorts first", () => {
+    act(() => root.render(<Fixture favorite />))
+    expect(rows()[0].title).toContain(other.path)
+    expect(rows()[1].classList.contains("is-active")).toBe(true)
+    changeFilter("group:Work")
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].title).toContain(other.path)
+    expect(rows()[0].classList.contains("is-active")).toBe(false)
+    expect(selectWorkspace).not.toHaveBeenCalled()
+  })
   function changeFilter(value: string) {
     act(() => {
       filter()!.value = value

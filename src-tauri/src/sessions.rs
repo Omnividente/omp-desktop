@@ -4891,6 +4891,12 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
         .iter()
         .map(|path| path_key(path))
         .collect::<HashSet<_>>();
+    let favorites = settings
+        .favorite_workspaces
+        .iter()
+        .take(crate::MAX_FAVORITE_WORKSPACES)
+        .map(|path| (path_key(path), path))
+        .collect::<HashMap<_, _>>();
     let mut workspaces = HashMap::<String, WorkspaceSummary>::new();
 
     for path in &settings.recent_workspaces {
@@ -4906,6 +4912,8 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
                     .get(&key)
                     .cloned()
                     .unwrap_or_else(|| workspace_name(path)),
+                favorite: favorites.contains_key(&key),
+                favorite_unavailable: false,
                 key,
                 path: path.clone(),
                 session_count: 0,
@@ -4932,10 +4940,37 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
                 session_count: 0,
                 last_active: 0,
                 pinned: false,
+                favorite: favorites.contains_key(&session.project_key),
+                favorite_unavailable: false,
             });
         workspace.session_count += 1;
         workspace.last_active = workspace.last_active.max(session.updated_at);
         workspace.pinned |= recent_rank.contains_key(&session.project_key);
+    }
+
+    // Keep unavailable favorite-only folders visible so they can still be unstarred.
+    // Do not revive an explicitly hidden project.
+    for (key, path) in favorites {
+        if workspaces.contains_key(&key) || hidden.contains(&key) {
+            continue;
+        }
+        workspaces.insert(
+            key.clone(),
+            WorkspaceSummary {
+                name: settings
+                    .workspace_names
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| workspace_name(path)),
+                key,
+                path: path.clone(),
+                session_count: 0,
+                last_active: 0,
+                pinned: false,
+                favorite: true,
+                favorite_unavailable: !Path::new(path).is_dir(),
+            },
+        );
     }
 
     let mut result: Vec<_> = workspaces.into_values().collect();
@@ -4946,7 +4981,10 @@ fn build_workspaces(sessions: &[SessionSummary], settings: &AppSettings) -> Vec<
             (Some(left), Some(right)) => left.cmp(&right),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => right.last_active.cmp(&left.last_active),
+            (None, None) => right
+                .last_active
+                .cmp(&left.last_active)
+                .then_with(|| left.key.cmp(&right.key)),
         }
     });
     result
@@ -9717,7 +9755,8 @@ mod tests {
         };
         let key = path_key(&project_path);
         let mut settings = AppSettings {
-            recent_workspaces: vec![project_path, alias_path],
+            recent_workspaces: vec![project_path.clone(), alias_path.clone()],
+            favorite_workspaces: vec![project_path, alias_path],
             workspace_names: BTreeMap::from([(key.clone(), "Renamed project".to_owned())]),
             ..AppSettings::default()
         };
@@ -9729,6 +9768,27 @@ mod tests {
         assert_eq!(workspaces.len(), 1);
         assert_eq!(workspaces[0].session_count, 2);
         assert_eq!(workspaces[0].name, "Renamed project");
+        assert!(workspaces[0].favorite && workspaces[0].pinned);
+
+        settings.recent_workspaces.clear();
+        let favorite_only = build_workspaces(&[], &settings);
+        assert_eq!(favorite_only.len(), 1);
+        assert_eq!(favorite_only[0].key, key);
+        assert_eq!(favorite_only[0].session_count, 0);
+        assert!(favorite_only[0].favorite && !favorite_only[0].pinned);
+        assert!(!favorite_only[0].favorite_unavailable);
+
+        let missing = root.join("offline");
+        settings
+            .favorite_workspaces
+            .push(missing.to_string_lossy().into_owned());
+        let with_offline = build_workspaces(&[], &settings);
+        let offline = with_offline
+            .iter()
+            .find(|workspace| workspace.key == path_key(&missing.to_string_lossy()))
+            .expect("an offline favorite is still visible to unstar");
+        assert!(offline.favorite && offline.favorite_unavailable);
+        settings.favorite_workspaces.pop();
 
         settings.hidden_workspaces.push(key);
         assert!(build_workspaces(&sessions, &settings).is_empty());

@@ -58,6 +58,7 @@ export interface AppSettings {
   ompExecutable: string | null
   sessionRoot: string | null
   recentWorkspaces: string[]
+  favoriteWorkspaces?: string[]
   lastWorkspace: string | null
   workspaceNames: Record<string, string>
   workspaceLaunchPresets?: Record<string, WorkspaceLaunchPreset[]>
@@ -245,6 +246,8 @@ export interface WorkspaceSummary {
   sessionCount: number
   lastActive: number
   pinned: boolean
+  favorite?: boolean
+  favoriteUnavailable?: boolean
 }
 
 export interface SessionScanWarning {

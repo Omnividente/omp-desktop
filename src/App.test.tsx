@@ -77,6 +77,7 @@ vi.mock("./api", async (importOriginal) => ({
   sendSwitchInputRecovery: vi.fn(),
   discardSwitchInputRecovery: vi.fn(),
   setTerminalPrimaryProviderPin: vi.fn(),
+  setWorkspaceFavorite: vi.fn(),
   checkOmpUpdate: vi.fn().mockResolvedValue({ hasUpdate: false }),
   sampleResourceHealth: vi.fn().mockRejectedValue(new Error("No resource sample in this fixture")),
 }))
@@ -285,6 +286,7 @@ async function workspaceBackend(initial: BootstrapPayload) {
   vi.mocked(api.bootstrap).mockImplementation(actual.bootstrap)
   vi.mocked(api.addWorkspace).mockImplementation(actual.addWorkspace)
   vi.mocked(api.removeWorkspace).mockImplementation(actual.removeWorkspace)
+  vi.mocked(api.setWorkspaceFavorite).mockImplementation(actual.setWorkspaceFavorite)
   let persisted = initial
   const held: {
     command: string
@@ -299,6 +301,7 @@ async function workspaceBackend(initial: BootstrapPayload) {
       args?: {
         path?: string
         name?: string
+        favorite?: boolean
         requests?: ImportSessionRequest[]
       },
     ) => {
@@ -312,6 +315,18 @@ async function workspaceBackend(initial: BootstrapPayload) {
               ...persisted,
               workspaces: persisted.workspaces.map((workspace) =>
                 workspace.path === args?.path ? { ...workspace, name: args.name! } : workspace,
+              ),
+            }
+            break
+          case "set_workspace_favorite":
+            persisted = {
+              ...persisted,
+              workspaces: persisted.workspaces.flatMap((workspace) =>
+                workspace.path !== args?.path
+                  ? [workspace]
+                  : workspace.favoriteUnavailable && !args.favorite
+                    ? []
+                    : [{ ...workspace, favorite: args.favorite }],
               ),
             }
             break
@@ -5192,6 +5207,77 @@ describe("App lifecycle serialization", () => {
     expect(container.textContent).toContain("B session")
   })
 
+  it("moves favorites to the top without selecting them or launching OMP", async () => {
+    const backend = await workspaceBackend(workspacePayload("A", "B"))
+    const release = backend.hold("set_workspace_favorite", "C:/fixture/B")
+    await act(async () => root.render(<App />))
+    const favorite = container.querySelectorAll<HTMLButtonElement>(".project-favorite")[1]
+    favorite.focus()
+    await act(async () => favorite.click())
+    expect(favorite.getAttribute("aria-pressed")).toBe("false")
+    expect(favorite.getAttribute("aria-disabled")).toBe("true")
+    await act(async () => release())
+    expect(projectNames()).toEqual(["B", "A"])
+    expect(element(".project-item.is-active").textContent).toContain("A")
+    expect(favorite.getAttribute("aria-pressed")).toBe("true")
+    expect(document.activeElement).toBe(favorite)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("keeps an offline favorite manageable without selecting or opening it", async () => {
+    const data = workspacePayload("Offline", "Active")
+    data.workspaces[0] = {
+      ...data.workspaces[0],
+      pinned: false,
+      favorite: true,
+      favoriteUnavailable: true,
+      sessionCount: 0,
+    }
+    await workspaceBackend(data)
+    await act(async () => root.render(<App />))
+    const [row, toggle] = [
+      element<HTMLButtonElement>('.project-item[aria-label^="Offline,"]'),
+      element<HTMLButtonElement>('.project-favorite[aria-pressed="true"]'),
+    ]
+    expect(row.disabled).toBe(true)
+    expect(element(".project-item.is-active").textContent).toContain("Active")
+    toggle.focus()
+    await act(async () => toggle.click())
+    expect(projectNames()).toEqual(["Active"])
+    expect(document.activeElement).toBe(element(".rail-open-folder"))
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("queues a favorite behind an earlier pending project removal", async () => {
+    const backend = await workspaceBackend(workspacePayload("A", "B", "C"))
+    const release = backend.hold("remove_workspace", "C:/fixture/A")
+    await act(async () => root.render(<App />))
+    await act(async () => element(".project-item-row.is-active .project-remove").click())
+    const favorite = container.querySelectorAll<HTMLButtonElement>(".project-favorite")[2]
+    await act(async () => favorite.click())
+    expect(invokeMock.mock.calls.some(([verb]) => verb === "set_workspace_favorite")).toBe(false)
+    await act(async () => release())
+    expect(projectNames()).toEqual(["C", "B"])
+    expect(favorite.getAttribute("aria-pressed")).toBe("true")
+  })
+
+  it("leaves the project list and favorite unchanged when saving fails", async () => {
+    const backend = await workspaceBackend(workspacePayload("A", "B"))
+    const release = backend.hold(
+      "set_workspace_favorite",
+      "C:/fixture/B",
+      new Error("Favorites full"),
+    )
+    await act(async () => root.render(<App />))
+    const favorite = container.querySelectorAll<HTMLButtonElement>(".project-favorite")[1]
+    await act(async () => favorite.click())
+    await act(async () => release())
+    expect(projectNames()).toEqual(["A", "B"])
+    expect(favorite.getAttribute("aria-pressed")).toBe("false")
+    expect(favorite.getAttribute("aria-disabled")).toBe("false")
+    expect(container.textContent).toContain("Favorites full")
+  })
+
   it("does not resurrect a removed workspace or lose a concurrent addition", async () => {
     const backend = await workspaceBackend(workspacePayload("A", "B"))
     const deliverRemoval = backend.hold("remove_workspace", "C:/fixture/A")
@@ -5365,10 +5451,18 @@ describe("App lifecycle serialization", () => {
       path: "C:/fixture/target",
       name: "Target",
     }
+    const offline = {
+      ...target,
+      key: "offline-favorite",
+      path: "C:/fixture/offline-favorite",
+      name: "Offline Favorite",
+      favorite: true,
+      favoriteUnavailable: true,
+    }
     const initial = {
       ...bootstrap,
       settings: { ...bootstrap.settings, language: "en" as const },
-      workspaces: [...bootstrap.workspaces, target],
+      workspaces: [...bootstrap.workspaces, target, offline],
     }
     vi.mocked(api.bootstrap).mockResolvedValue(initial)
     const original = initial.sessions[0]
@@ -5394,6 +5488,7 @@ describe("App lifecycle serialization", () => {
     await act(async () => element('[title="Copy session to another project"]').click())
     const selector = element(".session-copy-project-field select") as HTMLSelectElement
     expect(selector.value).toBe("")
+    expect(Array.from(selector.options, (option) => option.value)).not.toContain(offline.path)
     await act(async () => {
       selector.value = target.path
       selector.dispatchEvent(new Event("change", { bubbles: true }))

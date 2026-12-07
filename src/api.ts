@@ -219,6 +219,10 @@ export function copyWorkspaceLaunchPreset(request: {
   return invokeBootstrap("copy_workspace_launch_preset", { request })
 }
 
+export function setWorkspaceFavorite(path: string, favorite: boolean): Promise<BootstrapPayload> {
+  return invokeBootstrap("set_workspace_favorite", { path, favorite })
+}
+
 export function saveWorkspaceSelection(path: string | null): Promise<void> {
   return invoke("save_workspace_selection", { path })
 }

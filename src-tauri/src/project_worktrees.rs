@@ -272,6 +272,10 @@ pub(crate) enum AddResult {
 }
 
 fn registration(settings: &AppSettings, key: String, path: String) -> Registration {
+    let favorite = settings
+        .favorite_workspaces
+        .iter()
+        .any(|entry| crate::sessions::path_key(entry) == crate::sessions::path_key(&path));
     Registration {
         workspace: WorkspaceSummary {
             name: settings
@@ -284,6 +288,8 @@ fn registration(settings: &AppSettings, key: String, path: String) -> Registrati
             session_count: 0,
             last_active: 0,
             pinned: true,
+            favorite,
+            favorite_unavailable: false,
         },
         recent_workspaces: settings.recent_workspaces.clone(),
         hidden_workspaces: settings.hidden_workspaces.clone(),

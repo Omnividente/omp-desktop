@@ -29,6 +29,8 @@ interface ProjectRailProps {
   workspaceBusyKey: string | null
   workspaceGroups?: Readonly<Record<string, string>>
   onSetWorkspaceGroup?: (workspace: WorkspaceSummary, group: string | null) => Promise<void>
+  favoriteBusyKey?: string | null
+  onToggleWorkspaceFavorite?: (workspace: WorkspaceSummary) => void
   onAutoOpenChange: (open: boolean) => void
   onModeChange: (mode: RailMode) => void
   onOpenFolder: () => void
@@ -95,6 +97,8 @@ export function ProjectRail({
   workspaceBusyKey,
   workspaceGroups = NO_GROUPS,
   onSetWorkspaceGroup,
+  favoriteBusyKey,
+  onToggleWorkspaceFavorite,
   onAutoOpenChange,
   onModeChange,
   onOpenFolder,
@@ -139,14 +143,19 @@ export function ProjectRail({
   const invalidGroup =
     Array.from(draftGroup).length > 40 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(draftGroup)
   const orderedWorkspaces = useMemo(() => {
-    if (projectOrder !== "name") return workspaces
-    const collator = new Intl.Collator(localeTag(lang), { numeric: true, sensitivity: "base" })
-    return [...workspaces].sort(
-      (a, b) =>
+    const collator =
+      projectOrder === "name"
+        ? new Intl.Collator(localeTag(lang), { numeric: true, sensitivity: "base" })
+        : null
+    return [...workspaces].sort((a, b) => {
+      const favoriteOrder = Number(Boolean(b.favorite)) - Number(Boolean(a.favorite))
+      if (favoriteOrder || !collator) return favoriteOrder
+      return (
         collator.compare(a.name, b.name) ||
         collator.compare(a.path, b.path) ||
-        (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
-    )
+        (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+      )
+    })
   }, [lang, projectOrder, workspaces])
   const repeatedNames = useMemo(() => {
     const firstPaths = new Map<string, string>()
@@ -174,6 +183,7 @@ export function ProjectRail({
   const railRef = useRef<HTMLElement>(null)
   const openFolderRef = useRef<HTMLButtonElement>(null)
   const removalFocusRef = useRef<{ key: string; button: HTMLButtonElement } | null>(null)
+  const favoriteFocusRef = useRef<{ key: string; button: HTMLButtonElement } | null>(null)
   const renameFocusRef = useRef<{
     key: string
     input: HTMLInputElement
@@ -277,6 +287,36 @@ export function ProjectRail({
     },
     [autoOpen, mode],
   )
+
+  useEffect(() => {
+    const cancelFavoriteFocus = (event: Event) => {
+      const pending = favoriteFocusRef.current
+      if (
+        !pending ||
+        event.target === pending.button ||
+        pending.button.contains(event.target as Node)
+      )
+        return
+      // Reordering the focused node can briefly send focus to the body.
+      if (event.type === "focusin" && event.target === document.body) return
+      favoriteFocusRef.current = null
+    }
+    document.addEventListener("focusin", cancelFavoriteFocus)
+    document.addEventListener("pointerdown", cancelFavoriteFocus)
+    return () => {
+      document.removeEventListener("focusin", cancelFavoriteFocus)
+      document.removeEventListener("pointerdown", cancelFavoriteFocus)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const pending = favoriteFocusRef.current
+    if (!pending || favoriteBusyKey === pending.key) return
+    favoriteFocusRef.current = null
+    if (document.activeElement !== document.body) return
+    const target = pending.button.isConnected && revealed ? pending.button : openFolderRef.current
+    target?.focus({ preventScroll: true })
+  }, [favoriteBusyKey, revealed, workspaces])
 
   useEffect(() => {
     const cancelRemovalFocus = (event: Event) => {
@@ -586,9 +626,13 @@ export function ProjectRail({
           const busy = workspaceBusyKey === workspace.key
           const group = workspace.pinned ? workspaceGroupFor(workspaceGroups, workspace.path) : ""
           const recentStatus = workspace.pinned ? t(lang, "projectInRecentList") : null
-          const detail = query
+          const favoriteStatus = workspace.favorite ? t(lang, "favoriteProject") : null
+          const offlineStatus = workspace.favoriteUnavailable
+            ? t(lang, "favoriteProjectOffline")
+            : null
+          const detail = offlineStatus ?? (query
             ? workspace.path
-            : `${group && revealed ? `${group} · ` : ""}${workspace.sessionCount} ${t(lang, "sessShort")}`
+            : `${group && revealed ? `${group} · ` : ""}${workspace.sessionCount} ${t(lang, "sessShort")}`)
           const prefixLength = repeatedNames.get(workspace.name.normalize("NFC").toLowerCase())
           const showPath = !query && prefixLength !== undefined
           const visiblePath = prefixLength
@@ -635,14 +679,23 @@ export function ProjectRail({
               ) : (
                 <button
                   aria-expanded={active && revealed}
-                  aria-label={accessibleName}
+                  aria-label={[accessibleName, favoriteStatus].filter(Boolean).join(", ")}
                   className={`project-item${active ? " is-active" : ""}`}
-                  disabled={busy}
+                  disabled={busy || Boolean(offlineStatus)}
                   onClick={() => {
                     setProjectSearch("")
                     onSelectWorkspace(workspace.key)
                   }}
-                  title={`${workspace.name}\n${workspace.path}${group ? `\n${t(lang, "projectGroup")}: ${group}` : ""}${recentStatus ? `\n${recentStatus}` : ""}`}
+                  title={[
+                    workspace.name,
+                    workspace.path,
+                    favoriteStatus,
+                    offlineStatus,
+                    recentStatus,
+                    group ? t(lang, "projectGroup") + ": " + group : null,
+                  ]
+                    .filter(Boolean)
+                    .join("\n")}
                   type="button"
                 >
                   <span className="project-glyph">
@@ -672,14 +725,22 @@ export function ProjectRail({
                       </>
                     )}
                   </span>
-                  {recentStatus && (
+                  {favoriteStatus ? (
+                    <span
+                      aria-hidden="true"
+                      className="project-favorite-marker"
+                      title={favoriteStatus}
+                    >
+                      <Icon name="star" size={11} />
+                    </span>
+                  ) : recentStatus ? (
                     <span aria-hidden="true" className="pin-dot" title={recentStatus} />
-                  )}
+                  ) : null}
                 </button>
               )}
               {!renaming && (
                 <div className="project-actions">
-                  {revealed && workspace.pinned && onSetWorkspaceGroup && (
+                  {revealed && workspace.pinned && !offlineStatus && onSetWorkspaceGroup && (
                     <button
                       aria-label={t(lang, "projectGroupEdit")}
                       disabled={busy || groupEditor !== null || renamingWorkspaceKey !== null}
@@ -700,13 +761,36 @@ export function ProjectRail({
                   )}
                   <button
                     aria-label={t(lang, "renameProject")}
-                    disabled={busy || groupEditor !== null}
+                    disabled={busy || groupEditor !== null || Boolean(offlineStatus)}
                     onClick={() => onStartWorkspaceRename(workspace)}
                     title={t(lang, "renameProject")}
                     type="button"
                   >
                     <Icon name="edit" size={12} />
                   </button>
+                  {onToggleWorkspaceFavorite && (
+                    <button
+                      aria-disabled={busy || favoriteBusyKey != null}
+                      aria-label={`${t(lang, "favoriteProject")}: ${workspace.name}`}
+                      aria-pressed={Boolean(workspace.favorite)}
+                      className="project-favorite"
+                      onClick={(event) => {
+                        if (busy || favoriteBusyKey != null) return
+                        favoriteFocusRef.current =
+                          document.activeElement === event.currentTarget
+                            ? { key: workspace.key, button: event.currentTarget }
+                            : null
+                        onToggleWorkspaceFavorite(workspace)
+                      }}
+                      title={t(
+                        lang,
+                        workspace.favorite ? "removeProjectFavorite" : "addProjectFavorite",
+                      )}
+                      type="button"
+                    >
+                      <Icon name="star" size={12} />
+                    </button>
+                  )}
                   <button
                     aria-label={t(lang, "removeProject")}
                     className="project-remove"
