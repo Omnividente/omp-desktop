@@ -221,7 +221,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libfuse2 xvfb xauth dbus-x11 at-spi2-core libatk-adaptor python3-pyatspi python3-pil xdotool xclip wmctrl openbox imagemagick tesseract-ocr fonts-noto-cjk
           tesseract --version
-      - name: Exercise candidate first launch official OMP setup then separate shipped12 AppImage state replacement
+      - name: Exercise candidate first launch and shipped v0.10.1 AppImage state replacement
         working-directory: production-target
         env:
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json

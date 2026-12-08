@@ -19,7 +19,12 @@ import {
 } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { readPinnedInstaller, TARGET_TAG, TARGET_VERSION } from "./production-smoke-guards.mjs"
+import {
+  BASE_IDENTITY,
+  readPinnedInstaller,
+  TARGET_TAG,
+  TARGET_VERSION,
+} from "./production-smoke-guards.mjs"
 
 const windows = process.platform === "win32"
 const harness = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
@@ -40,7 +45,7 @@ const result = {
   installers: [],
   limits: [
     "Fresh hosted VM synthetic data only; real runtime setup/help but no provider inference or credentials.",
-    "Shipped v0.9.16 NSIS/AppImage replacement and same-source diagnostic PROBE SDK upgrade are distinct proofs.",
+    "Shipped stable NSIS/AppImage replacement and same-source diagnostic PROBE SDK upgrade are distinct proofs.",
     "Stable-only discovery must stay on the baseline; the candidate requires explicit durable prerelease opt-in.",
     "Native accessibility/window unavailability fails closed; no target testfeature/CDP/marker fallback.",
   ],
@@ -358,16 +363,46 @@ async function start(label, version, excludePids = []) {
   })
   return data.pid
 }
-async function close() {
+async function close(runtime) {
   const pid = activePid
   await native({ operation: "close", pid })
+  let terminalClose = null
+  if (runtime) {
+    const dialog = (name) => native({ operation: "terminal-close-dialog", pid, name })
+    const kept = await dialog("Keep open")
+    const stillRunning = await native(
+      { operation: "runtime-process", pid, runtime: runtime.path, project: runtime.cwd },
+      true,
+    )
+    assert.deepEqual(stillRunning.runtime, runtime, "Keeping the window open changed its terminal")
+    await native({ operation: "close", pid })
+    const confirmed = await dialog("Close and stop")
+    terminalClose = {
+      desktopPid: pid,
+      runtimePid: runtime.pid,
+      dismissedBy: kept.terminalCloseAction,
+      confirmedBy: confirmed.terminalCloseAction,
+    }
+  }
   await wait(
     "owned native graceful exit",
     async () => !(await processes()).some((p) => p.pid === pid),
     30_000,
   )
-  assert.equal((await processes()).length, 0, "Unexpected remaining OMP process")
+  assert.equal((await processes()).length, 0, "Unexpected remaining OMP Desktop process")
+  if (runtime) {
+    await wait("owned terminal runtime exit", () => {
+      try {
+        process.kill(runtime.pid, 0)
+        return false
+      } catch (error) {
+        if (error?.code === "ESRCH") return true
+        throw error
+      }
+    }, 30_000)
+  }
   activePid = null
+  return terminalClose
 }
 function preferencesView(settings) {
   assert(
@@ -462,7 +497,7 @@ async function state(fixture, version, label) {
   await observe([basename(fixture.project), fixture.title], `${label}-workspace`, {
     expectedVersion: version,
   })
-  await click("Open transcript")
+  await click(`Read history: ${fixture.title}`)
   await observe([fixture.title, ...fixture.messages.map(({ text }) => text)], `${label}-transcript`)
   await native({ operation: "escape", pid: activePid })
   const settings = JSON.parse(await readFile(fixture.settingsFile, "utf8"))
@@ -500,11 +535,11 @@ async function receipt() {
   assert(same(file, join(evidence, "verified-production-assets.json")))
   const value = JSON.parse(await readFile(file, "utf8"))
   assert.equal(value.repository, "Omnividente/omp-desktop")
-  assert.equal(value.base.version, "0.9.16")
-  assert.equal(value.base.tag, "v0.9.16")
-  assert.equal(value.base.commit, "88a950ab3394b763d835ec2c120c6109acca54f3")
-  assert.equal(value.base.tagObjectSha, "3e15c3b8ab28e5413ce577c1e081f1f6184b2f44")
-  assert.equal(value.base.releaseId, 453930784)
+  assert.equal(value.base.version, BASE_IDENTITY.version)
+  assert.equal(value.base.tag, BASE_IDENTITY.tag)
+  assert.equal(value.base.commit, BASE_IDENTITY.commit)
+  assert.equal(value.base.tagObjectSha, BASE_IDENTITY.tagObjectSha)
+  assert.equal(value.base.releaseId, BASE_IDENTITY.releaseId)
   assert.equal(value.target.version, TARGET_VERSION)
   assert.equal(value.target.tag, TARGET_TAG)
   assert.equal(value.target.commit, required("PRODUCTION_TARGET_SHA"))
@@ -720,9 +755,13 @@ async function installRuntime() {
   })
 }
 async function revealRuntimeField() {
-  // The native tree only exposes the lower settings fields after keyboard navigation.
-  await native({ operation: "focus", pid: activePid, name: "Cancel", kind: "button" })
-  await native({ operation: "shortcut", pid: activePid, name: "previous-control" })
+  await native({
+    operation: "focus",
+    pid: activePid,
+    name: "OMP executable",
+    controlId: "omp-executable",
+    kind: "edit",
+  })
 }
 
 async function firstUserJourney() {
@@ -754,12 +793,11 @@ async function firstUserJourney() {
     ["OMP unavailable", "Set the executable path below"],
     "new-user-actionable-discovery-error",
   )
-  // The list label is accessibility metadata, not part of the rendered text.
-  // Bring the card into the AppImage viewport before asking AT-SPI for that label.
-  if (!windows)
-    await native({ operation: "focus", pid: activePid, name: "How to install OMP", kind: "button" })
+  stage = "new-user-runtime-remediation"
+  // Scroll to the actions beside the diagnostic list before checking its accessible name.
+  await native({ operation: "focus", pid: activePid, name: "How to install OMP", kind: "button" })
   await native({ operation: "observe", pid: activePid, texts: ["OMP probe failures"] }, true)
-  await revealRuntimeField()
+  await click("Set OMP executable path")
   await native(
     {
       operation: "value",
@@ -773,7 +811,8 @@ async function firstUserJourney() {
   )
   await observe(["Leave empty to auto-detect"], "new-user-discovery-recovery-guidance")
   await click("Cancel")
-  const hint = "OMP Desktop will launch the agent in the selected folder"
+  stage = "new-user-native-appearance"
+  const hint = "Sessions from this folder appear here. New sessions start in this folder."
   await observe(["Open project folder", hint], "new-user-dark-first-screen-hint", { theme: "dark" })
   await click("Settings")
   await native({ operation: "select", pid: activePid, name: "Interface theme", index: 1 })
@@ -789,7 +828,7 @@ async function firstUserJourney() {
   await close()
   await start("new-user-Chinese-native-restart", TARGET_VERSION, [firstPid])
   await observe(
-    ["打开项目文件夹", "OMP Desktop 将在所选文件夹中启动智能体"],
+    ["打开项目文件夹", "此文件夹中的会话会显示在这里。新会话也会在这里启动。"],
     "new-user-Chinese-persisted",
   )
   await click("设置")
@@ -839,7 +878,8 @@ async function firstUserJourney() {
     "Setup\\s+step\\s+1\\s+of\\s+6[\\s\\S]*Sign\\s+in\\s+to\\s+your\\s+providers",
   ])
   assert.equal(await hash(projectFile), projectHash)
-  await close()
+  stage = "new-user-confirm-terminal-close"
+  const terminalClose = await close(runtime.runtime)
   await proof("new-user-journey.json", {
     status: "PASS",
     candidate: TARGET_VERSION,
@@ -847,6 +887,7 @@ async function firstUserJourney() {
     firstInstalledCandidatePid: firstPid,
     projectSha256: projectHash,
     realPty: runtime.runtime,
+    terminalClose,
     externalOfficialInstall: true,
     sessionBoundary: "Actual first-run provider setup; no login or prompt submission",
     inferenceRequested: false,
@@ -939,11 +980,14 @@ async function completedAnswerJourney(fixture) {
     assert(Number.isFinite(before.runtime.createTime) && before.runtime.createTime > 0)
     assert.equal(after.runtime.createTime, before.runtime.createTime, "Windows reused the OMP PID")
   }
+  stage = "synthetic-answer-confirm-terminal-close"
+  const terminalClose = await close(after.runtime)
   await proof("minimal-251-native-synthetic-answer.json", {
     status: "PASS",
     defaultCollapsed: true,
     explicitExpandCollapse: true,
     realRuntime: after.runtime,
+    terminalClose,
     syntheticAnswer: true,
     modelResponseClaimed: false,
     consoleAndDraftVisibleAcrossToggle: true,
@@ -952,7 +996,6 @@ async function completedAnswerJourney(fixture) {
     boundary:
       "Separate fixture after strict production replacement/state checks; runtime resume may append session metadata",
   })
-  await close()
 }
 
 async function main() {
@@ -995,7 +1038,7 @@ async function main() {
   let targetExeHash
   if (windows) {
     // Independent exact NSIS byte oracle also runs the genuine first-user journey.
-    // Uninstall it before the shipped v0.9.16 baseline; never copy reference bytes into SDK install.
+    // Uninstall it before the shipped stable baseline; never copy reference bytes into SDK install.
     const referenceDir = join(work, "target-reference")
     assert.equal((await registrations()).length, 0, "Existing native installation")
     const referenceExe = await install(assets.target, referenceDir, "target-reference-only")
@@ -1024,12 +1067,16 @@ async function main() {
   stage = "separate-synthetic-state-fixture"
   const f = await fixture()
   if (windows)
-    executable = await install(assets.base, join(work, "installed"), "shipped-stable-v0.9.16-baseline")
+    executable = await install(
+      assets.base,
+      join(work, "installed"),
+      `shipped-stable-${BASE_IDENTITY.tag}-baseline`,
+    )
   else await replaceImage(assets.base.linuxAppImage.path, assets.base.linuxAppImage.sha256)
   stage = "baseline-native-ui-save"
-  const baselinePid = await start("base-initial", "0.9.16")
+  const baselinePid = await start("base-initial", BASE_IDENTITY.version)
   await preferences(f, true)
-  const expected = await state(f, "0.9.16", "base-initial")
+  const expected = await state(f, BASE_IDENTITY.version, "base-initial")
   await close()
   assert.deepEqual(preferencesView(JSON.parse(await readFile(f.settingsFile, "utf8"))), expected)
   if (mode === "normal") {
@@ -1050,7 +1097,7 @@ async function main() {
     assert.equal(sourceProof.probeSource, required("PRODUCTION_HARNESS_SHA"))
     assert.equal(sourceProof.trust, "unchanged-production")
     assert.equal(sourceProof.targetVersion, TARGET_VERSION)
-    assert.equal(sourceProof.probeVersion, "0.9.16")
+    assert.equal(sourceProof.probeVersion, BASE_IDENTITY.version)
     assert.equal(sourceProof.releaseId, required("PRODUCTION_TARGET_RELEASE_ID"))
     const probe = resolve(required("PRODUCTION_PROBE_PATH"))
     assert(!same(probe, executable))
@@ -1062,14 +1109,14 @@ async function main() {
     if (windows) await copyFile(probe, executable)
     else await replaceImage(probe, probeHash)
     assert.equal(await hash(executable), probeHash)
-    if (windows) await pe(executable, "0.9.16")
+    if (windows) await pe(executable, BASE_IDENTITY.version)
     const marker = join(work, "production-probe-events.jsonl")
     const guard = {
       targetSha: required("PRODUCTION_TARGET_SHA"),
       harnessSha: required("PRODUCTION_HARNESS_SHA"),
       releaseId: required("PRODUCTION_TARGET_RELEASE_ID"),
       targetVersion: TARGET_VERSION,
-      probeVersion: "0.9.16",
+      probeVersion: BASE_IDENTITY.version,
       settingsFile: f.settingsFile,
     }
     await writeFile(join(work, "production-probe-guard.json"), `${JSON.stringify(guard)}\n`, {
@@ -1082,6 +1129,7 @@ async function main() {
       path: executable,
       sourceProofSha256: await hash(join(evidence, "production-probe-source.json")),
     }
+    stage = "production-probe-startup"
     // After spawn there are NO controller writes to the installation. First
     // target launch must be NSIS/SDK or app.restart(), never a controller launch.
     const child = spawn(
@@ -1129,7 +1177,7 @@ async function main() {
       rows.indexOf(stableOnly) < rows.indexOf(candidate),
       "Opt-in bypassed stable-only discovery",
     )
-    assert.equal(started.version, "0.9.16")
+    assert.equal(started.version, BASE_IDENTITY.version)
     assert.notEqual(started.pid, baselinePid, "Diagnostic probe reused the baseline PID")
     assert.equal(started.detail.targetSource, guard.targetSha)
     assert.equal(started.detail.probeSource, guard.harnessSha)

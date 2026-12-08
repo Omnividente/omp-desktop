@@ -14,6 +14,7 @@ const TARGET_ARG: &str = "--updater-e2e-target=";
 
 // The diagnostic overlay changes Tauri's running version, not the Cargo source version.
 const PRODUCTION_TARGET_VERSION: &str = env!("CARGO_PKG_VERSION");
+const PRODUCTION_PROBE_VERSION: &str = "0.10.1";
 
 fn process_value(env_name: &str, argument_prefix: &str) -> Option<String> {
     env::var(env_name)
@@ -163,11 +164,12 @@ fn production_guard(config: &tauri::Config) -> Result<PathBuf, String> {
             && guard["harnessSha"].as_str() == Some(harness)
             && guard["releaseId"].as_str() == Some(release)
             && guard["targetVersion"].as_str() == Some(PRODUCTION_TARGET_VERSION)
-            && guard["probeVersion"].as_str() == Some("0.9.12"),
+            && guard["probeVersion"].as_str() == Some(PRODUCTION_PROBE_VERSION),
         "Production probe build/guard identities differ",
     )?;
     require(
-        config.identifier == "com.ompdesk.desktop" && config.version.as_deref() == Some("0.9.12"),
+        config.identifier == "com.ompdesk.desktop"
+            && config.version.as_deref() == Some(PRODUCTION_PROBE_VERSION),
         "Production probe requires unchanged production identity and diagnostic floor",
     )?;
     let installed = if cfg!(target_os = "linux") {
@@ -188,7 +190,7 @@ async fn run_production(app: &AppHandle, marker: &Path, version: &str) -> Result
     use crate::desktop_updater::{self, InstallState, PolicyState};
     // The early startup guard has already run before Tauri initializes paths.
     require(
-        version == "0.9.12",
+        version == PRODUCTION_PROBE_VERSION,
         "Only the diagnostic floor may run production probe",
     )?;
     let root = marker.parent().ok_or("Missing production root")?;
