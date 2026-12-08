@@ -746,6 +746,7 @@ function App() {
     transcriptInitialPosition,
     transcriptBookmarkReader,
     transcriptBookmarkEntryId,
+    transcriptFromShortcut,
     transcriptInitialSourceMode,
     transcriptSearchWorkspacePath,
     transcriptDialogueTarget,
@@ -755,6 +756,7 @@ function App() {
     refreshTranscript,
     loadTranscriptPath,
     loadTranscriptBookmark,
+    loadProjectShortcut,
     closeTranscript,
     prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
@@ -785,7 +787,10 @@ function App() {
     if (!scopedTranscriptVisible) closeTranscript()
   }, [closeTranscript, scopedTranscriptVisible])
   const transcriptReadOnly =
-    transcriptBookmarkReader || otherProjectRead || transcriptSearchWorkspacePath !== null
+    transcriptBookmarkReader ||
+    transcriptFromShortcut ||
+    otherProjectRead ||
+    transcriptSearchWorkspacePath !== null
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!payload) return
@@ -4606,6 +4611,9 @@ function App() {
               return
             setProjectBookmarkScope({ workspacePath: selectedWorkspace.path, bookmark })
             void loadTranscriptBookmark(session, bookmark)
+          }}
+          onReadShortcut={(session) => {
+            if (workspaceSessions.includes(session)) void loadProjectShortcut(session)
           }}
           transcriptReaderOpen={transcriptSession !== null}
           onOpenProjectPromptDraft={() => {

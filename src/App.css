@@ -7036,6 +7036,53 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   justify-content: flex-end;
   gap: 8px;
 }
+
+.project-session-shortcut {
+  display: grid;
+  gap: 8px;
+}
+
+.project-saved-history:empty {
+  display: none;
+}
+
+.project-saved-history > .project-session-shortcut {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.project-session-shortcut + .project-bookmarks {
+  margin-block-start: 12px;
+}
+
+.project-session-shortcut .recent-session {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.project-session-shortcut .recent-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-shortcut-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.project-shortcut-actions > button > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-session-shortcut > p {
+  margin: 0;
+  color: var(--text-soft);
+}
+
 .project-bookmark-disclosure {
   width: 100%;
   justify-content: flex-start;

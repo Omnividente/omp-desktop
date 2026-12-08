@@ -37,15 +37,15 @@ jobs:
             exit 1
           fi
 
-      - name: Check out repository at tag
+      - name: Check out release SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -60,9 +60,7 @@ jobs:
             echo "Release tag must be a semantic v-prefixed tag: $RELEASE_TAG" >&2
             exit 1
           fi
-          git fetch --no-tags origin main
-          tag_sha=$(git rev-parse --verify "${RELEASE_TAG}^{commit}")
-          printf '%s\n' "$tag_sha" > "$RUNNER_TEMP/release-tag-sha"
+          tag_sha=$(git rev-parse --verify HEAD)
           tag_ref="$RUNNER_TEMP/release-tag-ref.json"
           tag_object="$RUNNER_TEMP/release-tag-object.json"
           gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" > "$tag_ref"
@@ -84,10 +82,15 @@ jobs:
             echo "Release tag $RELEASE_TAG has no verified signature (reason: $reason)." >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$tag_sha" origin/main; then
+          comparison="$RUNNER_TEMP/release-main-ancestry.json"
+          gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" > "$comparison"
+          if ! jq -e --arg sha "$tag_sha" \
+            '(.status == "ahead" or .status == "identical") and .merge_base_commit.sha == $sha' \
+            "$comparison" >/dev/null; then
             echo "Release tag $RELEASE_TAG ($tag_sha) must point to a commit reachable from main." >&2
             exit 1
           fi
+          printf '%s\n' "$tag_sha" > "$RUNNER_TEMP/release-tag-sha"
 
       - name: Require successful updater E2E
         env:

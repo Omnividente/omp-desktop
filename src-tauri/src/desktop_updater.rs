@@ -721,7 +721,8 @@ fn signature_metadata(
 pub(crate) fn metadata_client() -> Result<reqwest::Client, String> {
     // restore_update bypasses SDK check(), which normally initializes the shared TLS provider.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // The builder installs the process default from rustls features: ring is the sole provider.
+        let _ = rustls::ClientConfig::builder();
     }
     reqwest::Client::builder()
         .user_agent(concat!("OMP-Desktop/", env!("CARGO_PKG_VERSION")))

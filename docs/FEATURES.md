@@ -43,6 +43,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - In a project overview, **Where was a file changed?** matches the exact filename or project-relative path in up to eight already discovered native session journals. Some journals or rows can be missing. It reads recorded paths, counts and dates, not the file contents, and never starts a session.
 
+- The project overview can remember one explicitly selected native OMP session as a local shortcut. Read requires a complete history whose verified path, ID, project folder and creation time match. OMP is not started. Desktop imports and copies are excluded because they can reuse the same identity; the shortcut does not identify a file generation. Clearing it does not change files or the recent list.
+
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.

@@ -7,6 +7,7 @@ import {
 } from "./api"
 import { t, type Lang } from "./i18n"
 import { matchesOtherProjectHistory } from "./otherProjectHistoryModel"
+import { canUseProjectShortcut, sameProjectSessionIdentity } from "./projectSessionShortcutStore"
 import type { ProjectDialogueAnchor, SessionSummary, SessionTranscript } from "./types"
 import { bookmarkMatchesSession, type TranscriptBookmark } from "./transcriptBookmarks"
 
@@ -29,6 +30,7 @@ export interface TranscriptState {
   transcriptSavedBranchAllowed: boolean
   transcriptBookmarkReader: boolean
   transcriptBookmarkEntryId: string | null
+  transcriptFromShortcut: boolean
   otherProjectRead: boolean
   refreshTranscript: (session?: SessionSummary) => Promise<void>
   transcriptInitialSourceMode: boolean
@@ -44,6 +46,7 @@ export interface TranscriptState {
     workspacePath?: string,
   ) => Promise<void>
   loadTranscriptBookmark: (session: SessionSummary, bookmark: TranscriptBookmark) => Promise<void>
+  loadProjectShortcut: (session: SessionSummary) => Promise<void>
   loadTranscriptPath: (path: string) => Promise<void>
   closeTranscript: () => void
   prepareCloseCurrentTranscript: () => () => void
@@ -68,6 +71,7 @@ export function useTranscript(language: Lang): TranscriptState {
   const sessionPathRef = useRef<string | null>(null)
   const [bookmarkIntent, setBookmarkIntent] = useState<TranscriptBookmark | undefined>()
   const [transcriptBookmarkEntryId, setBookmarkEntryId] = useState<string | null>(null)
+  const [shortcutIntent, setShortcutIntent] = useState<SessionSummary>()
   const restrictedReadRef = useRef(false)
   const [otherProjectRead, setOtherProjectRead] = useState(false)
   const [transcriptSession, setTranscriptSession] = useState<SessionSummary | null>(null)
@@ -112,10 +116,13 @@ export function useTranscript(language: Lang): TranscriptState {
       dialogueMatch?: { query: string; anchor: ProjectDialogueAnchor; workspacePath?: string },
       bookmark?: TranscriptBookmark,
       jumpToBookmark = true,
+      fromShortcut = false,
     ) => {
       const initialDialogueQuery = dialogueMatch?.query
       setTranscriptDialogueTarget(null)
       const requestId = ++requestRef.current
+      const shortcut = fromShortcut ? session : undefined
+      setShortcutIntent(shortcut)
       setBookmarkIntent(bookmark)
       setBookmarkEntryId(null)
       branchSourceRef.current = null
@@ -123,6 +130,7 @@ export function useTranscript(language: Lang): TranscriptState {
         transcriptModeRef.current === "savedBranch" ||
         initialDialogueQuery !== undefined ||
         Boolean(bookmark && jumpToBookmark) ||
+        Boolean(shortcut && !refresh) ||
         !session ||
         sessionPathRef.current !== path ||
         (!refresh &&
@@ -158,6 +166,10 @@ export function useTranscript(language: Lang): TranscriptState {
           setTranscriptError(t(language, "transcriptBookmarkChanged"))
           return
         }
+        if (shortcut && !canUseProjectShortcut(shortcut)) {
+          setTranscriptError(t(language, "projectSessionShortcutReadFailed"))
+          return
+        }
         const workspacePath = scopedWorkspacePath.current
         const next =
           workspacePath && expectedSession
@@ -177,6 +189,17 @@ export function useTranscript(language: Lang): TranscriptState {
                   })
                 : await readSessionTranscript(path)
         if (requestRef.current === requestId) {
+          if (
+            shortcut &&
+            (next.sourceIdentityVerified !== true ||
+              next.truncated ||
+              next.malformedRecords !== 0 ||
+              next.incompleteLastRecord ||
+              !sameProjectSessionIdentity(next.session, shortcut))
+          ) {
+            setTranscriptError(t(language, "projectSessionShortcutReadFailed"))
+            return
+          }
           if (bookmark) {
             if (!bookmarkMatchesSession(bookmark, next.session)) {
               setTranscriptError(t(language, "transcriptBookmarkChanged"))
@@ -228,7 +251,7 @@ export function useTranscript(language: Lang): TranscriptState {
             setTranscriptDialogueTarget({ index, query: target.query })
           }
           branchSourceRef.current =
-            !restricted && !bookmark && !target ? sourceForBranch(next) : null
+            !restricted && !bookmark && !target && !shortcut ? sourceForBranch(next) : null
           sessionPathRef.current = path
           setTranscript(next)
           setTranscriptSession(next.session)
@@ -246,9 +269,11 @@ export function useTranscript(language: Lang): TranscriptState {
             return
           }
           setTranscriptError(
-            restricted && !expectedSession
-              ? t(language, "otherProjectHistoryChanged")
-              : errorMessage(error, language),
+            shortcut
+              ? t(language, "projectSessionShortcutReadFailed")
+              : restricted && !expectedSession
+                ? t(language, "otherProjectHistoryChanged")
+                : errorMessage(error, language),
           )
         }
       } finally {
@@ -280,6 +305,12 @@ export function useTranscript(language: Lang): TranscriptState {
   const loadTranscriptBookmark = useCallback(
     (session: SessionSummary, bookmark: TranscriptBookmark) =>
       load(session.filePath, session, false, false, undefined, bookmark),
+    [load],
+  )
+
+  const loadProjectShortcut = useCallback(
+    (session: SessionSummary) =>
+      load(session.filePath, session, false, false, undefined, undefined, false, true),
     [load],
   )
 
@@ -322,6 +353,19 @@ export function useTranscript(language: Lang): TranscriptState {
 
   const refreshTranscript = useCallback(
     async (session = transcriptSession ?? undefined) => {
+      if (shortcutIntent) {
+        await load(
+          shortcutIntent.filePath,
+          shortcutIntent,
+          false,
+          true,
+          undefined,
+          undefined,
+          false,
+          true,
+        )
+        return
+      }
       const branchSource = branchSourceRef.current
       if (transcriptModeRef.current === "savedBranch") {
         if (branchSource && session?.filePath === branchSource.filePath)
@@ -339,7 +383,7 @@ export function useTranscript(language: Lang): TranscriptState {
           false,
         )
     },
-    [bookmarkIntent, load, loadScoped, otherProjectRead, transcriptSession],
+    [bookmarkIntent, load, loadScoped, otherProjectRead, shortcutIntent, transcriptSession],
   )
 
   const closeTranscript = useCallback(() => {
@@ -348,6 +392,7 @@ export function useTranscript(language: Lang): TranscriptState {
     branchSourceRef.current = null
     setBookmarkIntent(undefined)
     setBookmarkEntryId(null)
+    setShortcutIntent(undefined)
     restrictedReadRef.current = false
     setOtherProjectRead(false)
     scopedDialogueSession.current = null
@@ -419,6 +464,7 @@ export function useTranscript(language: Lang): TranscriptState {
     transcriptInitialPosition,
     transcriptBookmarkReader: Boolean(bookmarkIntent),
     transcriptBookmarkEntryId,
+    transcriptFromShortcut: Boolean(shortcutIntent),
     otherProjectRead,
     transcriptInitialSourceMode,
     transcriptSearchWorkspacePath,
@@ -428,6 +474,7 @@ export function useTranscript(language: Lang): TranscriptState {
     loadDialogueMatch,
     loadTranscriptPath,
     loadTranscriptBookmark,
+    loadProjectShortcut,
     refreshTranscript,
     closeTranscript,
     prepareCloseCurrentTranscript,

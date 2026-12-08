@@ -71,6 +71,7 @@ interface TerminalWorkspaceProps {
   onOpenFolder: () => void
   bookmarkSessions?: SessionSummary[]
   onOpenBookmark?: OpenProjectBookmark
+  onReadShortcut?: (session: SessionSummary) => void
   transcriptReaderOpen?: boolean
   onCompareSavedAnswers?: () => void
   onOpenProjectPromptDraft?: () => void
@@ -166,6 +167,7 @@ export function TerminalWorkspace({
   onOpenFolder,
   bookmarkSessions,
   onOpenBookmark,
+  onReadShortcut,
   transcriptReaderOpen,
   onCompareSavedAnswers,
   onOpenProjectPromptDraft,
@@ -472,6 +474,8 @@ export function TerminalWorkspace({
           onReconnectWorkspace={onReconnectWorkspace}
           onReadTranscript={onReadTranscript}
           onOpenBookmark={onOpenBookmark}
+          onReadShortcut={onReadShortcut}
+          shortcutSessions={workspaceSessions}
           transcriptReaderOpen={transcriptReaderOpen}
           bookmarkSessions={bookmarkSessions}
           onReveal={onReveal}
@@ -996,6 +1000,8 @@ export function TerminalWorkspace({
               onReconnectWorkspace={onReconnectWorkspace}
               onReadTranscript={onReadTranscript}
               onOpenBookmark={onOpenBookmark}
+              onReadShortcut={onReadShortcut}
+              shortcutSessions={workspaceSessions}
               transcriptReaderOpen={transcriptReaderOpen}
               bookmarkSessions={bookmarkSessions}
               onError={onError}

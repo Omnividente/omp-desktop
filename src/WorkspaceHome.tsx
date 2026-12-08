@@ -3,6 +3,7 @@ import type { AddWorktree } from "./ProjectWorktrees"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
 import { ProjectFileJournalSearch } from "./ProjectFileJournalSearch"
+import { ProjectSessionShortcut } from "./ProjectSessionShortcut"
 import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
 import { ProjectWorktrees } from "./ProjectWorktrees"
 import { ProjectTranscriptBookmarks, type OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
@@ -16,6 +17,7 @@ interface WorkspaceHomeProps {
   primaryActionRef: RefObject<HTMLButtonElement | null>
   workspace: WorkspaceSummary | null
   sessions: SessionSummary[]
+  shortcutSessions?: readonly SessionSummary[]
   fileJournalSessions?: readonly SessionSummary[]
   selectedSession: SessionSummary | null
   runtime: RuntimeInfo
@@ -29,6 +31,7 @@ interface WorkspaceHomeProps {
   onOpenBookmark?: OpenProjectBookmark
   onCompareSavedAnswers?: () => void
   onReadTranscript: (path: string) => void
+  onReadShortcut?: (session: SessionSummary) => void
   onError: (message: string) => void
   onReveal: (path: string) => void
   onAddWorktree?: AddWorktree
@@ -49,6 +52,7 @@ export function WorkspaceHome({
   primaryActionRef,
   workspace,
   sessions,
+  shortcutSessions = sessions,
   fileJournalSessions,
   selectedSession,
   runtime,
@@ -62,6 +66,7 @@ export function WorkspaceHome({
   onOpenBookmark,
   onCompareSavedAnswers,
   onReadTranscript,
+  onReadShortcut,
   onError,
   onReveal,
   onAddWorktree,
@@ -97,6 +102,16 @@ export function WorkspaceHome({
     )
   }
 
+  const sessionShortcut = onReadShortcut && (
+    <ProjectSessionShortcut
+      key={workspace.path}
+      project={workspace.path}
+      sessions={shortcutSessions}
+      selected={selectedSession}
+      lang={lang}
+      onRead={onReadShortcut}
+    />
+  )
   const missing = workspace.directoryMissing === true
   const latest = sessions[0] ?? null
   const focusSession = selectedSession ?? latest
@@ -257,14 +272,17 @@ export function WorkspaceHome({
           </section>
         )}
 
-        {onOpenBookmark && bookmarkSessions && (
+        {onOpenBookmark && bookmarkSessions ? (
           <ProjectTranscriptBookmarks
             key={"project-bookmarks:" + workspace.path}
             language={lang}
             sessions={bookmarkSessions}
             readerOpen={transcriptReaderOpen}
             onOpen={onOpenBookmark}
+            sessionShortcut={sessionShortcut}
           />
+        ) : (
+          sessionShortcut
         )}
 
         {(recentSessions.length > 0 || !focusSession) && (
