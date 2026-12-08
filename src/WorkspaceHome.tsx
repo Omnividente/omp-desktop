@@ -33,6 +33,7 @@ interface WorkspaceHomeProps {
   onReveal: (path: string) => void
   onAddWorktree?: AddWorktree
   otherProjectHistory?: ReactNode
+  savedWorkTabs?: ReactNode
   onOpenFolder: () => void
   onOpenProjectPromptDraft?: () => void
   onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
@@ -66,6 +67,7 @@ export function WorkspaceHome({
   onAddWorktree,
   onOpenFolder,
   otherProjectHistory,
+  savedWorkTabs,
   onOpenProjectPromptDraft,
   onReconnectWorkspace,
 }: WorkspaceHomeProps) {
@@ -89,6 +91,7 @@ export function WorkspaceHome({
             </button>
             <kbd>{formatShortcut("Ctrl + Shift + O", runtime.platform)}</kbd>
           </div>
+          {savedWorkTabs}
         </div>
       </section>
     )
@@ -350,6 +353,7 @@ export function WorkspaceHome({
             workspacePath={workspace.path}
           />
         )}
+        {savedWorkTabs}
         {otherProjectHistory}
       </div>
     </div>
