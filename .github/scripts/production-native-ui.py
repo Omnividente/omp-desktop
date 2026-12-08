@@ -141,7 +141,6 @@ def main(q):
     control_id = q.get("controlId")
     require(control_id is None or (isinstance(control_id, str) and 0 < len(control_id) <= 256),
             "native-invalid-control-id")
-    terminal_help = "Ctrl+Z undoes an edit in the current OMP input."
     if windows:
         import psutil
         import pywintypes
@@ -197,11 +196,11 @@ def main(q):
             related = n.element_info.element.CurrentLabeledBy
             return bool(related) and related.CurrentName == text
 
-        def control(text, kind, prefix=False):
+        def control(text, kind):
             types = {"button": "Button", "tab": "TabItem", "combo": "ComboBox", "edit": "Edit"}
-            require(prefix or control_id or isinstance(text, str), "native-control-selector")
+            require(control_id or isinstance(text, str), "native-control-selector")
             found = wait_for(lambda: [n for n in nodes() if n.element_info.control_type == types[kind]
-                                     and (name(n).startswith(text) if prefix else labelled(n, text))])
+                                     and labelled(n, text)])
             require(len(found) == 1, "native-control-count")
             node = found[0]
             require(node.is_enabled(), "native-control-disabled")
@@ -220,12 +219,12 @@ def main(q):
                     "native-click-window-owner")
             mouse.click(coords=(x, y))
 
-        def click(n, x_offset=None):
+        def click(n):
             require(n.is_enabled() and visible(n), "native-control-not-actionable")
             rect = n.rectangle()
             require(rect.width() > 0 and rect.height() > 0, "native-click-empty-bounds")
-            click_point(rect.left + (rect.width() // 2 if x_offset is None else x_offset),
-                        rect.top + rect.height() // 2)
+            target = rect.mid_point()
+            click_point(target.x, target.y)
 
         def focused(n):
             return n.element_info.element.CurrentHasKeyboardFocus
@@ -259,11 +258,18 @@ def main(q):
             keys(sequence, packet=True)
 
         def terminal_focus():
-            # The first console row beside Help avoids provider rows and update notices.
-            click(control(terminal_help, "button", prefix=True), x_offset=-24)
+            guard()
+            inputs = wait_for(lambda: [n for n in nodes() if name(n) == "Terminal input"
+                                       and n.element_info.control_type == "Edit" and n.is_enabled()
+                                       and n.element_info.element.CurrentIsKeyboardFocusable])
+            require(len(inputs) == 1, "native-terminal-input-count")
+            field = inputs[0]
+            if not focused(field):
+                field.element_info.element.SetFocus()
+            require(wait_for(lambda: focused(field)), "native-terminal-input-focus")
 
         def terminal_type(text):
-            keys(text)
+            keys(quote(text), packet=True)
 
         def rendered_text(labels):
             guard()
@@ -479,15 +485,15 @@ def main(q):
                        if relation.getRelationType() == pyatspi.RELATION_LABELLED_BY
                        for i in range(relation.getNTargets()))
 
-        def control(text, kind, prefix=False):
+        def control(text, kind):
             roles = {"button": "push button", "tab": "page tab", "combo": "combo box"}
-            require(prefix or control_id or isinstance(text, str), "native-control-selector")
+            require(control_id or isinstance(text, str), "native-control-selector")
 
             def find():
                 try:
                     return [n for n in nodes()
                             if (state(n, pyatspi.STATE_EDITABLE) if kind == "edit" else n.getRoleName() == roles[kind])
-                            and (name(n).startswith(text) if prefix else labelled(n, text))]
+                            and labelled(n, text)]
                 except (GLib.Error, ValueError):
                     app.clear_cache()
                     return []
@@ -512,11 +518,11 @@ def main(q):
             guard()
             run("xdotool", "mousemove", str(x), str(y), "click", "1")
 
-        def click(n, x_offset=None):
+        def click(n):
             require(enabled(n) and visible(n), "native-control-not-actionable")
             rect = extents(n)
             require(rect.width > 0 and rect.height > 0, "native-click-empty-bounds")
-            click_point(rect.x + (rect.width // 2 if x_offset is None else x_offset), rect.y + rect.height // 2)
+            click_point(rect.x + rect.width // 2, rect.y + rect.height // 2)
 
         def focus(n):
             guard()
