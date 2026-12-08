@@ -25,6 +25,30 @@ test("pins the stable, diagnostic and candidate versions for the same release cy
   assert.equal(probe?.[1], BASE_IDENTITY.version, "Rust diagnostic floor differs from stable")
 })
 
+test("locks compatible Rust and JavaScript Tauri packages before packaging", async () => {
+  const [npmLock, cargoLock] = await Promise.all([
+    readFile(new URL("../../package-lock.json", import.meta.url), "utf8"),
+    readFile(new URL("../../src-tauri/Cargo.lock", import.meta.url), "utf8"),
+  ])
+  const cargoVersions = new Map(
+    Array.from(
+      cargoLock.matchAll(
+        /^\[\[package\]\]\r?\nname = "(tauri(?:-plugin-[a-z-]+)?)"\r?\nversion = "([^"]+)"$/gm,
+      ),
+      ([, name, version]) => [name, version],
+    ),
+  )
+  const { packages } = JSON.parse(npmLock)
+  const apiVersion = packages["node_modules/@tauri-apps/api"].version
+  const minor = (version) => version.match(/^\d+\.\d+/)?.[0]
+  assert.equal(minor(apiVersion), minor(cargoVersions.get("tauri")), "Tauri API minor versions differ")
+  for (const name of Object.keys(packages[""].dependencies)) {
+    if (!name.startsWith("@tauri-apps/plugin-")) continue
+    const rustName = name.replace("@tauri-apps/", "tauri-")
+    assert.equal(packages[`node_modules/${name}`].version, cargoVersions.get(rustName), name)
+  }
+})
+
 const fixture = Buffer.from("Text fixture – проверка\n", "utf8")
 const digestOf = (value) => createHash("sha256").update(value).digest("hex")
 const pin = { maxBytes: fixture.length, digest: digestOf(fixture) }
