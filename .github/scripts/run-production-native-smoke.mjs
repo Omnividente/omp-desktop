@@ -755,6 +755,9 @@ async function firstUserJourney() {
     "new-user-actionable-discovery-error",
   )
   // The list label is accessibility metadata, not part of the rendered text.
+  // Bring the card into the AppImage viewport before asking AT-SPI for that label.
+  if (!windows)
+    await native({ operation: "focus", pid: activePid, name: "How to install OMP", kind: "button" })
   await native({ operation: "observe", pid: activePid, texts: ["OMP probe failures"] }, true)
   await revealRuntimeField()
   await native(
