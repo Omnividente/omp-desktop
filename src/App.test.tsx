@@ -1609,7 +1609,7 @@ describe("App lifecycle serialization", () => {
       ).toBe("saved")
       vi.mocked(api.bootstrap).mockResolvedValue({
         ...projects,
-        workspaces: [projects.workspaces[0]],
+        workspaces: [projects.workspaces[0], { ...projects.workspaces[1], directoryMissing: true }],
         sessions: [alias, { ...alpha, createdAt: "2026-11-30T05:00:00Z" }, hidden],
       })
       await act(async () => root.render(<App />))

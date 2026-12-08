@@ -2862,8 +2862,12 @@ function App() {
 
   const savedWorkSessions = useMemo(() => {
     if (!payload) return []
-    const visibleProjects = new Set(payload.workspaces.map((workspace) => workspace.key))
-    return payload.sessions.filter((session) => visibleProjects.has(session.projectKey))
+    const availableProjects = new Set(
+      payload.workspaces
+        .filter((workspace) => !workspace.directoryMissing)
+        .map((workspace) => workspace.key),
+    )
+    return payload.sessions.filter((session) => availableProjects.has(session.projectKey))
   }, [payload])
 
   const openSavedWorkSession = useCallback(

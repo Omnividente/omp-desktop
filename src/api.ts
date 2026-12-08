@@ -256,7 +256,13 @@ export function startTerminal(
   forceSessionLease = false,
   startupModel: StartupModelSelection | null = null,
   resumeModelSelector?: string,
-  resumeIdentity?: { id: string; cwd: string; createdAt: string; copyWriteNonce?: string; fileStamp?: string },
+  resumeIdentity?: {
+    id: string
+    cwd: string
+    createdAt: string
+    copyWriteNonce?: string
+    fileStamp?: string
+  },
 ): Promise<TerminalStarted> {
   return invoke("start_terminal", {
     request: {
