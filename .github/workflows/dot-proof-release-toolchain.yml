@@ -1,0 +1,30 @@
+name: Disposable release toolchain smoke
+on:
+  push:
+    branches: [dot/proof-maintenance]
+    paths: [.github/workflows/dot-proof-release-toolchain.yml]
+permissions:
+  contents: read
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0e626551fb30fac631d2144da8aef8961e44bdb2
+          persist-credentials: false
+      - name: Node.js without package cache as in the release workflows
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Exercise the release validation gate without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'if(process.versions.node.split(".")[0]!=="22") process.exit(1); console.log(process.versions.node)'
+          npm run test:release-assets
