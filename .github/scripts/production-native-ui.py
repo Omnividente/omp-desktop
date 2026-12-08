@@ -141,7 +141,6 @@ def main(q):
     control_id = q.get("controlId")
     require(control_id is None or (isinstance(control_id, str) and 0 < len(control_id) <= 256),
             "native-invalid-control-id")
-    terminal_help = "Ctrl+Z undoes an edit in the current OMP input."
     if windows:
         import psutil
         import pywintypes
@@ -197,11 +196,11 @@ def main(q):
             related = n.element_info.element.CurrentLabeledBy
             return bool(related) and related.CurrentName == text
 
-        def control(text, kind, prefix=False):
+        def control(text, kind):
             types = {"button": "Button", "tab": "TabItem", "combo": "ComboBox", "edit": "Edit"}
-            require(prefix or control_id or isinstance(text, str), "native-control-selector")
+            require(control_id or isinstance(text, str), "native-control-selector")
             found = wait_for(lambda: [n for n in nodes() if n.element_info.control_type == types[kind]
-                                     and (name(n).startswith(text) if prefix else labelled(n, text))])
+                                     and labelled(n, text)])
             require(len(found) == 1, "native-control-count")
             node = found[0]
             require(node.is_enabled(), "native-control-disabled")
@@ -220,12 +219,12 @@ def main(q):
                     "native-click-window-owner")
             mouse.click(coords=(x, y))
 
-        def click(n, x_offset=None):
+        def click(n):
             require(n.is_enabled() and visible(n), "native-control-not-actionable")
             rect = n.rectangle()
             require(rect.width() > 0 and rect.height() > 0, "native-click-empty-bounds")
-            click_point(rect.left + (rect.width() // 2 if x_offset is None else x_offset),
-                        rect.top + rect.height() // 2)
+            target = rect.mid_point()
+            click_point(target.x, target.y)
 
         def focused(n):
             return n.element_info.element.CurrentHasKeyboardFocus
@@ -259,11 +258,18 @@ def main(q):
             keys(sequence, packet=True)
 
         def terminal_focus():
-            # The first console row beside Help avoids provider rows and update notices.
-            click(control(terminal_help, "button", prefix=True), x_offset=-24)
+            guard()
+            inputs = wait_for(lambda: [n for n in nodes() if name(n) == "Terminal input"
+                                       and n.element_info.control_type == "Edit" and n.is_enabled()
+                                       and n.element_info.element.CurrentIsKeyboardFocusable])
+            require(len(inputs) == 1, "native-terminal-input-count")
+            field = inputs[0]
+            if not focused(field):
+                field.element_info.element.SetFocus()
+            require(wait_for(lambda: focused(field)), "native-terminal-input-focus")
 
         def terminal_type(text):
-            keys(text)
+            keys(quote(text), packet=True)
 
         def rendered_text(labels):
             guard()
@@ -366,6 +372,32 @@ def main(q):
                 invoke.Invoke()  # The real IDOK, once; never click its logical owner or retry a response.
             require(wait_for(closed), "native-folder-dialog-not-closed")
 
+        def terminal_close_dialog(action):
+            def owned_dialog():
+                handle = win32gui.GetForegroundWindow()
+                if (not handle or handle == window.handle or not is_foreground(handle)
+                        or win32gui.GetWindowText(handle) != "Close OMP Desktop?"):
+                    return None
+                require(win32gui.GetClassName(handle) == "#32770"
+                        and win32gui.GetAncestor(handle, win32con.GA_ROOTOWNER) == window.handle,
+                        "native-terminal-close-dialog-owner")
+                return handle
+
+            handle = wait_for(owned_dialog)
+            require(handle, "native-terminal-close-dialog-unavailable")
+            dialog = Desktop(backend="uia").window(handle=handle).wrapper_object()
+            buttons = [n for n in dialog.descendants(control_type="Button")
+                       if name(n) == action and visible(n) and n.is_enabled()]
+            require(len(buttons) == 1, "native-terminal-close-button-count")
+            target = buttons[0].rectangle().mid_point()
+            guard(handle)
+            hit = win32gui.WindowFromPoint((target.x, target.y))
+            require(hit and win32gui.GetAncestor(hit, win32con.GA_ROOT) == handle,
+                    "native-terminal-close-click-owner")
+            mouse.click(coords=(target.x, target.y))
+            require(wait_for(lambda: not win32gui.IsWindow(handle) or not win32gui.IsWindowVisible(handle)),
+                    "native-terminal-close-dialog-still-open")
+
         def capture(path):
             from PIL import ImageGrab
             guard()
@@ -374,7 +406,8 @@ def main(q):
             image.save(path)
 
         def close():
-            window.close()
+            guard()
+            win32gui.PostMessage(window.handle, win32con.WM_CLOSE, 0, 0)
 
         identity = {"pid": pid, "path": str(executable), "hwnd": window.handle,
                     "backend": "Windows UI Automation", "visible": True,
@@ -452,15 +485,15 @@ def main(q):
                        if relation.getRelationType() == pyatspi.RELATION_LABELLED_BY
                        for i in range(relation.getNTargets()))
 
-        def control(text, kind, prefix=False):
+        def control(text, kind):
             roles = {"button": "push button", "tab": "page tab", "combo": "combo box"}
-            require(prefix or control_id or isinstance(text, str), "native-control-selector")
+            require(control_id or isinstance(text, str), "native-control-selector")
 
             def find():
                 try:
                     return [n for n in nodes()
                             if (state(n, pyatspi.STATE_EDITABLE) if kind == "edit" else n.getRoleName() == roles[kind])
-                            and (name(n).startswith(text) if prefix else labelled(n, text))]
+                            and labelled(n, text)]
                 except (GLib.Error, ValueError):
                     app.clear_cache()
                     return []
@@ -485,11 +518,11 @@ def main(q):
             guard()
             run("xdotool", "mousemove", str(x), str(y), "click", "1")
 
-        def click(n, x_offset=None):
+        def click(n):
             require(enabled(n) and visible(n), "native-control-not-actionable")
             rect = extents(n)
             require(rect.width > 0 and rect.height > 0, "native-click-empty-bounds")
-            click_point(rect.x + (rect.width // 2 if x_offset is None else x_offset), rect.y + rect.height // 2)
+            click_point(rect.x + rect.width // 2, rect.y + rect.height // 2)
 
         def focus(n):
             guard()
@@ -542,8 +575,16 @@ def main(q):
             run("xdotool", "type", "--clearmodifiers", "--delay", "0", "--", text)
 
         def terminal_focus():
-            # The first console row beside Help avoids provider rows and update notices.
-            click(control(terminal_help, "button", prefix=True), x_offset=-24)
+            guard()
+            inputs = wait_for(lambda: [n for n in nodes() if name(n) == "Terminal input"
+                                       and enabled(n) and state(n, pyatspi.STATE_EDITABLE)
+                                       and state(n, pyatspi.STATE_FOCUSABLE)])
+            require(len(inputs) == 1, "native-terminal-input-count")
+            field = inputs[0]
+            if not state(field, pyatspi.STATE_FOCUSED):
+                require(field.queryComponent().grabFocus(), "native-terminal-input-focus")
+            require(wait_for(lambda: state(field, pyatspi.STATE_FOCUSED)),
+                    "native-terminal-input-focus")
 
         def terminal_type(text):
             # X11/WebKit may drop synthetic keys at zero inter-key delay.
@@ -637,6 +678,68 @@ def main(q):
             # If Return does not close the picker, do not accept another selection.
             require(wait_for(closed), "native-folder-dialog-not-closed")
 
+        def terminal_close_dialog(action):
+            title = "Close OMP Desktop?"
+
+            def managed_dialog():
+                # rfd's GTK message dialog has no WM_TRANSIENT_FOR. Pin the
+                # distinct EWMH client by both its actual title and Desktop PID.
+                handles = []
+                for line in run("wmctrl", "-lp").splitlines():
+                    parts = line.split(None, 4)
+                    if (len(parts) == 5 and parts[4] == title and int(parts[2]) == pid
+                            and int(parts[0], 16) != int(xid, 16)):
+                        handles.append(parts[0])
+                require(len(handles) <= 1, "native-terminal-close-window-count")
+                return handles[0] if handles else None
+
+            handle = wait_for(managed_dialog)
+            require(handle, "native-terminal-close-window-unavailable")
+
+            def close_buttons():
+                try:
+                    # GtkMessageDialog names this AT-SPI alert after its type
+                    # (e.g. "Warning"); the real title is a child label.
+                    app.clear_cache()
+                    dialogs = []
+                    for alert in app:
+                        if (alert.getRoleName() == "alert" and visible(alert)
+                                and state(alert, pyatspi.STATE_MODAL)):
+                            children = nodes(alert)
+                            if any(n.getRoleName() == "label" and name(n) == title and visible(n)
+                                   for n in children):
+                                dialogs.append(children)
+                    require(len(dialogs) <= 1, "native-terminal-close-dialog-count")
+                    if not dialogs:
+                        return None
+                    buttons = {}
+                    for n in dialogs[0]:
+                        if n.getRoleName() == "push button" and visible(n) and enabled(n):
+                            text = name(n)
+                            if text in {"Keep open", "Close and stop"}:
+                                require(text not in buttons, "native-terminal-close-button-count")
+                                buttons[text] = n
+                    return buttons if len(buttons) == 2 else None
+                except (GLib.Error, ValueError):
+                    return None
+
+            buttons = wait_for(close_buttons)
+            require(buttons, "native-terminal-close-confirmation-unavailable")
+            require(managed_dialog() == handle, "native-terminal-close-window-changed")
+            if foreground(xid):
+                # A parentless GTK dialog can map without receiving WM focus.
+                # Activate only this verified dialog, and only from our main window.
+                run("wmctrl", "-ia", handle)
+            require(wait_for(lambda: foreground(handle)), "native-terminal-close-window-not-focused")
+            button = buttons[action].queryAction()
+            require(button.nActions == 1 and button.getName(0) == "click",
+                    "native-terminal-close-button-action")
+            guard(handle)
+            require(button.doAction(0), "native-terminal-close-button-action")
+            require(wait_for(lambda: not any(int(line.split()[0], 16) == int(handle, 0)
+                                              for line in run("wmctrl", "-l").splitlines() if line.split())),
+                    "native-terminal-close-dialog-still-open")
+
         def capture(path):
             guard()
             run("import", "-window", xid, str(path))
@@ -703,7 +806,6 @@ def main(q):
         edit(control(label, "edit"), q["text"])
     elif operation == "shortcut":
         shortcuts = {
-            "previous-control": ("+{TAB}", ["shift+Tab"]),
             "open-folder": ("^+o", ["ctrl+shift+o"]),
             "new-session": ("^n", ["ctrl+n"]),
         }
@@ -836,6 +938,11 @@ def main(q):
                                "sha256": file_hash(runtime), "cwd": str(project), "pty": pty}
         if windows:
             identity["runtime"]["createTime"] = create_time
+    elif operation == "terminal-close-dialog":
+        require(q.get("pid") == pid and label in {"Keep open", "Close and stop"},
+                "native-terminal-close-dialog-request")
+        terminal_close_dialog(label)
+        identity["terminalCloseAction"] = label
     elif operation == "escape":
         keys("{ESC}" if windows else ["Escape"])
     elif operation == "close":
