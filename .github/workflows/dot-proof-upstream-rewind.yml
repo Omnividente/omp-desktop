@@ -1,0 +1,86 @@
+name: Disposable upstream rewind journal proof
+on:
+  push:
+    branches: [dot/proof-upstream-19-4-9]
+    paths: [.github/workflows/dot-proof-upstream-rewind.yml]
+permissions:
+  contents: read
+jobs:
+  rewind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Persist two root rewinds with verified upstream Linux CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/omp-rewind-proof"
+          mkdir -m 700 -p "$root/home" "$root/work" "$root/journal" "$root/tmp"
+          cd "$root/work"
+          curl -fsSL --max-time 100 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-linux-x64' -o "$root/omp"
+          printf '%s  %s\n' 'c75620e4733fb5d49cb2d0690c50758c2594bce64e6c30604b7adc3e9cb5c156' "$root/omp" | sha256sum --check --strict
+          chmod 700 "$root/omp"
+          cat >"$root/proof.ts" <<'TS'
+          import { SessionManager } from "@oh-my-pi/pi-coding-agent";
+          import { writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          export default function (pi) {
+            pi.on("session_start", async () => {
+              const root = process.env.PROOF_ROOT;
+              if (!root) throw new Error("Missing isolated proof root");
+              const files = [];
+              for (const summary of [false, true]) {
+                const sm = SessionManager.create(process.cwd(), join(root, "journal"));
+                const msg = (role, text) => ({ role, content: [{type: "text", text}], timestamp: Date.now() });
+                const oldQ = sm.appendMessage(msg("user", "old prompt"));
+                const oldA = sm.appendMessage(msg("assistant", "old answer"));
+                await sm.flush();
+                const file = sm.getSessionFile();
+                if (!file) throw new Error("Journal missing");
+                const newRoot = summary ? sm.branchWithSummary(null, "old path summary") : (sm.resetLeaf(), null);
+                const newQ = sm.appendMessage(msg("user", "new prompt"));
+                const newA = sm.appendMessage(msg("assistant", "new answer"));
+                await sm.flush();
+                if (sm.getSessionFile() !== file) throw new Error("Unexpected new session file");
+                files.push({file, oldQ, oldA, newRoot, newQ, newA});
+              }
+              writeFileSync(join(root, "proof.json"), JSON.stringify(files));
+            });
+          }
+          TS
+          export PROOF_ROOT="$root"
+          python3 - <<'PY'
+          import os, pathlib, json, subprocess, time
+          root = pathlib.Path(os.environ["PROOF_ROOT"])
+          env = {"HOME": str(root/"home"), "PATH": "/usr/bin:/bin", "TERM": "xterm", "LANG": "C.UTF-8",
+                 "TMPDIR": str(root/"tmp"), "PROOF_ROOT": str(root), "GIT_CONFIG_NOSYSTEM": "1",
+                 "OPENAI_API_KEY": "synthetic-no-request"}
+          with (root/"cli.log").open("w") as log:
+              p = subprocess.Popen([str(root/"omp"), "--mode", "rpc", "--extension", str(root/"proof.ts")],
+                                   stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, env=env)
+              try:
+                  marker = root/"proof.json"
+                  for _ in range(120):
+                      if marker.exists() or p.poll() is not None: break
+                      time.sleep(.25)
+                  if not marker.exists():
+                      raise RuntimeError((root/"cli.log").read_text()[-5000:])
+                  for proof in json.loads(marker.read_text()):
+                      file = pathlib.Path(proof["file"])
+                      assert file.is_relative_to(root/"journal")
+                      all_records = [json.loads(row) for row in file.read_text().splitlines() if row.strip()]
+                      records = {row["id"]: row for row in all_records if "id" in row}
+                      assert records[proof["oldQ"]]["parentId"] is None
+                      assert records[proof["oldA"]]["parentId"] == proof["oldQ"]
+                      assert records[proof["newQ"]]["parentId"] == proof["newRoot"]
+                      assert records[proof["newA"]]["parentId"] == proof["newQ"]
+                      if proof["newRoot"]:
+                          summary = records[proof["newRoot"]]
+                          assert summary["type"] == "branch_summary" and summary["parentId"] is None
+                      print("Persisted roots (summary=%s): %s" % (bool(proof["newRoot"]),
+                            [(r["type"], r.get("parentId"), r.get("activeLeafId")) for r in all_records]))
+              finally:
+                  if p.poll() is None: p.terminate()
+                  try: p.wait(timeout=5)
+                  except subprocess.TimeoutExpired: p.kill(); p.wait()
+          PY
