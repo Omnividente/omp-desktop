@@ -1,0 +1,58 @@
+name: Disposable workspace 0.11 integration check
+on:
+  push:
+    branches: [dot/proof-maintenance]
+    paths: [.github/workflows/dot-proof-011-workspace.yml]
+permissions:
+  contents: read
+jobs:
+  checks:
+    if: github.repository == 'Omnividente/omp-desktop'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd1ab21dd324d98deb8c6a6cc3a630f837fe213a
+          persist-credentials: false
+      - name: Materialize known settings, saved tabs, and sidebar with focus fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=cd1ab21dd324d98deb8c6a6cc3a630f837fe213a
+          heads=(
+            32138245872972b3342e71f2056696d7317fc00e
+            1af49cdc979c3ea56d4c26b745720ee24d27121e
+            d2e183979834a11e4dd15c7a55c277ae006be282
+          )
+          git fetch --no-tags --no-recurse-submodules origin "${heads[@]}"
+          test "$(git rev-parse "${heads[2]}^")" = 3b1374cbdaa9c4a96ee01cfaf184197a3ad91878
+          cursor="$base"
+          for head in "${heads[@]}"; do
+            test "$(git merge-base "$cursor" "$head")" = "$base"
+            tree="$(git merge-tree --write-tree "$cursor" "$head")"
+            cursor="$(printf 'Ephemeral workspace integration check\n' | git -c user.name='OMP disposable CI' -c user.email='omp@users.noreply.github.com' commit-tree "$tree" -p "$cursor" -p "$head")"
+          done
+          printf 'Integrated workspace tree %s\n' "$tree"
+          git diff --check "$base" "$tree"
+          git diff --exit-code "$base" "$tree" -- package.json package-lock.json src-tauri/Cargo.lock
+          git read-tree --reset -u "$tree"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Build with the shared lock and type-check
+        run: |
+          npm ci
+          npm run build
+      - name: Workspace interaction and component tests
+        if: runner.os == 'Linux'
+        run: npm test -- src/App.test.tsx src/ProjectRail.test.tsx src/SettingsPanel.test.tsx src/ModelContextEditor.test.tsx src/savedWorkTabs.test.ts
+      - name: Windows keyboard focus and the affected components
+        if: runner.os == 'Windows'
+        run: |
+          npm test -- src/App.test.tsx -t "keeps focus visible when collapsing|does not redirect surviving focus"
+          npm test -- src/ProjectRail.test.tsx src/SettingsPanel.test.tsx src/ModelContextEditor.test.tsx src/savedWorkTabs.test.ts
