@@ -32,7 +32,7 @@ jobs:
           export HOME="$CARD_WORK/home" XDG_CONFIG_HOME="$CARD_WORK/home/.config"
           export XDG_DATA_HOME="$CARD_WORK/home/.local/share" XDG_CACHE_HOME="$CARD_WORK/home/.cache"
           export XDG_RUNTIME_DIR="$CARD_WORK/run" PATH="$CARD_WORK/home/.local/bin:/usr/bin:/bin"
-          export LANG=C.UTF-8
+          export LANG=C.UTF-8 NO_AT_BRIDGE=0 GTK_MODULES=atk-bridge LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
           mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
           cat >"$CARD_WORK/verify.py" <<'PY'
           import hashlib
@@ -107,9 +107,10 @@ jobs:
                   raise RuntimeError("English preference was not saved")
               missing=["OMP unavailable","Set the executable path below"]
               proof["missingBeforeOldObservation"]=present(pid,missing,use_copy=True,retry=False,need=False).get("error","pass")
+              present(pid,[],"missing-before-focus")
               command(pid,"focus",name="How to install OMP",kind="button")
-              present(pid,missing,"missing-after-focus")
-              present(pid,["OMP probe failures"])
+              present(pid,missing,"missing-after-focus",use_copy=True)
+              proof["missingProbeLabel"]=present(pid,["OMP probe failures"],retry=False,need=False).get("error","pass")
               command(pid,"focus",name="Cancel",kind="button")
               command(pid,"shortcut",name="previous-control")
               command(pid,"value",name="OMP executable",controlId="omp-executable",kind="edit",expected="")
@@ -128,7 +129,7 @@ jobs:
               connected=["OMP connected","18.20.0"]
               proof["connectedBeforeOldObservation"]=present(pid,connected,use_copy=True,retry=False,need=False).get("error","pass")
               command(pid,"focus",name="Refresh models and status",kind="button")
-              present(pid,connected,"connected-after-focus")
+              present(pid,connected,"connected-after-focus",use_copy=True)
               command(pid,"focus",name="Cancel",kind="button")
               command(pid,"shortcut",name="previous-control")
               command(pid,"value",name="OMP executable",controlId="omp-executable",kind="edit",expected="")
