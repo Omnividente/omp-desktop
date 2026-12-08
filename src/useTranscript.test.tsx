@@ -474,3 +474,74 @@ it.each([
   expect(state.transcriptLoading).toBe(false)
   expect(state.transcriptError).toBeNull()
 })
+
+it("keeps the shortcut bound to the same complete history when refreshed", async () => {
+  const clean = {
+    ...transcript("/work.jsonl"),
+    sourceIdentityVerified: true,
+    entries: [
+      {
+        id: "message-a",
+        role: "user",
+        category: "dialogue" as const,
+        text: "Original history",
+        dialogueText: "Original history",
+        timestamp: "2026-01-01",
+      },
+    ],
+  }
+  const different = {
+    ...clean,
+    session: { ...clean.session, id: "another-session" },
+    entries: [{ ...clean.entries[0], text: "Replaced history" }],
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(clean).mockResolvedValueOnce(different)
+  await act(async () => state.loadProjectShortcut(clean.session))
+  expect(container.textContent).toContain("Original history")
+  expect(state.transcriptSavedBranchAllowed).toBe(false)
+  await act(async () => state.refreshTranscript())
+  expect(state.transcriptError).toContain("same complete history")
+  expect(container.textContent).not.toMatch(/Original history|Replaced history/)
+
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(different)
+  await act(async () => state.loadTranscript(different.session))
+  expect(container.textContent).toContain("Replaced history")
+  expect(state.transcriptFromShortcut).toBe(false)
+})
+
+it.each([
+  { sourceIdentityVerified: false },
+  { sourceIdentityVerified: undefined },
+  { truncated: true },
+  { malformedRecords: 1 },
+  { incompleteLastRecord: true },
+])("rejects an unverified or incomplete shortcut snapshot: %o", async (patch) => {
+  const clean = { ...transcript("/work.jsonl"), sourceIdentityVerified: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({ ...clean, ...patch })
+  await act(async () => state.loadProjectShortcut(clean.session))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("same complete history")
+})
+
+it.each([
+  { filePath: "/aliases/same.jsonl" },
+  { cwd: "/different/project" },
+  { createdAt: "different-date" },
+])("rejects a loaded shortcut identity mismatch: %o", async (patch) => {
+  const clean = { ...transcript("/work.jsonl"), sourceIdentityVerified: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...clean,
+    session: { ...clean.session, ...patch },
+  })
+  await act(async () => state.loadProjectShortcut(clean.session))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptSession).toBe(clean.session)
+  expect(state.transcriptError).toContain("same complete history")
+})
+
+it("does not read imported histories through the project shortcut", async () => {
+  const imported = transcript("/imported-omp-abcdef-copy-1.jsonl")
+  await act(async () => state.loadProjectShortcut(imported.session))
+  expect(readSessionTranscript).not.toHaveBeenCalled()
+  expect(state.transcriptError).toContain("same complete history")
+})

@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom"
 import { StartupWorkspaceRecovery } from "./StartupWorkspaceRecovery"
 import type { StartupWorkspaceWarning } from "./types"
-import type { KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react"
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useDesktopTheme } from "./useDesktopTheme"
 import { SavedAnswerComparison } from "./SavedAnswerComparison"
@@ -58,6 +58,7 @@ import {
   switchInputRecoveryDetails,
   writeTerminal,
 } from "./api"
+import { SavedWorkTabsPanel } from "./SavedWorkTabsPanel"
 import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
@@ -78,6 +79,7 @@ import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectSwitcher } from "./ProjectSwitcher"
 import { ProjectRail } from "./ProjectRail"
+import { ProjectRailResize, readProjectRailSize } from "./ProjectRailResize"
 import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
 import { projectDraftMessageText } from "./projectPromptDraft"
 import {
@@ -149,6 +151,7 @@ import type {
   PtyUpdateEvent,
   OmpConfigSnapshot,
   SavedSessionIdentity,
+  SavedWorkTab,
   SessionSummary,
   SettingsUnavailableDetails,
   SettingsSavePayload,
@@ -641,6 +644,7 @@ function App() {
   const resourceHealthPendingRefreshRef = useRef<(() => void) | null>(null)
   const [railAutoOpen, setRailAutoOpen] = useState(false)
   const [railModeSaving, setRailModeSaving] = useState(false)
+  const [railWidth, setRailWidth] = useState(() => readProjectRailSize("width"))
 
   const [presetEditor, setPresetEditorWorkspace] = useState<WorkspaceSummary | null>(null)
   const presetEditorWorkspace =
@@ -742,6 +746,7 @@ function App() {
     transcriptInitialPosition,
     transcriptBookmarkReader,
     transcriptBookmarkEntryId,
+    transcriptFromShortcut,
     transcriptInitialSourceMode,
     transcriptSearchWorkspacePath,
     transcriptDialogueTarget,
@@ -751,6 +756,7 @@ function App() {
     refreshTranscript,
     loadTranscriptPath,
     loadTranscriptBookmark,
+    loadProjectShortcut,
     closeTranscript,
     prepareCloseCurrentTranscript,
     setSearch: setTranscriptSearch,
@@ -781,7 +787,10 @@ function App() {
     if (!scopedTranscriptVisible) closeTranscript()
   }, [closeTranscript, scopedTranscriptVisible])
   const transcriptReadOnly =
-    transcriptBookmarkReader || otherProjectRead || transcriptSearchWorkspacePath !== null
+    transcriptBookmarkReader ||
+    transcriptFromShortcut ||
+    otherProjectRead ||
+    transcriptSearchWorkspacePath !== null
   const knownSessionPathsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!payload) return
@@ -1194,10 +1203,15 @@ function App() {
   const focusPersistentRailControl = useCallback(() => {
     const activeElement = document.activeElement
     if (!(activeElement instanceof HTMLElement)) return
-    const rail = activeElement.closest<HTMLElement>(".project-rail")
+    const widthResize = activeElement.closest(".project-rail-resize.is-width")
+    const rail =
+      activeElement.closest<HTMLElement>(".project-rail") ??
+      widthResize?.parentElement?.querySelector<HTMLElement>(":scope > .project-rail")
     if (
       !rail ||
-      !activeElement.closest(".project-actions, .project-sessions, .project-search, .project-order")
+      !activeElement.closest(
+        ".project-actions, .project-sessions, .project-search, .project-order, .project-rail-resize",
+      )
     )
       return
     rail.querySelector<HTMLButtonElement>(".rail-open-folder")?.focus()
@@ -2509,7 +2523,7 @@ function App() {
       startupModel?: StartupModelSelection,
       resumeModelSelector?: string,
       onStarted?: () => void,
-      resumeIdentity?: SavedSessionIdentity & { copyWriteNonce?: string },
+      resumeIdentity?: SavedSessionIdentity & { copyWriteNonce?: string; fileStamp?: string },
     ) => {
       if (
         !payload ||
@@ -2551,7 +2565,7 @@ function App() {
         )
           return
       }
-      if (session && !resumeIdentity?.copyWriteNonce) {
+      if (session && !resumeIdentity?.copyWriteNonce && !resumeIdentity?.fileStamp) {
         const platform = payload.runtime.platform
         const existing = (resumeModelSelector === undefined ? tabs : tabsRef.current).find(
           (tab) =>
@@ -2621,6 +2635,7 @@ function App() {
                       ...(resumeIdentity.copyWriteNonce && {
                         copyWriteNonce: resumeIdentity.copyWriteNonce,
                       }),
+                      ...(resumeIdentity.fileStamp && { fileStamp: resumeIdentity.fileStamp }),
                     },
                   )
                 : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
@@ -2855,6 +2870,35 @@ function App() {
       }
     },
     [lang, showError, showNotice],
+  )
+
+  const savedWorkSessions = useMemo(() => {
+    if (!payload) return []
+    const availableProjects = new Set(
+      payload.workspaces
+        .filter((workspace) => !workspace.directoryMissing)
+        .map((workspace) => workspace.key),
+    )
+    return payload.sessions.filter((session) => availableProjects.has(session.projectKey))
+  }, [payload])
+
+  const openSavedWorkSession = useCallback(
+    (target: SavedWorkTab) => {
+      if (
+        closingSavedTerminalIds.current.size > 0 ||
+        tabsRef.current.some(
+          (tab) => tab.status === "running" && tab.sessionPath === target.filePath,
+        )
+      )
+        return
+      const session = resolveClosedSavedTab(target, savedWorkSessions)
+      if (!session) {
+        showError(t(lang, "savedWorkTabsMissing"))
+        return
+      }
+      void launchSession(session, undefined, undefined, undefined, undefined, target)
+    },
+    [lang, launchSession, savedWorkSessions, showError],
   )
 
   const openAndRereadSession = useCallback(
@@ -4269,7 +4313,14 @@ function App() {
         )}
       </div>
 
-      <div className={`workbench rail-${railMode === "autoHide" ? "auto-hide" : railMode}`}>
+      <div
+        className={`workbench rail-${railMode === "autoHide" ? "auto-hide" : railMode}`}
+        style={
+          railWidth === null
+            ? undefined
+            : ({ "--rail-preferred-width": `${railWidth}px` } as CSSProperties)
+        }
+      >
         <ProjectRail
           autoHidePaused={
             dialogueSearchOpen ||
@@ -4494,6 +4545,9 @@ function App() {
           }}
           workspaces={payload.workspaces}
         />
+        {railMode === "expanded" && (
+          <ProjectRailResize dimension="width" lang={lang} onChange={setRailWidth} />
+        )}
         <TerminalWorkspace
           activeTabId={activeTabId}
           focusRequest={terminalFocusRequest}
@@ -4558,6 +4612,9 @@ function App() {
             setProjectBookmarkScope({ workspacePath: selectedWorkspace.path, bookmark })
             void loadTranscriptBookmark(session, bookmark)
           }}
+          onReadShortcut={(session) => {
+            if (workspaceSessions.includes(session)) void loadProjectShortcut(session)
+          }}
           transcriptReaderOpen={transcriptSession !== null}
           onOpenProjectPromptDraft={() => {
             if (
@@ -4585,6 +4642,20 @@ function App() {
           selectedWorkspace={selectedWorkspace}
           tabs={tabs}
           fileJournalSessions={payload.sessions}
+          savedWorkTabs={
+            <SavedWorkTabsPanel
+              lang={lang}
+              tabs={tabs}
+              sessions={savedWorkSessions}
+              launchDisabled={
+                launching !== null ||
+                !payload.runtime.ompAvailable ||
+                installingClientUpdate ||
+                savedCloseCount > 0
+              }
+              onResume={openSavedWorkSession}
+            />
+          }
           workspaceSessions={workspaceSessions}
           otherProjectHistory={
             selectedWorkspace && (

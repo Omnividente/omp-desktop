@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act } from "react"
+import { act, type ComponentProps } from "react"
 import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
 import { WorkspaceHome } from "./WorkspaceHome"
@@ -418,5 +418,93 @@ it("searches existing file journals only on submit, exposes the path and drops o
     act(() => root.unmount())
     container.remove()
     journal.mockRestore()
+  }
+})
+
+it("keeps a selected history outside Recent and scopes the shortcut to its project", () => {
+  const container = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(container)
+  const latest = session("latest")
+  const recent = session("recent")
+  const old = session("old")
+  const storageKey = "omp-desktop.project-session-shortcut.v1:/synthetic"
+  const props: ComponentProps<typeof WorkspaceHome> = {
+    primaryActionRef: { current: null },
+    workspace: {
+      key: "/synthetic",
+      path: "/synthetic",
+      name: "Synthetic",
+      sessionCount: 3,
+      lastActive: 1,
+      pinned: false,
+    },
+    sessions: [latest, recent],
+    shortcutSessions: [latest, recent, old],
+    selectedSession: old,
+    runtime: {
+      platform: "linux",
+      arch: "x64",
+      language: "en",
+      ompAvailable: false,
+      ompExecutable: "fixture",
+      ompVersion: null,
+      sessionRoot: "/synthetic/sessions",
+    },
+    launching: null,
+    lang: "en",
+    bookmarkSessions: [latest, old],
+    onOpenBookmark: vi.fn(),
+    onLaunch: vi.fn(),
+    onError: vi.fn(),
+    onReadTranscript: vi.fn(),
+    onReadShortcut: vi.fn(),
+    onReveal: vi.fn(),
+    onOpenFolder: vi.fn(),
+  }
+  const card = () => container.querySelector(".project-session-shortcut")
+  const button = (label: string) =>
+    Array.from(card()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+      (element) => element.textContent?.trim() === label,
+    )
+  const render = (overrides: Partial<ComponentProps<typeof WorkspaceHome>> = {}) =>
+    act(() => root.render(<WorkspaceHome {...props} {...overrides} />))
+
+  localStorage.removeItem(storageKey)
+  try {
+    render()
+    const save = button("Save shortcut: Synthetic old")!
+    save.focus()
+    act(() => save.click())
+    expect(document.activeElement).toBe(card()!.querySelector("h2"))
+
+    act(() => root.render(null))
+    render({ selectedSession: null })
+    expect(card()?.textContent).toContain(old.title)
+    expect(container.querySelector(".workspace-recent")?.textContent).toContain(recent.title)
+    expect(container.querySelector(".workspace-recent")?.textContent).not.toContain(old.title)
+    act(() => button("Read")!.click())
+    expect(props.onReadShortcut).toHaveBeenCalledExactlyOnceWith(old)
+    expect(props.onLaunch).not.toHaveBeenCalled()
+
+    render({
+      workspace: { ...props.workspace!, path: "/other-project" },
+      selectedSession: null,
+    })
+    expect(card()).toBeNull()
+
+    render({
+      selectedSession: null,
+      shortcutSessions: [latest, { ...old, createdAt: "different creation" }],
+    })
+    expect(card()?.textContent).toContain("This history is currently unavailable.")
+    expect(button("Read")).toBeUndefined()
+    act(() => button("Remove shortcut")!.click())
+    expect(localStorage.getItem(storageKey)).toBeNull()
+    expect(card()?.textContent).toContain("History is unchanged.")
+    expect(props.onReadTranscript).not.toHaveBeenCalled()
+  } finally {
+    act(() => root.unmount())
+    localStorage.removeItem(storageKey)
+    container.remove()
   }
 })

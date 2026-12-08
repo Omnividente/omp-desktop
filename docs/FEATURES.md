@@ -43,6 +43,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - In a project overview, **Where was a file changed?** matches the exact filename or project-relative path in up to eight already discovered native session journals. Some journals or rows can be missing. It reads recorded paths, counts and dates, not the file contents, and never starts a session.
 
+- The project overview can remember one explicitly selected native OMP session as a local shortcut. Read requires a complete history whose verified path, ID, project folder and creation time match. OMP is not started. Desktop imports and copies are excluded because they can reuse the same identity; the shortcut does not identify a file generation. Clearing it does not change files or the recent list.
+
 ## Discovery and metadata
 
 - Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.
@@ -172,6 +174,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - The terminal toolbar can set a different text size in each open tab (8–32 px). The Default option follows Settings; a tab override is not saved and does not change other tabs or restart Oh My Pi.
 - The top bar can reopen the last individually closed, known saved OMP session during the current Desktop run. Reopen starts a normal new terminal for the same saved history; earlier terminal output and unsent input are not restored. An unavailable or changed history is not replaced with another session.
 - The pencil button gives the active terminal a temporary working name, even before a session is saved. The name is searchable alongside the automatic title, and Reset restores the automatic name. This changes neither the saved session title nor the running process; closing the tab discards its working name.
+- From the project overview, save one list of up to 16 running session tabs with discovered history across projects. After restarting Desktop, open any still-available history individually. Nothing starts automatically. The list is local to the Desktop profile; it stores only history identities, not input or terminal contents. Removing the list does not delete session files. Saving requires file identity support from the local filesystem; histories replaced since opening or saving are not silently reused.
 
 - Multiple concurrent terminal tabs.
 
@@ -269,6 +272,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 ## Navigation, links and keyboard
 
 - The project sidebar has persisted expanded, compact and auto-hide modes (`Ctrl+B`). Auto-hide and global shortcuts do not interfere with import or transcript dialogs; after removing a workspace, lost focus returns to Open folder without stealing focus from another control the user selected.
+
+- Drag the divider between Projects and Sessions to resize the project list, or use the buttons next to it. With the divider focused, Up and Down adjust the height. Double-click or press Enter to restore the default. Desktop remembers the height after restart.
 
 - The first keyboard navigation link, Skip to workspace, focuses the main landmark, including Home without terminals. It does not select a session or move focus outside a modal or startup-recovery guard.
 

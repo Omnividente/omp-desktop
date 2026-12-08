@@ -18,6 +18,7 @@ import type {
   TranscriptPageCursor,
   ResourceHealthSnapshot,
   RuntimeInfo,
+  WorkTabStampRequest,
   SettingsSavePayload,
   SettingsSaveRequest,
   SettingsUnavailableDetails,
@@ -255,7 +256,13 @@ export function startTerminal(
   forceSessionLease = false,
   startupModel: StartupModelSelection | null = null,
   resumeModelSelector?: string,
-  resumeIdentity?: { id: string; cwd: string; createdAt: string; copyWriteNonce?: string },
+  resumeIdentity?: {
+    id: string
+    cwd: string
+    createdAt: string
+    copyWriteNonce?: string
+    fileStamp?: string
+  },
 ): Promise<TerminalStarted> {
   return invoke("start_terminal", {
     request: {
@@ -270,6 +277,10 @@ export function startTerminal(
       ...(resumeIdentity && { resumeIdentity }),
     },
   })
+}
+
+export function captureSavedWorkTabStamps(requests: WorkTabStampRequest[]): Promise<unknown> {
+  return invoke("capture_saved_work_tab_stamps", { requests })
 }
 
 export function switchTerminal(
@@ -555,6 +566,27 @@ export function loadOmpConfig(runtime: OmpConfigRuntime): Promise<OmpConfigSnaps
 export function refreshOmpConfig(): Promise<OmpConfigSnapshot> {
   ompConfigFlight = null
   return invoke("refresh_omp_config")
+}
+
+export interface ModelContextPreview {
+  ticket?: string
+  manual?: { path: string; beforeLine: number; yaml: string }
+  selector: string
+  currentWindow: number
+  nextWindow: number
+}
+
+export function previewModelContext(
+  provider: string,
+  modelId: string,
+  window: number | null,
+): Promise<ModelContextPreview> {
+  return invoke("preview_model_context", { request: { provider, modelId, window } })
+}
+
+export function applyModelContext(ticket: string): Promise<number> {
+  ompConfigFlight = null
+  return invoke("apply_model_context", { ticket })
 }
 
 export function checkOmpUpdate(): Promise<OmpUpdateInfo> {

@@ -55,6 +55,7 @@ interface TerminalWorkspaceProps {
   onSetTabWorkingLabel?: (terminalId: string, value: string | null) => void
   otherProjectHistory?: ReactNode
   fileJournalSessions?: readonly SessionSummary[]
+  savedWorkTabs?: ReactNode
   onReorderTabs?: (draggedId: string, targetId: string) => void
   onDiscardSwitchRecovery: (terminalId: string) => void
   onCloseTab: (terminalId: string) => void
@@ -70,6 +71,7 @@ interface TerminalWorkspaceProps {
   onOpenFolder: () => void
   bookmarkSessions?: SessionSummary[]
   onOpenBookmark?: OpenProjectBookmark
+  onReadShortcut?: (session: SessionSummary) => void
   transcriptReaderOpen?: boolean
   onCompareSavedAnswers?: () => void
   onOpenProjectPromptDraft?: () => void
@@ -150,6 +152,7 @@ export function TerminalWorkspace({
   workspaceSessions,
   otherProjectHistory,
   fileJournalSessions,
+  savedWorkTabs,
   onDiscardSwitchRecovery,
   onCloseTab,
   onCloseSuccessfulTabs,
@@ -164,6 +167,7 @@ export function TerminalWorkspace({
   onOpenFolder,
   bookmarkSessions,
   onOpenBookmark,
+  onReadShortcut,
   transcriptReaderOpen,
   onCompareSavedAnswers,
   onOpenProjectPromptDraft,
@@ -470,6 +474,8 @@ export function TerminalWorkspace({
           onReconnectWorkspace={onReconnectWorkspace}
           onReadTranscript={onReadTranscript}
           onOpenBookmark={onOpenBookmark}
+          onReadShortcut={onReadShortcut}
+          shortcutSessions={workspaceSessions}
           transcriptReaderOpen={transcriptReaderOpen}
           bookmarkSessions={bookmarkSessions}
           onReveal={onReveal}
@@ -478,6 +484,7 @@ export function TerminalWorkspace({
           fileJournalSessions={fileJournalSessions}
           sessions={homeSessions}
           otherProjectHistory={otherProjectHistory}
+          savedWorkTabs={savedWorkTabs}
           workspace={selectedWorkspace}
         />
       </main>
@@ -993,6 +1000,8 @@ export function TerminalWorkspace({
               onReconnectWorkspace={onReconnectWorkspace}
               onReadTranscript={onReadTranscript}
               onOpenBookmark={onOpenBookmark}
+              onReadShortcut={onReadShortcut}
+              shortcutSessions={workspaceSessions}
               transcriptReaderOpen={transcriptReaderOpen}
               bookmarkSessions={bookmarkSessions}
               onError={onError}
@@ -1002,6 +1011,7 @@ export function TerminalWorkspace({
               fileJournalSessions={fileJournalSessions}
               sessions={homeSessions}
               otherProjectHistory={otherProjectHistory}
+              savedWorkTabs={savedWorkTabs}
               workspace={selectedWorkspace}
             />
           )}

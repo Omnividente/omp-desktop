@@ -28,6 +28,7 @@ import {
 import { localeTag } from "./uiUtils"
 import { AgentDefinitionPassport } from "./AgentDefinitionPassport"
 import { ModelPicker } from "./ModelPicker"
+import { ModelContextEditor } from "./ModelContextEditor"
 import { useModalFocus } from "./useModalFocus"
 import { SupportEnvironmentReport } from "./SupportEnvironmentReport"
 import "./WorkspaceDialogs.css"
@@ -499,11 +500,16 @@ export function SettingsPanel({
     revisions.set(field, (revisions.get(field) ?? 0) + 1)
   }
   const [saving, setSaving] = useState(false)
+  const [writingModelContext, setWritingModelContext] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saveSucceeded, setSaveSucceeded] = useState(false)
   const [loadingConfig, setLoadingConfig] = useState(false)
   const [loadingSlow, setLoadingSlow] = useState(false)
   const [ompConfig, setOmpConfig] = useState<OmpConfigSnapshot | null>(initialOmpConfig)
+  const latestOmpConfig = useRef(ompConfig)
+  useLayoutEffect(() => {
+    latestOmpConfig.current = ompConfig
+  }, [ompConfig])
   const configGenerationRef = useRef(0)
   const disposedRef = useRef(false)
   const configRuntimeRef = useRef<RuntimeInfo | null>(initialOmpConfig ? runtime : null)
@@ -849,6 +855,10 @@ export function SettingsPanel({
       },
     }))
   const credentials = useMemo(() => ompConfig?.credentials ?? [], [ompConfig?.credentials])
+  const providerFileReadOnly = ompConfig?.warnings.some(
+    ({ code }) =>
+      code === "omp_custom_provider_profile_read_only" || code === "omp_agent_directory_failed",
+  )
   const visibleCredentials = useMemo(
     () => credentials.filter((credential) => !removedCustomProviders.includes(credential.provider)),
     [credentials, removedCustomProviders],
@@ -1164,7 +1174,7 @@ export function SettingsPanel({
   if (unaddedKeyDraft) draftReview.push("settingsDraftUnaddedKey")
   const requestDismiss = () => {
     // An in-flight write is not cancelled by closing. Never queue a close for its ACK.
-    if (saving || discardOpen) return
+    if (saving || writingModelContext || discardOpen) return
     if (!hasUnsavedDraft) {
       onClose()
       return
@@ -1399,6 +1409,32 @@ export function SettingsPanel({
     } finally {
       if (!disposedRef.current) setSaving(false)
     }
+  }
+
+  const acceptVerifiedContext = (target: OmpModelInfo, before: number, after: number) => {
+    if (disposedRef.current) return
+    const current = latestOmpConfig.current
+    if (!current) return
+    const update = (model: OmpModelInfo) =>
+      model.provider === target.provider &&
+      model.id === target.id &&
+      model.selector === target.selector &&
+      model.kind === target.kind &&
+      model.contextWindow === before
+        ? { ...model, contextWindow: after }
+        : model
+    const next = {
+      ...current,
+      models: current.models.map(update),
+      roles: current.roles.map((role) => ({
+        ...role,
+        model: role.model ? update(role.model) : role.model,
+      })),
+    }
+    invalidateConfig()
+    setLoadingConfig(false)
+    setOmpConfig(next)
+    onConfigLoaded?.(next)
   }
 
   const renderRole = (role: OmpRoleInfo) => (
@@ -2261,6 +2297,19 @@ export function SettingsPanel({
                   </section>
 
                   {ompConfig && (
+                    <ModelContextEditor
+                      blocked={hasUnsavedDraft || loadingConfig || saving}
+                      language={language}
+                      models={ompConfig.models}
+                      supported={runtime.platform === "linux"}
+                      manualOnly={runtime.platform === "windows"}
+                      onApplyStart={() => setWritingModelContext(true)}
+                      onApplyEnd={() => setWritingModelContext(false)}
+                      onApplied={acceptVerifiedContext}
+                    />
+                  )}
+
+                  {ompConfig && (
                     <section className="settings-section settings-fallbacks-section">
                       <div className="settings-section-heading">
                         <div>
@@ -2951,6 +3000,7 @@ export function SettingsPanel({
                                 {credential.custom && (
                                   <button
                                     className="button danger provider-remove-button"
+                                    disabled={providerFileReadOnly}
                                     onClick={() => void removeCustomProvider(credential.provider)}
                                     type="button"
                                   >
@@ -2994,6 +3044,7 @@ export function SettingsPanel({
                           <input
                             aria-describedby="custom-provider-id-help"
                             autoComplete="off"
+                            disabled={providerFileReadOnly}
                             onChange={(event) => setCustomProviderId(event.target.value)}
                             placeholder="my-gateway"
                             spellCheck={false}
@@ -3009,6 +3060,7 @@ export function SettingsPanel({
                         <div className="path-field">
                           <input
                             autoComplete="off"
+                            disabled={providerFileReadOnly}
                             onChange={(event) => setCustomProviderUrl(event.target.value)}
                             placeholder="https://gateway.example.com/v1"
                             spellCheck={false}
@@ -3020,6 +3072,7 @@ export function SettingsPanel({
                         <span>{t(language, "customProviderApi")}</span>
                         <div className="path-field select-field">
                           <select
+                            disabled={providerFileReadOnly}
                             aria-describedby="custom-provider-api-help"
                             onChange={(event) =>
                               setCustomProviderApi(
@@ -3051,6 +3104,7 @@ export function SettingsPanel({
                         <div className="path-field">
                           <input
                             autoComplete="new-password"
+                            disabled={providerFileReadOnly}
                             onChange={(event) => setCustomProviderKey(event.target.value)}
                             placeholder={t(language, "keyValue")}
                             spellCheck={false}
@@ -3164,7 +3218,7 @@ export function SettingsPanel({
             </button>
             <button
               className="button primary"
-              disabled={saving || !hasChanges}
+              disabled={saving || writingModelContext || !hasChanges}
               onClick={() => void save()}
               type="button"
             >

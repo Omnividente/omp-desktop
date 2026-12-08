@@ -1,8 +1,29 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import { readFile } from "node:fs/promises"
 import { Session } from "node:inspector/promises"
 import test from "node:test"
-import { callWebviewFunction, readPinnedInstaller } from "./production-smoke-guards.mjs"
+import {
+  BASE_IDENTITY,
+  callWebviewFunction,
+  readPinnedInstaller,
+  TARGET_TAG,
+  TARGET_VERSION,
+} from "./production-smoke-guards.mjs"
+import { compareStableVersions } from "./run-updater-e2e.mjs"
+
+test("pins the stable, diagnostic and candidate versions for the same release cycle", async () => {
+  assert.equal(BASE_IDENTITY.tag, `v${BASE_IDENTITY.version}`)
+  assert.notEqual(BASE_IDENTITY.tag, TARGET_TAG)
+  assert.equal(TARGET_TAG, `v${TARGET_VERSION}`)
+  assert(compareStableVersions(TARGET_VERSION, BASE_IDENTITY.version) > 0)
+  assert.match(BASE_IDENTITY.commit, /^[a-f0-9]{40}$/)
+  assert.match(BASE_IDENTITY.tagObjectSha, /^[a-f0-9]{40}$/)
+  assert(Number.isSafeInteger(BASE_IDENTITY.releaseId) && BASE_IDENTITY.releaseId > 0)
+  const source = await readFile(new URL("../../src-tauri/src/updater_e2e.rs", import.meta.url), "utf8")
+  const probe = source.match(/^const PRODUCTION_PROBE_VERSION: &str = "([^"]+)";$/m)
+  assert.equal(probe?.[1], BASE_IDENTITY.version, "Rust diagnostic floor differs from stable")
+})
 
 const fixture = Buffer.from("Text fixture – проверка\n", "utf8")
 const digestOf = (value) => createHash("sha256").update(value).digest("hex")

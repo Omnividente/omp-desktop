@@ -186,7 +186,7 @@ OMP Desktop is an independent open-source project, separate from the official Oh
 
 ## Development
 
-Built with **Tauri 2, Rust, React, TypeScript, and xterm.js**. Requirements: Node.js 22.13.0+ on the 22.x line (or 24+), Rust 1.95+, and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). Install OMP to exercise live sessions.
+Built with **Tauri 2, Rust, React, TypeScript, and xterm.js**. Requirements: Node.js 22.22.2+ on the 22.x line, 24.15.0+ on the 24.x line, or Node.js 26+. Use Rust 1.95+ and install the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). Install OMP to exercise live sessions.
 
 ```bash
 npm ci
