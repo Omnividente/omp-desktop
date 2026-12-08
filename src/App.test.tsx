@@ -2720,8 +2720,11 @@ describe("App lifecycle serialization", () => {
     ["autoHide", "ru", ".project-remove"],
     ["autoHide", "en", ".project-actions button:first-child"],
     ["autoHide", "en", ".project-remove"],
+    ["expanded", "ru", ".project-rail-resize.is-width [role=separator]"],
+    ["expanded", "en", ".project-rail-resize.is-height [role=separator]"],
+    ["autoHide", "ru", ".project-rail-resize.is-height [role=separator]"],
   ] as const)(
-    "keeps focus visible when collapsing %s from a project action in %s (%s)",
+    "keeps focus visible when collapsing %s from a rail control in %s (%s)",
     async (railMode, language, selector) => {
       const initial = {
         ...bootstrap,

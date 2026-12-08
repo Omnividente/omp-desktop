@@ -1196,10 +1196,15 @@ function App() {
   const focusPersistentRailControl = useCallback(() => {
     const activeElement = document.activeElement
     if (!(activeElement instanceof HTMLElement)) return
-    const rail = activeElement.closest<HTMLElement>(".project-rail")
+    const widthResize = activeElement.closest(".project-rail-resize.is-width")
+    const rail =
+      activeElement.closest<HTMLElement>(".project-rail") ??
+      widthResize?.parentElement?.querySelector<HTMLElement>(":scope > .project-rail")
     if (
       !rail ||
-      !activeElement.closest(".project-actions, .project-sessions, .project-search, .project-order")
+      !activeElement.closest(
+        ".project-actions, .project-sessions, .project-search, .project-order, .project-rail-resize",
+      )
     )
       return
     rail.querySelector<HTMLButtonElement>(".rail-open-folder")?.focus()
