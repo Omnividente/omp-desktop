@@ -2279,7 +2279,7 @@ describe("SettingsPanel configuration generations", () => {
     const refresh = deferred<OmpConfigSnapshot>()
     refreshOmpConfigMock.mockReturnValueOnce(refresh.promise)
     saveSettingsBundleMock.mockResolvedValue(saveResult(snapshot))
-    await renderPanel(runtime, settings, false, snapshot)
+    await renderPanel({ ...runtime, platform: "linux" }, settings, false, snapshot)
     act(() => container.querySelector<HTMLButtonElement>(".runtime-card button")!.click())
     act(() => container.querySelector<HTMLButtonElement>("#settings-tab-models")!.click())
     act(() =>
@@ -2321,9 +2321,17 @@ describe("SettingsPanel configuration generations", () => {
       "extra-role",
     )
     expect(container.querySelector('[data-agent="security-reviewer"]')).not.toBeNull()
-    expect(
-      container.querySelectorAll(".settings-models-controls > .settings-section"),
-    ).toHaveLength(3)
+    for (const section of [
+      ".settings-models-section",
+      ".model-context-editor",
+      ".settings-fallbacks-section",
+      ".settings-auxiliary-section",
+    ]) {
+      expect(container.querySelectorAll(`.settings-models-controls > ${section}`)).toHaveLength(1)
+    }
+    expect(container.querySelector<HTMLFieldSetElement>(".model-context-fields")?.disabled).toBe(
+      true,
+    )
     expect(
       container.querySelector<HTMLButtonElement>('[data-role="default"] .model-picker-trigger')!
         .textContent,
@@ -2882,6 +2890,35 @@ describe("SettingsPanel configuration generations", () => {
       expect(saveSettingsBundleMock).toHaveBeenCalledOnce()
       expect(onSaved).toHaveBeenCalledOnce()
       expect(container.querySelector(".settings-save-error")).toBeNull()
+    },
+  )
+
+  it.each(["omp_custom_provider_profile_read_only", "omp_agent_directory_failed"])(
+    "displays provider information but disables file edits for %s",
+    async (code) => {
+      confirmMock.mockClear()
+      loadOmpConfigMock.mockResolvedValue({
+        ...ompConfig,
+        warnings: [{ source: "providers", code, message: "Synthetic read-only profile" }],
+      })
+      await renderPanel()
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
+      expect(container.querySelector(".provider-credential-list")?.textContent).toContain(
+        "codex-lb",
+      )
+      const remove = container.querySelector<HTMLButtonElement>(".provider-remove-button")!
+      expect(remove.disabled).toBe(true)
+      act(() => remove.click())
+      expect(confirmMock).not.toHaveBeenCalled()
+      const fields = Array.from(
+        container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+          ".custom-provider-form input, .custom-provider-form select",
+        ),
+      )
+      expect(fields).toHaveLength(4)
+      expect(fields.every((field) => field.disabled)).toBe(true)
+      expect(container.textContent).toContain("Synthetic read-only profile")
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
     },
   )
 

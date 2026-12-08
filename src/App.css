@@ -7325,3 +7325,44 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   padding: 0.5rem 0.65rem;
   font-weight: 600;
 }
+
+.model-context-toggle {
+  justify-self: start;
+  font-weight: 600;
+}
+
+.model-context-fields,
+.model-context-plan {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.model-context-fields select,
+.model-context-fields input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.model-context-plan {
+  overflow-wrap: anywhere;
+}
+
+.model-context-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-context-plan-file,
+.model-context-manual-yaml {
+  overflow-wrap: anywhere;
+}
+
+.model-context-manual-yaml {
+  max-width: 100%;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre;
+  background: var(--panel);
+}
