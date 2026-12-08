@@ -107,10 +107,11 @@ jobs:
                   raise RuntimeError("English preference was not saved")
               missing=["OMP unavailable","Set the executable path below"]
               proof["missingBeforeOldObservation"]=present(pid,missing,use_copy=True,retry=False,need=False).get("error","pass")
+              proof["missingProbeLabelBeforeFocus"]=present(pid,["OMP probe failures"],retry=False,need=False).get("error","pass")
               present(pid,[],"missing-before-focus")
               command(pid,"focus",name="How to install OMP",kind="button")
               present(pid,missing,"missing-after-focus",use_copy=True)
-              proof["missingProbeLabel"]=present(pid,["OMP probe failures"],retry=False,need=False).get("error","pass")
+              proof["missingProbeLabel"]=present(pid,["OMP probe failures"],retry=False).get("error","pass")
               command(pid,"focus",name="Cancel",kind="button")
               command(pid,"shortcut",name="previous-control")
               command(pid,"value",name="OMP executable",controlId="omp-executable",kind="edit",expected="")
