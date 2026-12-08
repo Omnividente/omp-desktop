@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom"
 import { StartupWorkspaceRecovery } from "./StartupWorkspaceRecovery"
 import type { StartupWorkspaceWarning } from "./types"
-import type { KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react"
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useDesktopTheme } from "./useDesktopTheme"
 import { SavedAnswerComparison } from "./SavedAnswerComparison"
@@ -78,6 +78,7 @@ import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectSwitcher } from "./ProjectSwitcher"
 import { ProjectRail } from "./ProjectRail"
+import { ProjectRailResize, readProjectRailSize } from "./ProjectRailResize"
 import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
 import { projectDraftMessageText } from "./projectPromptDraft"
 import {
@@ -641,6 +642,7 @@ function App() {
   const resourceHealthPendingRefreshRef = useRef<(() => void) | null>(null)
   const [railAutoOpen, setRailAutoOpen] = useState(false)
   const [railModeSaving, setRailModeSaving] = useState(false)
+  const [railWidth, setRailWidth] = useState(() => readProjectRailSize("width"))
 
   const [presetEditor, setPresetEditorWorkspace] = useState<WorkspaceSummary | null>(null)
   const presetEditorWorkspace =
@@ -4269,7 +4271,14 @@ function App() {
         )}
       </div>
 
-      <div className={`workbench rail-${railMode === "autoHide" ? "auto-hide" : railMode}`}>
+      <div
+        className={`workbench rail-${railMode === "autoHide" ? "auto-hide" : railMode}`}
+        style={
+          railWidth === null
+            ? undefined
+            : ({ "--rail-preferred-width": `${railWidth}px` } as CSSProperties)
+        }
+      >
         <ProjectRail
           autoHidePaused={
             dialogueSearchOpen ||
@@ -4494,6 +4503,9 @@ function App() {
           }}
           workspaces={payload.workspaces}
         />
+        {railMode === "expanded" && (
+          <ProjectRailResize dimension="width" lang={lang} onChange={setRailWidth} />
+        )}
         <TerminalWorkspace
           activeTabId={activeTabId}
           focusRequest={terminalFocusRequest}
