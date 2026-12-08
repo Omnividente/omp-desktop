@@ -1,8 +1,15 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 
-// This harness admits only the exact release candidate above the pinned base.
-export const TARGET_VERSION = "0.10.0"
+// Only the next candidate above this exact immutable stable release is admitted.
+export const BASE_IDENTITY = Object.freeze({
+  tag: "v0.10.0",
+  version: "0.10.0",
+  commit: "cd1ab21dd324d98deb8c6a6cc3a630f837fe213a",
+  tagObjectSha: "8d670f95d3b5e6bf9621b9a52210e9a0fb96697d",
+  releaseId: 472998918,
+})
+export const TARGET_VERSION = "0.10.1"
 export const TARGET_TAG = `v${TARGET_VERSION}`
 
 // Treat a response as data until both its byte budget and pinned digest pass.
