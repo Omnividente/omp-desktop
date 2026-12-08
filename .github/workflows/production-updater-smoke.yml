@@ -118,7 +118,7 @@ jobs:
       - name: Install frontend dependencies for diagnostic client
         working-directory: acceptance-harness
         run: npm ci
-      - name: Build unsigned same-source PROBE (not shipped v0.9.16) with production trust unchanged
+      - name: Build unsigned same-source PROBE (not the shipped stable binary) with production trust unchanged
         working-directory: acceptance-harness
         shell: bash
         env:
@@ -151,13 +151,13 @@ jobs:
           }
           await appendFile(process.env.GITHUB_ENV, `PRODUCTION_PROBE_PATH=${path}\n`);
           NODE
-      - name: Windows exact candidate onboarding then shipped v0.9.16 state and separate PROBE actual SDK relaunch
+      - name: Windows exact candidate onboarding then shipped stable state and separate PROBE actual SDK relaunch
         if: runner.os == 'Windows'
         env:
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json
         working-directory: production-target
         run: node ../acceptance-harness/.github/scripts/run-production-native-smoke.mjs
-      - name: Linux exact candidate onboarding then shipped v0.9.16 state and separate PROBE actual SDK relaunch
+      - name: Linux exact candidate onboarding then shipped stable state and separate PROBE actual SDK relaunch
         if: runner.os == 'Linux'
         env:
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json

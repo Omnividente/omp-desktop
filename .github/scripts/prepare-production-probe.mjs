@@ -5,7 +5,7 @@ import { createHash } from "node:crypto"
 import { readFile, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve, isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
-import { TARGET_VERSION } from "./production-smoke-guards.mjs"
+import { BASE_IDENTITY, TARGET_VERSION } from "./production-smoke-guards.mjs"
 
 const harness = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const target = resolve(process.cwd())
@@ -93,7 +93,7 @@ async function inputs() {
     schemaVersion: 1,
     targetSource: process.env.PRODUCTION_TARGET_SHA,
     probeSource: process.env.PRODUCTION_HARNESS_SHA,
-    probeVersion: "0.9.16",
+    probeVersion: BASE_IDENTITY.version,
     targetVersion: TARGET_VERSION,
     releaseId: process.env.PRODUCTION_TARGET_RELEASE_ID,
     trust: "unchanged-production",
@@ -132,7 +132,7 @@ try {
     // Only the diagnostic version floor, unsigned diagnostic packaging, and an
     // about:blank PROBE window. No plugins/key/identity/endpoints/security overlay.
     const value = {
-      version: "0.9.16",
+      version: BASE_IDENTITY.version,
       bundle: { createUpdaterArtifacts: false },
       app: {
         windows: [

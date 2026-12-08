@@ -7,7 +7,7 @@ import { Readable, Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { TARGET_TAG, TARGET_VERSION } from "./production-smoke-guards.mjs"
+import { BASE_IDENTITY as baseIdentity, TARGET_TAG, TARGET_VERSION } from "./production-smoke-guards.mjs"
 import { classifyReleaseAsset, verifyReleaseAssets } from "./verify-release-assets.mjs"
 
 const execFileAsync = promisify(execFile)
@@ -15,13 +15,6 @@ const repository = "Omnividente/omp-desktop"
 const apiRoot = `https://api.github.com/repos/${repository}`
 const harnessRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const targetRoot = resolve(process.cwd())
-const baseIdentity = {
-  tag: "v0.9.16",
-  version: "0.9.16",
-  commit: "88a950ab3394b763d835ec2c120c6109acca54f3",
-  tagObjectSha: "3e15c3b8ab28e5413ce577c1e081f1f6184b2f44",
-  releaseId: 453930784,
-}
 const endpoint = `https://github.com/${repository}/releases/latest/download/latest.json`
 const manifestName = "release-assets-manifest.json"
 let stage = "inputs"
