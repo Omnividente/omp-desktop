@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     fmt,
     io::{self, Read},
+    path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
@@ -80,6 +81,41 @@ impl CommandLimits {
             stderr_limit: output_limit,
         }
     }
+}
+
+/// Let the same OMP executable and environment that handle settings choose the
+/// active agent directory. Profiles, custom roots and runtime launchers can all
+/// override the otherwise conventional ~/.omp/agent path.
+pub(crate) fn resolve_omp_agent_directory(
+    executable: &str,
+    env: &HashMap<String, String>,
+) -> Result<PathBuf, String> {
+    let output = run_omp_command(executable, &["config", "path"], env, OmpOperation::Config)
+        .map_err(|error| {
+            format!(
+                "[{}] Не удалось определить активный каталог OMP",
+                error.code()
+            )
+        })?;
+    if !output.status.success() {
+        return Err("Не удалось определить активный каталог OMP".to_owned());
+    }
+    parse_omp_agent_directory(&output.stdout)
+        .ok_or_else(|| "OMP вернул некорректный путь активного каталога".to_owned())
+}
+
+fn parse_omp_agent_directory(stdout: &[u8]) -> Option<PathBuf> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    // Do not trim arbitrary whitespace: it may be part of the actual directory.
+    let path = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    let path = PathBuf::from(path);
+    path.is_absolute().then_some(path)
 }
 
 pub struct OmpCommandOutput {
@@ -443,6 +479,32 @@ fn join_reader(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_directory_stdout_must_be_one_absolute_lossless_path() {
+        #[cfg(unix)]
+        let absolute = "/tmp/Omp profile ";
+        #[cfg(windows)]
+        let absolute = r"C:\Users\Sample User\Omp profile";
+        for ending in ["", "\n", "\r\n"] {
+            let output = format!("{absolute}{ending}");
+            assert_eq!(
+                parse_omp_agent_directory(output.as_bytes()),
+                Some(PathBuf::from(absolute))
+            );
+        }
+        for bad in [
+            b"".as_slice(),
+            b"relative/agent",
+            b"\xff",
+            format!("{absolute}\nlogging").as_bytes(),
+            format!("Banner\n{absolute}\n").as_bytes(),
+            format!("{absolute}\0").as_bytes(),
+        ] {
+            assert!(parse_omp_agent_directory(bad).is_none());
+        }
+    }
+
     use std::{ffi::OsStr, io::Cursor};
 
     #[test]

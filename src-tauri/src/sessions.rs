@@ -355,6 +355,7 @@ fn encode_relative_session_dir_name(prefix: &str, relative: &str) -> String {
 enum AtomicWriteMode {
     Regular,
     Private,
+    PreserveExistingAccess,
 }
 
 pub(crate) fn atomic_write_file(destination: &Path, contents: &[u8]) -> Result<(), String> {
@@ -366,6 +367,19 @@ pub(crate) fn atomic_write_private_file(destination: &Path, contents: &[u8]) -> 
         destination,
         contents,
         AtomicWriteMode::Private,
+        replace_file_atomically,
+    )
+}
+
+pub(crate) fn replace_existing_file_preserving_access(
+    destination: &Path,
+    contents: &[u8],
+) -> Result<(), String> {
+    crate::model_file_access::require_supported()?;
+    atomic_write_file_with_mode(
+        destination,
+        contents,
+        AtomicWriteMode::PreserveExistingAccess,
         replace_file_atomically,
     )
 }
@@ -461,9 +475,17 @@ where
     })?;
 
     let result = (|| -> io::Result<()> {
+        let preserved_permissions = if mode == AtomicWriteMode::PreserveExistingAccess {
+            Some(crate::model_file_access::preserve(
+                destination,
+                &temporary_file,
+            )?)
+        } else {
+            permissions
+        };
         temporary_file.write_all(contents)?;
         temporary_file.flush()?;
-        if let Some(permissions) = permissions {
+        if let Some(permissions) = preserved_permissions {
             temporary_file.set_permissions(permissions)?;
         }
         temporary_file.sync_all()?;

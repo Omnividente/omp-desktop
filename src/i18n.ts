@@ -65,6 +65,29 @@ export const UI_TEXT = {
       "Не удалось подтвердить выбранную сессию. Обновите список проектов и попробуйте снова.",
     projectDialogueMatchMissing:
       "Найденное сообщение больше не доступно в загруженной истории. Закройте окно и повторите поиск.",
+    modelContextManualHelp:
+      "Desktop проверит точную модель и подготовит вставку в файл моделей, не редактируя его. Это окно контекста в новых сессиях OMP, а не лимит Sub2API.",
+    modelContextManualPosition:
+      "Вставьте блок перед строкой {line}, не меняя отступы. Путь взят из последнего успешного чтения настроек OMP, значения из файла. После смены OMP или профиля перечитайте настройки. Если файл менялся, подготовьте новый план.",
+    modelContextCopyInsertion: "Скопировать блок YAML",
+    modelContextLinuxOnly:
+      "Редактирование пока доступно только в Linux. Здесь файл моделей не меняется.",
+    modelContextTitle: "Окно контекста одной модели",
+    modelContextHelp:
+      "Для новых сессий активного профиля OMP. Поддерживаются явно описанные текстовые модели. Это не лимит запроса, тарифа или прокси.",
+    modelContextBlocked:
+      "Сначала сохраните или отмените изменения настроек и дождитесь обновления каталога.",
+    modelContextSearch: "Найти модель по имени или провайдеру",
+    modelContextModel: "Точная запись каталога",
+    modelContextChoose: "Выберите модель",
+    modelContextNoModels: "Нет подходящих моделей",
+    modelContextRefine: "Показаны первые 25 моделей. Уточните поиск.",
+    modelContextRequested: "Новое окно, токены (от 32 768)",
+    modelContextPreview: "Проверить уменьшение",
+    modelContextRestore: "Проверить возврат исходного окна",
+    modelContextApply: "Применить к модели",
+    modelContextChecking: "Проверяю в OMP…",
+    modelContextConfirmed: "OMP подтвердил окно",
     modelPassportInputRate: "Входной токен",
     modelPassportOutputRate: "Выходной токен",
     modelPassportCacheReadRate: "Чтение кэша",
@@ -1403,6 +1426,29 @@ export const UI_TEXT = {
       "Could not verify the selected session. Refresh the project list and try again.",
     projectDialogueMatchMissing:
       "The matched message is no longer in the loaded history. Close this window and search again.",
+    modelContextManualHelp:
+      "Desktop checks the exact model and prepares an insertion for the model file without editing it. This is the context window for new OMP sessions, not a Sub2API limit.",
+    modelContextManualPosition:
+      "Insert before line {line} without changing indentation. The file path is from the last successful OMP settings load; the values are from the file. Reload settings after changing OMP or its profile. If the file changed, prepare a new plan.",
+    modelContextCopyInsertion: "Copy YAML insertion",
+    modelContextLinuxOnly:
+      "Editing is currently available only on Linux. The models file is not changed here.",
+    modelContextTitle: "Context window for one model",
+    modelContextHelp:
+      "For new sessions in the active OMP profile. Only explicitly configured text models are supported. This is not a request, billing, or proxy limit.",
+    modelContextBlocked:
+      "Save or discard settings edits and wait for the catalog to finish loading.",
+    modelContextSearch: "Find a model by name or provider",
+    modelContextModel: "Exact catalog entry",
+    modelContextChoose: "Choose a model",
+    modelContextNoModels: "No matching models",
+    modelContextRefine: "Showing the first 25 models. Refine your search.",
+    modelContextRequested: "New window, tokens (at least 32,768)",
+    modelContextPreview: "Preview reduction",
+    modelContextRestore: "Preview restoring original window",
+    modelContextApply: "Apply to model",
+    modelContextChecking: "Checking in OMP…",
+    modelContextConfirmed: "OMP confirmed the window",
     modelPassportInputRate: "Input",
     modelPassportOutputRate: "Output",
     modelPassportCacheReadRate: "Cache read",
@@ -2725,6 +2771,27 @@ export const UI_TEXT = {
     otherProjectHistoryMoreMatches: "仅显示前八条匹配结果。请缩小搜索范围以查找其他结果。",
     otherProjectHistoryChanged: "无法验证所选会话。请刷新项目列表并重试。",
     projectDialogueMatchMissing: "已匹配的消息不在当前加载的历史记录中。请关闭此窗口并重新搜索。",
+    modelContextManualHelp:
+      "Desktop 会检查确切的模型并准备模型文件的插入片段，不会编辑文件。这是新 OMP 会话的上下文窗口，不是 Sub2API 限制。",
+    modelContextManualPosition:
+      "在第 {line} 行之前插入，不要更改缩进。文件路径来自上次成功加载的 OMP 设置，数值来自文件。更改 OMP 或配置后请重新加载设置。如果文件已更改，请重新生成方案。",
+    modelContextCopyInsertion: "复制 YAML 插入片段",
+    modelContextLinuxOnly: "目前仅可在 Linux 上编辑。此处不会更改模型文件。",
+    modelContextTitle: "单个模型的上下文窗口",
+    modelContextHelp:
+      "适用于当前 OMP 配置中的新会话。仅支持显式配置的文本模型。不限制请求、计费或代理。",
+    modelContextBlocked: "请先保存或放弃设置更改，并等待目录加载完成。",
+    modelContextSearch: "按名称或提供商查找模型",
+    modelContextModel: "准确的目录条目",
+    modelContextChoose: "选择模型",
+    modelContextNoModels: "没有匹配的模型",
+    modelContextRefine: "仅显示前 25 个模型。请缩小搜索范围。",
+    modelContextRequested: "新窗口（至少 32,768 个词元）",
+    modelContextPreview: "预览缩减",
+    modelContextRestore: "预览恢复原始窗口",
+    modelContextApply: "应用到模型",
+    modelContextChecking: "正在 OMP 中检查…",
+    modelContextConfirmed: "OMP 已确认窗口",
     modelComparisonTitle: "比较元数据",
     modelComparisonSelected: "已选择",
     modelComparisonCandidate: "预览",

@@ -172,6 +172,18 @@ pub fn settings_snapshot(app: &AppHandle, state: &SettingsState) -> Result<AppSe
     })
 }
 
+/// Read an already loaded configuration without migrations, recovery, or publication.
+pub(crate) fn with_committed_settings_read<T>(
+    state: &SettingsState,
+    operation: impl FnOnce(&AppSettings) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = state.lock_mutation();
+    let snapshot = state
+        .committed_snapshot()
+        .ok_or_else(|| "Настройки Desktop ещё не загружены.".to_owned())?;
+    operation(&snapshot)
+}
+
 pub fn with_settings_transaction<T, F>(
     app: &AppHandle,
     state: &SettingsState,

@@ -5,6 +5,9 @@ mod content_links;
 mod desktop_updater;
 mod diagnostics;
 mod dialogue_export;
+mod model_context;
+mod model_context_patch;
+mod model_file_access;
 mod models;
 mod omp_bridge;
 mod omp_command;
@@ -13,6 +16,7 @@ mod project_instructions;
 mod project_prompts;
 mod project_worktrees;
 mod provider_config;
+mod provider_yaml_splice;
 mod resource_health;
 mod runtime_approval;
 mod saved_branch;
@@ -2840,6 +2844,7 @@ pub fn run() {
             app.manage(SettingsState::new_uninitialized());
             app.manage(desktop_updater::DesktopUpdaterState::default());
             app.manage(omp_bridge::ModelCatalogState::default());
+            app.manage(model_context::ContextPlans::default());
             app.manage(StartupWorkspace(Mutex::new(StartupWorkspaceIntent::new(
                 startup_workspace(&std::env::args().collect::<Vec<_>>()),
             ))));
@@ -2889,6 +2894,8 @@ pub fn run() {
             project_prompts::read_project_prompt,
             load_omp_config,
             refresh_omp_config,
+            model_context::preview_model_context,
+            model_context::apply_model_context,
             check_omp_update,
             sample_resource_health,
             desktop_updater::desktop_update_status,
