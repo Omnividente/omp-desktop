@@ -192,7 +192,8 @@ impl SavedBranchCapture {
             return None;
         }
         let parent = match value.get("parentId")? {
-            Value::Null if self.nodes.is_empty() => None,
+            // Rewind can start a new root in the same version-3 journal.
+            Value::Null => None,
             p => Some(id(p)?.to_owned()),
         };
         if parent.as_ref().is_some_and(|p| !self.nodes.contains_key(p)) {
@@ -289,10 +290,10 @@ mod tests {
     }
 
     #[test]
-    fn does_not_guess_at_lost_ids_legacy_multiple_roots_or_non_native_rows() {
+    fn does_not_guess_at_lost_ids_or_non_native_rows() {
         for invalid in [
             json!({"type":"custom","id":"x","parentId":"missing"}),
-            json!({"type":"custom","id":"x","parentId":null}),
+            json!({"type":"custom","id":"x"}),
             json!({"type":"custom","id":"x","parentId":"left","activeLeafId":"missing"}),
             json!({"type":"custom","id":"left","parentId":"right"}),
             json!({"type":"custom","id":"x","parentId":"right","activeLeafId":null}),

@@ -8955,6 +8955,68 @@ mod tests {
     }
 
     #[test]
+    fn saved_branch_projects_a_rewind_to_the_virtual_root_without_losing_dialogue() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-saved-rewind-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.jsonl");
+        let old = [
+            r#"{"type":"session","version":3,"id":"rewind","cwd":"/test/project","timestamp":"2026-01-01T00:00:00.000Z"}"#,
+            r#"{"type":"message","id":"old-q","parentId":null,"message":{"role":"user","content":"old prompt"}}"#,
+            r#"{"type":"message","id":"old-a","parentId":"old-q","message":{"role":"assistant","content":"old answer"}}"#,
+        ];
+        for summary in [false, true] {
+            let mut rows = old.to_vec();
+            if summary {
+                rows.push(r#"{"type":"branch_summary","id":"summary","parentId":null,"fromId":"root","summary":"old branch"}"#);
+            }
+            rows.push(if summary {
+                r#"{"type":"message","id":"new-q","parentId":"summary","message":{"role":"user","content":"new prompt"}}"#
+            } else {
+                r#"{"type":"message","id":"new-q","parentId":null,"message":{"role":"user","content":"new prompt"}}"#
+            });
+            rows.push(r#"{"type":"message","id":"new-a","parentId":"new-q","message":{"role":"assistant","content":"new answer"}}"#);
+            let body = rows.join("\n") + "\n";
+            fs::write(&path, &body).unwrap();
+
+            let normal = read_session_transcript(path.to_str().unwrap(), &root).unwrap();
+            let expected = crate::models::SavedBranchIdentity {
+                file_path: normal.session.file_path.clone(),
+                id: normal.session.id.clone(),
+                cwd: normal.session.cwd.clone(),
+                created_at: normal.session.created_at.clone(),
+            };
+            let dialogue_ids = |transcript: &crate::models::SessionTranscript| {
+                transcript
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        entry.category == crate::models::TranscriptEntryCategory::Dialogue
+                    })
+                    .map(|entry| entry.id.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(dialogue_ids(&normal), ["old-q", "old-a", "new-q", "new-a"]);
+            let branch = super::read_scoped_session_transcript(
+                &expected,
+                crate::models::ScopedTranscriptView::SavedBranch,
+                &root,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(dialogue_ids(&branch), ["new-q", "new-a"]);
+            assert_eq!(fs::read(&path).unwrap(), body.as_bytes());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn transcript_reader_bounds_work_and_marks_the_omitted_middle() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
