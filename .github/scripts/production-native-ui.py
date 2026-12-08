@@ -569,8 +569,16 @@ def main(q):
             run("xdotool", "type", "--clearmodifiers", "--delay", "0", "--", text)
 
         def terminal_focus():
-            # The first console row beside Help avoids provider rows and update notices.
-            click(control(terminal_help, "button", prefix=True), x_offset=-24)
+            guard()
+            inputs = wait_for(lambda: [n for n in nodes() if name(n) == "Terminal input"
+                                       and enabled(n) and state(n, pyatspi.STATE_EDITABLE)
+                                       and state(n, pyatspi.STATE_FOCUSABLE)])
+            require(len(inputs) == 1, "native-terminal-input-count")
+            field = inputs[0]
+            if not state(field, pyatspi.STATE_FOCUSED):
+                require(field.queryComponent().grabFocus(), "native-terminal-input-focus")
+            require(wait_for(lambda: state(field, pyatspi.STATE_FOCUSED)),
+                    "native-terminal-input-focus")
 
         def terminal_type(text):
             # X11/WebKit may drop synthetic keys at zero inter-key delay.
