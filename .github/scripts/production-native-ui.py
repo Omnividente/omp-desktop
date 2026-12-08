@@ -665,23 +665,61 @@ def main(q):
             require(wait_for(closed), "native-folder-dialog-not-closed")
 
         def terminal_close_dialog(action):
-            def owned_dialog():
-                active = run("xdotool", "getactivewindow")
-                if (int(active, 0) == int(xid, 0) or not foreground(active)
-                        or run("xdotool", "getwindowname", active) != "Close OMP Desktop?"):
-                    return None
-                dialogs = [n for n in app if visible(n) and name(n) == "Close OMP Desktop?"]
-                require(len(dialogs) <= 1, "native-terminal-close-dialog-count")
-                return (active, dialogs[0]) if dialogs else None
+            title = "Close OMP Desktop?"
 
-            result = wait_for(owned_dialog)
-            require(result, "native-terminal-close-dialog-unavailable")
-            handle, dialog = result
-            buttons = [n for n in nodes(dialog) if n.getRoleName() == "push button"
-                       and name(n) == action and visible(n) and enabled(n)]
-            require(len(buttons) == 1, "native-terminal-close-button-count")
-            button = buttons[0].queryAction()
-            require(button.nActions == 1, "native-terminal-close-button-action")
+            def managed_dialog():
+                # rfd's GTK message dialog has no WM_TRANSIENT_FOR. Pin the
+                # distinct EWMH client by both its actual title and Desktop PID.
+                handles = []
+                for line in run("wmctrl", "-lp").splitlines():
+                    parts = line.split(None, 4)
+                    if (len(parts) == 5 and parts[4] == title and int(parts[2]) == pid
+                            and int(parts[0], 16) != int(xid, 16)):
+                        handles.append(parts[0])
+                require(len(handles) <= 1, "native-terminal-close-window-count")
+                return handles[0] if handles else None
+
+            handle = wait_for(managed_dialog)
+            require(handle, "native-terminal-close-window-unavailable")
+
+            def close_buttons():
+                try:
+                    # GtkMessageDialog names this AT-SPI alert after its type
+                    # (e.g. "Warning"); the real title is a child label.
+                    app.clear_cache()
+                    dialogs = []
+                    for alert in app:
+                        if (alert.getRoleName() == "alert" and visible(alert)
+                                and state(alert, pyatspi.STATE_MODAL)):
+                            children = nodes(alert)
+                            if any(n.getRoleName() == "label" and name(n) == title and visible(n)
+                                   for n in children):
+                                dialogs.append(children)
+                    require(len(dialogs) <= 1, "native-terminal-close-dialog-count")
+                    if not dialogs:
+                        return None
+                    buttons = {}
+                    for n in dialogs[0]:
+                        if n.getRoleName() == "push button" and visible(n) and enabled(n):
+                            text = name(n)
+                            if text in {"Keep open", "Close and stop"}:
+                                require(text not in buttons, "native-terminal-close-button-count")
+                                buttons[text] = n
+                    return buttons if len(buttons) == 2 else None
+                except (GLib.Error, ValueError):
+                    return None
+
+            buttons = wait_for(close_buttons)
+            require(buttons, "native-terminal-close-confirmation-unavailable")
+            require(managed_dialog() == handle, "native-terminal-close-window-changed")
+            if foreground(xid):
+                # A parentless GTK dialog can map without receiving WM focus.
+                # Activate only this verified dialog, and only from our main window.
+                run("wmctrl", "-ia", handle)
+            require(wait_for(lambda: foreground(handle)), "native-terminal-close-window-not-focused")
+            button = buttons[action].queryAction()
+            require(button.nActions == 1 and button.getName(0) == "click",
+                    "native-terminal-close-button-action")
             guard(handle)
             require(button.doAction(0), "native-terminal-close-button-action")
             require(wait_for(lambda: not any(int(line.split()[0], 16) == int(handle, 0)

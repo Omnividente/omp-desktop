@@ -1121,6 +1121,7 @@ async function main() {
       path: executable,
       sourceProofSha256: await hash(join(evidence, "production-probe-source.json")),
     }
+    stage = "production-probe-startup"
     // After spawn there are NO controller writes to the installation. First
     // target launch must be NSIS/SDK or app.restart(), never a controller launch.
     const child = spawn(
