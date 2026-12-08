@@ -34,5 +34,10 @@
     "tag": "v0.9.15",
     "kind": "superseded-candidate",
     "reason": "The immutable v0.9.15 prerelease is included in published stable v0.9.16; retain the historical tag and assets without promoting this candidate."
+  },
+  {
+    "tag": "v0.11.0",
+    "kind": "orphan-tag",
+    "reason": "Installer builds stopped before uploading assets because the Rust and npm Tauri versions differed. The signed tag and empty draft preserve the failed build record."
   }
 ]

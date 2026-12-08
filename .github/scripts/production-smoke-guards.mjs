@@ -9,7 +9,7 @@ export const BASE_IDENTITY = Object.freeze({
   tagObjectSha: "5797a2638bdcc08f8f27f240a5b52171cbcf4849",
   releaseId: 474197377,
 })
-export const TARGET_VERSION = "0.11.0"
+export const TARGET_VERSION = "0.11.1"
 export const TARGET_TAG = `v${TARGET_VERSION}`
 
 // Treat a response as data until both its byte budget and pinned digest pass.
