@@ -270,6 +270,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - The project sidebar has persisted expanded, compact and auto-hide modes (`Ctrl+B`). Auto-hide and global shortcuts do not interfere with import or transcript dialogs; after removing a workspace, lost focus returns to Open folder without stealing focus from another control the user selected.
 
+- Drag the divider between Projects and Sessions to resize the project list, or use the buttons next to it. With the divider focused, Up and Down adjust the height. Double-click or press Enter to restore the default. Desktop remembers the height after restart.
+
 - The first keyboard navigation link, Skip to workspace, focuses the main landmark, including Home without terminals. It does not select a session or move focus outside a modal or startup-recovery guard.
 
 - Click the current project in the top bar to search all known projects by name or full path, even with the rail hidden. Enter opens a single match; Escape returns to the top bar. Switching opens the project overview without launching or closing a terminal.
