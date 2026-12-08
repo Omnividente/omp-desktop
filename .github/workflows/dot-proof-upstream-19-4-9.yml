@@ -1,0 +1,78 @@
+name: Upstream CLI metadata contract 19.4.8 vs 19.4.9
+on:
+  push:
+    branches: [dot/proof-upstream-19-4-9]
+    paths: ['.github/workflows/dot-proof-upstream-19-4-9.yml']
+permissions: {}
+jobs:
+  cli:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch and hash exact public Linux CLI binaries
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/omp-contract"
+          mkdir -m 700 "$root"
+          for ver in 19.4.8 19.4.9; do
+            curl -fsSL --retry 2 --max-time 100 "https://github.com/can1357/oh-my-pi/releases/download/v$ver/omp-linux-x64" -o "$root/omp-$ver"
+          done
+          cd "$root"
+          printf '%s  %s\n' 'b1e7f6ef160ff8db2795ea34086a4f147909baa7dc57752845edd3a5276b8631' 'omp-19.4.8' 'c75620e4733fb5d49cb2d0690c50758c2594bce64e6c30604b7adc3e9cb5c156' 'omp-19.4.9' | sha256sum --check --strict
+          chmod 700 omp-19.4.8 omp-19.4.9
+      - name: Compare safe read-only Desktop settings contracts
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/omp-contract"
+          python3 - <<'PY'
+          import json, pathlib, os, subprocess
+          fixture="""providers:
+            proof-provider:
+              baseUrl: http://127.0.0.1:9
+              api: openai-completions
+              apiKey: fixture-not-a-secret
+              models:
+                - id: proof-large
+                  contextWindow: 600000
+                  maxTokens: 16000
+          """
+          results=[]
+          for version in ("19.4.8","19.4.9"):
+              root=pathlib.Path.cwd()
+              binary=root/("omp-"+version)
+              home=root/("home-"+version)
+              agent=home/".omp"/"agent"
+              agent.mkdir(parents=True)
+              explicit=home/"explicit"
+              explicit.mkdir()
+              file=agent/"models.yml"
+              file.write_text(fixture)
+              env={"HOME":str(home),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","NO_COLOR":"1","FORCE_COLOR":"0"}
+              def cli(*args, **extra):
+                  return subprocess.run([str(binary),*args],cwd=home,env={**env,**extra},
+                      text=True,capture_output=True,check=True,timeout=45).stdout
+              assert version in cli("--version")
+              assert pathlib.Path(cli("config","path").strip()).resolve()==agent
+              assert pathlib.Path(cli("config","path",PI_CODING_AGENT_DIR=str(explicit)).strip()).resolve()==explicit
+              named=pathlib.Path(cli("config","path",OMP_PROFILE="dot-proof").strip()).resolve()
+              rel=named.relative_to(home)
+              assert named!=agent, str(rel)
+              config=json.loads(cli("config","list","--json"))
+              assert isinstance(config,dict) and len(config)>30
+              human=cli("config","list")
+              assert "input.confirm" in human
+              models=json.loads(cli("models","--json","--kind","all"))
+              if isinstance(models,dict):
+                  models=models["models"]
+              selected=[m for m in models if m.get("provider")=="proof-provider" and m.get("id")=="proof-large"]
+              assert len(selected)==1
+              assert selected[0]["contextWindow"]==600000 and selected[0]["maxTokens"]==16000
+              assert file.read_text()==fixture
+              results.append({"version":version,"defaultAndExplicitPath":True,"namedProfile":str(rel),
+                 "encourageEditsAdvertised":config.get("encourageEdits",{}).get("type"),
+                 "configAndModelContracts":True,"modelFixtureUnchanged":True})
+          assert results[0]["namedProfile"]==results[1]["namedProfile"]
+          assert results[0]["encourageEditsAdvertised"]=="boolean" and results[1]["encourageEditsAdvertised"] is None
+          print(json.dumps(results))
+          PY
