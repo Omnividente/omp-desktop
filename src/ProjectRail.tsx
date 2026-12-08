@@ -4,12 +4,14 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react"
 import { Icon, type IconName } from "./Icon"
 import { t } from "./i18n"
 import { visibleProjectGroups, workspaceGroupFor, workspaceMatchesGroup } from "./projectGroups"
+import { ProjectRailResize, readProjectRailSize } from "./ProjectRailResize"
 import { SessionList, type SessionListProps } from "./SessionList"
 import type { RailMode, WorkspaceSummary } from "./types"
 import { formatShortcut, localeTag } from "./uiUtils"
@@ -180,6 +182,7 @@ export function ProjectRail({
     return prefixLengths
   }, [platform, workspaces])
   const shortcutHint = formatShortcut(t(lang, "railModeShortcut"), sessionList.platform)
+  const [projectListHeight, setProjectListHeight] = useState(() => readProjectRailSize("height"))
   const railRef = useRef<HTMLElement>(null)
   const openFolderRef = useRef<HTMLButtonElement>(null)
   const removalFocusRef = useRef<{ key: string; button: HTMLButtonElement } | null>(null)
@@ -431,6 +434,7 @@ export function ProjectRail({
     <aside
       className={`project-rail workspace-navigation is-${mode === "autoHide" ? "auto-hide" : mode}${revealed ? " is-revealed" : ""}${compact ? " is-compact" : ""}${dropActive ? " is-drop-target" : ""}`}
       data-project-drop-target=""
+      id="project-rail"
       onBlur={handleBlur}
       onFocusCapture={() => {
         cancelAutoClose()
@@ -446,6 +450,11 @@ export function ProjectRail({
       onMouseEnter={scheduleAutoOpen}
       onMouseLeave={scheduleAutoClose}
       ref={railRef}
+      style={
+        projectListHeight === null
+          ? undefined
+          : ({ "--rail-preferred-height": `${projectListHeight}px` } as CSSProperties)
+      }
     >
       {dropActive && !compact && (
         <div className="project-drop-hint" role="status">
@@ -616,7 +625,7 @@ export function ProjectRail({
           </div>
         </section>
       )}
-      <nav className="project-list" aria-label={t(lang, "projects")}>
+      <nav className="project-list" id="project-rail-list" aria-label={t(lang, "projects")}>
         {effectiveGroupFilter && visibleWorkspaces.length === 0 && (
           <small className="project-search-count">{t(lang, "projectGroupEmpty")}</small>
         )}
@@ -817,6 +826,9 @@ export function ProjectRail({
           )
         })}
       </nav>
+      {revealed && (
+        <ProjectRailResize dimension="height" lang={lang} onChange={setProjectListHeight} />
+      )}
 
       <SessionList {...sessionList} revealed={revealed} />
     </aside>
