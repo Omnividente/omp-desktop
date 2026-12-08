@@ -1,0 +1,281 @@
+name: Native Windows saved history shortcut (0.11.1)
+on:
+  push:
+    branches: [dot/proof-486-win-copy]
+    paths: ['.github/workflows/dot-proof-0111-win-history.yml']
+permissions:
+  contents: read
+jobs:
+  history:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PROOF_APP_COMMIT: cf1061f92408227a36cb55bd2290112471b18273
+      PROOF_APP_TREE: 45bb848c90609db16f5e67a058c7035f480dcf24
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Check out the exact PR head for the application build
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cf1061f92408227a36cb55bd2290112471b18273
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build the native app without packaging or signing
+        run: |
+          if ((git rev-parse HEAD) -cne $env:PROOF_APP_COMMIT) { throw 'Wrong application checkout' }
+          if ((git rev-parse 'HEAD^{tree}') -cne $env:PROOF_APP_TREE) { throw 'Wrong application tree' }
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Fetch and verify the pinned public upstream CLI
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'omp-proof.exe'
+          curl.exe --fail --location --retry 2 --max-time 180 --output $bin 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-windows-x64.exe'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $bin -Algorithm SHA256).Hash -ine '5651e9da8ddccff38579781dc08b9bcd9f8b5a9245698b3a53fd7966b4cffe2a') { throw 'Upstream binary hash mismatch' }
+      - name: Pin, reload and read a synthetic session without opening a terminal
+        run: |
+          $harness = Join-Path $env:RUNNER_TEMP 'omp-copy-proof.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { mkdir, readFile, writeFile, utimes, rename } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { join } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const exe = join(process.cwd(), "src-tauri", "target", "debug", "omp-desktop.exe");
+          const omp = join(root, "omp-proof.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          for (const path of [cfg, local, romp]) {
+            const {stat} = await import("node:fs/promises");
+            await assert.rejects(stat(path), {code:"ENOENT"});
+          }
+          for (const key of ["PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE"]) assert(!process.env[key], key);
+          const agent = join(romp, "agent");
+          const project = join(root, "omp-copy-project");
+          const sessions = join(root, "omp-copy-sessions");
+          for (const path of [agent, cfg, project, sessions]) await mkdir(path,{recursive:true});
+          const sessionTitle="OMP shortcut historical fixture";
+          const messageWitness="OMP historical transcript payload selected by shortcut";
+          async function putSession(index) {
+            const file=join(sessions,"history-fixture-"+index+".jsonl");
+            const at=new Date(Date.UTC(2026,11,1+index,12));
+            const timestamp=at.toISOString(), id="01a25586-908f-71a0-8cb5-c48c542d12"+String(index).padStart(2,"0");
+            const entries=[
+              {type:"session",version:3,id,timestamp,cwd:project},
+              {type:"message",id:"usr1",parentId:null,timestamp,message:{role:"user",content:[{type:"text",text:index?"Recent fixture "+index:sessionTitle}],timestamp:+at}}
+            ];
+            if(index===0) entries.push({type:"message",id:"usr2",parentId:"usr1",timestamp,message:{role:"user",content:[{type:"text",text:messageWitness}],timestamp:+at}});
+            await writeFile(file,entries.map(item=>JSON.stringify(item)).join("\n")+"\n",{flag:"wx"});
+            await utimes(file,at,at);
+            return file;
+          }
+          const historical=await putSession(0);
+          const yamlPath = join(agent, "models.yml");
+          await writeFile(yamlPath, [
+            "# Synthetic models, no real credentials",
+            "providers:",
+            "  proof-provider:",
+            "    baseUrl: http://127.0.0.1:9/v1",
+            "    api: openai-completions",
+            "    apiKey: PROOF_MODEL_KEY",
+            "    models:",
+            "      - id: proof-large",
+            "        name: Proof Large",
+            "        contextWindow: 600000",
+            "        maxTokens: 16000",
+            "      - id: proof-neighbor",
+            "        name: Proof Neighbor",
+            "        contextWindow: 640000",
+            "        maxTokens: 16000",
+            ""
+          ].join("\n"),{flag:"wx"});
+          await writeFile(join(cfg,"settings.json"),JSON.stringify({
+            language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project]
+          }),{flag:"wx"});
+          const env = { ...process.env, PROOF_MODEL_KEY:"synthetic-not-a-credential" };
+          assert.match(execFileSync(omp, ["--version"], {env,encoding:"utf8",timeout:25000}),/\b19\.4\.9\b/);
+          const hash = async (path) => createHash("sha256").update(await readFile(path)).digest("hex");
+          const yamlBefore = await hash(yamlPath);
+          const server = createServer();
+          await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,host,ok)});
+          const {port}=server.address();
+          await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+          const child = spawn(exe, [], {env:{...env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:"ignore"});
+          let socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},6000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true});
+            assert(!obj.exceptionDetails,obj.exceptionDetails?.exception?.description ?? "Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await new Promise(r=>setTimeout(r,350));
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function click(selector) {
+            await wait("wait for "+selector,()=>run(s=>{
+              const e=document.querySelector(s);
+              return !!e && !e.matches(":disabled") && e.getClientRects().length>0;
+            },selector));
+            const point=await run(s=>{
+              const e=document.querySelector(s);
+              e.scrollIntoView({block:"center"});
+              const box=e.getBoundingClientRect();
+              const x=box.x+box.width/2,y=box.y+box.height/2;
+              return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
+            },selector);
+            assert(point,"Target hidden or obscured: "+selector);
+            for (const type of ["mousePressed","mouseReleased"])
+              await send("Input.dispatchMouseEvent",{type,button:"left",clickCount:1,...point});
+          }
+          try {
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+") {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            await wait("owned WebView2 listener",()=>ps(ownerScript)==="owned");
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+            const pageReload=async()=>{
+              const old=await run(()=>performance.timeOrigin);
+              await send("Page.reload");
+              await wait("new WebView document",async()=>(await run(()=>performance.timeOrigin))!==old);
+            };
+            const hasTerminal=()=>run(()=>!!document.querySelector(".terminal-pane, .xterm"));
+            const fixtureHash=await hash(historical);
+            await wait("synthetic session in sidebar",()=>run(title=>
+              [...document.querySelectorAll(".session-select")].some(b=>b.textContent.includes(title)),sessionTitle));
+            await click(".session-select");
+            await click(".project-session-shortcut .project-shortcut-actions button");
+            await wait("project shortcut persisted through its UI",()=>run(file=>{
+              const keys=Object.keys(localStorage).filter(k=>k.startsWith("omp-desktop.project-session-shortcut.v1:"));
+              return keys.length===1 && JSON.parse(localStorage.getItem(keys[0])).filePath.toLowerCase().endsWith(file.toLowerCase());
+            },historical));
+            for(let i=1;i<=6;i++) await putSession(i);
+            await pageReload();
+            await wait("new sessions displace old from Recent",()=>run(title=>{
+              const links=[...document.querySelectorAll(".workspace-home .workspace-recent .recent-read")];
+              return links.length>=4 && links.some(b=>b.getAttribute("aria-label")?.includes("Recent fixture")) &&
+                links.every(b=>!b.getAttribute("aria-label")?.includes(title));
+            },sessionTitle));
+            assert.equal(await hasTerminal(),false,"Terminal unexpectedly open before history read");
+            await click(".project-session-shortcut .recent-session button");
+            await wait("real native transcript payload",()=>run(marker=>document.body.innerText.includes(marker),messageWitness));
+            assert.equal(await hasTerminal(),false,"Opening a history launched a terminal");
+            assert.equal(await hash(historical),fixtureHash,"Reading history changed bytes");
+            const readShot=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
+            await rename(historical,historical+".withheld");
+            await pageReload();
+            await wait("missing history refused, shortcut retained",()=>run(()=>{
+              const section=document.querySelector(".project-session-shortcut");
+              return !!section && !section.querySelector(".recent-session button") &&
+                section.innerText.includes("This history is currently unavailable. The shortcut is kept.") &&
+                Object.keys(localStorage).some(k=>k.startsWith("omp-desktop.project-session-shortcut.v1:"));
+            }));
+            assert.equal(await hasTerminal(),false,"Missing history started a terminal");
+            const proofDir=join(root,"omp-copy-proof");
+            await mkdir(proofDir,{recursive:true});
+            const proof={appCommit:process.env.PROOF_APP_COMMIT,appTree:process.env.PROOF_APP_TREE,
+              executableSha:await hash(exe),readExactHistoryOutsideRecent:true,terminalOpened:false,
+              fixtureSha:fixtureHash,missingHistoryBlocked:true};
+            await writeFile(join(proofDir,"history-proof.json"),JSON.stringify(proof,null,2));
+            await writeFile(join(proofDir,"history.png"),Buffer.from(readShot.data,"base64"));
+            console.log("NATIVE_HISTORY_0111_PASS "+JSON.stringify(proof));
+          } catch(e) {
+            console.error("Stage:",stage);
+            if(socket?.readyState===WebSocket.OPEN){
+              try{
+                const diagnosis=await run(()=>({
+                  tab:document.querySelector("#settings-tab-models")?.getAttribute("aria-selected"),
+                  section:document.querySelector(".project-session-shortcut")?.innerText.slice(0,500)??"No session shortcut",
+                  toolbar:document.querySelector(".topbar")?.innerText.slice(0,300),
+                  editor:!!document.querySelector("#model-context-title"),
+                  loading:!!document.querySelector(".settings-role-skeletons"),
+                  expanded:!!document.querySelector(".workbench.rail-expanded")
+                }));
+                const proofDir=join(root,"omp-copy-proof");
+                await mkdir(proofDir,{recursive:true});
+                const diagnosticShot=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
+                await writeFile(join(proofDir,"failure.png"),Buffer.from(diagnosticShot.data,"base64"));
+                await writeFile(join(proofDir,"failure.json"),JSON.stringify({appCommit:process.env.PROOF_APP_COMMIT,stage,diagnosis},null,2));
+                console.error(JSON.stringify(diagnosis));
+              }catch{}
+            }
+            throw e;
+          } finally {
+            socket?.close();child.kill();
+          }
+          '@ | Set-Content -LiteralPath $harness -Encoding utf8
+          node $harness
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Keep only synthetic native evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v0111-native-windows-history-proof
+          path: ${{ runner.temp }}/omp-copy-proof
+          if-no-files-found: warn
+          retention-days: 7
