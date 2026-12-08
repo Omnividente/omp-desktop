@@ -1,0 +1,154 @@
+name: AppImage runtime-card visibility proof
+on:
+  push:
+    branches: [dot/proof-appimage-runtime-card]
+    paths: ['.github/workflows/dot-proof-appimage-runtime-card.yml']
+permissions:
+  contents: read
+jobs:
+  card:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out unchanged native UI helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd1ab21dd324d98deb8c6a6cc3a630f837fe213a
+          persist-credentials: false
+      - name: Install prerequisites only in disposable hosted VM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libfuse2 xvfb xauth dbus-x11 at-spi2-core libatk-adaptor python3-pyatspi python3-pil xdotool xclip wmctrl openbox imagemagick
+      - name: Run focused native proof against pinned public release
+        run: |
+          set -euo pipefail
+          export CARD_WORK="$RUNNER_TEMP/omp-card-work" CARD_PROOF="$RUNNER_TEMP/omp-card-proof"
+          mkdir "$CARD_WORK" "$CARD_PROOF"
+          curl -fsSL --retry 2 --max-time 150 'https://github.com/Omnividente/omp-desktop/releases/download/v0.10.0/OMP.Desktop_0.10.0_amd64.AppImage' -o "$CARD_WORK/OMP.Desktop.AppImage"
+          curl -fsSL --retry 2 --max-time 150 'https://github.com/can1357/oh-my-pi/releases/download/v18.20.0/omp-linux-x64' -o "$CARD_WORK/omp.bin"
+          printf '%s  %s\n' '7b44a49afe7cc4a9cd4d909457d3f51669be557d1486892baa2e25c612a68b35' "$CARD_WORK/OMP.Desktop.AppImage" 'c8694be8c6e6a1f45e3636dd8a8e9eaa78878ad629a89000b403ec5e456d3f89' "$CARD_WORK/omp.bin" | sha256sum --check --strict
+          chmod 700 "$CARD_WORK/OMP.Desktop.AppImage" "$CARD_WORK/omp.bin"
+          export HOME="$CARD_WORK/home" XDG_CONFIG_HOME="$CARD_WORK/home/.config"
+          export XDG_DATA_HOME="$CARD_WORK/home/.local/share" XDG_CACHE_HOME="$CARD_WORK/home/.cache"
+          export XDG_RUNTIME_DIR="$CARD_WORK/run" PATH="$CARD_WORK/home/.local/bin:/usr/bin:/bin"
+          export LANG=C.UTF-8
+          mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+          cat >"$CARD_WORK/verify.py" <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess as sp
+          import sys
+          import time
+          
+          root = Path(os.environ["CARD_WORK"]).resolve()
+          evidence = Path(os.environ["CARD_PROOF"]).resolve()
+          binary = root / "OMP.Desktop.AppImage"
+          runtime = root / "omp.bin"
+          helper = Path(os.environ["GITHUB_WORKSPACE"]) / ".github/scripts/production-native-ui.py"
+          labels = ["Проверить обновления OMP Desktop", "Check for OMP Desktop updates", "检查 OMP Desktop 更新"]
+          def run_probe(q, retry=False, required=True):
+              assert not retry or q["operation"] == "observe"
+              deadline = time.monotonic() + 40
+              while True:
+                  p = sp.run([sys.executable, str(helper)], input=json.dumps({
+                      "root":str(root), "evidence":str(evidence), "executable":str(binary),
+                      "versionLabels":labels, **q
+                  }), text=True, capture_output=True, timeout=16)
+                  answer=json.loads(p.stdout)
+                  if p.returncode==0 and not answer.get("error"):
+                      print(q["operation"], q.get("name", q.get("texts",[])), "PASS", flush=True)
+                      return answer
+                  if not retry or time.monotonic()>=deadline:
+                      code=answer.get("code","native-api")
+                      print(q["operation"], q.get("name", q.get("texts",[])), code, flush=True)
+                      if required:
+                          raise RuntimeError(code)
+                      return {"error":code}
+                  time.sleep(0.7)
+          
+          def launch(language_name):
+              proc=sp.Popen([str(binary)], cwd=root, stdout=sp.DEVNULL,stderr=sp.DEVNULL,
+                            env={**os.environ,"APPIMAGE_EXTRACT_AND_RUN":"1"})
+              try:
+                  boot=run_probe({"operation":"observe","expectedVersion":"0.10.0","texts":[language_name]},True)
+                  return proc,boot["pid"]
+              except Exception:
+                  proc.terminate()
+                  raise
+          
+          def close(proc, pid):
+              run_probe({"operation":"close", "pid":pid})
+              proc.wait(timeout=25)
+          
+          def command(pid, op, **args):
+              return run_probe({"operation":op,"pid":pid,**args})
+          
+          def present(pid, wanted, shot=None, *, use_copy=False, retry=True, need=True):
+              q={"operation":"observe","pid":pid,"texts":wanted,"copyText":use_copy}
+              if shot:
+                  q["screenshot"]=str(evidence/(shot+".png"))
+              return run_probe(q, retry, need)
+          
+          proof={}
+          proc,pid=launch("Настройки")
+          try:
+              command(pid,"click",name="Настройки",kind="button")
+              command(pid,"select",name="Язык интерфейса",index=1)
+              command(pid,"click",name="Save",kind="button")
+              p=Path(os.environ["XDG_CONFIG_HOME"])/"com.ompdesk.desktop"/"settings.json"
+              for _ in range(30):
+                  if p.is_file() and json.loads(p.read_text()).get("language")=="en":
+                      break
+                  time.sleep(0.2)
+              else:
+                  raise RuntimeError("English preference was not saved")
+              missing=["OMP unavailable","Set the executable path below"]
+              proof["missingBeforeOldObservation"]=present(pid,missing,use_copy=True,retry=False,need=False).get("error","pass")
+              command(pid,"focus",name="How to install OMP",kind="button")
+              present(pid,missing,"missing-after-focus")
+              present(pid,["OMP probe failures"])
+              command(pid,"focus",name="Cancel",kind="button")
+              command(pid,"shortcut",name="previous-control")
+              command(pid,"value",name="OMP executable",controlId="omp-executable",kind="edit",expected="")
+              present(pid,["Leave empty to auto-detect"],"missing-path-guidance",use_copy=True)
+              command(pid,"click",name="Cancel",kind="button")
+          finally:
+              close(proc,pid)
+          bin_dir=Path(os.environ["HOME"])/".local"/"bin"
+          bin_dir.mkdir(parents=True,exist_ok=True)
+          (bin_dir/"omp").symlink_to(runtime)
+          assert "18.20.0" in sp.check_output([str(runtime),"--version"],text=True,timeout=10)
+          proc,pid=launch("Settings")
+          try:
+              command(pid,"click",name="Settings",kind="button")
+              time.sleep(3)
+              connected=["OMP connected","18.20.0"]
+              proof["connectedBeforeOldObservation"]=present(pid,connected,use_copy=True,retry=False,need=False).get("error","pass")
+              command(pid,"focus",name="Refresh models and status",kind="button")
+              present(pid,connected,"connected-after-focus")
+              command(pid,"focus",name="Cancel",kind="button")
+              command(pid,"shortcut",name="previous-control")
+              command(pid,"value",name="OMP executable",controlId="omp-executable",kind="edit",expected="")
+              proof.update({"verified":True,"appimageSha256":hashlib.file_digest(binary.open("rb"),"sha256").hexdigest()
+                            if hasattr(hashlib,"file_digest") else sp.check_output(["sha256sum",str(binary)],text=True).split()[0],
+                            "verifiedRuntime":"18.20.0","scope":"fresh settings discovery only; not replacement/promotion"})
+              (evidence/"result.json").write_text(json.dumps(proof,indent=2))
+              print(proof)
+          finally:
+              close(proc,pid)
+          PY
+          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            /usr/bin/python3 "$CARD_WORK/verify.py"
+          '
+      - name: Upload bounded synthetic screenshots and result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: appimage-runtime-card-proof
+          path: ${{ runner.temp }}/omp-card-proof/
+          if-no-files-found: warn
+          retention-days: 7
