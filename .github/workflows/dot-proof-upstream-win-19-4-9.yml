@@ -1,0 +1,73 @@
+name: Disposable Windows upstream 19.4.9 contract
+on:
+  push:
+    branches: [dot/proof-upstream-19-4-9]
+    paths: [.github/workflows/dot-proof-upstream-win-19-4-9.yml]
+permissions: {}
+jobs:
+  cli:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - name: Hash the official Windows CLI and verify read-only profile contracts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'omp-windows-contract'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $bin = Join-Path $root 'omp.exe'
+          curl.exe -fsSL --retry 1 --max-time 150 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-windows-x64.exe' -o $bin
+          if ($LASTEXITCODE -ne 0) { throw 'Official download failed' }
+          $digest = (Get-FileHash -Path $bin -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne '5651e9da8ddccff38579781dc08b9bcd9f8b5a9245698b3a53fd7966b4cffe2a') { throw 'Official executable hash mismatch' }
+          Write-Host "Official executable SHA256: $digest"
+          $env:PROOF_ROOT = $root
+          @'
+          import json, os, pathlib, subprocess
+          root = pathlib.Path(os.environ["PROOF_ROOT"])
+          home = root / "Home Windows"
+          default = home / ".omp" / "agent"
+          explicit = root / "Explicit Agent"
+          named = home / ".omp" / "profiles" / "dot-proof" / "agent"
+          paths = {k: root / v for k,v in (("APPDATA","Roaming"),("LOCALAPPDATA","Local"),("TEMP","Temp"),("TMP","Temp"))}
+          for p in (default, explicit, named, *paths.values()):
+              p.mkdir(parents=True, exist_ok=True)
+          env = {k: os.environ[k] for k in ("SystemRoot","WINDIR","COMSPEC","SystemDrive","Path") if k in os.environ}
+          env.update({k:str(v) for k,v in paths.items()})
+          env.update(HOME=str(home),USERPROFILE=str(home),HOMEDRIVE=home.drive,HOMEPATH=str(home)[len(home.drive):],
+                     NO_COLOR="1",FORCE_COLOR="0",LANG="C.UTF-8")
+          fixture = """providers:
+            proof-provider:
+              baseUrl: http://127.0.0.1:9
+              api: openai-completions
+              apiKey: fixture-not-a-secret
+              models:
+                - id: proof-large
+                  contextWindow: 600000
+                  maxTokens: 16000
+          """.encode("utf-8")
+          file = default / "models.yml"
+          file.write_bytes(fixture)
+          def cli(*args, **extra):
+              proc = subprocess.run([str(root/"omp.exe"),*args],cwd=home,env={**env,**extra},
+                  capture_output=True,encoding="utf-8",timeout=60)
+              if proc.returncode:
+                  raise RuntimeError(f"{args}: exit {proc.returncode}; " + proc.stderr[-2500:])
+              return proc.stdout
+          assert "19.4.9" in cli("--version")
+          for expected, params in [(default,{}),(explicit,{"PI_CODING_AGENT_DIR":str(explicit)}),(named,{"OMP_PROFILE":"dot-proof"})]:
+              observed = pathlib.Path(cli("config","path",**params).strip()).resolve()
+              assert observed == expected.resolve(), (observed, expected)
+              assert observed.is_relative_to(root.resolve())
+          config = json.loads(cli("config","list","--json"))
+          assert type(config) is dict and len(config)>30 and "encourageEdits" not in config
+          assert "input.confirm" in cli("config","list")
+          models = json.loads(cli("models","--json","--kind","all"))
+          if isinstance(models,dict): models = models["models"]
+          matches = [m for m in models if m.get("provider")=="proof-provider" and m.get("id")=="proof-large"]
+          assert len(matches)==1 and matches[0]["contextWindow"]==600000 and matches[0]["maxTokens"]==16000
+          assert file.read_bytes() == fixture
+          print("PASS Windows 19.4.9: default, explicit and named isolated profile, configuration in both formats, model context metadata, fixture unchanged.")
+          '@ | Set-Content -Path (Join-Path $root 'verify.py') -Encoding utf8
+          python (Join-Path $root 'verify.py')
