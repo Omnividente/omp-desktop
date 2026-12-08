@@ -238,8 +238,14 @@ jobs:
             await wait(name+" value preserved after expanding",async()=>(await describe(selector))?.now===railProof[name].stored);
           }
           const railShot=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
-          await click('.topbar button[title="Settings"]');
+            const proofDir=join(root,"omp-copy-proof");
+            await mkdir(proofDir,{recursive:true});
+            await writeFile(join(proofDir,"rail.png"),Buffer.from(railShot.data,"base64"));
+            await writeFile(join(proofDir,"rail-proof.json"),JSON.stringify({appCommit:process.env.PROOF_APP_COMMIT,appTree:process.env.PROOF_APP_TREE,railProof},null,2));
+            console.log("NATIVE_RAIL_PASS "+JSON.stringify(railProof));
+            await click('.topbar button[title="Settings"]');
             await click("#settings-tab-models");
+            await wait("Models tab selected",()=>run(()=>document.querySelector("#settings-tab-models")?.getAttribute("aria-selected")==="true"));
             await click("#model-context-title");
             await click("#model-context-controls input[type=search]");
             await send("Input.insertText",{text:"proof-large"});
@@ -290,7 +296,29 @@ jobs:
           } catch(e) {
             console.error("Stage:",stage);
             if(socket?.readyState===WebSocket.OPEN){
-              try{console.error(await run(()=>document.querySelector("#model-context-controls")?.innerText.slice(0,1000)??"No context panel"));}catch{}
+              try{
+                const diagnosis=await run(()=>({
+                  tab:document.querySelector("#settings-tab-models")?.getAttribute("aria-selected"),
+                  section:document.querySelector(".settings-models-controls")?.innerText.slice(0,1000)??"No Models section",
+                  toolbar:document.querySelector(".topbar")?.innerText.slice(0,300),
+                  editor:!!document.querySelector("#model-context-title"),
+                  loading:!!document.querySelector(".settings-role-skeletons"),
+                  expanded:!!document.querySelector(".workbench.rail-expanded")
+                }));
+                const proofDir=join(root,"omp-copy-proof");
+                await mkdir(proofDir,{recursive:true});
+                const diagnosticShot=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
+                await writeFile(join(proofDir,"failure.png"),Buffer.from(diagnosticShot.data,"base64"));
+                await writeFile(join(proofDir,"failure.json"),JSON.stringify({appCommit:process.env.PROOF_APP_COMMIT,stage,diagnosis},null,2));
+                console.error(JSON.stringify(diagnosis));
+                for (const [label,args] of [["profile",["config","path"]],["configJson",["config","list","--json"]],["catalogJson",["models","list","--json"]]]) {
+                  try {
+                    const out=execFileSync(omp,args,{env,encoding:"utf8",timeout:25000,stdio:["ignore","pipe","pipe"]});
+                    const info=label==="profile"?{expected:out.trim()===agent}:{validJson:!!JSON.parse(out),containsFixture:out.includes("proof-large")};
+                    console.error("Synthetic CLI "+label+" "+JSON.stringify(info));
+                  } catch(cliError){ console.error("Synthetic CLI "+label+" failed",cliError.status??cliError.code??cliError.name); }
+                }
+              }catch{}
             }
             throw e;
           } finally {
@@ -299,10 +327,11 @@ jobs:
           '@ | Set-Content -LiteralPath $harness -Encoding utf8
           node $harness
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Keep only synthetic pass evidence
+      - name: Keep only synthetic native evidence
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: pr-494-windows-workspace-proof
           path: ${{ runner.temp }}/omp-copy-proof
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7
