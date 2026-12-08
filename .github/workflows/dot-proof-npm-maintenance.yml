@@ -1,0 +1,54 @@
+name: Disposable npm maintenance integration check
+on:
+  push:
+    branches: [dot/proof-maintenance]
+    paths: [.github/workflows/dot-proof-npm-maintenance.yml]
+permissions:
+  contents: read
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd1ab21dd324d98deb8c6a6cc3a630f837fe213a
+          persist-credentials: false
+      - name: Materialize the exact compatible lock combination
+        shell: bash
+        run: |
+          set -euo pipefail
+          a=afb60f744a0a743f9a76fa67605d6b0b8d37f864
+          b=c057bae00f1f5eb730f184995fadd0dd028ebf3f
+          git fetch --no-tags --no-recurse-submodules origin "$a" "$b"
+          tree="$(git merge-tree --write-tree "$a" "$b")"
+          printf 'Integrated tree %s\n' "$tree"
+          test "$tree" = 1d8aa454807496519365bfb72c75171f6127b146
+          test "$(git diff --name-only HEAD "$tree")" = "$(printf 'package-lock.json\npackage.json')"
+          git read-tree --reset -u "$tree"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify the locked install and both dependency versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'const p=require("./package-lock.json").packages; const assert=require("node:assert/strict"); assert.equal(p["node_modules/cross-spawn"].version,"7.1.2"); assert.equal(p["node_modules/vite"].version,"8.4.1")'
+          npm ci
+          git diff --exit-code -- package.json package-lock.json
+      - name: Production frontend build and lint
+        run: |
+          npm run build
+          npm run lint
+      - if: runner.os == 'Linux'
+        name: Full frontend tests
+        run: npm test
+      - if: runner.os == 'Windows'
+        name: Focused terminal and release tooling tests
+        run: |
+          npm run test:xterm-utf8
+          npm run test:release-assets
