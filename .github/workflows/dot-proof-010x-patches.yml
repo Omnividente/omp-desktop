@@ -1,0 +1,72 @@
+name: Disposable 0.10.x integration acceptance
+on:
+  push:
+    branches: [dot/proof-maintenance]
+    paths: [.github/workflows/dot-proof-010x-patches.yml]
+permissions:
+  contents: read
+jobs:
+  checks:
+    if: github.repository == 'Omnividente/omp-desktop'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd1ab21dd324d98deb8c6a6cc3a630f837fe213a
+          persist-credentials: false
+      - name: Materialize just the exact four reviewed patch heads
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=cd1ab21dd324d98deb8c6a6cc3a630f837fe213a
+          patches=(
+            c057bae00f1f5eb730f184995fadd0dd028ebf3f
+            edafc46a911e2c61e5f23eea8fdae393131d9cde
+            a1fed4e6b47b4a92de2d6f1a94896b32128dcd0f
+            0e283055f441c8e7b357cbb13b26471d7e10bccc
+          )
+          git fetch --no-tags --no-recurse-submodules origin "${patches[@]}"
+          cursor="$base"
+          for head in "${patches[@]}"; do
+            test "$(git merge-base "$cursor" "$head")" = "$base"
+            tree="$(git merge-tree --write-tree "$cursor" "$head")"
+            cursor="$(printf 'Ephemeral integration check\n' |               git -c user.name='OMP disposable CI' -c user.email='omp@users.noreply.github.com'               commit-tree "$tree" -p "$cursor" -p "$head")"
+          done
+          printf 'Integrated tree %s\n' "$tree"
+          wanted="$(printf '%s\n' .github/scripts/run-production-native-smoke.mjs package-lock.json src-tauri/Cargo.lock src-tauri/src/saved_branch.rs src-tauri/src/sessions.rs)"
+          test "$(git diff --name-only "$base" "$tree")" = "$wanted"
+          git diff --check "$base" "$tree"
+          git read-tree --reset -u "$tree"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Rust toolchain for cross-platform scoped tests
+        shell: bash
+        run: rustup toolchain install stable --profile minimal
+      - name: Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Build frontend and test release harness without packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          npm run lint
+          npm run test:release-assets
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock
+      - name: Saved-branch and updater Rust checks under the exact lock
+        shell: bash
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          cargo +stable test --locked --lib saved_branch
+          cargo +stable test --locked --lib desktop_updater
+          git diff --exit-code -- Cargo.lock
