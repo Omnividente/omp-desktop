@@ -1513,7 +1513,7 @@ describe("App lifecycle serialization", () => {
       })
       await act(async () => root.render(<App />))
       await act(async () => element('.project-item[aria-label^="Alpha,"]').click())
-      await act(async () => element(".hero-actions .secondary").click())
+      await act(async () => element(".workspace-continuation .workspace-resume").click())
       await act(async () => element('.project-item[aria-label^="Beta,"]').click())
       await act(async () => element(`button[title="${t("ru", "resumeSession")}"]`).click())
       await act(async () => element(overview).click())
@@ -1561,6 +1561,8 @@ describe("App lifecycle serialization", () => {
         36,
         null,
         false,
+        null,
+        undefined,
         { id: beta.id, cwd: beta.cwd, createdAt: beta.createdAt, fileStamp: betaStamp },
       )
       expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
