@@ -501,7 +501,25 @@ it("keeps a selected history outside Recent and scopes the shortcut to its proje
     act(() => button("Remove shortcut")!.click())
     expect(localStorage.getItem(storageKey)).toBeNull()
     expect(card()?.textContent).toContain("History is unchanged.")
+
+    act(() => root.render(null))
+    localStorage.setItem(storageKey, "{bad json")
+    render({ selectedSession: null })
+    expect(card()?.textContent).toContain("This shortcut is damaged.")
+    expect(localStorage.getItem(storageKey)).toBe("{bad json")
+    expect(button("Read")).toBeUndefined()
+    const removeDamaged = button("Remove shortcut")!
+    removeDamaged.focus()
+    act(() => removeDamaged.click())
+    expect(localStorage.getItem(storageKey)).toBeNull()
+    expect(document.activeElement).toBe(card()!.querySelector("h2"))
+
+    render()
+    act(() => button("Save shortcut: Synthetic old")!.click())
+    expect(card()?.textContent).toContain(old.title)
+    expect(props.onReadShortcut).toHaveBeenCalledTimes(1)
     expect(props.onReadTranscript).not.toHaveBeenCalled()
+    expect(props.onLaunch).not.toHaveBeenCalled()
   } finally {
     act(() => root.unmount())
     localStorage.removeItem(storageKey)

@@ -76,9 +76,16 @@ it("refuses a stale write, malformed storage and clearing after someone changes 
   values.set(key, "{bad json")
   expect(writeProjectSessionShortcut(storage, first.cwd, short, null)).toBe("changed")
   const malformed = readProjectSessionShortcut(storage, first.cwd)
-  expect(malformed.kind).toBe("unavailable")
+  expect(malformed.kind).toBe("invalid")
   expect(writeProjectSessionShortcut(storage, first.cwd, malformed, first)).toBe("unavailable")
   expect(values.get(key)).toBe("{bad json")
+  values.set(key, "a newer write")
+  expect(writeProjectSessionShortcut(storage, first.cwd, malformed, null)).toBe("changed")
+  expect(values.get(key)).toBe("a newer write")
+  const current = readProjectSessionShortcut(storage, first.cwd)
+  expect(writeProjectSessionShortcut(storage, first.cwd + " ", current, null)).toBe("unavailable")
+  expect(writeProjectSessionShortcut(storage, first.cwd, current, null)).toBe("saved")
+  expect(readProjectSessionShortcut(storage, first.cwd).kind).toBe("empty")
 })
 
 it("treats a blocked or oversized write as unavailable without mutating state", () => {

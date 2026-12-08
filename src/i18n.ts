@@ -304,6 +304,7 @@ export const UI_TEXT = {
       "Не удалось подтвердить, что это та же полная история. Ярлык сохранён.",
     projectSessionShortcutMissing: "Эта история сейчас недоступна. Ярлык сохранён.",
     projectSessionShortcutUnavailable: "Не удалось открыть или изменить ярлык в этом профиле.",
+    projectSessionShortcutInvalid: "Ярлык повреждён. Его можно убрать, не удаляя историю.",
     projectSessionShortcutChanged:
       "Ярлык уже изменился. Проверьте текущее состояние и повторите действие.",
     projectSessionShortcutReplace: "Заменить ярлык",
@@ -1705,6 +1706,8 @@ export const UI_TEXT = {
       "Could not confirm this is the same complete history. The shortcut is kept.",
     projectSessionShortcutMissing: "This history is currently unavailable. The shortcut is kept.",
     projectSessionShortcutUnavailable: "Could not read or change the shortcut in this profile.",
+    projectSessionShortcutInvalid:
+      "This shortcut is damaged. You can remove it without deleting the history.",
     projectSessionShortcutChanged:
       "The shortcut has changed. Check its current state before trying again.",
     projectSessionShortcutReplace: "Replace shortcut",
@@ -3116,6 +3119,7 @@ export const UI_TEXT = {
     projectSessionShortcutReadFailed: "无法确认这是同一份完整历史记录。快捷入口仍保留。",
     projectSessionShortcutMissing: "此历史记录暂不可用，快捷入口仍保留。",
     projectSessionShortcutUnavailable: "无法在此配置中读取或更改快捷入口。",
+    projectSessionShortcutInvalid: "此快捷入口已损坏。移除它不会删除历史记录。",
     projectSessionShortcutChanged: "快捷入口已改变。请检查当前状态后重试。",
     projectSessionShortcutReplace: "替换快捷入口",
     projectSessionShortcutSave: "保存快捷入口",
