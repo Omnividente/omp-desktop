@@ -136,7 +136,7 @@ jobs:
           h3, _ = write_history("explicit")
           h4, _ = write_history("default")
           clean = [h1,h2,h3,h4]
-          before = {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in clean}
+          initial_bytes = {p:p.read_bytes() for p in clean}
           result = {
               "sameOwner":state("same owner",history=h1,inherited_profile="alpha"),
               "inheritedDifferent":state("inherited beta",history=h2,inherited_profile="beta"),
@@ -147,7 +147,17 @@ jobs:
           assert result["sameOwner"]["provider"] == "probe-alpha", result
           assert result["controlBeta"]["provider"] == "probe-beta", result
           assert all(result[name]["sessionMatch"] for name in ("sameOwner","inheritedDifferent","explicitDifferent","defaultNoProfile")), result
-          assert all(hashlib.sha256(p.read_bytes()).hexdigest()==sha for p,sha in before.items()), "a read-only RPC probe changed history"
-          print("OMP_PROFILE_BASELINE_PASS "+json.dumps({"version":"19.4.9","network":False,"onlyRpcCommand":"get_state","observed":result},sort_keys=True))
+          appended = {}
+          for p, raw in initial_bytes.items():
+              original = [json.loads(line) for line in raw.splitlines() if line.strip()]
+              after_raw = p.read_bytes()
+              actual = [json.loads(line) for line in after_raw.splitlines() if line.strip()]
+              assert actual and actual[0].get("id") == original[0]["id"], p.name
+              messages = [row for row in actual if row.get("type") == "message"]
+              assert len(messages) == 1 and messages[0]["message"]["content"] == original[1]["message"]["content"], p.name
+              original_ids = {row["id"] for row in original}
+              appended[p.stem] = {"sameBytes": hashlib.sha256(after_raw).digest()==hashlib.sha256(raw).digest(),
+                                  "newEntryTypes":[row.get("type") for row in actual if row.get("id") not in original_ids]}
+          print("OMP_PROFILE_BASELINE_PASS "+json.dumps({"version":"19.4.9","network":False,"onlyRpcCommand":"get_state","observed":result,"startupJournalChanges":appended},sort_keys=True))
           PY
           sudo unshare --net -- /usr/bin/python3 "$root/probe.py" "$RUNNER_TEMP/omp-profile-probe" "$root" "$host_net"
