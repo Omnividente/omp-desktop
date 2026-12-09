@@ -206,6 +206,7 @@ jobs:
               await wait("new active terminal "+name,()=>run(title=>
                 document.querySelector(".terminal-tab.is-active")?.innerText.includes(title),
                 name.endsWith("Alpha")?sessionTitle:sessionTitleB));
+            if(name.endsWith("Alpha")) await click(".workspace-overview-button");
             }
             await click(".workspace-overview-button");
             await wait("save two running work tabs",()=>run(()=>{
