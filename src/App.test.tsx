@@ -2830,7 +2830,7 @@ describe("App lifecycle serialization", () => {
     expect(document.activeElement).toBe(trigger)
   })
 
-  it("keeps a running terminal while the project switcher opens another overview", async () => {
+  it("keeps the running terminal while keyboard navigation opens another project", async () => {
     const fixture = workspacePayload("Fixture", "Other")
     vi.mocked(api.bootstrap).mockResolvedValue({
       ...fixture,
@@ -2844,11 +2844,35 @@ describe("App lifecycle serialization", () => {
     element(".terminal-tab > button").focus()
     const trigger = element(".project-switcher-trigger")
     await act(async () => trigger.click())
-    const result = [
-      ...container.querySelectorAll<HTMLButtonElement>(".project-switcher-result"),
-    ].find((button) => button.textContent?.includes("C:/fixture/Other"))
-    expect(result).toBeDefined()
-    await act(async () => result!.click())
+    const input = element<HTMLInputElement>(".project-switcher input")
+    const press = async (target: HTMLElement, key: string, extra?: KeyboardEventInit) =>
+      act(async () => {
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }),
+        )
+      })
+    const resultSelector = ".project-switcher-result"
+    const [first, second] = container.querySelectorAll<HTMLButtonElement>(resultSelector)
+    expect(second.textContent).toContain("C:/fixture/Other")
+
+    await press(input, "ArrowDown", { isComposing: true })
+    expect(document.activeElement).toBe(input)
+    await press(input, "ArrowDown", { altKey: true })
+    expect(document.activeElement).toBe(input)
+    await press(input, "ArrowDown")
+    expect(document.activeElement).toBe(first)
+    await press(first, "ArrowUp")
+    expect(document.activeElement).toBe(input)
+    await press(input, "ArrowDown")
+    await press(first, "End")
+    expect(document.activeElement).toBe(second)
+    await press(second, "Home")
+    expect(document.activeElement).toBe(first)
+    await press(first, "ArrowDown")
+    expect(document.activeElement).toBe(second)
+    await press(second, "Enter", { isComposing: true })
+    expect(container.querySelector(".project-switcher")).not.toBeNull()
+    await press(second, "Enter")
     expect(element(".workspace-home h1").textContent).toBe("Other")
     expect(document.activeElement).toBe(trigger)
     expect(element(".terminal-pane")).toBe(pane)
