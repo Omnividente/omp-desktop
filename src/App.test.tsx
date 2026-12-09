@@ -2851,7 +2851,8 @@ describe("App lifecycle serialization", () => {
           new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }),
         )
       })
-    const [first, second] = container.querySelectorAll<HTMLButtonElement>(".project-switcher-result")
+    const resultSelector = ".project-switcher-result"
+    const [first, second] = container.querySelectorAll<HTMLButtonElement>(resultSelector)
     expect(second.textContent).toContain("C:/fixture/Other")
 
     await press(input, "ArrowDown", { isComposing: true })
