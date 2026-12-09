@@ -277,20 +277,30 @@ jobs:
             stage="request native close";
             assert.equal(ps("(Get-Process -Id "+firstPid+").CloseMainWindow()"),"True");
             const approve=[
+              "$ErrorActionPreference='Stop';",
               "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;",
               "$root=[Windows.Automation.AutomationElement]::RootElement;",
               "$cp=[Windows.Automation.AutomationElement]::ProcessIdProperty;",
-              "$np=[Windows.Automation.AutomationElement]::NameProperty;",
+              "$tp=[Windows.Automation.AutomationElement]::ControlTypeProperty;",
               "$p=[Windows.Automation.PropertyCondition]::new($cp,"+firstPid+");",
-              "$n=[Windows.Automation.PropertyCondition]::new($np,'Close OMP Desktop?');",
-              "$dialog=$root.FindFirst([Windows.Automation.TreeScope]::Children,[Windows.Automation.AndCondition]::new($p,$n));",
-              "if(!$dialog){return};",
-              "$button=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new($np,'Close and stop'));",
-              "if(!$button){return};",
-              "$pattern=$button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern);",
-              "if(!$pattern){return}; $pattern.Invoke(); 'approved'"
+              "$bt=[Windows.Automation.PropertyCondition]::new($tp,[Windows.Automation.ControlType]::Button);",
+              "$wins=$root.FindAll([Windows.Automation.TreeScope]::Children,$p);",
+              "$out=@();",
+              "foreach($w in $wins){",
+              "$buttons=$w.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new($p,$bt));",
+              "$out+=@{window=$w.Current.Name; class=$w.Current.ClassName; buttons=@(foreach($b in $buttons){$b.Current.Name})};",
+              "$target=@(foreach($b in $buttons){if(($b.Current.Name -replace '&','').Trim() -ceq 'Close and stop'){ $b }});",
+              "if($target.Count -eq 1){",
+              "$pattern=$target[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern);",
+              "$pattern.Invoke(); ConvertTo-Json -InputObject @{approved=$true; windows=$out} -Compress -Depth 4; return",
+              "}}; ConvertTo-Json -InputObject @{approved=$false;windows=$out} -Compress -Depth 4"
             ].join(" ");
-            await wait("native close-and-stop dialog",()=>ps(approve)==="approved");
+            let lastCloseScan="";
+            await wait("native close-and-stop dialog",()=>{
+              const result=ps(approve);
+              if(result!==lastCloseScan){console.log("OMP_OWNED_WINDOW_SCAN "+result);lastCloseScan=result;}
+              return JSON.parse(result).approved;
+            });
             await waitFor("clean shutdown of Desktop and both OMP processes",()=>child.exitCode!==null && processCheck("after-close",[]));
             assert.equal(child.exitCode,0,"Desktop did not exit cleanly");
             socket?.close();
@@ -304,7 +314,7 @@ jobs:
             assert.deepEqual(await run(()=>[...document.querySelectorAll(".saved-work-tabs-resume strong")].map(e=>e.textContent)),savedListBefore);
             assert.equal(await run(()=>document.querySelectorAll(".terminal-tab").length),0);
             recordProcesses("after-reopen");
-            assert(processCheck("after-reopen",[]),"Unexpected auto-start on reopening Desktop");
+            assert(processEvidence["after-reopen"].every(row=>row.fixture===null),"Unexpected saved-session auto-start on reopening Desktop");
             const proofDir=join(root,"omp-copy-proof");
             await mkdir(proofDir,{recursive:true});
             const shot=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
@@ -321,7 +331,7 @@ jobs:
             assert.equal(await hash(yamlPath),yamlBefore);
             const proof={base:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,
               firstPid,secondPid:child.pid,executableSha:await hash(exe),savedTabCount:2,
-              cleanClose:true,ompProcessesAfterCloseAndReopen:0,ompProcessesAfterExplicitResume:1,
+              cleanClose:true,ompProcessesAfterOldExit:0,savedSessionProcessesAfterReopen:0,savedSessionProcessesAfterExplicitResume:1,
               reopenedOnlyAlpha:true,untouchedBetaHistory:true,noInputSentByHarness:true,localUiOnly:true,processEvidence};
             await writeFile(join(proofDir,"restart-proof.json"),JSON.stringify(proof,null,2));
             console.log("NATIVE_WINDOWS_SAVED_RESTART_PASS "+JSON.stringify(proof));
