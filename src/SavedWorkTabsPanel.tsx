@@ -8,6 +8,7 @@ import {
   clearSavedWorkTabs,
   collectSavedWorkTabs,
   readSavedWorkTabs,
+  savedWorkTabAction,
   saveWorkTabs,
   SAVED_WORK_TABS_LIMIT,
 } from "./savedWorkTabs"
@@ -40,9 +41,6 @@ export function SavedWorkTabsPanel({
       mounted.current = false
     }
   }, [])
-  const openPaths = new Set(
-    tabs.filter(({ status }) => status === "running").map(({ sessionPath }) => sessionPath),
-  )
   const candidates = collectSavedWorkTabs(tabs).filter((target) =>
     resolveClosedSavedTab(target, sessions),
   )
@@ -137,17 +135,17 @@ export function SavedWorkTabsPanel({
           {saved.tabs.map((target) => {
             const session = resolveClosedSavedTab(target, sessions)
             const title = session?.title ?? t(lang, "savedWorkTabsMissing")
-            const alreadyOpen = openPaths.has(target.filePath)
+            const action = savedWorkTabAction(target, tabs)
+            const label = t(
+              lang,
+              action.kind === "focus" ? "savedWorkTabsFocus" : "savedWorkTabsOpen",
+            )
             return (
               <li className="recent-session" key={target.filePath}>
                 <button
-                  aria-label={
-                    session
-                      ? `${t(lang, "savedWorkTabsOpen")}: ${title} · ${target.cwd}`
-                      : undefined
-                  }
+                  aria-label={session ? `${label}: ${title} · ${target.cwd}` : undefined}
                   className="button secondary saved-work-tabs-resume"
-                  disabled={!session || launchDisabled || saving || alreadyOpen}
+                  disabled={!session || launchDisabled || saving || action.kind === "blocked"}
                   onClick={() => onResume(target)}
                   type="button"
                 >
@@ -157,7 +155,11 @@ export function SavedWorkTabsPanel({
                   <span className="recent-copy">
                     <strong title={title}>{title}</strong>
                     {session && <small title={target.cwd}>{target.cwd}</small>}
-                    {session && alreadyOpen && <small>{t(lang, "savedWorkTabsAlreadyOpen")}</small>}
+                    {session && action.kind !== "resume" && (
+                      <small>
+                        {action.kind === "focus" ? label : t(lang, "savedWorkTabsAlreadyOpen")}
+                      </small>
+                    )}
                   </span>
                   {session && <Icon name="arrow" size={16} />}
                 </button>

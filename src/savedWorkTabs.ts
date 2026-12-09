@@ -59,6 +59,27 @@ export function collectSavedWorkTabs(tabs: readonly TerminalTab[]): WorkTabStamp
   })
 }
 
+export function savedWorkTabAction(
+  target: SavedWorkTab,
+  tabs: readonly TerminalTab[],
+): { kind: "resume" } | { kind: "blocked" } | { kind: "focus"; terminalId: string } {
+  const running = tabs.filter(
+    (tab) => tab.status === "running" && tab.sessionPath === target.filePath,
+  )
+  if (running.length === 0) return { kind: "resume" }
+  const [tab] = running
+  if (running.length !== 1 || tab.switching) return { kind: "blocked" }
+  const identity = closedSavedTab(tab)
+  if (
+    !identity ||
+    identity.id !== target.id ||
+    identity.cwd !== target.cwd ||
+    identity.createdAt !== target.createdAt
+  )
+    return { kind: "blocked" }
+  return { kind: "focus", terminalId: tab.id }
+}
+
 /** Native returns ordered stamps for the entire request or rejects it. */
 export function bindWorkTabStamps(
   requests: readonly WorkTabStampRequest[],

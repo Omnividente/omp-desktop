@@ -59,6 +59,7 @@ import {
   writeTerminal,
 } from "./api"
 import { SavedWorkTabsPanel } from "./SavedWorkTabsPanel"
+import { savedWorkTabAction } from "./savedWorkTabs"
 import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
@@ -2886,9 +2887,8 @@ function App() {
     (target: SavedWorkTab) => {
       if (
         closingSavedTerminalIds.current.size > 0 ||
-        tabsRef.current.some(
-          (tab) => tab.status === "running" && tab.sessionPath === target.filePath,
-        )
+        launchingRef.current ||
+        isInstallingClientUpdate()
       )
         return
       const session = resolveClosedSavedTab(target, savedWorkSessions)
@@ -2896,9 +2896,12 @@ function App() {
         showError(t(lang, "savedWorkTabsMissing"))
         return
       }
-      void launchSession(session, undefined, undefined, undefined, undefined, target)
+      const action = savedWorkTabAction(target, tabsRef.current)
+      if (action.kind === "focus") focusTerminal(action.terminalId)
+      else if (action.kind === "resume")
+        void launchSession(session, undefined, undefined, undefined, undefined, target)
     },
-    [lang, launchSession, savedWorkSessions, showError],
+    [focusTerminal, isInstallingClientUpdate, lang, launchSession, savedWorkSessions, showError],
   )
 
   const openAndRereadSession = useCallback(

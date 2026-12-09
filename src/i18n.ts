@@ -227,6 +227,7 @@ export const UI_TEXT = {
     savedWorkTabsVerificationFailed:
       "Не удалось проверить файлы сессий. Прежний список не изменён.",
     savedWorkTabsOpen: "Открыть сохранённую вкладку",
+    savedWorkTabsFocus: "Перейти к открытой вкладке",
     savedWorkTabsMissing: "История недоступна или изменилась.",
     reopenClosedSession: "Вернуть последнюю закрытую сессию",
     savedSessionClosedWithoutReopen:
@@ -1628,6 +1629,7 @@ export const UI_TEXT = {
     savedWorkTabsVerificationFailed:
       "Could not verify the session files. The previous list was not changed.",
     savedWorkTabsOpen: "Open saved tab",
+    savedWorkTabsFocus: "Go to open tab",
     savedWorkTabsMissing: "The session history is unavailable or has changed.",
     reopenClosedSession: "Reopen last closed session",
     savedSessionClosedWithoutReopen:
@@ -3050,6 +3052,7 @@ export const UI_TEXT = {
     savedWorkTabsAlreadyOpen: "会话已打开",
     savedWorkTabsVerificationFailed: "无法验证会话文件。原有列表未更改。",
     savedWorkTabsOpen: "打开已保存的标签页",
+    savedWorkTabsFocus: "转到已打开的标签页",
     savedWorkTabsMissing: "会话记录不可用或已更改。",
     reopenClosedSession: "重新打开上次关闭的会话",
     savedSessionClosedWithoutReopen: "标签页已关闭。由于无法确认 OMP 已退出，不能重新打开。",

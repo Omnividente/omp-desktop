@@ -1520,10 +1520,14 @@ describe("App lifecycle serialization", () => {
       expect(element(actions).textContent).toContain("(2)")
       await act(async () => element(actions).click())
       expect(rows().map((row) => row.getAttribute("aria-label"))).toEqual([
-        `${t("ru", "savedWorkTabsOpen")}: Alpha session · ${alpha.cwd}`,
-        `${t("ru", "savedWorkTabsOpen")}: Beta session · ${beta.cwd}`,
+        `${t("ru", "savedWorkTabsFocus")}: Alpha session · ${alpha.cwd}`,
+        `${t("ru", "savedWorkTabsFocus")}: Beta session · ${beta.cwd}`,
       ])
-      expect(rows().every((row) => row.disabled)).toBe(true)
+      expect(rows().every((row) => !row.disabled)).toBe(true)
+      await act(async () => rows()[0].click())
+      expect(element(".terminal-tab.is-active").textContent).toContain(alpha.title)
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
       expect(api.captureSavedWorkTabStamps).toHaveBeenCalledExactlyOnceWith([
         {
           id: alpha.id,
@@ -1548,6 +1552,9 @@ describe("App lifecycle serialization", () => {
       await act(async () => root.render(<App />))
       expect(api.startTerminal).not.toHaveBeenCalled()
       expect(rows()).toHaveLength(2)
+      expect(rows()[1].getAttribute("aria-label")).toBe(
+        `${t("ru", "savedWorkTabsOpen")}: Beta session · ${beta.cwd}`,
+      )
       vi.mocked(api.startTerminal).mockResolvedValueOnce({
         ...started,
         terminalId: "returned-beta",
