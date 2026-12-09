@@ -1,0 +1,50 @@
+name: Combined workspace frontend check (#497 + #498)
+on:
+  push:
+    branches: [dot/proof-486-win-copy]
+    paths: ['.github/workflows/dot-proof-497-498-combined.yml']
+permissions:
+  contents: read
+jobs:
+  combined:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE: cf1061f92408227a36cb55bd2290112471b18273
+      HISTORY: d90b699d7158353dc199275d84919eae93880096
+      TABS: 385ef5c09312cfe905d0886244e311f0eea55587
+    steps:
+      - name: Check out pinned main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cf1061f92408227a36cb55bd2290112471b18273
+          persist-credentials: false
+      - name: Compose both reviewed heads locally; do not push
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git fetch --no-tags --depth=2 origin "$HISTORY" "$TABS"
+          test "$(git rev-parse "$HISTORY^")" = "$BASE"
+          test "$(git rev-parse "$TABS^")" = "$BASE"
+          git config user.name 'Workspace integration check'
+          git config user.email 'workspace-integration@users.noreply.github.com'
+          git merge --no-ff --no-edit "$HISTORY"
+          git merge --no-ff --no-edit "$TABS"
+          git merge-base --is-ancestor "$HISTORY" HEAD
+          git merge-base --is-ancestor "$TABS" HEAD
+          git diff --check "$BASE" HEAD
+          printf 'COMBINED_WORKSPACE_TREE %s\n' "$(git rev-parse 'HEAD^{tree}')"
+          git diff --stat "$BASE" HEAD
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm run lint
+      - name: Run full frontend suite including both workspace regressions
+        run: npm test
+      - run: npm run build
