@@ -1,0 +1,149 @@
+name: Official Oh My Pi profile resume baseline
+on:
+  push:
+    branches: [dot/proof-486-win-copy]
+    paths: ['.github/workflows/dot-proof-omp-profile-baseline.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Acquire exact public Linux CLI
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --max-time 120 \
+            --output "$RUNNER_TEMP/omp-profile-probe" \
+            https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-linux-x64
+          printf '%s  %s\n' c75620e4733fb5d49cb2d0690c50758c2594bce64e6c30604b7adc3e9cb5c156 "$RUNNER_TEMP/omp-profile-probe" | sha256sum --check
+          chmod 755 "$RUNNER_TEMP/omp-profile-probe"
+      - name: Check path-vs-profile precedence without network or prompts
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/profile-baseline.XXXXXX")"
+          host_net="$(readlink /proc/self/ns/net)"
+          cat >"$root/probe.py" <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import selectors
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+          from uuid import uuid4
+
+          binary, root, outside = sys.argv[1:]
+          base = Path(root)
+          home = base / "home"
+          project = base / "synthetic-project"
+          for folder in (home, project, base / "runtime", base / "tmp"):
+              folder.mkdir()
+          assert os.readlink("/proc/self/ns/net") != outside
+          env = {"HOME": str(home), "USER": "synthetic", "LOGNAME": "synthetic", "PATH": "/usr/bin:/bin",
+                "XDG_RUNTIME_DIR": str(base/"runtime"), "TMPDIR": str(base/"tmp"), "NO_COLOR": "1"}
+          def call(*args, environment=env):
+              return subprocess.run([binary, *args], env=environment, cwd=project, check=True,
+                                    capture_output=True, text=True, timeout=18).stdout.strip()
+
+          assert re.search(r"\b19\.4\.9\b", call("--version"))
+          selected = {}
+          for name in ("alpha", "beta"):
+              wanted = (home / ".omp" / "profiles" / name).resolve()
+              reported = Path(call("--profile", name, "config", "path").splitlines()[-1].strip()).resolve()
+              assert wanted == reported or wanted in reported.parents, "Config path is not inside isolated named profile"
+              reported.mkdir(parents=True, exist_ok=True)
+              provider = "probe-" + name
+              (reported / "models.yml").write_text(
+                  "providers:\n  " + provider + ":\n    baseUrl: http://127.0.0.1:9/v1\n"
+                  "    api: openai-completions\n    apiKey: synthetic-fixture-only\n    models:\n"
+                  "      - id: fixture-" + name + "\n        name: Fixture " + name
+                  + "\n        contextWindow: 16000\n        maxTokens: 2000\n"
+              )
+              (reported / "config.yml").write_text("modelRoles:\n  default: " + provider + "/fixture-" + name + "\n")
+              selected[name] = reported
+          def write_history(stem):
+              history = selected["alpha"] / "sessions" / "synthetic" / (stem + ".jsonl")
+              history.parent.mkdir(parents=True, exist_ok=True)
+              ident = str(uuid4())
+              at = "2026-12-08T01:00:00.000Z"
+              items = [
+                  {"type":"session","version":3,"id":ident,"timestamp":at,"cwd":str(project)},
+                  {"type":"message","id":"fixture0","parentId":None,"timestamp":at,
+                   "message":{"role":"user","content":[{"type":"text","text":"Synthetic profile history"}],"timestamp":1796691600000}},
+              ]
+              history.write_text("".join(json.dumps(a) + "\n" for a in items))
+              return history, ident
+
+          def state(label, *, history=None, inherited_profile=None, explicit_profile=None):
+              args = ["--mode", "rpc", "--no-ui", "--cwd", str(project)]
+              if explicit_profile: args += ["--profile", explicit_profile]
+              if history: args += ["--resume", str(history)]
+              local = env | ({"OMP_PROFILE":inherited_profile} if inherited_profile else {})
+              with subprocess.Popen([binary, *args], env=local, cwd=project,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE) as process:
+                  monitor = selectors.DefaultSelector()
+                  for output in (process.stdout, process.stderr):
+                      os.set_blocking(output.fileno(), False)
+                      monitor.register(output, selectors.EVENT_READ)
+                  process.stdin.write(b'{"id":"profile-readonly","type":"get_state"}\n')
+                  process.stdin.flush()
+                  buffers = {process.stdout: b"", process.stderr: b""}
+                  try:
+                      end = time.monotonic() + 24
+                      while time.monotonic() < end and len(monitor.get_map()):
+                          for key, _ in monitor.select(timeout=1):
+                              stream = key.fileobj
+                              chunk = os.read(stream.fileno(), 65536)
+                              if not chunk:
+                                  monitor.unregister(stream)
+                                  continue
+                              buffers[stream] += chunk
+                              if stream is process.stderr:
+                                  continue
+                              while b"\n" in buffers[stream]:
+                                  line, buffers[stream] = buffers[stream].split(b"\n", 1)
+                                  try:
+                                      frame = json.loads(line)
+                                  except (ValueError, UnicodeDecodeError):
+                                      continue
+                                  if frame.get("id") != "profile-readonly":
+                                      continue
+                                  assert frame.get("success") is True, (label, frame.get("error"))
+                                  data = frame.get("data") or {}
+                                  model = data.get("model") or {}
+                                  return {"provider":model.get("provider"), "model":model.get("id"),
+                                          "sessionMatch":bool(history and data.get("sessionFile") and Path(data["sessionFile"]).resolve()==history.resolve())}
+                      err = buffers[process.stderr].decode("utf-8", "replace")
+                      raise RuntimeError(label + ": no RPC state: " + err[-1300:])
+                  finally:
+                      monitor.close()
+                      if process.poll() is None: process.terminate()
+                      try: process.wait(timeout=5)
+                      except subprocess.TimeoutExpired: process.kill()
+
+          h1, _ = write_history("matching")
+          h2, _ = write_history("inherited")
+          h3, _ = write_history("explicit")
+          h4, _ = write_history("default")
+          clean = [h1,h2,h3,h4]
+          before = {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in clean}
+          result = {
+              "sameOwner":state("same owner",history=h1,inherited_profile="alpha"),
+              "inheritedDifferent":state("inherited beta",history=h2,inherited_profile="beta"),
+              "explicitDifferent":state("explicit beta",history=h3,explicit_profile="beta"),
+              "defaultNoProfile":state("no selected profile",history=h4),
+              "controlBeta":state("control beta",inherited_profile="beta"),
+          }
+          assert result["sameOwner"]["provider"] == "probe-alpha", result
+          assert result["controlBeta"]["provider"] == "probe-beta", result
+          assert all(result[name]["sessionMatch"] for name in ("sameOwner","inheritedDifferent","explicitDifferent","defaultNoProfile")), result
+          assert all(hashlib.sha256(p.read_bytes()).hexdigest()==sha for p,sha in before.items()), "a read-only RPC probe changed history"
+          print("OMP_PROFILE_BASELINE_PASS "+json.dumps({"version":"19.4.9","network":False,"onlyRpcCommand":"get_state","observed":result},sort_keys=True))
+          PY
+          sudo unshare --net -- /usr/bin/python3 "$root/probe.py" "$RUNNER_TEMP/omp-profile-probe" "$root" "$host_net"
