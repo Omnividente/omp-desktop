@@ -227,6 +227,7 @@ export const UI_TEXT = {
     savedWorkTabsVerificationFailed:
       "Не удалось проверить файлы сессий. Прежний список не изменён.",
     savedWorkTabsOpen: "Открыть сохранённую вкладку",
+    savedWorkTabsFocus: "Перейти к открытой вкладке",
     savedWorkTabsMissing: "История недоступна или изменилась.",
     reopenClosedSession: "Вернуть последнюю закрытую сессию",
     savedSessionClosedWithoutReopen:
@@ -304,6 +305,7 @@ export const UI_TEXT = {
       "Не удалось подтвердить, что это та же полная история. Ярлык сохранён.",
     projectSessionShortcutMissing: "Эта история сейчас недоступна. Ярлык сохранён.",
     projectSessionShortcutUnavailable: "Не удалось открыть или изменить ярлык в этом профиле.",
+    projectSessionShortcutInvalid: "Ярлык повреждён. Его можно убрать, не удаляя историю.",
     projectSessionShortcutChanged:
       "Ярлык уже изменился. Проверьте текущее состояние и повторите действие.",
     projectSessionShortcutReplace: "Заменить ярлык",
@@ -539,6 +541,7 @@ export const UI_TEXT = {
     projectSwitcherTrigger: "Перейти к проекту: {project}",
     projectSwitcherTitle: "Перейти к проекту",
     projectSwitcherSearch: "Поиск по имени или пути",
+    projectSwitcherKeyboard: "↓ к результатам, ↑ и ↓ для выбора, Enter для перехода.",
     projectSwitcherEmpty: "Проекты не найдены",
     projectSwitcherCount: "Найдено проектов: {count} из {total}",
     projectNotSelected: "Проект не выбран",
@@ -1628,6 +1631,7 @@ export const UI_TEXT = {
     savedWorkTabsVerificationFailed:
       "Could not verify the session files. The previous list was not changed.",
     savedWorkTabsOpen: "Open saved tab",
+    savedWorkTabsFocus: "Go to open tab",
     savedWorkTabsMissing: "The session history is unavailable or has changed.",
     reopenClosedSession: "Reopen last closed session",
     savedSessionClosedWithoutReopen:
@@ -1705,6 +1709,8 @@ export const UI_TEXT = {
       "Could not confirm this is the same complete history. The shortcut is kept.",
     projectSessionShortcutMissing: "This history is currently unavailable. The shortcut is kept.",
     projectSessionShortcutUnavailable: "Could not read or change the shortcut in this profile.",
+    projectSessionShortcutInvalid:
+      "This shortcut is damaged. You can remove it without deleting the history.",
     projectSessionShortcutChanged:
       "The shortcut has changed. Check its current state before trying again.",
     projectSessionShortcutReplace: "Replace shortcut",
@@ -1938,6 +1944,7 @@ export const UI_TEXT = {
     projectSwitcherTrigger: "Switch project: {project}",
     projectSwitcherTitle: "Switch project",
     projectSwitcherSearch: "Search by name or path",
+    projectSwitcherKeyboard: "Press ↓ to reach results, ↑ or ↓ to move, and Enter to open.",
     projectSwitcherEmpty: "No matching projects",
     projectSwitcherCount: "Projects: {count} of {total}",
     projectNotSelected: "No project selected",
@@ -3050,6 +3057,7 @@ export const UI_TEXT = {
     savedWorkTabsAlreadyOpen: "会话已打开",
     savedWorkTabsVerificationFailed: "无法验证会话文件。原有列表未更改。",
     savedWorkTabsOpen: "打开已保存的标签页",
+    savedWorkTabsFocus: "转到已打开的标签页",
     savedWorkTabsMissing: "会话记录不可用或已更改。",
     reopenClosedSession: "重新打开上次关闭的会话",
     savedSessionClosedWithoutReopen: "标签页已关闭。由于无法确认 OMP 已退出，不能重新打开。",
@@ -3116,6 +3124,7 @@ export const UI_TEXT = {
     projectSessionShortcutReadFailed: "无法确认这是同一份完整历史记录。快捷入口仍保留。",
     projectSessionShortcutMissing: "此历史记录暂不可用，快捷入口仍保留。",
     projectSessionShortcutUnavailable: "无法在此配置中读取或更改快捷入口。",
+    projectSessionShortcutInvalid: "此快捷入口已损坏。移除它不会删除历史记录。",
     projectSessionShortcutChanged: "快捷入口已改变。请检查当前状态后重试。",
     projectSessionShortcutReplace: "替换快捷入口",
     projectSessionShortcutSave: "保存快捷入口",
@@ -3337,6 +3346,7 @@ export const UI_TEXT = {
     projectSwitcherTrigger: "切换项目：{project}",
     projectSwitcherTitle: "切换项目",
     projectSwitcherSearch: "按名称或路径搜索",
+    projectSwitcherKeyboard: "按 ↓ 进入结果，用 ↑ 或 ↓ 选择，按 Enter 打开。",
     projectSwitcherEmpty: "未找到匹配的项目",
     projectSwitcherCount: "项目：{count} / {total}",
     projectNotSelected: "未选择项目",
