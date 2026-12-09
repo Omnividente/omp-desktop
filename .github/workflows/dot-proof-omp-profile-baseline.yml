@@ -52,10 +52,14 @@ jobs:
 
           assert re.search(r"\b19\.4\.9\b", call("--version"))
           selected = {}
-          for name in ("alpha", "beta"):
-              wanted = (home / ".omp" / "profiles" / name).resolve()
-              reported = Path(call("--profile", name, "config", "path").splitlines()[-1].strip()).resolve()
-              assert wanted == reported or wanted in reported.parents, "Config path is not inside isolated named profile"
+          for name in ("alpha", "beta", "default"):
+              if name == "default":
+                  wanted = (home / ".omp" / "agent").resolve()
+                  reported = Path(call("config", "path").splitlines()[-1].strip()).resolve()
+              else:
+                  wanted = (home / ".omp" / "profiles" / name).resolve()
+                  reported = Path(call("--profile", name, "config", "path").splitlines()[-1].strip()).resolve()
+              assert wanted == reported or wanted in reported.parents, "Config path is not inside isolated profile"
               reported.mkdir(parents=True, exist_ok=True)
               provider = "probe-" + name
               (reported / "models.yml").write_text(
