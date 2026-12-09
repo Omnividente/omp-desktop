@@ -275,7 +275,25 @@ jobs:
             const savedListBefore=await run(()=>[...document.querySelectorAll(".saved-work-tabs-resume strong")].map(e=>e.textContent));
             assert.deepEqual(new Set(savedListBefore),new Set([sessionTitle,sessionTitleB]));
             stage="request native close";
-            assert.equal(ps("(Get-Process -Id "+firstPid+").CloseMainWindow()"),"True");
+            const closeNative=[
+              "$ErrorActionPreference='Stop';",
+              "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;",
+              "$pidCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,"+firstPid+");",
+              "$all=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$pidCondition);",
+              "$targets=@(foreach($w in $all){if($w.Current.Name -ceq 'OMP Desktop' -and $w.Current.ClassName -ceq 'Tauri Window' -and $w.Current.NativeWindowHandle){$w}});",
+              "if($targets.Count -ne 1){throw 'Expected one Desktop GUI window'};",
+              "$handle=[IntPtr]$targets[0].Current.NativeWindowHandle;",
+              "$native='[System.Runtime.InteropServices.DllImport(\"user32.dll\", SetLastError=true)] public static extern bool PostMessageW(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam); [System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint pid);';",
+              "Add-Type -Namespace OmpProof -Name Native -MemberDefinition $native;",
+              "[uint32]$owner=0; [void][OmpProof.Native]::GetWindowThreadProcessId($handle,[ref]$owner);",
+              "if($owner -ne "+firstPid+"){throw 'Wrong Desktop owner'};",
+              "if(![OmpProof.Native]::PostMessageW($handle,0x0112,[IntPtr]0xF060,[IntPtr]::Zero)){throw 'Could not post native system Close'};",
+              "ConvertTo-Json -InputObject @{pid=$owner; handle=$handle.ToInt64(); class='Tauri Window'; window='OMP Desktop'} -Compress"
+            ].join(" ");
+            const closeTarget=JSON.parse(ps(closeNative));
+            assert.equal(closeTarget.pid,firstPid);
+            assert(closeTarget.handle);
+            console.log("OMP_NATIVE_CLOSE_TARGET "+JSON.stringify(closeTarget));
             const approve=[
               "$ErrorActionPreference='Stop';",
               "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;",
@@ -296,7 +314,8 @@ jobs:
               "}}; ConvertTo-Json -InputObject @{approved=$false;windows=$out} -Compress -Depth 4"
             ].join(" ");
             let lastCloseScan="";
-            await wait("native close-and-stop dialog",()=>{
+            await waitFor("native clean exit or actual close-and-stop dialog",()=>{
+              if(child.exitCode!==null)return true;
               const result=ps(approve);
               if(result!==lastCloseScan){console.log("OMP_OWNED_WINDOW_SCAN "+result);lastCloseScan=result;}
               return JSON.parse(result).approved;
@@ -329,7 +348,7 @@ jobs:
             recordProcesses("confirmed-after-explicit-alpha");
             assert.equal(await hash(betaPath),betaAtRestart,"Opening Alpha altered the unopened Beta journal");
             assert.equal(await hash(yamlPath),yamlBefore);
-            const proof={base:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,
+            const proof={base:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,closeTarget,
               firstPid,secondPid:child.pid,executableSha:await hash(exe),savedTabCount:2,
               cleanClose:true,ompProcessesAfterOldExit:0,savedSessionProcessesAfterReopen:0,savedSessionProcessesAfterExplicitResume:1,
               reopenedOnlyAlpha:true,untouchedBetaHistory:true,noInputSentByHarness:true,localUiOnly:true,processEvidence};
