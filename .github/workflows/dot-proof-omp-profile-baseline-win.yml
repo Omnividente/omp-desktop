@@ -1,0 +1,162 @@
+name: Official Oh My Pi Windows profile resume baseline
+on:
+  push:
+    branches: [dot/proof-486-win-copy]
+    paths: ['.github/workflows/dot-proof-omp-profile-baseline-win.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Acquire exact public Windows CLI
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'omp-profile-probe.exe'
+          curl.exe --fail --location --retry 2 --max-time 120 --output $bin 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-windows-x64.exe'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $bin -Algorithm SHA256).Hash -ine '5651e9da8ddccff38579781dc08b9bcd9f8b5a9245698b3a53fd7966b4cffe2a') { throw 'Official binary hash mismatch' }
+      - name: Read synthetic CLI state for Windows and Desktop-style path separators
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP ('omp-profile-baseline-' + [guid]::NewGuid().ToString())
+          $null = New-Item -ItemType Directory -Path $base
+          $script = Join-Path $base 'probe.py'
+          @'
+          import hashlib
+          import json
+          import os
+          import re
+          import queue
+          import threading
+          import subprocess
+          import sys
+          from pathlib import Path
+          from uuid import uuid4
+
+          binary, root = sys.argv[1:]
+          base = Path(root)
+          home = base / "home"
+          project = base / "synthetic-project"
+          for folder in (home, project, base/"local", base/"roaming", base/"tmp", base/"runtime"):
+              folder.mkdir()
+          assert os.name == "nt"
+          system = os.environ["SystemRoot"]
+          env = {"HOME":str(home),"USERPROFILE":str(home),"USERNAME":"synthetic",
+                 "APPDATA":str(base/"roaming"),"LOCALAPPDATA":str(base/"local"),
+                 "TEMP":str(base/"tmp"),"TMP":str(base/"tmp"),"XDG_RUNTIME_DIR":str(base/"runtime"),
+                 "SystemRoot":system,"WINDIR":system,"PATH":str(Path(system)/"System32"),"NO_COLOR":"1"}
+          def call(*args, environment=env):
+              return subprocess.run([binary, *args], env=environment, cwd=project, check=True,
+                                    capture_output=True, text=True, timeout=18).stdout.strip()
+
+          assert re.search(r"\b19\.4\.9\b", call("--version"))
+          selected = {}
+          for name in ("alpha", "beta", "default"):
+              if name == "default":
+                  wanted = (home / ".omp" / "agent").resolve()
+                  reported = Path(call("config", "path").splitlines()[-1].strip()).resolve()
+              else:
+                  wanted = (home / ".omp" / "profiles" / name).resolve()
+                  reported = Path(call("--profile", name, "config", "path").splitlines()[-1].strip()).resolve()
+              assert wanted == reported or wanted in reported.parents, "Config path is not inside isolated profile"
+              reported.mkdir(parents=True, exist_ok=True)
+              provider = "probe-" + name
+              (reported / "models.yml").write_text(
+                  "providers:\n  " + provider + ":\n    baseUrl: http://127.0.0.1:9/v1\n"
+                  "    api: openai-completions\n    apiKey: synthetic-fixture-only\n    models:\n"
+                  "      - id: fixture-" + name + "\n        name: Fixture " + name
+                  + "\n        contextWindow: 16000\n        maxTokens: 2000\n"
+              )
+              (reported / "config.yml").write_text("modelRoles:\n  default: " + provider + "/fixture-" + name + "\n")
+              selected[name] = reported
+          def write_history(stem):
+              history = selected["alpha"] / "sessions" / "synthetic" / (stem + ".jsonl")
+              history.parent.mkdir(parents=True, exist_ok=True)
+              ident = str(uuid4())
+              at = "2026-12-08T01:00:00.000Z"
+              items = [
+                  {"type":"session","version":3,"id":ident,"timestamp":at,"cwd":str(project)},
+                  {"type":"message","id":"fixture0","parentId":None,"timestamp":at,
+                   "message":{"role":"user","content":[{"type":"text","text":"Synthetic profile history"}],"timestamp":1796691600000}},
+              ]
+              history.write_text("".join(json.dumps(a) + "\n" for a in items))
+              return history, ident
+
+          def state(label, *, history=None, inherited_profile=None, explicit_profile=None, native_slashes=False):
+              args = ["--mode", "rpc", "--no-ui", "--cwd", str(project)]
+              if explicit_profile: args += ["--profile", explicit_profile]
+              if history: args += ["--resume", str(history) if native_slashes else history.as_posix()]
+              local = env | ({"OMP_PROFILE":inherited_profile} if inherited_profile else {})
+              with subprocess.Popen([binary, *args], env=local, cwd=project,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE) as process:
+                  out = queue.Queue()
+                  errors = []
+                  def stream(source, receive):
+                      for line in iter(source.readline, b""):
+                          receive(line)
+                  for source, target in ((process.stdout, out.put), (process.stderr, errors.append)):
+                      threading.Thread(target=stream,args=(source,target),daemon=True).start()
+                  process.stdin.write(b'{"id":"profile-readonly","type":"get_state"}\n')
+                  process.stdin.flush()
+                  try:
+                      for _ in range(80):
+                          try:
+                              line = out.get(timeout=1)
+                          except queue.Empty:
+                              if process.poll() is not None: break
+                              continue
+                          try:
+                              frame = json.loads(line)
+                          except (ValueError, UnicodeDecodeError):
+                              continue
+                          if frame.get("id") != "profile-readonly": continue
+                          assert frame.get("success") is True, (label, frame.get("error"))
+                          data = frame.get("data") or {}
+                          model = data.get("model") or {}
+                          return {"provider":model.get("provider"),"model":model.get("id"),
+                                  "sessionMatch":bool(history and data.get("sessionFile") and Path(data["sessionFile"]).resolve()==history.resolve())}
+                      err = b"".join(errors).decode("utf-8","replace")
+                      raise RuntimeError(label + ": no RPC state: " + err[-1300:])
+                  finally:
+                      if process.poll() is None: process.terminate()
+                      try: process.wait(timeout=5)
+                      except subprocess.TimeoutExpired: process.kill()
+
+          h1, _ = write_history("matching")
+          h2, _ = write_history("inherited")
+          h3, _ = write_history("explicit")
+          h4, _ = write_history("default")
+          raw_history, _ = write_history("raw-windows-path")
+          clean = [h1,h2,h3,h4,raw_history]
+          initial_bytes = {p:p.read_bytes() for p in clean}
+          result = {
+              "sameOwner":state("same owner",history=h1,inherited_profile="alpha"),
+              "inheritedDifferent":state("inherited beta",history=h2,inherited_profile="beta"),
+              "explicitDifferent":state("explicit beta",history=h3,explicit_profile="beta"),
+              "defaultNoProfile":state("no selected profile",history=h4),
+              "rawWindowsPath":state("backslash path beta",history=raw_history,inherited_profile="beta",native_slashes=True),
+              "controlBeta":state("control beta",inherited_profile="beta"),
+          }
+          assert result["sameOwner"]["provider"] == "probe-alpha", result
+          assert result["controlBeta"]["provider"] == "probe-beta", result
+          assert all(result[name]["sessionMatch"] for name in ("sameOwner","inheritedDifferent","explicitDifferent","defaultNoProfile","rawWindowsPath")), result
+          assert result["rawWindowsPath"] == result["inheritedDifferent"], result
+          appended = {}
+          for p, raw in initial_bytes.items():
+              original = [json.loads(line) for line in raw.splitlines() if line.strip()]
+              after_raw = p.read_bytes()
+              actual = [json.loads(line) for line in after_raw.splitlines() if line.strip()]
+              assert actual and actual[0].get("id") == original[0]["id"], p.name
+              messages = [row for row in actual if row.get("type") == "message"]
+              assert len(messages) == 1 and messages[0]["message"]["content"] == original[1]["message"]["content"], p.name
+              original_ids = {row["id"] for row in original}
+              appended[p.stem] = {"sameBytes": hashlib.sha256(after_raw).digest()==hashlib.sha256(raw).digest(),
+                                  "newEntryTypes":[row.get("type") for row in actual if row.get("id") not in original_ids]}
+          print("OMP_PROFILE_WINDOWS_BASELINE_PASS "+json.dumps({"version":"19.4.9","credentialSource":"synthetic profile files only","providerEndpoint":"loopback only","onlyRpcCommand":"get_state","observed":result,"startupJournalChanges":appended},sort_keys=True))
+          '@ | Set-Content -LiteralPath $script -Encoding utf8
+          python $script (Join-Path $env:RUNNER_TEMP 'omp-profile-probe.exe') $base
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
