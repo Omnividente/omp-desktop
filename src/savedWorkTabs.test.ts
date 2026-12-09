@@ -4,6 +4,7 @@ import {
   clearSavedWorkTabs,
   collectSavedWorkTabs,
   readSavedWorkTabs,
+  savedWorkTabAction,
   saveWorkTabs,
   SAVED_WORK_TABS_LIMIT,
 } from "./savedWorkTabs"
@@ -65,6 +66,28 @@ function tab(saved: SavedWorkTab, overrides: Partial<TerminalTab> = {}): Termina
 }
 
 describe("saved work tab snapshot", () => {
+  it("focuses just one stable matching terminal and never guesses from a reused path or ID", () => {
+    const exact = tab(first, { id: "exact" })
+    const unrelated = tab(other, { id: "unrelated" })
+    expect(savedWorkTabAction(first, [unrelated])).toEqual({ kind: "resume" })
+    expect(savedWorkTabAction(first, [unrelated, exact])).toEqual({
+      kind: "focus",
+      terminalId: "exact",
+    })
+    expect(savedWorkTabAction(first, [tab(first, { status: "exited" })])).toEqual({
+      kind: "resume",
+    })
+    const differentHistory = tab({ ...first, createdAt: "different creation" })
+    for (const tabs of [
+      [differentHistory],
+      [tab(first, { switching: true })],
+      [tab(first, { kind: "utility" })],
+      [exact, tab(first, { id: "ambiguous" })],
+    ]) {
+      expect(savedWorkTabAction(first, tabs)).toEqual({ kind: "blocked" })
+    }
+  })
+
   it("keeps visual order and does not merge the same ID in two projects", () => {
     expect(
       collectSavedWorkTabs([
