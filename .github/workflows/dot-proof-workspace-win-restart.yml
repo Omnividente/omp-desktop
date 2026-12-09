@@ -207,8 +207,35 @@ jobs:
               socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
             });
           }
-          function ompCount(){
-            return Number(ps("@(Get-CimInstance Win32_Process -Filter \"Name = 'omp-proof.exe'\").Count"));
+          const processEvidence={};
+          function fixtureProcesses(){
+            const query=[
+              "$rows=@(Get-CimInstance Win32_Process | Where-Object {",
+              "$_.Name -ieq 'omp-proof.exe' -or ($_.CommandLine -match '--resume' -and $_.CommandLine -match 'history-fixture-[01]\\.jsonl')});",
+              "$clean=@(foreach($row in $rows){",
+              "$cmd=$row.CommandLine; $fixture=$null;",
+              "if($cmd -match '--resume.*history-fixture-([01])\\.jsonl'){ $fixture=[int]$Matches[1] };",
+              "[pscustomobject]@{pid=$row.ProcessId; parent=$row.ParentProcessId; session=$row.SessionId; name=$row.Name; exe=$row.ExecutablePath; fixture=$fixture}",
+              "}); ConvertTo-Json -InputObject $clean -Compress"
+            ].join(" ");
+            const data=JSON.parse(ps(query));
+            assert(Array.isArray(data),"Expected a scoped process list");
+            return data;
+          }
+          function processRoots(rows,fixture){
+            const relevant=rows.filter(row=>row.fixture===fixture);
+            return relevant.filter(row=>!relevant.some(parent=>parent.pid===row.parent));
+          }
+          function processCheck(label,expected){
+            const rows=fixtureProcesses();processEvidence[label]=rows;
+            if(expected.length===0)return rows.length===0;
+            const roots=expected.map(fixture=>processRoots(rows,fixture));
+            return roots.every(group=>group.length===1 && group[0].exe?.toLowerCase()===omp.toLowerCase())
+              && rows.filter(row=>row.fixture!==null).every(row=>expected.includes(row.fixture));
+          }
+          function recordProcesses(label){
+            processEvidence[label]=fixtureProcesses();
+            console.log("OMP_FIXTURE_PROCESSES "+label+" "+JSON.stringify(processEvidence[label]));
           }
           async function waitFor(name,fn,ms=20000){
             stage=name;
@@ -224,6 +251,7 @@ jobs:
             await click(".workspace-continuation .workspace-resume");
             await wait("one running Alpha terminal",()=>run(title=>
               document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitle));
+            recordProcesses("after-alpha");
             await click(".workspace-overview-button");
             await click('.project-item[aria-label^="Synthetic-Beta,"]');
             await click(".workspace-continuation .workspace-resume");
@@ -239,7 +267,9 @@ jobs:
               const rows=[...document.querySelectorAll(".saved-work-tabs-resume")];
               return rows.length===2 && rows.every(b=>!b.disabled && b.getAttribute("aria-label")?.startsWith("Go to open tab:"));
             }));
-            await wait("two actual synthetic OMP processes",()=>ompCount()===2);
+            recordProcesses("after-beta");
+            await wait("one root OMP process per distinct fixture",()=>processCheck("before-close",[0,1]));
+            recordProcesses("confirmed-before-close");
             const firstPid=child.pid;
             const betaPath=join(sessions,"history-fixture-1.jsonl");
             const savedListBefore=await run(()=>[...document.querySelectorAll(".saved-work-tabs-resume strong")].map(e=>e.textContent));
@@ -261,7 +291,7 @@ jobs:
               "if(!$pattern){return}; $pattern.Invoke(); 'approved'"
             ].join(" ");
             await wait("native close-and-stop dialog",()=>ps(approve)==="approved");
-            await waitFor("clean shutdown of Desktop and both OMP processes",()=>child.exitCode!==null && ompCount()===0);
+            await waitFor("clean shutdown of Desktop and both OMP processes",()=>child.exitCode!==null && processCheck("after-close",[]));
             assert.equal(child.exitCode,0,"Desktop did not exit cleanly");
             socket?.close();
             const betaAtRestart=await hash(betaPath);
@@ -273,7 +303,8 @@ jobs:
             }));
             assert.deepEqual(await run(()=>[...document.querySelectorAll(".saved-work-tabs-resume strong")].map(e=>e.textContent)),savedListBefore);
             assert.equal(await run(()=>document.querySelectorAll(".terminal-tab").length),0);
-            assert.equal(ompCount(),0,"Unexpected auto-start on reopening Desktop");
+            recordProcesses("after-reopen");
+            assert(processCheck("after-reopen",[]),"Unexpected auto-start on reopening Desktop");
             const proofDir=join(root,"omp-copy-proof");
             await mkdir(proofDir,{recursive:true});
             const shot=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
@@ -284,17 +315,18 @@ jobs:
               const tabs=[...document.querySelectorAll(".terminal-tab")];
               return tabs.length===1 && tabs[0].matches(".is-active:has(.status-dot.is-running)") && tabs[0].innerText.includes(title);
             },sessionTitle));
-            await wait("exactly one real OMP process",()=>ompCount()===1);
+            await wait("only explicit Alpha fixture process",()=>processCheck("after-explicit-alpha",[0]));
+            recordProcesses("confirmed-after-explicit-alpha");
             assert.equal(await hash(betaPath),betaAtRestart,"Opening Alpha altered the unopened Beta journal");
             assert.equal(await hash(yamlPath),yamlBefore);
             const proof={base:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,
               firstPid,secondPid:child.pid,executableSha:await hash(exe),savedTabCount:2,
               cleanClose:true,ompProcessesAfterCloseAndReopen:0,ompProcessesAfterExplicitResume:1,
-              reopenedOnlyAlpha:true,untouchedBetaHistory:true,noInputSentByHarness:true,localUiOnly:true};
+              reopenedOnlyAlpha:true,untouchedBetaHistory:true,noInputSentByHarness:true,localUiOnly:true,processEvidence};
             await writeFile(join(proofDir,"restart-proof.json"),JSON.stringify(proof,null,2));
             console.log("NATIVE_WINDOWS_SAVED_RESTART_PASS "+JSON.stringify(proof));
           } catch(e) {
-            console.error("Stage:",stage);
+            console.error("Stage:",stage,"Scoped fixture process evidence:",JSON.stringify(processEvidence));
             if(socket?.readyState===WebSocket.OPEN){
               try{
                 const diagnosis=await run(()=>({
