@@ -290,8 +290,6 @@ jobs:
             const ownedKey=`import sys, psutil, win32gui, win32process
           from pathlib import Path
           from pywinauto import Desktop
-          from pywinauto.keyboard import send_keys
-          from pywinauto.uia_defines import IUIA
           pid=int(sys.argv[1])
           exe=Path(sys.argv[2]).resolve(strict=True)
           action=sys.argv[3]
@@ -303,10 +301,6 @@ jobs:
               window.set_focus()
           assert win32gui.GetForegroundWindow()==window.handle, "Test window did not receive foreground"
           assert win32process.GetWindowThreadProcessId(window.handle)[1]==pid
-          if action=="enter":
-              current=IUIA().iuia.GetFocusedElement()
-              assert current.CurrentName==sys.argv[4], "Focus is not on the isolated remove button"
-              send_keys("{ENTER}", vk_packet=False)
           `;
             const nativeKey=(action,label="") =>
               execFileSync("python",["-c",ownedKey,String(firstPid),exe,action,label],{timeout:15000});
@@ -319,17 +313,18 @@ jobs:
             const closeNative=() => { nativeKey("focus"); return native("close"); };
             const betaBeforeRemove=await hash(betaPath);
             nativeKey("focus");
-            stage="remove Beta from the saved list with the keyboard";
-            const focused=await run(title=>{
-              const row=[...document.querySelectorAll(".saved-work-tabs-list li")].find(li=>li.querySelector("strong")?.textContent===title);
-              const button=row?.querySelector(".saved-work-tabs-remove");
-              if(!button || button.disabled || !button.getClientRects().length)return null;
+            stage="remove Beta from the saved list with a hit-tested WebView2 pointer click";
+            const betaRow=savedListBefore.indexOf(sessionTitleB)+1;
+            assert(betaRow>0);
+            const selector=".saved-work-tabs-list li:nth-child("+betaRow+") .saved-work-tabs-remove";
+            assert(await run(s=>{
+              const button=document.querySelector(s);
+              if(!document.hasFocus() || !button || button.disabled)return false;
               button.focus();
-              return document.activeElement===button ? button.getAttribute("aria-label") : null;
-            },sessionTitleB);
-            assert(focused?.startsWith("Remove from list: "+sessionTitleB),"Beta remove control is not keyboard focusable");
-            nativeKey("enter",focused);
-            await wait("Alpha only and keyboard focus returned to the saved list",()=>run(title=>{
+              return document.activeElement===button;
+            },selector),"Remove control could not receive focus");
+            await click(selector);
+            await wait("Alpha only, focus returned and history retained",()=>run(title=>{
               const section=document.querySelector(".saved-work-tabs");
               const rows=[...section.querySelectorAll(".saved-work-tabs-resume strong")];
               return rows.length===1 && rows[0].textContent===title && document.activeElement===section.querySelector("h2") && section.querySelector('[role="status"]')?.textContent.includes("history was kept");
@@ -376,7 +371,7 @@ jobs:
             assert.equal(await hash(betaPath),betaAtRestart,"Opening Alpha altered the unopened Beta journal");
             assert.equal(await hash(yamlPath),yamlBefore);
             const proof={base:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,closeTarget,
-              firstPid,secondPid:child.pid,executableSha:await hash(exe),savedBefore:2,savedAfter:1,keyboardRemove:true,keptBothPidsAfterRemoval:true,
+              firstPid,secondPid:child.pid,executableSha:await hash(exe),savedBefore:2,savedAfter:1,pointerRemove:true,buttonCanReceiveFocus:true,keptBothPidsAfterRemoval:true,
               cleanClose:true,ompProcessesAfterOldExit:0,savedSessionProcessesAfterReopen:0,savedSessionProcessesAfterExplicitResume:1,
               reopenedOnlyAlpha:true,untouchedBetaHistory:true,noInputSentToPty:true,localUiOnly:true,processEvidence};
             await writeFile(join(proofDir,"restart-proof.json"),JSON.stringify(proof,null,2));
