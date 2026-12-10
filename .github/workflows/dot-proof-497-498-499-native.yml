@@ -1,4 +1,4 @@
-name: Native Windows combined workspace 497 498 499
+name: Native Windows workspace and profile compatibility package
 on:
   push:
     branches: [dot/proof-486-win-copy]
@@ -14,32 +14,24 @@ jobs:
       run:
         shell: pwsh
     env:
-      PROOF_BASE: cf1061f92408227a36cb55bd2290112471b18273
+      PROOF_BASE: 2be2e05bb104f3f41755bae66ac0d04b60d8c5c3
+      PROOF_PROFILE: 3fd67055977e3c6a6a805189d0c22b342f528723
       PROOF_HISTORY: d90b699d7158353dc199275d84919eae93880096
       PROOF_TABS: 385ef5c09312cfe905d0886244e311f0eea55587
       PROOF_ARROWS: db76aad51cda1901c9075d4a590dd1ba86359fe5
-      PROOF_APP_TREE: 5104ec1f33c33d3a70dd31bdccfa8dbedac41a84
+      PROOF_APP_TREE: b49eca124e10e7e15e2c885024af9d7159b14c43
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
-      - name: Check out the exact shared main
+      - name: Check out the exact published candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: cf1061f92408227a36cb55bd2290112471b18273
+          ref: 2be2e05bb104f3f41755bae66ac0d04b60d8c5c3
           persist-credentials: false
-      - name: Compose all three pinned PRs locally
+      - name: Verify the exact candidate tree
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -cne $env:PROOF_BASE) { throw 'Wrong shared main' }
-          git fetch --no-tags --depth=3 origin $env:PROOF_HISTORY $env:PROOF_TABS $env:PROOF_ARROWS
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git config user.name 'Workspace integration check'
-          git config user.email 'workspace-integration@users.noreply.github.com'
-          foreach ($rev in @($env:PROOF_HISTORY,$env:PROOF_TABS,$env:PROOF_ARROWS)) {
-            git merge --no-ff --no-edit $rev
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-          if ((git rev-parse 'HEAD^{tree}') -cne $env:PROOF_APP_TREE) { throw 'Different integration tree' }
+          if ((git rev-parse HEAD) -cne $env:PROOF_BASE) { throw 'Wrong candidate commit' }
+          if ((git rev-parse 'HEAD^{tree}') -cne $env:PROOF_APP_TREE) { throw 'Wrong integration tree' }
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -58,9 +50,9 @@ jobs:
       - name: Fetch and verify the pinned public upstream CLI
         run: |
           $bin = Join-Path $env:RUNNER_TEMP 'omp-proof.exe'
-          curl.exe --fail --location --retry 2 --max-time 180 --output $bin 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-windows-x64.exe'
+          curl.exe --fail --location --retry 2 --max-time 180 --output $bin 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.11/omp-windows-x64.exe'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $bin -Algorithm SHA256).Hash -ine '5651e9da8ddccff38579781dc08b9bcd9f8b5a9245698b3a53fd7966b4cffe2a') { throw 'Upstream binary hash mismatch' }
+          if ((Get-FileHash $bin -Algorithm SHA256).Hash -ine '04b28ce6f7dc97d632b3bd88fff588d56250c4a6b37df0d926ce934ef809c016') { throw 'Upstream binary hash mismatch' }
       - name: Exercise all three workspace paths in one native instance
         run: |
           $harness = Join-Path $env:RUNNER_TEMP 'omp-copy-proof.mjs'
@@ -88,10 +80,11 @@ jobs:
             await assert.rejects(stat(path), {code:"ENOENT"});
           }
           for (const key of ["PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE"]) assert(!process.env[key], key);
-          const agent = join(romp, "agent");
+          const profile = join(romp, "profiles", "workspace-fixture");
+          const agent = join(profile, "agent");
           const project = join(root, "Synthetic-Alpha");
           const projectB = join(root, "Synthetic-Beta");
-          const sessions = join(root, "omp-copy-sessions");
+          const sessions = join(profile, "sessions", "synthetic-project");
           for (const path of [agent, cfg, project, projectB, sessions]) await mkdir(path,{recursive:true});
           const sessionTitle="Synthetic Alpha session";
           const sessionTitleB="Synthetic Beta session";
@@ -131,8 +124,8 @@ jobs:
           await writeFile(join(cfg,"settings.json"),JSON.stringify({
             language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project,projectB]
           }),{flag:"wx"});
-          const env = { ...process.env, PROOF_MODEL_KEY:"synthetic-not-a-credential" };
-          assert.match(execFileSync(omp, ["--version"], {env,encoding:"utf8",timeout:25000}),/\b19\.4\.9\b/);
+          const env = { ...process.env, OMP_PROFILE:"workspace-fixture", PROOF_MODEL_KEY:"synthetic-not-a-credential" };
+          assert.match(execFileSync(omp, ["--version"], {env,encoding:"utf8",timeout:25000}),/\b19\.4\.11\b/);
           const hash = async (path) => createHash("sha256").update(await readFile(path)).digest("hex");
           const yamlBefore = await hash(yamlPath);
           const server = createServer();
@@ -219,6 +212,11 @@ jobs:
             await click(".workspace-continuation .workspace-resume");
             await wait("one running Alpha terminal",()=>run(title=>
               document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitle));
+            await wait("same named profile keeps its working model picker",()=>run(()=>{
+              const selector=document.querySelector(".terminal-meta .session-model-select");
+              const hasModel=[...(selector?.options??[])].some(o=>o.value==="proof-provider/proof-large");
+              return hasModel && !document.querySelector(".terminal-meta .session-controls[role=status]");
+            }));
             const press=async (key,virtual)=>{
               for (const type of ["rawKeyDown","keyUp"])
                 await send("Input.dispatchKeyEvent",{type,key,code:key,windowsVirtualKeyCode:virtual,nativeVirtualKeyCode:virtual});
@@ -293,7 +291,8 @@ jobs:
               await click(".workspace-overview-button");
             }
             const proof={base:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,
-              heads:[process.env.PROOF_HISTORY,process.env.PROOF_TABS,process.env.PROOF_ARROWS],
+              heads:[process.env.PROOF_HISTORY,process.env.PROOF_TABS,process.env.PROOF_ARROWS,process.env.PROOF_PROFILE],
+              upstream:"19.4.11",sameNamedProfileModelPickerConfirmed:true,
               keyboardProjectSwitchWithRunningTerminal:true,damagedShortcutRecovered:true,historyUnchanged:true,
               executableSha:await hash(exe),bothExistingTabsFocused:true,runningTabsAfterEachJump:2,
               noInputSentByHarness:true,localUiOnly:true};
@@ -330,7 +329,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: v0111-native-windows-workspace-package
+          name: v0111-native-windows-workspace-profile-package
           path: ${{ runner.temp }}/omp-copy-proof
           if-no-files-found: warn
           retention-days: 7
