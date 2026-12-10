@@ -1,0 +1,194 @@
+name: Native Windows Oh My Pi update offer reconciliation
+on:
+  push:
+    branches: [dot/proof-486-win-copy]
+    paths: ['.github/workflows/dot-proof-omp-update-offer.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      FIX_TREE: 04da555ccfeb2b400a05f8a5bdde99737cf928a1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ce52eb6c4e59c24b3769f46057d2b8def232b091
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Check the classifier and build without signing or packaging
+        run: |
+          if ((git rev-parse 'HEAD^{tree}') -cne $env:FIX_TREE) { throw 'Wrong product tree' }
+          rustup toolchain install stable --profile minimal --component rustfmt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run test -- src/App.test.tsx -t 'externally updated OMP'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable test --locked --manifest-path src-tauri/Cargo.toml --lib update::tests::
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build a local fixture that cannot install updates
+        run: |
+          $code = Join-Path $env:RUNNER_TEMP 'omp-update-fixture.rs'
+          @'
+          use std::{env, fs, process};
+          fn main() {
+              let args: Vec<_> = env::args().skip(1).collect();
+              let phase = fs::read_to_string(env::var_os("FIXTURE_PHASE").unwrap()).unwrap();
+              let current = if phase.trim() == "offer" { "19.4.10" } else { "19.4.11" };
+              match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                  ["--version"] => println!("omp/{current}"),
+                  ["update", "--check"] => {
+                      println!("Current version: {current}");
+                      match phase.trim() {
+                          "offer" => println!("New version available: 19.4.11"),
+                          "confirmed" => println!("✔ Already up to date"),
+                          "unknown" => println!("This build is managed externally."),
+                          _ => process::exit(2),
+                      }
+                      fs::write(env::var_os("FIXTURE_CHECKED").unwrap(), phase).unwrap();
+                  }
+                  ["update", ..] => {
+                      fs::write(env::var_os("FIXTURE_FORBIDDEN").unwrap(), "install invoked").unwrap();
+                      process::exit(4);
+                  }
+                  ["config", "path"] => println!("{}", env::var("FIXTURE_AGENT").unwrap()),
+                  ["models", ..] => println!("{{\"models\":[]}}"),
+                  _ => println!("{{}}"),
+              }
+          }
+          '@ | Set-Content -LiteralPath $code -Encoding utf8
+          rustc +stable $code -o (Join-Path $env:RUNNER_TEMP 'omp-update-fixture.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check offer, unknown result and verified installed build in WebView2
+        run: |
+          $harness = Join-Path $env:RUNNER_TEMP 'omp-update-check.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, readFile, writeFile, stat } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { join } from "node:path";
+          import { setTimeout as sleep } from "node:timers/promises";
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          const root = process.env.RUNNER_TEMP;
+          const exe = join(process.cwd(), "src-tauri","target","debug","omp-desktop.exe");
+          const omp = join(root,"omp-update-fixture.exe");
+          const cmd = "[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress";
+          const folders=JSON.parse(execFileSync("powershell.exe",["-NoProfile","-Command",cmd],{encoding:"utf8"}));
+          assert(folders.interactive && folders.session>0);
+          const cfg=join(folders.roaming,"com.ompdesk.desktop"), local=join(folders.local,"com.ompdesk.desktop");
+          const ompHome=join(folders.home,".omp"), agent=join(ompHome,"agent");
+          for (const dir of [cfg,local,ompHome]) await assert.rejects(stat(dir),{code:"ENOENT"});
+          const project=join(root,"Synthetic Update Workspace"), sessions=join(root,"Synthetic Update Sessions");
+          for (const dir of [cfg,agent,project,sessions]) await mkdir(dir,{recursive:true});
+          const phase=join(root,"omp-update-phase.txt"), checked=join(root,"omp-update-checked.txt"), forbidden=join(root,"omp-update-forbidden.txt");
+          await writeFile(phase,"offer",{flag:"wx"});
+          await writeFile(join(cfg,"settings.json"),JSON.stringify({language:"en",ompExecutable:omp,lastWorkspace:project,recentWorkspaces:[project],sessionRoot:sessions}),{flag:"wx"});
+          const host="127.0.0.1", server=createServer();
+          await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,host,ok)});
+          const {port}=server.address();
+          await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+          const child=spawn(exe,[],{env:{...process.env,FIXTURE_PHASE:phase,FIXTURE_CHECKED:checked,FIXTURE_FORBIDDEN:forbidden,FIXTURE_AGENT:agent,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:"ignore"});
+          let ws, serial=0, step="start";
+          const pending=new Map();
+          const cdp=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},6000);
+            pending.set(id,{resolve,reject,timer});
+            ws.send(JSON.stringify({id,method,params}));
+          });
+          async function run(fn){
+            const r=await cdp("Runtime.evaluate",{expression:"("+fn.toString()+")()",returnByValue:true});
+            assert(!r.exceptionDetails,r.exceptionDetails?.exception?.description);
+            return r.result.value;
+          }
+          async function wait(name,fn,ms=55000) {
+            step=name;
+            for(const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const result=await fn();if(result)return result;
+              await sleep(350);
+            }
+            throw Error("Timed out: "+name);
+          }
+          const get=()=>run(()=>({
+            version:document.querySelector(".runtime-pill")?.textContent?.trim()??"",
+            offer:document.querySelector(".update-pill")?.textContent?.trim()??"",
+            toast:[...document.querySelectorAll(".update-toast")].some(e=>e.textContent?.includes("Oh My Pi")||e.textContent?.includes("OMP")),
+            checking:!!document.querySelector(".update-check-pill"),
+            tabs:document.querySelectorAll(".terminal-tab").length,
+          }));
+          const state=()=>readFile(checked,"utf8").catch(()=>"");
+          async function refresh(){
+            const clicked=await run(()=>{
+              const button=document.querySelector('button[title="Refresh list"]');
+              if (!button || button.disabled) return false;
+              button.click(); return true;
+            });
+            assert(clicked,"Topbar Refresh was not available");
+          }
+          try {
+            const target=await wait("WebView2 target",async()=>{
+              const targets=await fetch("http://"+host+":"+port+"/json/list").then(r=>r.json()).catch(()=>[]);
+              return targets.find(page=>page.type==="page"&&page.webSocketDebuggerUrl);
+            });
+            ws=new WebSocket(target.webSocketDebuggerUrl);
+            ws.addEventListener("message",e=>{
+              const m=JSON.parse(e.data), t=pending.get(m.id); if(!t)return;
+              pending.delete(m.id); clearTimeout(t.timer);
+              if(m.error)t.reject(Error(m.error.message)); else t.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              ws.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              ws.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection failed"))},{once:true});
+            });
+            const before=await wait("known offer visible",async()=>{
+              const s=await get();return (await state())==="offer"&&s.version.includes("19.4.10")&&s.offer.includes("19.4.11")&&s.toast&&s;
+            });
+            await writeFile(phase,"unknown");
+            await sleep(33000); // The executable resolution cache is 30 seconds.
+            await refresh();
+            const unknown=await wait("new build with unknown check keeps the offer",async()=>{
+              const s=await get();return (await state())==="unknown"&&s.version.includes("19.4.11")&&!s.checking&&s.offer.includes("19.4.11")&&s.toast&&s;
+            });
+            await writeFile(phase,"confirmed");
+            // Visibility change triggers the normal update-check path without restarting the app.
+            await run(()=>document.dispatchEvent(new Event("visibilitychange")));
+            const confirmed=await wait("verified current removes old offer",async()=>{
+              const s=await get();return (await state())==="confirmed"&&s.version.includes("19.4.11")&&!s.checking&&!s.offer&&!s.toast&&s;
+            });
+            assert.equal(confirmed.tabs,0);
+            await assert.rejects(stat(forbidden),{code:"ENOENT"});
+            const proof={tree:process.env.FIX_TREE,before,unknown,confirmed,noInstallInvoked:true,cli:"synthetic"};
+            await writeFile(join(root,"omp-update-proof.json"),JSON.stringify(proof,null,2));
+            console.log("NATIVE_OMP_UPDATE_OFFER_PASS "+JSON.stringify(proof));
+          } catch(e) { console.error(step, await get().catch(()=>null)); throw e; }
+          finally { ws?.close(); child.kill(); }
+          '@ | Set-Content -LiteralPath $harness -Encoding utf8
+          node $harness
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-omp-update-offer
+          path: ${{ runner.temp }}/omp-update-proof.json
+          if-no-files-found: warn
+          retention-days: 7
