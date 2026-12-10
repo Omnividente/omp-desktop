@@ -18,18 +18,18 @@ jobs:
       PROOF_HISTORY: d90b699d7158353dc199275d84919eae93880096
       PROOF_TABS: 385ef5c09312cfe905d0886244e311f0eea55587
       PROOF_ARROWS: db76aad51cda1901c9075d4a590dd1ba86359fe5
-      PROOF_APP_TREE: 5104ec1f33c33d3a70dd31bdccfa8dbedac41a84
+      PROOF_APP_TREE: b49eca124e10e7e15e2c885024af9d7159b14c43
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
       - name: Check out the exact combined candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 00bc778c97f6e86580cb86e917161c1b1ac84f98
+          ref: 2be2e05bb104f3f41755bae66ac0d04b60d8c5c3
           persist-credentials: false
       - name: Verify the tested application tree
         run: |
-          if ((git rev-parse HEAD) -cne '00bc778c97f6e86580cb86e917161c1b1ac84f98') { throw 'Wrong candidate' }
+          if ((git rev-parse HEAD) -cne '2be2e05bb104f3f41755bae66ac0d04b60d8c5c3') { throw 'Wrong candidate' }
           if ((git rev-parse 'HEAD^{tree}') -cne $env:PROOF_APP_TREE) { throw 'Different integration tree' }
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -49,11 +49,24 @@ jobs:
       - name: Fetch and verify the pinned public upstream CLI
         run: |
           $bin = Join-Path $env:RUNNER_TEMP 'omp-proof.exe'
-          curl.exe --fail --location --retry 2 --max-time 180 --output $bin 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-windows-x64.exe'
+          curl.exe --fail --location --retry 2 --max-time 180 --output $bin 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.11/omp-windows-x64.exe'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $bin -Algorithm SHA256).Hash -ine '5651e9da8ddccff38579781dc08b9bcd9f8b5a9245698b3a53fd7966b4cffe2a') { throw 'Upstream binary hash mismatch' }
+          if ((Get-FileHash $bin -Algorithm SHA256).Hash -ine '04b28ce6f7dc97d632b3bd88fff588d56250c4a6b37df0d926ce934ef809c016') { throw 'Upstream binary hash mismatch' }
+      - name: Check out the pinned native observation helper
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 36156252dfeb0330c48d263aa47c711cb7fffb0b
+          path: pinned-native-helper
+          persist-credentials: false
+      - name: Set up dependencies for the owned Windows dialog
+        run: |
+          python -m pip install pywinauto==0.6.9 psutil==6.1.1 Pillow==11.1.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Close and restart Desktop with two saved work tabs
         run: |
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-native-app'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          Copy-Item src-tauri/target/debug/omp-desktop.exe (Join-Path $owned 'omp-desktop.exe')
           $harness = Join-Path $env:RUNNER_TEMP 'omp-copy-proof.mjs'
           @'
           import assert from "node:assert/strict";
@@ -64,12 +77,14 @@ jobs:
           import { join } from "node:path";
           const host = "127.0.0.1";
           const root = process.env.RUNNER_TEMP;
-          const exe = join(process.cwd(), "src-tauri", "target", "debug", "omp-desktop.exe");
+          const ownedRoot = join(root, "owned-native-app");
+          const exe = join(ownedRoot, "omp-desktop.exe");
           const omp = join(root, "omp-proof.exe");
           const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
           const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
           assert.equal(process.platform, "win32");
           assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
           assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
           const cfg = join(folders.roaming, "com.ompdesk.desktop");
           const local = join(folders.local, "com.ompdesk.desktop");
@@ -123,7 +138,7 @@ jobs:
             language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project,projectB]
           }),{flag:"wx"});
           const env = { ...process.env, PROOF_MODEL_KEY:"synthetic-not-a-credential" };
-          assert.match(execFileSync(omp, ["--version"], {env,encoding:"utf8",timeout:25000}),/\b19\.4\.9\b/);
+          assert.match(execFileSync(omp, ["--version"], {env,encoding:"utf8",timeout:25000}),/\b19\.4\.11\b/);
           const hash = async (path) => createHash("sha256").update(await readFile(path)).digest("hex");
           const yamlBefore = await hash(yamlPath);
           let child, socket, stage="start";
@@ -274,52 +289,41 @@ jobs:
             const betaPath=join(sessions,"history-fixture-1.jsonl");
             const savedListBefore=await run(()=>[...document.querySelectorAll(".saved-work-tabs-resume strong")].map(e=>e.textContent));
             assert.deepEqual(new Set(savedListBefore),new Set([sessionTitle,sessionTitleB]));
-            stage="request native close";
-            const closeNative=[
-              "$ErrorActionPreference='Stop';",
-              "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;",
-              "$pidCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,"+firstPid+");",
-              "$all=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$pidCondition);",
-              "$targets=@(foreach($w in $all){if($w.Current.Name -ceq 'OMP Desktop' -and $w.Current.ClassName -ceq 'Tauri Window' -and $w.Current.NativeWindowHandle){$w}});",
-              "if($targets.Count -ne 1){throw 'Expected one Desktop GUI window'};",
-              "$handle=[IntPtr]$targets[0].Current.NativeWindowHandle;",
-              "$native='[System.Runtime.InteropServices.DllImport(\"user32.dll\", SetLastError=true)] public static extern bool PostMessageW(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam); [System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint pid);';",
-              "Add-Type -Namespace OmpProof -Name Native -MemberDefinition $native;",
-              "[uint32]$owner=0; [void][OmpProof.Native]::GetWindowThreadProcessId($handle,[ref]$owner);",
-              "if($owner -ne "+firstPid+"){throw 'Wrong Desktop owner'};",
-              "if(![OmpProof.Native]::PostMessageW($handle,0x0112,[IntPtr]0xF060,[IntPtr]::Zero)){throw 'Could not post native system Close'};",
-              "ConvertTo-Json -InputObject @{pid=$owner; handle=$handle.ToInt64(); class='Tauri Window'; window='OMP Desktop'} -Compress"
-            ].join(" ");
-            const closeTarget=JSON.parse(ps(closeNative));
-            assert.equal(closeTarget.pid,firstPid);
-            assert(closeTarget.handle);
-            console.log("OMP_NATIVE_CLOSE_TARGET "+JSON.stringify(closeTarget));
-            const approve=[
-              "$ErrorActionPreference='Stop';",
-              "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;",
-              "$root=[Windows.Automation.AutomationElement]::RootElement;",
-              "$cp=[Windows.Automation.AutomationElement]::ProcessIdProperty;",
-              "$tp=[Windows.Automation.AutomationElement]::ControlTypeProperty;",
-              "$p=[Windows.Automation.PropertyCondition]::new($cp,"+firstPid+");",
-              "$bt=[Windows.Automation.PropertyCondition]::new($tp,[Windows.Automation.ControlType]::Button);",
-              "$wins=$root.FindAll([Windows.Automation.TreeScope]::Children,$p);",
-              "$out=@();",
-              "foreach($w in $wins){",
-              "$buttons=$w.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new($p,$bt));",
-              "$out+=@{window=$w.Current.Name; class=$w.Current.ClassName; buttons=@(foreach($b in $buttons){$b.Current.Name})};",
-              "$target=@(foreach($b in $buttons){if(($b.Current.Name -replace '&','').Trim() -ceq 'Close and stop'){ $b }});",
-              "if($target.Count -eq 1){",
-              "$pattern=$target[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern);",
-              "$pattern.Invoke(); ConvertTo-Json -InputObject @{approved=$true; windows=$out} -Compress -Depth 4; return",
-              "}}; ConvertTo-Json -InputObject @{approved=$false;windows=$out} -Compress -Depth 4"
-            ].join(" ");
-            let lastCloseScan="";
-            await waitFor("native clean exit or actual close-and-stop dialog",()=>{
-              if(child.exitCode!==null)return true;
-              const result=ps(approve);
-              if(result!==lastCloseScan){console.log("OMP_OWNED_WINDOW_SCAN "+result);lastCloseScan=result;}
-              return JSON.parse(result).approved;
-            });
+            const helper=join(process.cwd(),"pinned-native-helper",".github","scripts","production-native-ui.py");
+            // Focus the one exact test window on this interactive hosted VM. The pinned
+            // helper refuses native input unless the target is foreground and PID-owned.
+            const closeNative=() => {
+              const activate=`import sys, psutil, win32gui
+          from pathlib import Path
+          from pywinauto import Desktop
+          pid=int(sys.argv[1])
+          exe=Path(sys.argv[2]).resolve(strict=True)
+          assert Path(psutil.Process(pid).exe()).resolve(strict=True)==exe
+          matches=[w for w in Desktop(backend="uia").windows(title="OMP Desktop", visible_only=True) if w.process_id()==pid]
+          assert len(matches)==1 and not matches[0].is_minimized(), "Expected one visible test window"
+          window=matches[0]
+          window.set_focus()
+          assert win32gui.GetForegroundWindow()==window.handle, "Test window did not receive foreground"
+          `;
+              execFileSync("python",["-c",activate,String(firstPid),exe],{timeout:15000});
+              return native("close");
+            };
+            const native=(operation,name) => {
+              const p=execFileSync("python",[helper],{encoding:"utf8",timeout:15000,input:JSON.stringify({root:ownedRoot,executable:exe,pid:firstPid,operation,name})});
+              const result=JSON.parse(p);
+              assert.equal(result.pid,firstPid);
+              return result;
+            };
+            stage="focus and close the exact native window";
+            const closeTarget=closeNative();
+            stage="keep the two live tabs through the first close request";
+            assert.equal(native("terminal-close-dialog","Keep open").terminalCloseAction,"Keep open");
+            assert.equal(child.exitCode,null);
+            assert(processCheck("after-keep-open",[0,1]));
+            for (const fixture of [0,1]) assert.equal(processRoots(processEvidence["after-keep-open"],fixture)[0].pid,processRoots(processEvidence["confirmed-before-close"],fixture)[0].pid);
+            stage="confirm the owned native Close and stop dialog";
+            closeNative();
+            assert.equal(native("terminal-close-dialog","Close and stop").terminalCloseAction,"Close and stop");
             await waitFor("clean shutdown of Desktop and both OMP processes",()=>child.exitCode!==null && processCheck("after-close",[]));
             assert.equal(child.exitCode,0,"Desktop did not exit cleanly");
             socket?.close();
