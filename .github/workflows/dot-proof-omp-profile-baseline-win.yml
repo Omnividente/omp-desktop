@@ -1,4 +1,4 @@
-name: Official Oh My Pi Windows profile resume baseline
+name: Official Oh My Pi Windows profile resume 19.4.10
 on:
   push:
     branches: [dot/proof-486-win-copy]
@@ -15,9 +15,9 @@ jobs:
         shell: pwsh
         run: |
           $bin = Join-Path $env:RUNNER_TEMP 'omp-profile-probe.exe'
-          curl.exe --fail --location --retry 2 --max-time 120 --output $bin 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-windows-x64.exe'
+          curl.exe --fail --location --retry 2 --max-time 120 --output $bin 'https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-windows-x64.exe'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $bin -Algorithm SHA256).Hash -ine '5651e9da8ddccff38579781dc08b9bcd9f8b5a9245698b3a53fd7966b4cffe2a') { throw 'Official binary hash mismatch' }
+          if ((Get-FileHash $bin -Algorithm SHA256).Hash -ine '27b0b67841472c92d8708149e4e0e64f800035ad2ecb2d7f15bd581d3f3d5b42') { throw 'Official binary hash mismatch' }
       - name: Read synthetic CLI state for Windows and Desktop-style path separators
         shell: pwsh
         run: |
@@ -52,7 +52,7 @@ jobs:
               return subprocess.run([binary, *args], env=environment, cwd=project, check=True,
                                     capture_output=True, text=True, timeout=18).stdout.strip()
 
-          assert re.search(r"\b19\.4\.9\b", call("--version"))
+          assert re.search(r"\b19\.4\.10\b", call("--version"))
           selected = {}
           for name in ("alpha", "beta", "default"):
               if name == "default":
@@ -126,6 +126,15 @@ jobs:
                       try: process.wait(timeout=5)
                       except subprocess.TimeoutExpired: process.kill()
 
+          def rejects_conflict(history):
+              match = history.as_posix() if os.name == "nt" else str(history)
+              p = subprocess.run([binary, "--mode", "rpc", "--no-ui", "--cwd", str(project),
+                                  "--profile", "beta", "--resume", match], env=env, cwd=project,
+                                 input=b"", capture_output=True, timeout=18)
+              details = (p.stdout + b"\n" + p.stderr).decode("utf-8","replace")
+              assert p.returncode != 0 and 'belongs to profile "alpha"' in details, details[-900:]
+              return {"blocked":True,"exitCode":p.returncode,"owner":"alpha"}
+
           h1, _ = write_history("matching")
           h2, _ = write_history("inherited")
           h3, _ = write_history("explicit")
@@ -136,15 +145,18 @@ jobs:
           result = {
               "sameOwner":state("same owner",history=h1,inherited_profile="alpha"),
               "inheritedDifferent":state("inherited beta",history=h2,inherited_profile="beta"),
-              "explicitDifferent":state("explicit beta",history=h3,explicit_profile="beta"),
+              "explicitDifferent":rejects_conflict(h3),
               "defaultNoProfile":state("no selected profile",history=h4),
               "rawWindowsPath":state("backslash path beta",history=raw_history,inherited_profile="beta",native_slashes=True),
               "controlBeta":state("control beta",inherited_profile="beta"),
           }
           assert result["sameOwner"]["provider"] == "probe-alpha", result
           assert result["controlBeta"]["provider"] == "probe-beta", result
-          assert all(result[name]["sessionMatch"] for name in ("sameOwner","inheritedDifferent","explicitDifferent","defaultNoProfile","rawWindowsPath")), result
+          assert all(result[name]["sessionMatch"] for name in ("sameOwner","inheritedDifferent","defaultNoProfile","rawWindowsPath")), result
           assert result["rawWindowsPath"] == result["inheritedDifferent"], result
+          assert result["explicitDifferent"]["blocked"], result
+          assert all(result[name]["provider"] == "probe-alpha" for name in ("inheritedDifferent","defaultNoProfile")), result
+          assert h3.read_bytes() == initial_bytes[h3], "Rejected resume touched its source journal"
           appended = {}
           for p, raw in initial_bytes.items():
               original = [json.loads(line) for line in raw.splitlines() if line.strip()]
@@ -156,7 +168,7 @@ jobs:
               original_ids = {row["id"] for row in original}
               appended[p.stem] = {"sameBytes": hashlib.sha256(after_raw).digest()==hashlib.sha256(raw).digest(),
                                   "newEntryTypes":[row.get("type") for row in actual if row.get("id") not in original_ids]}
-          print("OMP_PROFILE_WINDOWS_BASELINE_PASS "+json.dumps({"version":"19.4.9","credentialSource":"synthetic profile files only","providerEndpoint":"loopback only","onlyRpcCommand":"get_state","observed":result,"startupJournalChanges":appended},sort_keys=True))
+          print("OMP_PROFILE_19410_WINDOWS_PASS "+json.dumps({"version":"19.4.10","credentialSource":"synthetic profile files only","providerEndpoint":"loopback only","onlyRpcCommand":"get_state","observed":result,"startupJournalChanges":appended},sort_keys=True))
           '@ | Set-Content -LiteralPath $script -Encoding utf8
           python $script (Join-Path $env:RUNNER_TEMP 'omp-profile-probe.exe') $base
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
