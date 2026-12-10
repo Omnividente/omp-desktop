@@ -1,0 +1,13 @@
+name: Full quality gate for workspace compatibility candidate
+on:
+  push:
+    branches: [dot/proof-486-win-copy]
+    paths: ['.github/workflows/dot-proof-candidate-quality.yml']
+permissions:
+  contents: read
+jobs:
+  quality:
+    if: github.repository == 'Omnividente/omp-desktop'
+    uses: Omnividente/omp-desktop/.github/workflows/pr.yml@cf1061f92408227a36cb55bd2290112471b18273
+    with:
+      ref: 2be2e05bb104f3f41755bae66ac0d04b60d8c5c3
