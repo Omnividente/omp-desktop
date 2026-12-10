@@ -4,6 +4,7 @@ import {
   clearSavedWorkTabs,
   collectSavedWorkTabs,
   readSavedWorkTabs,
+  removeSavedWorkTab,
   savedWorkTabAction,
   saveWorkTabs,
   SAVED_WORK_TABS_LIMIT,
@@ -166,5 +167,33 @@ describe("saved work tab snapshot", () => {
     const sink = memoryStorage()
     sink.setItem.mockImplementation(() => {})
     expect(saveWorkTabs([first], sink)).toBe("unavailable")
+  })
+})
+
+describe("remove one saved work tab", () => {
+  it("keeps the rest of the latest list in the same order", () => {
+    const third = { ...other, filePath: "/sessions/b/another.jsonl" }
+    const storage = memoryStorage(JSON.stringify([other, first, third]))
+    expect(removeSavedWorkTab(first, storage)).toBe("removed")
+    expect(readSavedWorkTabs(storage)).toEqual({ status: "ready", tabs: [other, third] })
+    expect(storage.removeItem).not.toHaveBeenCalled()
+  })
+
+  it("does not remove a replacement at the same path or write a damaged list", () => {
+    const replacement = { ...first, fileStamp: "unix:2:7:8" }
+    const storage = memoryStorage(JSON.stringify([replacement, other]))
+    expect(removeSavedWorkTab(first, storage)).toBe("stale")
+    expect(storage.setItem).not.toHaveBeenCalled()
+    const damaged = memoryStorage("{")
+    expect(removeSavedWorkTab(first, damaged)).toBe("invalid")
+    expect(damaged.setItem).not.toHaveBeenCalled()
+    expect(damaged.removeItem).not.toHaveBeenCalled()
+  })
+
+  it("clears the storage key after removing its only remaining row", () => {
+    const storage = memoryStorage(JSON.stringify([first]))
+    expect(removeSavedWorkTab(first, storage)).toBe("removed")
+    expect(storage.removeItem).toHaveBeenCalledOnce()
+    expect(readSavedWorkTabs(storage)).toEqual({ status: "ready", tabs: [] })
   })
 })

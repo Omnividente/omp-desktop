@@ -130,6 +130,27 @@ export function saveWorkTabs(
   }
 }
 
+export function removeSavedWorkTab(
+  target: SavedWorkTab,
+  storage: SnapshotStorage | null = getStorage(),
+): "removed" | "stale" | "invalid" | "unavailable" {
+  const current = readSavedWorkTabs(storage)
+  if (current.status !== "ready") return current.status
+  const matches = (tab: SavedWorkTab) =>
+    tab.filePath === target.filePath &&
+    tab.id === target.id &&
+    tab.cwd === target.cwd &&
+    tab.createdAt === target.createdAt &&
+    tab.fileStamp === target.fileStamp
+  const remaining = current.tabs.filter((tab) => !matches(tab))
+  if (remaining.length === current.tabs.length) return "stale"
+  if (remaining.length === 0) {
+    return clearSavedWorkTabs(storage) === "cleared" ? "removed" : "unavailable"
+  }
+  const result = saveWorkTabs(remaining, storage)
+  return result === "saved" ? "removed" : result
+}
+
 export function clearSavedWorkTabs(
   storage: SnapshotStorage | null = getStorage(),
 ): "cleared" | "unavailable" {

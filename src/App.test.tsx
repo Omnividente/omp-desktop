@@ -1489,7 +1489,9 @@ describe("App lifecycle serialization", () => {
     const panel = ".saved-work-tabs"
     const overview = `button[aria-label="${t("ru", "workspaceOverview")}"]`
     const actions = `${panel} .saved-work-tabs-actions button`
-    const rows = () => [...container.querySelectorAll<HTMLButtonElement>(`${panel} li button`)]
+    const rows = () => [
+      ...container.querySelectorAll<HTMLButtonElement>(`${panel} .saved-work-tabs-resume`),
+    ]
 
     const alphaStamp = "windows:1:2:3"
     const betaStamp = "windows:1:5:6"
@@ -1573,6 +1575,35 @@ describe("App lifecycle serialization", () => {
         { id: beta.id, cwd: beta.cwd, createdAt: beta.createdAt, fileStamp: betaStamp },
       )
       expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+    })
+
+    it("removes one unavailable saved tab and retains the other after remount", async () => {
+      const projects = workspacePayload("Alpha", "Beta")
+      const [alpha, beta] = projects.sessions
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...projects, sessions: [alpha] })
+      expect(
+        saveWorkTabs([
+          { ...alpha, fileStamp: alphaStamp },
+          { ...beta, fileStamp: betaStamp },
+        ]),
+      ).toBe("saved")
+      await act(async () => root.render(<App />))
+      const remove = element(`${panel} li:nth-child(2) .saved-work-tabs-remove`)
+      await act(async () => {
+        remove.focus()
+        remove.click()
+      })
+      expect(document.activeElement).toBe(element(`${panel} h2`))
+      expect(rows()).toHaveLength(1)
+      expect(rows()[0].textContent).toContain(alpha.title)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(api.deleteSession).not.toHaveBeenCalled()
+      expect(invokeMock.mock.calls.some(([cmd]) => /terminal/.test(cmd))).toBe(false)
+      await act(async () => root.unmount())
+      root = createRoot(container)
+      await act(async () => root.render(<App />))
+      expect(rows()).toHaveLength(1)
+      expect(rows()[0].textContent).toContain(alpha.title)
     })
 
     it("preserves the previous complete list when native verification fails", async () => {
@@ -1923,9 +1954,10 @@ describe("App lifecycle serialization", () => {
       expect(element(".desktop-navigation-trigger").getAttribute("aria-disabled")).toBe("true")
       const select = element<HTMLSelectElement>(".project-dialogue select")
       expect(select.value).toBe(currentProject.key)
-      expect(Array.from(select.options, (option) => option.value)).toEqual([
-        currentProject.key,
-        fixture.workspaces[1].key,
+      expect(Array.from(select.options, (option) => option.textContent?.trim())).toEqual([
+        `${currentProject.name} (${currentProject.path})`,
+        `${fixture.workspaces[1].name} (${fixture.workspaces[1].path})`,
+        t("en", "projectDialogueAllVisible"),
       ])
       await act(async () => {
         select.value = fixture.workspaces[1].key

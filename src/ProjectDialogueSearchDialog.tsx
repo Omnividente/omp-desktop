@@ -11,6 +11,13 @@ import type {
 import { useModalFocus } from "./useModalFocus"
 
 const SESSION_LIMIT = 20
+const ALL_VISIBLE = "__all-visible-projects__"
+
+type SearchGroup = { workspace: WorkspaceSummary; sessions: SessionSummary[] }
+
+function sameWorkspace(a: WorkspaceSummary, b: WorkspaceSummary) {
+  return a.key === b.key && a.path === b.path
+}
 
 interface Props {
   language: Lang
@@ -41,27 +48,40 @@ export function ProjectDialogueSearchDialog({
   const request = useRef(0)
   const pending = useRef(false)
   const [query, setQuery] = useState("")
-  const [scope, setScope] = useState<WorkspaceSummary | null>(null)
+  const [scope, setScope] = useState<WorkspaceSummary | typeof ALL_VISIBLE | null>(null)
+  const allVisible = scope === ALL_VISIBLE
   const workspace =
-    workspaces.find((item) => item.key === scope?.key && item.path === scope.path) ??
-    currentWorkspace
+    (scope && scope !== ALL_VISIBLE
+      ? workspaces.find((item) => sameWorkspace(item, scope))
+      : null) ?? currentWorkspace
   const [busy, setBusy] = useState(false)
   const [completed, setCompleted] = useState<{
     workspace: WorkspaceSummary
-    result: ProjectDialogueSearch
-    sessions: Map<string, SessionSummary>
+    allVisible: boolean
+    groups: Array<SearchGroup & { result: ProjectDialogueSearch | null }>
   } | null>(null)
   const [failure, setFailure] = useState<{
     workspace: WorkspaceSummary
+    allVisible: boolean
     message: string
   } | null>(null)
+  const visibleProjects = useMemo(
+    () => new Map(workspaces.map((item) => [item.key, item])),
+    [workspaces],
+  )
   const candidates = useMemo(
     () =>
       sessions
-        .filter((session) => session.projectKey === workspace.key && session.hasMessages)
+        .filter(
+          (session) =>
+            session.hasMessages &&
+            (allVisible
+              ? visibleProjects.has(session.projectKey)
+              : session.projectKey === workspace.key),
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, SESSION_LIMIT),
-    [sessions, workspace.key],
+    [allVisible, sessions, visibleProjects, workspace.key],
   )
   const modalKey = useModalFocus(panel, onClose)
   useLayoutEffect(() => input.current?.focus({ preventScroll: true }), [])
@@ -72,30 +92,46 @@ export function ProjectDialogueSearchDialog({
     [],
   )
 
-  const sameWorkspace = (item: WorkspaceSummary) =>
-    item.key === workspace.key && item.path === workspace.path
   useLayoutEffect(() => {
-    if (scope && !workspaces.some((item) => item.key === scope.key && item.path === scope.path)) {
+    if (scope && scope !== ALL_VISIBLE && !workspaces.some((item) => sameWorkspace(item, scope))) {
       setScope(null)
       setCompleted(null)
       setFailure(null)
     }
   }, [scope, workspaces])
-  const result = completed && sameWorkspace(completed.workspace) ? completed.result : null
-  const error = failure && sameWorkspace(failure.workspace) ? failure.message : null
-  const hits = (result?.hits ?? []).flatMap((hit) => {
-    const expected = completed?.sessions.get(hit.path)
-    const session =
-      expected &&
-      candidates.find(
-        (item) =>
-          item.filePath === hit.path &&
-          item.id === expected.id &&
-          item.cwd === expected.cwd &&
-          item.createdAt === expected.createdAt,
-      )
-    return session ? [{ ...hit, session }] : []
-  })
+  const isCurrentScope = (value: { allVisible: boolean; workspace: WorkspaceSummary }) =>
+    value.allVisible === allVisible && (allVisible || sameWorkspace(value.workspace, workspace))
+  const result = completed && isCurrentScope(completed) ? completed : null
+  const error = failure && isCurrentScope(failure) ? failure.message : null
+  const hits = (result?.groups ?? [])
+    .flatMap((group) => {
+      const current = allVisible ? visibleProjects.get(group.workspace.key) : workspace
+      if (!current || !sameWorkspace(current, group.workspace)) return []
+      return (group.result?.hits ?? []).flatMap((hit) => {
+        const expected = group.sessions.find((session) => session.filePath === hit.path)
+        const session =
+          expected &&
+          candidates.find(
+            (item) =>
+              item.projectKey === current.key &&
+              item.filePath === hit.path &&
+              item.id === expected.id &&
+              item.cwd === expected.cwd &&
+              item.createdAt === expected.createdAt,
+          )
+        return session ? [{ ...hit, session, workspace: current }] : []
+      })
+    })
+    .sort((a, b) => (allVisible ? b.session.updatedAt - a.session.updatedAt : 0))
+  const coverage = (result?.groups ?? []).reduce(
+    (count, group) => ({
+      scanned: count.scanned + (group.result?.scannedSessions ?? 0),
+      partial: count.partial + (group.result?.partialSessions ?? 0),
+      skipped: count.skipped + (group.result?.skippedSessions ?? group.sessions.length),
+      hits: count.hits + (group.result?.hits.length ?? 0),
+    }),
+    { scanned: 0, partial: 0, skipped: 0, hits: 0 },
+  )
   const normalized = query.trim()
   const queryLength = Array.from(normalized).length
   const ready = !busy && queryLength >= 2 && queryLength <= 100 && candidates.length > 0
@@ -103,25 +139,42 @@ export function ProjectDialogueSearchDialog({
     if (!ready || pending.current) return
     pending.current = true
     const operation = ++request.current
+    const groups = new Map<string, SearchGroup>()
+    for (const session of candidates) {
+      const project = allVisible ? visibleProjects.get(session.projectKey) : workspace
+      if (!project) continue
+      const group = groups.get(project.key)
+      if (group) group.sessions.push(session)
+      else groups.set(project.key, { workspace: project, sessions: [session] })
+    }
+    const completedGroups: NonNullable<typeof completed>["groups"] = []
+    let firstError: string | null = null
     setBusy(true)
     setFailure(null)
     setCompleted(null)
     try {
-      const next = await searchProjectDialogue(
-        workspace.path,
-        candidates.map((item) => ({ path: item.filePath, sessionId: item.id })),
-        normalized,
-      )
-      if (request.current === operation) {
-        setCompleted({
-          workspace,
-          result: next,
-          sessions: new Map(candidates.map((item) => [item.filePath, item])),
-        })
+      // Retain the existing per-project authorization and reader. The limit
+      // applies before grouping, and requests never overlap.
+      for (const group of groups.values()) {
+        if (request.current !== operation) return
+        try {
+          const next = await searchProjectDialogue(
+            group.workspace.path,
+            group.sessions.map((item) => ({ path: item.filePath, sessionId: item.id })),
+            normalized,
+          )
+          completedGroups.push({ ...group, result: next })
+        } catch (cause) {
+          firstError ??= errorMessage(cause, language)
+          completedGroups.push({ ...group, result: null })
+        }
       }
-    } catch (cause) {
       if (request.current === operation) {
-        setFailure({ workspace, message: errorMessage(cause, language) })
+        if (firstError && completedGroups.every((group) => !group.result)) {
+          setFailure({ workspace, allVisible, message: firstError })
+        } else {
+          setCompleted({ workspace, allVisible, groups: completedGroups })
+        }
       }
     } finally {
       pending.current = false
@@ -159,32 +212,41 @@ export function ProjectDialogueSearchDialog({
             <Icon name="close" />
           </button>
         </header>
-        {workspaces.length > 1 ? (
+        {workspaces.length > 1 || allVisible ? (
           <label className="project-dialogue-workspace">
             <span>{t(language, "projectDialogueWorkspace")}</span>
             <select
               disabled={busy}
               onChange={(event) => {
-                const next = workspaces.find((item) => item.key === event.target.value)
+                const next =
+                  event.target.value === ALL_VISIBLE
+                    ? ALL_VISIBLE
+                    : workspaces.find((item) => item.key === event.target.value)
                 if (!next) return
                 setScope(next)
                 setCompleted(null)
                 setFailure(null)
               }}
-              value={workspace.key}
+              value={allVisible ? ALL_VISIBLE : workspace.key}
             >
               {workspaces.map((item) => (
                 <option key={item.key} value={item.key}>
                   {item.name} ({item.path})
                 </option>
               ))}
+              {(workspaces.length > 1 || allVisible) && (
+                <option value={ALL_VISIBLE}>{t(language, "projectDialogueAllVisible")}</option>
+              )}
             </select>
           </label>
         ) : (
           <strong className="project-dialogue-workspace">{workspace.name}</strong>
         )}
         <p className="field-help" id={scopeId}>
-          {t(language, "projectDialogueScope").replace("{count}", String(SESSION_LIMIT))}
+          {t(language, allVisible ? "projectDialogueAllScope" : "projectDialogueScope").replace(
+            "{count}",
+            String(SESSION_LIMIT),
+          )}
         </p>
         <form
           className="project-dialogue-form"
@@ -233,24 +295,25 @@ export function ProjectDialogueSearchDialog({
             <>
               <p className="field-help" role="status">
                 {t(language, "projectDialogueCoverage")
-                  .replace("{scanned}", String(result.scannedSessions))
-                  .replace("{partial}", String(result.partialSessions))
-                  .replace("{skipped}", String(result.skippedSessions))}
+                  .replace("{scanned}", String(coverage.scanned))
+                  .replace("{partial}", String(coverage.partial))
+                  .replace("{skipped}", String(coverage.skipped))}
               </p>
-              {result.hits.length === 0 && <p>{t(language, "projectDialogueNoResults")}</p>}
-              {hits.length < result.hits.length && (
+              {coverage.hits === 0 && <p>{t(language, "projectDialogueNoResults")}</p>}
+              {hits.length < coverage.hits && (
                 <p role="status">{t(language, "projectDialogueChanged")}</p>
               )}
-              {hits.map(({ path, role, excerpt, session, anchor }) => (
+              {hits.map(({ path, role, excerpt, session, anchor, workspace: matchWorkspace }) => (
                 <button
                   className="project-dialogue-hit"
-                  key={path}
-                  onClick={() => onRead(workspace, session, normalized, anchor)}
+                  key={JSON.stringify([matchWorkspace.key, path])}
+                  onClick={() => onRead(matchWorkspace, session, normalized, anchor)}
                   type="button"
                 >
                   <Icon name="history" size={16} />
                   <span>
                     <strong>{session.title}</strong>
+                    {allVisible && <small title={matchWorkspace.path}>{matchWorkspace.name}</small>}
                     <small>
                       {t(
                         language,
