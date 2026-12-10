@@ -1916,9 +1916,10 @@ describe("App lifecycle serialization", () => {
       expect(element(".desktop-navigation-trigger").getAttribute("aria-disabled")).toBe("true")
       const select = element<HTMLSelectElement>(".project-dialogue select")
       expect(select.value).toBe(currentProject.key)
-      expect(Array.from(select.options, (option) => option.value)).toEqual([
-        currentProject.key,
-        fixture.workspaces[1].key,
+      expect(Array.from(select.options, (option) => option.textContent?.trim())).toEqual([
+        `${currentProject.name} (${currentProject.path})`,
+        `${fixture.workspaces[1].name} (${fixture.workspaces[1].path})`,
+        t("en", "projectDialogueAllVisible"),
       ])
       await act(async () => {
         select.value = fixture.workspaces[1].key

@@ -344,6 +344,9 @@ export const UI_TEXT = {
     projectDialogueTrigger: "Поиск по сообщениям",
     projectDialogueTitle: "Поиск по сообщениям проекта",
     projectDialogueWorkspace: "Где искать",
+    projectDialogueAllVisible: "Все видимые проекты",
+    projectDialogueAllScope:
+      "До {count} недавних сессий на все видимые проекты. Длинные истории проверяются частично.",
     projectDialogueQuery: "Фраза из сообщения",
     projectDialogueSubmit: "Найти",
     projectDialogueBusy: "Поиск…",
@@ -1746,6 +1749,9 @@ export const UI_TEXT = {
     projectDialogueTrigger: "Search messages",
     projectDialogueTitle: "Search project messages",
     projectDialogueWorkspace: "Search in",
+    projectDialogueAllVisible: "All visible projects",
+    projectDialogueAllScope:
+      "Up to {count} recent sessions across all visible projects. Long histories are searched in part.",
     projectDialogueQuery: "Text from a message",
     projectDialogueSubmit: "Search",
     projectDialogueBusy: "Searching…",
@@ -3155,6 +3161,9 @@ export const UI_TEXT = {
     projectDialogueTrigger: "搜索消息",
     projectDialogueTitle: "搜索项目消息",
     projectDialogueWorkspace: "搜索范围",
+    projectDialogueAllVisible: "所有可见项目",
+    projectDialogueAllScope:
+      "在所有可见项目中共搜索最近 {count} 个会话。较长的历史记录仅搜索部分内容。",
     projectDialogueQuery: "消息中的文字",
     projectDialogueSubmit: "搜索",
     projectDialogueBusy: "搜索中…",
