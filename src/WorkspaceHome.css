@@ -359,7 +359,15 @@
 }
 
 .saved-work-tabs-list .recent-session {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.saved-work-tabs-remove {
+  display: grid;
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+  place-items: center;
 }
 
 .saved-work-tabs-resume {

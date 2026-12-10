@@ -8,6 +8,7 @@ import {
   clearSavedWorkTabs,
   collectSavedWorkTabs,
   readSavedWorkTabs,
+  removeSavedWorkTab,
   saveWorkTabs,
   SAVED_WORK_TABS_LIMIT,
 } from "./savedWorkTabs"
@@ -86,6 +87,26 @@ export function SavedWorkTabsPanel({
     })
   }
 
+  function remove(target: SavedWorkTab, button: HTMLButtonElement) {
+    if (savingRef.current) return
+    const result = removeSavedWorkTab(target)
+    if ((result === "removed" || result === "stale") && document.activeElement === button) {
+      headingRef.current?.focus({ preventScroll: true })
+    }
+    setSaved(readSavedWorkTabs())
+    setAnnouncement({
+      error: result !== "removed",
+      text: t(
+        lang,
+        result === "removed"
+          ? "savedWorkTabRemoved"
+          : result === "stale"
+            ? "savedWorkTabChanged"
+            : "savedWorkTabsSaveFailed",
+      ),
+    })
+  }
+
   return (
     <section
       aria-busy={saving}
@@ -134,7 +155,7 @@ export function SavedWorkTabsPanel({
       {announcement && <p role={announcement.error ? "alert" : "status"}>{announcement.text}</p>}
       {saved.tabs.length > 0 && (
         <ol className="recent-list saved-work-tabs-list">
-          {saved.tabs.map((target) => {
+          {saved.tabs.map((target, index) => {
             const session = resolveClosedSavedTab(target, sessions)
             const title = session?.title ?? t(lang, "savedWorkTabsMissing")
             const alreadyOpen = openPaths.has(target.filePath)
@@ -160,6 +181,16 @@ export function SavedWorkTabsPanel({
                     {session && alreadyOpen && <small>{t(lang, "savedWorkTabsAlreadyOpen")}</small>}
                   </span>
                   {session && <Icon name="arrow" size={16} />}
+                </button>
+                <button
+                  aria-label={`${t(lang, "savedWorkTabRemove")}: ${title}${session ? ` · ${target.cwd}` : ` (${index + 1})`}`}
+                  className="button secondary saved-work-tabs-remove"
+                  disabled={saving}
+                  onClick={(event) => remove(target, event.currentTarget)}
+                  title={t(lang, "savedWorkTabRemove")}
+                  type="button"
+                >
+                  <Icon name="close" size={14} />
                 </button>
               </li>
             )
