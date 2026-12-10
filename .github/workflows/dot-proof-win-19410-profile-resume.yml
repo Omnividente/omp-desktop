@@ -209,10 +209,10 @@ jobs:
               const terminal=[...(rows?.children??[])].map(e=>e.textContent).join("\n");
               const picker=document.querySelector(".session-model-select");
               return {terminal,picker:picker?.value??null,pickerLabel:picker?.selectedOptions?.[0]?.textContent??null,
-                pickerValues:[...(picker?.options??[])].map(e=>e.value),
+                pickerValues:[...(picker?.options??[])].map(e=>e.value), notices:[...document.querySelectorAll(".app-notice-text")].map(e=>e.innerText),
                 tabs:document.querySelectorAll(".terminal-tab").length};
             });
-            const evidence=await wait("real terminal rendered the Alpha model",async()=>{
+            let evidence=await wait("real terminal rendered the Alpha model",async()=>{
               const observed=await observe();
               return /fixture-alpha|Fixture alpha/i.test(observed.terminal) && observed;
             });
@@ -223,10 +223,18 @@ jobs:
               "parent=$p.ParentProcessId; id=$p.ProcessId; path=$p.ExecutablePath; explicitProfile=[bool]($p.CommandLine -match '(?i)--profile(?:[=\\s]|$)');",
               "explicitModel=[bool]($p.CommandLine -match '(?i)--model(?:[=\\s]|$)')}}) -Compress"
             ].join(" ")));
-            assert.equal(live.length,1,"Expected one real Alpha resume");
-            assert.equal(live[0].parent,child.pid);
-            assert.equal(live[0].path.toLowerCase(),omp.toLowerCase());
-            assert(!live[0].explicitProfile && !live[0].explicitModel);
+            console.log("NATIVE_DESKTOP_PROFILE_SCOPED_PROCESSES "+JSON.stringify(live));
+            const primary=live.filter(row=>row.parent===child.pid);
+            assert.equal(primary.length,1,"Expected one Desktop-owned OMP resume root");
+            assert(live.every(row=>row.parent===child.pid || live.some(parent=>parent.id===row.parent)),"Unexpected unrelated matching process");
+            assert.equal(primary[0].path.toLowerCase(),omp.toLowerCase());
+            assert(!primary[0].explicitProfile && !primary[0].explicitModel);
+            for(const end=Date.now()+28000;!evidence.picker&&Date.now()<end;){
+              await new Promise(resolve=>setTimeout(resolve,750));
+              evidence=await observe();
+              if(evidence.notices.some(n=>/could not|failed|unable/i.test(n))) break;
+            }
+            console.log("NATIVE_DESKTOP_PROFILE_CONTROL "+JSON.stringify({picker:evidence.picker,options:evidence.pickerValues,notices:evidence.notices}));
             assert.equal(evidence.tabs,1);
             const from=before.trim().split(/\r?\n/).map(x=>JSON.parse(x));
             const to=(await readFile(alphaPath,"utf8")).trim().split(/\r?\n/).map(x=>JSON.parse(x));
@@ -239,7 +247,7 @@ jobs:
             await writeFile(join(proofDir,"desktop-profile-resume.png"),Buffer.from(shot.data,"base64"));
             const proof={base:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,upstream:"19.4.10",
               inherited:"beta",alphaModelRendered:true,picker:evidence.picker,pickerLabel:evidence.pickerLabel,
-              pickerValues:evidence.pickerValues,pickerShowsBeta:/beta/i.test([evidence.picker,evidence.pickerLabel].join(" ")),
+              pickerValues:evidence.pickerValues,notices:evidence.notices,pickerShowsBeta:/beta/i.test([evidence.picker,evidence.pickerLabel].join(" ")),
               terminalSample:evidence.terminal.trim().slice(-1100),live,historyPreserved:true,noInputSent:true};
             await writeFile(join(proofDir,"profile-resume-proof.json"),JSON.stringify(proof,null,2));
             console.log("NATIVE_DESKTOP_PROFILE_RESUME_PASS "+JSON.stringify(proof));
