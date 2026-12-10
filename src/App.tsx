@@ -111,6 +111,7 @@ import {
   type RuntimeHealthStatus,
 } from "./runtimeIncidents"
 import { OtherProjectHistory } from "./OtherProjectHistory"
+import { differentResumeProfile } from "./ompResumeProfile"
 import { ResourceHealthPanel } from "./ResourceHealthPanel"
 import { SettingsPanel } from "./SettingsPanel"
 import { SettingsRecoveryScreen } from "./SettingsRecoveryScreen"
@@ -2516,6 +2517,12 @@ function App() {
     [lang, showError],
   )
 
+  const transcriptOtherProfile = differentResumeProfile(
+    ompConfig?.resumeProfileScope,
+    transcriptSession?.filePath ?? null,
+    payload?.runtime.platform ?? "",
+  )
+
   const launchSession = useCallback(
     async (
       session?: SessionLaunchTarget,
@@ -2550,6 +2557,15 @@ function App() {
         return
       }
       if (resumeModelSelector !== undefined) {
+        const otherProfile = differentResumeProfile(
+          ompConfig?.resumeProfileScope,
+          session?.filePath ?? null,
+          payload.runtime.platform,
+        )
+        if (otherProfile) {
+          showNotice(t(lang, "resumeOtherProfile").replace("{profile}", () => otherProfile))
+          return
+        }
         const candidates = ompConfig?.models.filter(
           (model) =>
             (model.kind ?? "chat") === "chat" &&
@@ -3165,6 +3181,11 @@ function App() {
         !tab ||
         tab.kind !== "agent" ||
         tab.status !== "running" ||
+        differentResumeProfile(
+          ompConfig?.resumeProfileScope,
+          tab.sessionPath,
+          payload?.runtime.platform ?? "",
+        ) ||
         tab.switching ||
         tab.switchRecovery
       ) {
@@ -3227,7 +3248,7 @@ function App() {
         if (!recovery) showError(errorMessage(error, lang))
       }
     },
-    [lang, ompConfig, refresh, showError, tabs],
+    [lang, ompConfig, payload?.runtime.platform, refresh, showError, tabs],
   )
 
   const sendRecoveredSwitchInput = useCallback(
@@ -3354,6 +3375,11 @@ function App() {
         tab.status !== "running" ||
         tab.activity === "thinking" ||
         tab.sessionPath === null ||
+        differentResumeProfile(
+          ompConfig?.resumeProfileScope,
+          tab.sessionPath,
+          payload?.runtime.platform ?? "",
+        ) ||
         tab.switching ||
         tab.resumeModelUnconfirmed ||
         tab.switchRecovery ||
@@ -3469,6 +3495,8 @@ function App() {
     [
       changeUpdateSource,
       isInstallingClientUpdate,
+      ompConfig?.resumeProfileScope,
+      payload?.runtime.platform,
       readStartedApproval,
       refresh,
       setActiveTabId,
@@ -4881,7 +4909,13 @@ function App() {
           initialPosition={transcriptInitialPosition}
           initialSourceMode={transcriptInitialSourceMode}
           dialogueTarget={transcriptDialogueTarget}
+          resumeProfileNote={
+            !transcriptReadOnly && transcriptOtherProfile
+              ? t(lang, "resumeOtherProfile").replace("{profile}", () => transcriptOtherProfile)
+              : undefined
+          }
           resumeModels={
+            !transcriptOtherProfile &&
             !transcriptReadOnly &&
             !ompConfigLoading &&
             !ompConfigError &&
@@ -4895,6 +4929,7 @@ function App() {
           }
           onResumeWithModel={(model) => {
             if (
+              transcriptOtherProfile ||
               transcriptBookmarkReader ||
               transcriptReadOnly ||
               launchingRef.current ||

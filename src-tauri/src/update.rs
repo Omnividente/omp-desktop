@@ -82,7 +82,7 @@ fn version_from_matching_line(output: &str, markers: &[&str]) -> Option<Version>
     })
 }
 
-fn parse_version(text: &str) -> Option<Version> {
+pub(crate) fn parse_version(text: &str) -> Option<Version> {
     text.split(|character: char| {
         !character.is_ascii_alphanumeric() && !matches!(character, '.' | '-' | '+')
     })
