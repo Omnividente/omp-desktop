@@ -16,11 +16,11 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
-      FIX_TREE: 04da555ccfeb2b400a05f8a5bdde99737cf928a1
+      FIX_TREE: 8055068010e99cb909a2396a05d7533717cf3f8f
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ce52eb6c4e59c24b3769f46057d2b8def232b091
+          ref: 2623ff72145c4e735304366829b30488f3166daa
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
