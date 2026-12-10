@@ -1028,6 +1028,7 @@ export const UI_TEXT = {
     sessionModel: "Модель текущей сессии",
     requestedSessionModel: "Запрошена: {model}",
     requestedSessionModelHint: "Запрошенная модель ещё не подтверждена. Проверьте её в терминале.",
+    resumeOtherProfile: "Профиль сессии: {profile}. Проверяйте и меняйте модель в терминале.",
     sessionThinking: "Рассуждение текущей сессии",
     primaryProvider: "Основной провайдер",
     pinPrimaryProvider:
@@ -2428,6 +2429,7 @@ export const UI_TEXT = {
     sessionModel: "Current session model",
     requestedSessionModel: "Requested: {model}",
     requestedSessionModelHint: "The requested model is not confirmed. Check the terminal.",
+    resumeOtherProfile: "Session profile: {profile}. Check or change the model in the terminal.",
     sessionThinking: "Current session reasoning",
     primaryProvider: "Primary provider",
     pinPrimaryProvider: "Wait for the primary provider without fallback and restart the session",
@@ -3782,6 +3784,7 @@ export const UI_TEXT = {
     sessionModel: "当前会话模型",
     requestedSessionModel: "已请求：{model}",
     requestedSessionModelHint: "尚未确认请求的模型，请查看终端。",
+    resumeOtherProfile: "会话配置档案：{profile}。请在终端查看或更改模型。",
     sessionThinking: "当前会话思考",
     primaryProvider: "主提供商",
     pinPrimaryProvider: "等待主提供商且不使用备用，并重启会话",

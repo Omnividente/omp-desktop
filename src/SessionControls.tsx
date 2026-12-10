@@ -11,6 +11,7 @@ interface SessionControlsProps {
   tab: TerminalTab
   ompConfig: OmpConfigSnapshot | null
   lang: Lang
+  otherProfile?: string | null
   runtimeStatus: RuntimeHealthStatus
   installingDesktopUpdate: boolean
   onDiscardSwitchRecovery: (tabId: string) => void
@@ -22,6 +23,7 @@ interface SessionControlsProps {
 export function SessionControls({
   tab,
   ompConfig,
+  otherProfile,
   lang,
   onDiscardSwitchRecovery,
   onSendSwitchRecovery,
@@ -79,6 +81,13 @@ export function SessionControls({
     }
   })
   if (!ompConfig || tab.status !== "running" || tab.kind !== "agent") return null
+  if (otherProfile) {
+    return (
+      <span className="session-controls" role="status">
+        {t(lang, "resumeOtherProfile").replace("{profile}", () => otherProfile)}
+      </span>
+    )
+  }
 
   const defaultSelector = ompConfig.roles.find((role) => role.role === "default")?.selector ?? ""
   const chatModels = ompConfig.models.filter((model) => (model.kind ?? "chat") === "chat")

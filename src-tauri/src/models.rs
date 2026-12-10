@@ -907,7 +907,15 @@ pub struct OmpOperationalChange {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OmpResumeProfileScope {
+    pub profiles_root: String,
+    pub catalog_profile: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OmpConfigSnapshot {
+    pub resume_profile_scope: Option<OmpResumeProfileScope>,
     pub roles: Vec<OmpRoleInfo>,
     pub agents: Vec<OmpAgentInfo>,
     pub agent_settings_supported: bool,

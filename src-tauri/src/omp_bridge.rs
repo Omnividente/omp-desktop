@@ -4,7 +4,8 @@ use crate::{
         sanitize_error_text, AppSettings, BootstrapPayload, OmpAccountLimitInfo,
         OmpAccountRouteInfo, OmpAccountUsageInfo, OmpAgentDefinition, OmpAgentDefinitionField,
         OmpAgentInfo, OmpConfigSaveRequest, OmpConfigSnapshot, OmpConfigWarning, OmpCredentialInfo,
-        OmpModelInfo, OmpOperationalChange, OmpRoleInfo, OmpUpdateInfo, SettingsPatch,
+        OmpModelInfo, OmpOperationalChange, OmpResumeProfileScope, OmpRoleInfo, OmpUpdateInfo,
+        SettingsPatch,
     },
     omp_command::{resolve_omp_agent_directory, run_omp_command, OmpOperation},
     operational_config::{self, OperationalTransaction},
@@ -363,7 +364,27 @@ fn load_config_snapshot_with_refresh(
         app_settings,
         agent_directory.as_deref(),
     );
+    let resume_profile_scope = app.path().home_dir().ok().and_then(|home| {
+        let config_dir = app_settings
+            .provider_env
+            .get("PI_CONFIG_DIR")
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .or_else(|| {
+                std::env::var("PI_CONFIG_DIR")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+            })
+            .unwrap_or_else(|| ".omp".to_owned());
+        resume_profile_scope(
+            &home,
+            Path::new(&config_dir),
+            agent_directory.as_deref()?,
+            omp.version.as_deref()?,
+        )
+    });
     Ok(OmpConfigSnapshot {
+        resume_profile_scope,
         roles,
         agents,
         agent_settings_supported,
@@ -505,6 +526,45 @@ fn same_omp_directory(left: &Path, right: &Path) -> bool {
                 (fs::canonicalize(left), fs::canonicalize(right)),
                 (Ok(left), Ok(right)) if left == right
             ))
+}
+
+fn resume_profile_scope(
+    home: &Path,
+    config_dir: &Path,
+    agent_dir: &Path,
+    version: &str,
+) -> Option<OmpResumeProfileScope> {
+    let release = update::parse_version(version)?;
+    if release < semver::Version::new(19, 4, 10)
+        || config_dir.components().count() != 1
+        || !matches!(
+            config_dir.components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+    {
+        return None;
+    }
+    let root = home.join(config_dir);
+    let profiles = root.join("profiles");
+    let catalog_profile = if agent_dir == root.join("agent") {
+        None
+    } else {
+        let mut relative = agent_dir.strip_prefix(&profiles).ok()?.components();
+        let std::path::Component::Normal(profile) = relative.next()? else {
+            return None;
+        };
+        let profile = profile.to_str()?;
+        if relative.next()? != std::path::Component::Normal(std::ffi::OsStr::new("agent"))
+            || relative.next().is_some()
+        {
+            return None;
+        }
+        Some(profile.to_owned())
+    };
+    Some(OmpResumeProfileScope {
+        profiles_root: profiles.to_str()?.to_owned(),
+        catalog_profile,
+    })
 }
 
 fn load_models_yaml(agent_directory: &Path) -> BTreeMap<String, ModelsYamlProvider> {
