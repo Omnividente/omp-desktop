@@ -36,7 +36,6 @@ pub fn normalize_update_info(output: &str, installed_version: Option<&str>) -> O
         ],
     );
     let detected_current = installed_version.and_then(parse_version);
-    let current = reported_current.clone().or_else(|| detected_current.clone());
     let explicit_latest = version_from_matching_line(
         output,
         &[
@@ -64,6 +63,7 @@ pub fn normalize_update_info(output: &str, installed_version: Option<&str>) -> O
                 false
             }
         });
+    let current = reported_current.or(detected_current);
     let latest = explicit_latest.or_else(|| no_update.then(|| current.clone()).flatten());
 
     let has_update = match (&current, &latest) {
