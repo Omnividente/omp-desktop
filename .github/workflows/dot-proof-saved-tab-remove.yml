@@ -286,7 +286,39 @@ jobs:
             const betaPath=join(sessions,"history-fixture-1.jsonl");
             const savedListBefore=await run(()=>[...document.querySelectorAll(".saved-work-tabs-resume strong")].map(e=>e.textContent));
             assert.deepEqual(new Set(savedListBefore),new Set([sessionTitle,sessionTitleB]));
+            const helper=join(process.cwd(),"pinned-native-helper",".github","scripts","production-native-ui.py");
+            const ownedKey=`import sys, psutil, win32gui, win32process
+          from pathlib import Path
+          from pywinauto import Desktop
+          from pywinauto.keyboard import send_keys
+          from pywinauto.uia_defines import IUIA
+          pid=int(sys.argv[1])
+          exe=Path(sys.argv[2]).resolve(strict=True)
+          action=sys.argv[3]
+          assert Path(psutil.Process(pid).exe()).resolve(strict=True)==exe
+          matches=[w for w in Desktop(backend="uia").windows(title="OMP Desktop", visible_only=True) if w.process_id()==pid]
+          assert len(matches)==1 and not matches[0].is_minimized(), "Expected one visible test window"
+          window=matches[0]
+          if action=="focus":
+              window.set_focus()
+          assert win32gui.GetForegroundWindow()==window.handle, "Test window did not receive foreground"
+          assert win32process.GetWindowThreadProcessId(window.handle)[1]==pid
+          if action=="enter":
+              current=IUIA().iuia.GetFocusedElement()
+              assert current.CurrentName==sys.argv[4], "Focus is not on the isolated remove button"
+              send_keys("{ENTER}", vk_packet=False)
+          `;
+            const nativeKey=(action,label="") =>
+              execFileSync("python",["-c",ownedKey,String(firstPid),exe,action,label],{timeout:15000});
+            const native=(operation,name) => {
+              const p=execFileSync("python",[helper],{encoding:"utf8",timeout:15000,input:JSON.stringify({root:ownedRoot,executable:exe,pid:firstPid,operation,name})});
+              const result=JSON.parse(p);
+              assert.equal(result.pid,firstPid);
+              return result;
+            };
+            const closeNative=() => { nativeKey("focus"); return native("close"); };
             const betaBeforeRemove=await hash(betaPath);
+            nativeKey("focus");
             stage="remove Beta from the saved list with the keyboard";
             const focused=await run(title=>{
               const row=[...document.querySelectorAll(".saved-work-tabs-list li")].find(li=>li.querySelector("strong")?.textContent===title);
@@ -296,7 +328,7 @@ jobs:
               return document.activeElement===button ? button.getAttribute("aria-label") : null;
             },sessionTitleB);
             assert(focused?.startsWith("Remove from list: "+sessionTitleB),"Beta remove control is not keyboard focusable");
-            for(const type of ["keyDown","keyUp"])await send("Input.dispatchKeyEvent",{type,key:"Enter",code:"Enter",windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
+            nativeKey("enter",focused);
             await wait("Alpha only and keyboard focus returned to the saved list",()=>run(title=>{
               const section=document.querySelector(".saved-work-tabs");
               const rows=[...section.querySelectorAll(".saved-work-tabs-resume strong")];
@@ -305,31 +337,6 @@ jobs:
             await wait("both CLIs remain running after removing the saved row",()=>processCheck("after-row-removal",[0,1]));
             for(const fixture of [0,1])assert.equal(processRoots(processEvidence["after-row-removal"],fixture)[0].pid,processRoots(processEvidence["confirmed-before-close"],fixture)[0].pid);
             assert.equal(await hash(betaPath),betaBeforeRemove,"Removing a saved row changed Beta history");
-            const helper=join(process.cwd(),"pinned-native-helper",".github","scripts","production-native-ui.py");
-            // Focus the one exact test window on this interactive hosted VM. The pinned
-            // helper refuses native input unless the target is foreground and PID-owned.
-            const closeNative=() => {
-              const activate=`import sys, psutil, win32gui
-          from pathlib import Path
-          from pywinauto import Desktop
-          pid=int(sys.argv[1])
-          exe=Path(sys.argv[2]).resolve(strict=True)
-          assert Path(psutil.Process(pid).exe()).resolve(strict=True)==exe
-          matches=[w for w in Desktop(backend="uia").windows(title="OMP Desktop", visible_only=True) if w.process_id()==pid]
-          assert len(matches)==1 and not matches[0].is_minimized(), "Expected one visible test window"
-          window=matches[0]
-          window.set_focus()
-          assert win32gui.GetForegroundWindow()==window.handle, "Test window did not receive foreground"
-          `;
-              execFileSync("python",["-c",activate,String(firstPid),exe],{timeout:15000});
-              return native("close");
-            };
-            const native=(operation,name) => {
-              const p=execFileSync("python",[helper],{encoding:"utf8",timeout:15000,input:JSON.stringify({root:ownedRoot,executable:exe,pid:firstPid,operation,name})});
-              const result=JSON.parse(p);
-              assert.equal(result.pid,firstPid);
-              return result;
-            };
             stage="focus and close the exact native window";
             const closeTarget=closeNative();
             stage="keep the two live tabs through the first close request";
@@ -381,6 +388,8 @@ jobs:
                 const diagnosis=await run(()=>({
                   tab:document.querySelector("#settings-tab-models")?.getAttribute("aria-selected"),
                   section:document.querySelector(".saved-work-tabs")?.innerText.slice(0,500)??"No saved work tabs",
+                  activeElement:document.activeElement?.outerHTML.slice(0,240),
+                  documentFocused:document.hasFocus(),
                   toolbar:document.querySelector(".topbar")?.innerText.slice(0,300),
                   editor:!!document.querySelector("#model-context-title"),
                   loading:!!document.querySelector(".settings-role-skeletons"),
