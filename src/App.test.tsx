@@ -1919,7 +1919,7 @@ describe("App lifecycle serialization", () => {
       expect(Array.from(select.options, (option) => option.textContent?.trim())).toEqual([
         `${currentProject.name} (${currentProject.path})`,
         `${fixture.workspaces[1].name} (${fixture.workspaces[1].path})`,
-        t("ru", "projectDialogueAllVisible"),
+        t("en", "projectDialogueAllVisible"),
       ])
       await act(async () => {
         select.value = fixture.workspaces[1].key
