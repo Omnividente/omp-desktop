@@ -26,7 +26,7 @@ pub fn normalize_update_info(output: &str, installed_version: Option<&str>) -> O
     ]
     .iter()
     .any(|marker| lower.contains(marker));
-    let current = version_from_matching_line(
+    let reported_current = version_from_matching_line(
         output,
         &[
             "current version",
@@ -34,8 +34,9 @@ pub fn normalize_update_info(output: &str, installed_version: Option<&str>) -> O
             "текущая версия",
             "установлена",
         ],
-    )
-    .or_else(|| installed_version.and_then(parse_version));
+    );
+    let detected_current = installed_version.and_then(parse_version);
+    let current = reported_current.clone().or_else(|| detected_current.clone());
     let explicit_latest = version_from_matching_line(
         output,
         &[
@@ -47,6 +48,22 @@ pub fn normalize_update_info(output: &str, installed_version: Option<&str>) -> O
             "доступно обновление",
         ],
     );
+    // A package-manager hint or an inferred "no update" is not confirmation.
+    // The standalone CLI reports this line only after its successful check.
+    let confirmed_current = reported_current.is_some()
+        && reported_current == detected_current
+        && !advertised_update
+        && explicit_latest.is_none()
+        && output.lines().any(|line| {
+            let line = line.trim();
+            if let Some(prefix) = line.strip_suffix("Already up to date") {
+                prefix
+                    .chars()
+                    .all(|ch| ch.is_whitespace() || (!ch.is_ascii() && !ch.is_alphanumeric()))
+            } else {
+                false
+            }
+        });
     let latest = explicit_latest.or_else(|| no_update.then(|| current.clone()).flatten());
 
     let has_update = match (&current, &latest) {
@@ -65,6 +82,7 @@ pub fn normalize_update_info(output: &str, installed_version: Option<&str>) -> O
 
     OmpUpdateInfo {
         has_update,
+        confirmed_current,
         current_version: current.map(|version| version.to_string()),
         latest_version: latest.map(|version| version.to_string()),
         message,
@@ -123,9 +141,28 @@ mod tests {
         );
 
         assert!(!info.has_update);
+        assert!(info.confirmed_current);
         assert_eq!(info.current_version.as_deref(), Some("17.0.7"));
         assert_eq!(info.latest_version.as_deref(), Some("17.0.7"));
         assert_eq!(info.message, "Установлена актуальная версия OMP 17.0.7.");
+    }
+
+    #[test]
+    fn only_a_current_build_and_an_explicit_cli_verdict_confirm_no_update() {
+        let version = Some("omp/19.4.11");
+        for output in [
+            "Current version: 19.4.11",
+            "omp is installed and kept up to date by Homebrew; update it from Homebrew.",
+            "Current version: 19.4.10\nAlready up to date",
+            "Current version: 19.4.11\nWarning: not verified as Already up to date",
+            "Current version: 19.4.11\nAlready up to date\nNew version available: 19.4.12",
+        ] {
+            assert!(!normalize_update_info(output, version).confirmed_current);
+        }
+        assert!(
+            normalize_update_info("Current version: 19.4.11\nAlready up to date", version)
+                .confirmed_current
+        );
     }
 
     #[test]

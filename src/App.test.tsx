@@ -7721,6 +7721,62 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it.each([
+    { verified: true, pty: false, remains: false },
+    { verified: false, pty: false, remains: true },
+    { verified: true, pty: true, remains: true },
+  ])(
+    "reconciles an externally updated OMP only with a verified check (verified=$verified, pty=$pty)",
+    async ({ verified, pty, remains }) => {
+      const installed = "18.1.20"
+      vi.mocked(api.checkOmpUpdate).mockResolvedValue({
+        hasUpdate: true,
+        currentVersion: "18.1.19",
+        latestVersion: installed,
+        message: "",
+      })
+      await act(async () => root.render(<App />))
+      expect(element(".update-pill").textContent).toContain(installed)
+      expect(container.textContent).toContain(t("ru", "updateToastTitle"))
+
+      if (pty) {
+        const listener = vi
+          .mocked(listen)
+          .mock.calls.find(([event]) => event === "omp-update-notice")
+        expect(listener).toBeDefined()
+        const callback = listener![1] as EventCallback<{ terminalId: string }>
+        await act(async () =>
+          callback({
+            event: "omp-update-notice",
+            id: 1,
+            payload: { terminalId: "terminal-fixture" },
+          }),
+        )
+      }
+
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        runtime: { ...bootstrap.runtime, ompVersion: `omp/${installed}` },
+      })
+      const check = {
+        hasUpdate: false,
+        currentVersion: installed,
+        latestVersion: verified ? installed : null,
+        confirmedCurrent: verified,
+        message: "",
+      }
+      vi.mocked(api.checkOmpUpdate).mockResolvedValue(check)
+      await act(async () =>
+        element<HTMLButtonElement>(`button[title="${t("ru", "refresh")}"]`).click(),
+      )
+
+      expect(element(".runtime-pill").textContent).toContain(installed)
+      expect(Boolean(container.querySelector(".update-pill"))).toBe(remains)
+      expect(container.textContent?.includes(t("ru", "updateToastTitle"))).toBe(remains)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
   it("starts the explicit OMP update normally with a selected project", async () => {
     vi.mocked(api.bootstrap).mockResolvedValue({
       ...bootstrap,
