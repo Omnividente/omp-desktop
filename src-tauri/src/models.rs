@@ -979,6 +979,7 @@ pub struct SettingsSavePayload {
 #[serde(rename_all = "camelCase")]
 pub struct OmpUpdateInfo {
     pub has_update: bool,
+    pub confirmed_current: bool,
     pub current_version: Option<String>,
     pub latest_version: Option<String>,
     pub message: String,

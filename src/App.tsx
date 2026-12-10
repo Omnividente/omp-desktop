@@ -1902,14 +1902,21 @@ function App() {
     try {
       const info = await checkOmpUpdate()
       if (!isCurrent()) return
-      setUpdateInfo((current) => {
-        if (!isCurrent()) return current
+      const reconcile = (current: OmpUpdateInfo | null) => {
         if (!info.hasUpdate && current?.hasUpdate) {
-          return current
+          // A registry notice can expire once that exact offer is installed.
+          // An unverified check must not erase a notice from a running terminal.
+          const installedOffer =
+            sourceTerminalId === null &&
+            info.confirmedCurrent === true &&
+            info.currentVersion !== null &&
+            info.currentVersion === current.latestVersion
+          if (!installedOffer) return current
         }
         return info
-      })
-      const effectiveHasUpdate = info.hasUpdate || updateInfoRef.current?.hasUpdate === true
+      }
+      setUpdateInfo((current) => (isCurrent() ? reconcile(current) : current))
+      const effectiveHasUpdate = reconcile(updateInfoRef.current).hasUpdate
       setUpdateNoticeVisible(
         effectiveHasUpdate && updateReminderAllowed(updateSourceTerminalIdRef.current),
       )

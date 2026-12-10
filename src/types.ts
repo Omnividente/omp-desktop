@@ -556,6 +556,7 @@ export interface SettingsSavePayload {
 
 export interface OmpUpdateInfo {
   hasUpdate: boolean
+  confirmedCurrent?: boolean
   currentVersion: string | null
   latestVersion: string | null
   message: string
