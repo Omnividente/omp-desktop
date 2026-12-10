@@ -1,4 +1,4 @@
-name: Official Oh My Pi profile resume baseline
+name: Official Oh My Pi profile resume 19.4.10
 on:
   push:
     branches: [dot/proof-486-win-copy]
@@ -16,8 +16,8 @@ jobs:
           set -euo pipefail
           curl --fail --location --retry 2 --max-time 120 \
             --output "$RUNNER_TEMP/omp-profile-probe" \
-            https://github.com/can1357/oh-my-pi/releases/download/v19.4.9/omp-linux-x64
-          printf '%s  %s\n' c75620e4733fb5d49cb2d0690c50758c2594bce64e6c30604b7adc3e9cb5c156 "$RUNNER_TEMP/omp-profile-probe" | sha256sum --check
+            https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-linux-x64
+          printf '%s  %s\n' 1c96e9e542a88e4aa71af4b4c2c74066956b96b348a951199bbb437f94c41c18 "$RUNNER_TEMP/omp-profile-probe" | sha256sum --check
           chmod 755 "$RUNNER_TEMP/omp-profile-probe"
       - name: Check path-vs-profile precedence without network or prompts
         shell: bash
@@ -50,7 +50,7 @@ jobs:
               return subprocess.run([binary, *args], env=environment, cwd=project, check=True,
                                     capture_output=True, text=True, timeout=18).stdout.strip()
 
-          assert re.search(r"\b19\.4\.9\b", call("--version"))
+          assert re.search(r"\b19\.4\.10\b", call("--version"))
           selected = {}
           for name in ("alpha", "beta", "default"):
               if name == "default":
@@ -131,6 +131,15 @@ jobs:
                       try: process.wait(timeout=5)
                       except subprocess.TimeoutExpired: process.kill()
 
+          def rejects_conflict(history):
+              match = history.as_posix() if os.name == "nt" else str(history)
+              p = subprocess.run([binary, "--mode", "rpc", "--no-ui", "--cwd", str(project),
+                                  "--profile", "beta", "--resume", match], env=env, cwd=project,
+                                 input=b"", capture_output=True, timeout=18)
+              details = (p.stdout + b"\n" + p.stderr).decode("utf-8","replace")
+              assert p.returncode != 0 and 'belongs to profile "alpha"' in details, details[-900:]
+              return {"blocked":True,"exitCode":p.returncode,"owner":"alpha"}
+
           h1, _ = write_history("matching")
           h2, _ = write_history("inherited")
           h3, _ = write_history("explicit")
@@ -140,13 +149,16 @@ jobs:
           result = {
               "sameOwner":state("same owner",history=h1,inherited_profile="alpha"),
               "inheritedDifferent":state("inherited beta",history=h2,inherited_profile="beta"),
-              "explicitDifferent":state("explicit beta",history=h3,explicit_profile="beta"),
+              "explicitDifferent":rejects_conflict(h3),
               "defaultNoProfile":state("no selected profile",history=h4),
               "controlBeta":state("control beta",inherited_profile="beta"),
           }
           assert result["sameOwner"]["provider"] == "probe-alpha", result
           assert result["controlBeta"]["provider"] == "probe-beta", result
-          assert all(result[name]["sessionMatch"] for name in ("sameOwner","inheritedDifferent","explicitDifferent","defaultNoProfile")), result
+          assert all(result[name]["sessionMatch"] for name in ("sameOwner","inheritedDifferent","defaultNoProfile")), result
+          assert result["explicitDifferent"]["blocked"], result
+          assert all(result[name]["provider"] == "probe-alpha" for name in ("inheritedDifferent","defaultNoProfile")), result
+          assert h3.read_bytes() == initial_bytes[h3], "Rejected resume touched its source journal"
           appended = {}
           for p, raw in initial_bytes.items():
               original = [json.loads(line) for line in raw.splitlines() if line.strip()]
@@ -158,6 +170,6 @@ jobs:
               original_ids = {row["id"] for row in original}
               appended[p.stem] = {"sameBytes": hashlib.sha256(after_raw).digest()==hashlib.sha256(raw).digest(),
                                   "newEntryTypes":[row.get("type") for row in actual if row.get("id") not in original_ids]}
-          print("OMP_PROFILE_BASELINE_PASS "+json.dumps({"version":"19.4.9","network":False,"onlyRpcCommand":"get_state","observed":result,"startupJournalChanges":appended},sort_keys=True))
+          print("OMP_PROFILE_19410_LINUX_PASS "+json.dumps({"version":"19.4.10","network":False,"onlyRpcCommand":"get_state","observed":result,"startupJournalChanges":appended},sort_keys=True))
           PY
           sudo unshare --net -- /usr/bin/python3 "$root/probe.py" "$RUNNER_TEMP/omp-profile-probe" "$root" "$host_net"
