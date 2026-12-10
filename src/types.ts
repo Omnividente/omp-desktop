@@ -499,7 +499,13 @@ export interface OmpOperationalChange {
   reset: boolean
 }
 
+export interface OmpResumeProfileScope {
+  profilesRoot: string
+  catalogProfile: string | null
+}
+
 export interface OmpConfigSnapshot {
+  resumeProfileScope?: OmpResumeProfileScope | null
   roles: OmpRoleInfo[]
   agents: OmpAgentInfo[]
   agentSettingsSupported: boolean
