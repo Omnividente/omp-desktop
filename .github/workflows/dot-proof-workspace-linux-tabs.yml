@@ -137,6 +137,22 @@ jobs:
             const el=await request("/session/"+sid+"/element","POST",{using:"css selector",value:selector});
             await request("/session/"+sid+"/element/"+el["element-6066-11e4-a52e-4f735466cecf"]+"/click","POST",{});
           };
+          async function overview(label) {
+            stage=label;
+            await click(".workspace-overview-button");
+            await wait(label,()=>run(()=>document.querySelector(".workspace-overview-button")?.getAttribute("aria-pressed")==="true"));
+          }
+          async function view(label) {
+            console.log("LINUX_TAB_UI "+label+" "+JSON.stringify(await run(()=>{
+              const state=el=>el?{visible:el.getClientRects().length>0,disabled:!!el.disabled}:null;
+              return {
+                activeProject:document.querySelector(".project-item.is-active")?.getAttribute("aria-label"),
+                overview:document.querySelector(".workspace-overview-button")?.getAttribute("aria-pressed"),
+                resume:state(document.querySelector(".workspace-continuation .workspace-resume")),
+                activeTab:document.querySelector(".terminal-tab.is-active")?.innerText
+              };
+            })));
+          }
           try {
             await wait("driver ready",async()=>{try{return (await request("/status")).ready}catch{return false}},12000);
             stage="new native WebDriver session";
@@ -151,12 +167,30 @@ jobs:
             await click(".workspace-continuation .workspace-resume");
             await wait("one running Alpha terminal",()=>run(title=>
               document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitle));
-            await click(".workspace-overview-button");
+            await view("after Alpha started");
+            await overview("overview before selecting Beta");
+            await view("before Beta selection");
             await click('.project-item[aria-label^="Synthetic-Beta,"]');
-            await click(".workspace-continuation .workspace-resume");
+            await wait("Beta is active and its history item is visible",()=>run(title=>
+              document.querySelector(".project-item.is-active")?.getAttribute("aria-label")?.startsWith("Synthetic-Beta,") &&
+              [...document.querySelectorAll(".session-item")].some(row=>row.textContent?.includes(title)),sessionTitleB));
+            await view("after Beta selection");
+            const betaRowSelector=await run(title=>{
+              const rows=[...document.querySelectorAll(".session-item")];
+              const index=rows.findIndex(row=>row.textContent?.includes(title));
+              const row=rows[index];
+              if(!row)return null;
+              const btn=[...row.querySelectorAll("button[title]")].find(el=>el.title==="Resume session");
+              if(!btn)return null;
+              row.setAttribute("data-proof-beta","1");
+              btn.setAttribute("data-proof-resume","1");
+              return ".session-item[data-proof-beta] button[data-proof-resume]";
+            },sessionTitleB);
+            assert(betaRowSelector,"Expected the explicit Resume session action in Beta history");
+            await click(betaRowSelector);
             await wait("Beta terminal started only when explicitly requested",()=>run(title=>
               document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitleB));
-            await click(".workspace-overview-button");
+            await overview("overview after Beta started");
             await wait("save two running work tabs",()=>run(()=>{
               const button=document.querySelector(".saved-work-tabs-actions button");
               return button?.innerText.includes("(2)") && !button.disabled;
@@ -188,7 +222,7 @@ jobs:
             await wait("Alpha saved action focuses its existing terminal",()=>run(title=>
               document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitle));
             assert.deepEqual(await ownedTabs(),both);
-            await click(".workspace-overview-button");
+            await overview("overview before removing Beta");
             const betaBeforeRemove=await hash(fileB);
             const selector=".saved-work-tabs-list li:nth-child("+(savedTitles.indexOf(sessionTitleB)+1)+") .saved-work-tabs-remove";
             await click(selector);
