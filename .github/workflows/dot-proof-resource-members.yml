@@ -1,0 +1,75 @@
+name: Resource ownership Windows feasibility
+on:
+  push:
+    branches: [dot/proof-workspace-502-503]
+    paths: ['.github/workflows/dot-proof-resource-members.yml']
+permissions:
+  contents: read
+jobs:
+  owned-job:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cf1061f92408227a36cb55bd2290112471b18273
+          persist-credentials: false
+      - name: Confirm exact source and add assertions only to the fixture
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -cne "cf1061f92408227a36cb55bd2290112471b18273") { throw "Unexpected source revision" }
+          if ((git rev-parse 'HEAD^{tree}') -cne "45bb848c90609db16f5e67a058c7035f480dcf24") { throw "Unexpected source tree" }
+          $path = "src-tauri/src/terminal.rs"
+          $source = (Get-Content -Raw -LiteralPath $path).Replace("`r`n","`n")
+          $anchor = "        assert_eq!(process_ids[0], child.id());"
+          if (($source.Split($anchor, [System.StringSplitOptions]::None)).Length -ne 2) { throw "Fixture anchor must occur once" }
+          $assertions = @'
+                  #[repr(C)]
+                  struct FixtureJobMembers {
+                      assigned: u32,
+                      listed: u32,
+                      ids: [usize; 16],
+                  }
+                  let query = |length| {
+                      let mut list = FixtureJobMembers { assigned: 0, listed: 0, ids: [0; 16] };
+                      let ok = unsafe {
+                          windows_sys::Win32::System::JobObjects::QueryInformationJobObject(
+                              job.0,
+                              windows_sys::Win32::System::JobObjects::JobObjectBasicProcessIdList,
+                              (&mut list as *mut FixtureJobMembers).cast(),
+                              length as u32,
+                              std::ptr::null_mut(),
+                          )
+                      };
+                      (ok != 0, list)
+                  };
+                  let single_pid_capacity = 8 + std::mem::size_of::<usize>();
+                  let (small_ok, small) = query(single_pid_capacity);
+                  let (success, full) = query(std::mem::size_of::<FixtureJobMembers>());
+                  assert!(success, "borrowed fixture Job membership query failed");
+                  assert_eq!(full.assigned, 2);
+                  assert_eq!(full.listed, full.assigned);
+                  let mut actual = full.ids[..full.listed as usize].to_vec();
+                  let mut expected = process_ids.iter().map(|pid| *pid as usize).collect::<Vec<_>>();
+                  actual.sort_unstable();
+                  expected.sort_unstable();
+                  assert_eq!(actual, expected);
+                  assert!(!actual.contains(&(std::process::id() as usize)));
+                  assert!(!small_ok || small.listed < small.assigned, "undersized buffer claimed completeness");
+                  eprintln!("WINDOWS_JOB_MEMBERSHIP_QUERY_PASS root_and_child=2 external_excluded=true short_full={small_ok} short_listed={} short_assigned={}",small.listed,small.assigned);
+          '@
+          [IO.File]::WriteAllText((Resolve-Path $path).Path, $source.Replace($anchor, $anchor + "`n" + $assertions))
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build frontend required by the Tauri test target
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Run existing Windows Job fixture with membership assertions
+        shell: pwsh
+        run: cargo +stable test --locked --manifest-path src-tauri/Cargo.toml --lib terminal::tests::windows_job_object_kills_direct_child_and_descendant_on_owner_drop -- --exact --nocapture
