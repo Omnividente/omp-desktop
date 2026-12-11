@@ -48,15 +48,25 @@ jobs:
           using System.Threading;
           class Fixture {
             static int Main(string[] args) {
-              if (Array.IndexOf(args,"--version")>=0 || Array.IndexOf(args,"-v")>=0) {Console.WriteLine("19.4.11"); return 0;}
+              if (args.Length==1 && (args[0]=="--version" || args[0]=="-v")) {Console.WriteLine("19.4.11"); return 0;}
+              string fixture=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Synthetic-Alpha");
               string role=Array.IndexOf(args,"--outside")>=0?"outside":Array.IndexOf(args,"--child")>=0?"child":"root";
-              string dir=Directory.GetCurrentDirectory(), shared=Path.Combine(dir,"shared.fixture");
+              try {return Run(fixture,role);}
+              catch(Exception ex) {
+                File.WriteAllText(Path.Combine(fixture,role+".error"),ex.GetType().Name+": "+ex.Message);
+                return 3;
+              }
+            }
+            static int Run(string dir,string role) {
+              string shared=Path.Combine(dir,"shared.fixture");
+              File.WriteAllText(Path.Combine(dir,role+".start"),Process.GetCurrentProcess().Id.ToString());
               if (role=="outside") using(var file=new FileStream(shared,FileMode.CreateNew,FileAccess.Write,FileShare.Read)) file.SetLength(4*1024*1024);
               if(role=="root") {
-              var until=DateTime.UtcNow.AddSeconds(90);
-              while(!File.Exists(Path.Combine(dir,"start-child.gate")) && DateTime.UtcNow<until) Thread.Sleep(20);
-              if(!File.Exists(Path.Combine(dir,"start-child.gate"))) return 2;
+                var until=DateTime.UtcNow.AddSeconds(90);
+                while(!File.Exists(Path.Combine(dir,"start-child.gate")) && DateTime.UtcNow<until) Thread.Sleep(20);
+                if(!File.Exists(Path.Combine(dir,"start-child.gate"))) throw new TimeoutException("Child start gate was not opened");
                 var p=new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,"--child");
+                p.WorkingDirectory=dir;
                 p.UseShellExecute=false; p.CreateNoWindow=true;
                 Process.Start(p);
               }
@@ -237,6 +247,8 @@ jobs:
           
           const pidFile = (name) => join(project,name+".pid");
           const fixturePid = async name => {
+            const problem=await readFile(join(project,name+".error"),"utf8").catch(e=>{if(e.code==="ENOENT")return "";throw e});
+            assert(!problem,name+" fixture failed: "+problem);
             try {const pid=Number(await readFile(pidFile(name),"utf8")); return Number.isSafeInteger(pid)&&pid>0 ? pid : false}
             catch (error) {if(error.code==="ENOENT")return false;throw error}
           };
@@ -288,6 +300,10 @@ jobs:
             }));
           } catch (error) {
             console.error("Stage:", stage, "Fixture pids:", rootPid,childPid,outside?.pid);
+            for(const name of ["root.start","child.start","root.error","child.error","outside.error","start-child.gate"]) {
+              try{console.error("fixture "+name+": "+(await readFile(join(project,name),"utf8")).slice(0,200))}
+              catch {}
+            }
             if(child?.pid && browserPort) {
               try {
                 const relative = "$p=@(Get-CimInstance Win32_Process -Filter 'ProcessId="+child.pid+" OR ParentProcessId="+child.pid+"'); $tcp=@(Get-NetTCPConnection -LocalPort "+browserPort+" -State Listen -ErrorAction SilentlyContinue);";
