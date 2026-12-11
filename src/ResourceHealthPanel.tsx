@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, type MouseEvent, type RefObject } from "rea
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import { formatBytes, resourcePurposeLabel, resourceSeverityLabel } from "./resourceHealth"
+import { summarizeSessionStorage } from "./sessionStorage"
 import type { ResourceHealthSnapshot, TerminalTab } from "./types"
 
 const DIALOG_FOCUSABLE_SELECTOR =
@@ -14,6 +15,11 @@ interface ResourceHealthPanelProps {
   onFocusTerminal: (terminalId: string, processId: number) => boolean
   onRefresh: () => void
   returnFocusRef: RefObject<HTMLButtonElement | null>
+  sessionInventory?: {
+    workspaces: Parameters<typeof summarizeSessionStorage>[0]
+    sessions: Parameters<typeof summarizeSessionStorage>[1]
+    incomplete: boolean
+  }
   snapshot: ResourceHealthSnapshot | null
   tabs: readonly Pick<TerminalTab, "id" | "label" | "cwd" | "processId" | "status">[]
 }
@@ -25,6 +31,7 @@ export function ResourceHealthPanel({
   onFocusTerminal,
   onRefresh,
   returnFocusRef,
+  sessionInventory,
   snapshot,
   tabs,
 }: ResourceHealthPanelProps) {
@@ -32,6 +39,15 @@ export function ResourceHealthPanel({
   const restoreTriggerFocusRef = useRef(true)
   const panelRef = useRef<HTMLElement>(null)
   const tabById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs])
+  const inventoryWorkspaces = sessionInventory?.workspaces
+  const inventorySessions = sessionInventory?.sessions
+  const sessionStorage = useMemo(
+    () =>
+      inventoryWorkspaces && inventorySessions
+        ? summarizeSessionStorage(inventoryWorkspaces, inventorySessions)
+        : null,
+    [inventoryWorkspaces, inventorySessions],
+  )
 
   useEffect(() => {
     const returnFocusTarget = returnFocusRef.current
@@ -261,6 +277,50 @@ export function ResourceHealthPanel({
                 </article>
               ))}
             </section>
+
+            {sessionStorage && (
+              <details className="resource-card resource-session-storage">
+                <summary>{t(language, "resourceHistoryStorage")}</summary>
+                <p>{t(language, "resourceHistoryScope")}</p>
+                {sessionStorage.known > 0 ? (
+                  <p className="resource-storage-total">
+                    {t(language, "resourceHistoryTotal")
+                      .replace("{count}", String(sessionStorage.known))
+                      .replace("{bytes}", formatBytes(sessionStorage.totalBytes))}
+                  </p>
+                ) : (
+                  <p>{t(language, "resourceHistoryNoSizes")}</p>
+                )}
+                {(sessionStorage.unknown > 0 || sessionInventory?.incomplete) && (
+                  <p className="resource-error">{t(language, "resourceHistoryPartial")}</p>
+                )}
+                {sessionStorage.projects.length > 0 && (
+                  <>
+                    <h3>{t(language, "resourceHistoryProjects")}</h3>
+                    <ul>
+                      {sessionStorage.projects.map((project) => (
+                        <li key={project.key}>
+                          <span title={project.path}>{project.name}</span>
+                          <strong>{formatBytes(project.bytes)}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                    <h3>{t(language, "resourceHistoryLargest")}</h3>
+                    <ul>
+                      {sessionStorage.files.map((file) => (
+                        <li key={file.path}>
+                          <span title={file.path}>
+                            {file.title}
+                            <small>{file.projectName}</small>
+                          </span>
+                          <strong>{formatBytes(file.bytes)}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </details>
+            )}
 
             <section className="resource-group" aria-labelledby="resource-processes-title">
               <h3 id="resource-processes-title">{t(language, "resourceProcesses")}</h3>

@@ -4715,6 +4715,11 @@ function App() {
           onFocusTerminal={focusResourceTerminal}
           onRefresh={() => setResourceHealthRefresh((revision) => revision + 1)}
           returnFocusRef={resourceHealthTriggerRef}
+          sessionInventory={{
+            workspaces: payload.workspaces,
+            sessions: payload.sessions,
+            incomplete: payload.sessionWarnings.length > 0,
+          }}
           snapshot={resourceHealth}
           tabs={tabs}
         />
