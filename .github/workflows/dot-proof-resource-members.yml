@@ -58,8 +58,52 @@ jobs:
                   assert!(!actual.contains(&(std::process::id() as usize)));
                   assert!(!small_ok || small.listed < small.assigned, "undersized buffer claimed completeness");
                   eprintln!("WINDOWS_JOB_MEMBERSHIP_QUERY_PASS root_and_child=2 external_excluded=true short_full={small_ok} short_listed={} short_assigned={}",small.listed,small.assigned);
+                  fn working_set_for_member(
+                      pid: u32,
+                      job: &WindowsJobObject,
+                  ) -> std::io::Result<Option<usize>> {
+                      use std::os::windows::io::{FromRawHandle, OwnedHandle};
+                      use windows_sys::Win32::System::{
+                          JobObjects::IsProcessInJob,
+                          ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+                      };
+                      let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+                      if process.is_null() {
+                          return Err(std::io::Error::last_os_error());
+                      }
+                      // Own only the process handle; never duplicate or extend Job Object lifetime.
+                      let _guard = unsafe { OwnedHandle::from_raw_handle(process) };
+                      let mut in_job = 0;
+                      if unsafe { IsProcessInJob(process, job.0, &mut in_job) } == 0 {
+                          return Err(std::io::Error::last_os_error());
+                      }
+                      if in_job == 0 {
+                          return Ok(None);
+                      }
+                      let bytes = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                      let mut counters = PROCESS_MEMORY_COUNTERS { cb: bytes, ..Default::default() };
+                      if unsafe { K32GetProcessMemoryInfo(process, &mut counters, bytes) } == 0 {
+                          return Err(std::io::Error::last_os_error());
+                      }
+                      Ok(Some(counters.WorkingSetSize))
+                  }
+                  let measured = process_ids.iter()
+                      .map(|&pid| working_set_for_member(pid, &job).expect("owned member should be queryable"))
+                      .collect::<Vec<_>>();
+                  assert!(measured.iter().all(|row| row.is_some_and(|rss| rss > 0)));
+                  assert_eq!(
+                      working_set_for_member(std::process::id(), &job).expect("own test process should be queryable"),
+                      None,
+                      "a process outside the exact Job must be excluded before reading its memory counters",
+                  );
+                  eprintln!("WINDOWS_JOB_WORKING_SET_QUERY_PASS measured={} nonmembers_excluded=true handles_are_process_only", measured.len());
           '@
           [IO.File]::WriteAllText((Resolve-Path $path).Path, $source.Replace($anchor, $anchor + "`n" + $assertions))
+          $cargoPath = "src-tauri/Cargo.toml"
+          $cargo = Get-Content -Raw -LiteralPath $cargoPath
+          $feature = '"Win32_System_JobObjects"'
+          if (!$cargo.Contains($feature)) { throw "Windows API feature anchor not found" }
+          [IO.File]::WriteAllText((Resolve-Path $cargoPath).Path, $cargo.Replace($feature, $feature + ', "Win32_System_ProcessStatus"'))
           git diff --stat
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
