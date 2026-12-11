@@ -42,6 +42,7 @@ import {
   reconnectWorkspace,
   renameWorkspace,
   sampleResourceHealth,
+  sampleTerminalWorkingSet,
   saveSettingsBundle,
   saveWorkspaceSelection,
   setSessionTitlePin,
@@ -4713,6 +4714,9 @@ function App() {
           language={lang}
           onClose={closeResourceHealth}
           onFocusTerminal={focusResourceTerminal}
+          onInspectMemory={
+            payload.runtime.platform === "windows" ? sampleTerminalWorkingSet : undefined
+          }
           onRefresh={() => setResourceHealthRefresh((revision) => revision + 1)}
           returnFocusRef={resourceHealthTriggerRef}
           snapshot={resourceHealth}

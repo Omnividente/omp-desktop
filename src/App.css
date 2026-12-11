@@ -6545,6 +6545,30 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   overflow-wrap: anywhere;
 }
 
+.resource-working-set {
+  flex: 1 0 100%;
+  min-width: 0;
+  border-top: 1px solid var(--chrome-border, #29302b);
+  padding-top: 7px;
+  color: var(--chrome-text-soft, #89938d);
+  font-size: 0.6875rem;
+}
+
+.resource-working-set p {
+  margin: 0 0 5px;
+}
+
+.resource-working-set ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 1rem;
+}
+
+.resource-working-set li > strong {
+  margin-left: 0.6em;
+}
+
 .resource-panel-footer {
   display: flex;
   flex-wrap: wrap;
