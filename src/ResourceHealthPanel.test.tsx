@@ -5,7 +5,12 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ResourceHealthPanel } from "./ResourceHealthPanel"
 import { t, type Lang } from "./i18n"
-import type { ResourceHealthSnapshot, ResourceProcessSnapshot, TerminalTab } from "./types"
+import type {
+  ResourceHealthSnapshot,
+  ResourceProcessSnapshot,
+  TerminalTab,
+  TerminalWorkingSet,
+} from "./types"
 
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -89,6 +94,7 @@ describe("resource terminal context", () => {
     value: ResourceHealthSnapshot | null = snapshot(),
     language: Lang = "en",
     error: string | null = null,
+    onInspectMemory?: (terminalId: string, processId: number) => Promise<TerminalWorkingSet>,
   ) {
     await act(async () =>
       root.render(
@@ -100,6 +106,7 @@ describe("resource terminal context", () => {
           returnFocusRef={returnFocusRef}
           onClose={onClose}
           onFocusTerminal={onFocusTerminal}
+          onInspectMemory={onInspectMemory}
           onRefresh={onRefresh}
         />,
       ),
@@ -364,4 +371,80 @@ describe("resource terminal context", () => {
       expect(onClose).toHaveBeenCalledOnce()
     },
   )
+  it("measures one current tab on demand and labels per-process values without a total", async () => {
+    const onInspectMemory = vi.fn(async () => ({
+      terminalId: first.id,
+      processId: 101,
+      rows: [
+        { processId: 303, residentBytes: 4096 },
+        { processId: 101, residentBytes: 1024 },
+      ],
+      partial: true,
+    }))
+    await render([first, second], snapshot(), "en", null, onInspectMemory)
+    expect(onInspectMemory).not.toHaveBeenCalled()
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+    const action = buttons.find(
+      (button) =>
+        button.getAttribute("aria-label") === "Process memory: Review parser · /synthetic/parser",
+    )
+    expect(action).toBeDefined()
+    await act(async () => action?.click())
+    expect(onInspectMemory).toHaveBeenCalledExactlyOnceWith(first.id, 101)
+    const details = container.querySelector(".resource-working-set")
+    expect(details?.textContent).toContain("PID 303")
+    expect(details?.textContent).toContain("PID 101")
+    expect(details?.textContent).toContain("Shared pages")
+    expect(details?.textContent).toContain("Partial result")
+    expect(details?.textContent).not.toContain("Total")
+    expect(details?.querySelectorAll("li")).toHaveLength(2)
+  })
+
+  it("does not display a late result on another tab or a restarted tab", async () => {
+    let finish!: (sample: TerminalWorkingSet) => void
+    const onInspectMemory = vi.fn(
+      () =>
+        new Promise<TerminalWorkingSet>((resolve) => {
+          finish = resolve
+        }),
+    )
+    await render([first, second], snapshot(), "en", null, onInspectMemory)
+    const action = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) =>
+        button.getAttribute("aria-label")?.startsWith("Process memory:") &&
+        button.getAttribute("aria-label")?.endsWith(first.cwd),
+    )
+    await act(async () => action?.click())
+    expect(onInspectMemory).toHaveBeenCalledExactlyOnceWith(first.id, 101)
+    const restarted = { ...first, processId: 707 }
+    await render(
+      [restarted, second],
+      snapshot([
+        { source: "omp", terminalId: restarted.id, processId: 707, residentBytes: 1024 },
+        { source: "omp", terminalId: second.id, processId: 202, residentBytes: 1024 },
+      ]),
+      "en",
+      null,
+      onInspectMemory,
+    )
+    await act(async () =>
+      finish({
+        terminalId: first.id,
+        processId: 101,
+        rows: [{ processId: 909, residentBytes: 4096 }],
+        partial: false,
+      }),
+    )
+    expect(container.querySelector(".resource-working-set")).toBeNull()
+    expect(container.textContent).not.toContain("PID 909")
+  })
+
+  it("does not offer per-tab memory when the platform does not provide it", async () => {
+    await render([first])
+    expect(
+      Array.from(container.querySelectorAll("button")).some((button) =>
+        button.getAttribute("aria-label")?.startsWith("Process memory:"),
+      ),
+    ).toBe(false)
+  })
 })

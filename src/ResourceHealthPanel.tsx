@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, type MouseEvent, type RefObject } from "react"
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import { formatBytes, resourcePurposeLabel, resourceSeverityLabel } from "./resourceHealth"
-import type { ResourceHealthSnapshot, TerminalTab } from "./types"
+import type { ResourceHealthSnapshot, TerminalTab, TerminalWorkingSet } from "./types"
 
 const DIALOG_FOCUSABLE_SELECTOR =
   'button:not([disabled]), summary, [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -12,6 +12,7 @@ interface ResourceHealthPanelProps {
   language: Lang
   onClose: () => void
   onFocusTerminal: (terminalId: string, processId: number) => boolean
+  onInspectMemory?: (terminalId: string, processId: number) => Promise<TerminalWorkingSet>
   onRefresh: () => void
   returnFocusRef: RefObject<HTMLButtonElement | null>
   snapshot: ResourceHealthSnapshot | null
@@ -23,11 +24,37 @@ export function ResourceHealthPanel({
   language,
   onClose,
   onFocusTerminal,
+  onInspectMemory,
   onRefresh,
   returnFocusRef,
   snapshot,
   tabs,
 }: ResourceHealthPanelProps) {
+  const [detail, setDetail] = useState<{
+    terminalId: string
+    processId: number
+    sample?: TerminalWorkingSet | null
+  } | null>(null)
+  const memoryBusy = useRef(false)
+
+  async function inspectMemory(terminalId: string, processId: number) {
+    if (!onInspectMemory || memoryBusy.current) return
+    memoryBusy.current = true
+    setDetail({ terminalId, processId })
+    try {
+      const sample = await onInspectMemory(terminalId, processId)
+      setDetail({
+        terminalId,
+        processId,
+        sample: sample.terminalId === terminalId && sample.processId === processId ? sample : null,
+      })
+    } catch {
+      setDetail({ terminalId, processId, sample: null })
+    } finally {
+      memoryBusy.current = false
+    }
+  }
+
   const closeRef = useRef<HTMLButtonElement>(null)
   const restoreTriggerFocusRef = useRef(true)
   const panelRef = useRef<HTMLElement>(null)
@@ -272,6 +299,12 @@ export function ResourceHealthPanel({
                       : undefined
                   const currentTab =
                     tab?.status === "running" && tab.processId === process.processId ? tab : null
+                  const rowDetail =
+                    currentTab &&
+                    detail?.terminalId === currentTab.id &&
+                    detail.processId === process.processId
+                      ? detail
+                      : null
                   return (
                     <div
                       className="resource-process"
@@ -307,6 +340,46 @@ export function ResourceHealthPanel({
                           <Icon name="terminal" size={13} />
                           {t(language, "resourceOpenTerminal")}
                         </button>
+                      )}
+                      {currentTab && onInspectMemory && (
+                        <button
+                          aria-label={`${t(language, "resourceInspectMemory")}: ${currentTab.label} · ${currentTab.cwd}`}
+                          aria-expanded={rowDetail !== null}
+                          className="button secondary resource-open-terminal"
+                          onClick={() => void inspectMemory(currentTab.id, process.processId)}
+                          disabled={detail !== null && detail.sample === undefined}
+                          type="button"
+                        >
+                          {t(language, "resourceInspectMemory")}
+                        </button>
+                      )}
+                      {rowDetail && (
+                        <div className="resource-working-set">
+                          {rowDetail.sample === undefined ? (
+                            <p role="status">{t(language, "resourceLoading")}</p>
+                          ) : !rowDetail.sample || rowDetail.sample.rows.length === 0 ? (
+                            <p role="status">{t(language, "resourceWorkingSetUnavailable")}</p>
+                          ) : (
+                            <>
+                              <p>{t(language, "resourceWorkingSetNote")}</p>
+                              {rowDetail.sample.partial && (
+                                <p role="status">{t(language, "resourceWorkingSetPartial")}</p>
+                              )}
+                              <ul aria-label={t(language, "resourceInspectMemory")}>
+                                {rowDetail.sample.rows.map((row) => (
+                                  <li key={row.processId}>
+                                    <span>
+                                      PID {row.processId}
+                                      {row.processId === process.processId &&
+                                        ` · ${t(language, "resourceOmpProcess")}`}
+                                    </span>
+                                    <strong>{formatBytes(row.residentBytes)}</strong>
+                                  </li>
+                                ))}
+                              </ul>
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
                   )
