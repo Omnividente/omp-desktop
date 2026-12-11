@@ -138,7 +138,9 @@ struct TerminalWorkingSetRow {
 type TerminalMemberHandle = (u32, std::os::windows::io::OwnedHandle);
 
 #[cfg(windows)]
-fn captured_job_members(job: &WindowsJobObject) -> std::io::Result<(Vec<TerminalMemberHandle>, bool)> {
+fn captured_job_members(
+    job: &WindowsJobObject,
+) -> std::io::Result<(Vec<TerminalMemberHandle>, bool)> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::ERROR_MORE_DATA,

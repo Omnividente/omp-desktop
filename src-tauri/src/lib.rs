@@ -2276,7 +2276,10 @@ async fn sample_terminal_working_set(
         "проверки памяти процессов терминала",
         "terminal_working_set_unavailable",
         "Не удалось проверить память процессов терминала",
-        move || app.state::<TerminalState>().resource_working_set(terminal_id, process_id),
+        move || {
+            app.state::<TerminalState>()
+                .resource_working_set(terminal_id, process_id)
+        },
     )
     .await
 }
