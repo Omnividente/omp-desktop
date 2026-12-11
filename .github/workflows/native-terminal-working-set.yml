@@ -70,7 +70,8 @@ jobs:
                 p.UseShellExecute=false; p.CreateNoWindow=true;
                 Process.Start(p);
               }
-              using(var map=MemoryMappedFile.CreateFromFile(shared,FileMode.Open,null,0,MemoryMappedFileAccess.Read))
+              using(var input=new FileStream(shared,FileMode.Open,FileAccess.Read,FileShare.Read))
+              using(var map=MemoryMappedFile.CreateFromFile(input,null,0,MemoryMappedFileAccess.Read,HandleInheritability.None,true))
               using(var view=map.CreateViewAccessor(0,0,MemoryMappedFileAccess.Read)) {
                 var privatePages=new byte[4*1024*1024];
                 int value=0;
