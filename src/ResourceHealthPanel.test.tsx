@@ -89,10 +89,12 @@ describe("resource terminal context", () => {
     value: ResourceHealthSnapshot | null = snapshot(),
     language: Lang = "en",
     error: string | null = null,
+    sessionInventory?: Parameters<typeof ResourceHealthPanel>[0]["sessionInventory"],
   ) {
     await act(async () =>
       root.render(
         <ResourceHealthPanel
+          sessionInventory={sessionInventory}
           snapshot={value}
           error={error}
           language={language}
@@ -105,6 +107,38 @@ describe("resource terminal context", () => {
       ),
     )
   }
+
+  it("shows a collapsed read-only ranking with partial coverage and no hidden titles", async () => {
+    await render([], snapshot(), "en", null, {
+      workspaces: [{ key: "a", name: "Alpha", path: "/alpha" }],
+      sessions: [
+        {
+          projectKey: "a",
+          title: "Largest Alpha",
+          filePath: "/sessions/a.jsonl",
+          fileSizeBytes: 4096,
+        },
+        { projectKey: "a", title: "Unknown", filePath: "/sessions/unknown.jsonl" },
+        {
+          projectKey: "b",
+          title: "Hidden title",
+          filePath: "/sessions/hidden.jsonl",
+          fileSizeBytes: 8192,
+        },
+      ],
+      incomplete: false,
+    })
+    const disclosure = container.querySelector<HTMLDetailsElement>(".resource-session-storage")!
+    expect(disclosure.open).toBe(false)
+    act(() => disclosure.querySelector("summary")!.click())
+    expect(disclosure.open).toBe(true)
+    expect(disclosure.textContent).toContain("4.00 KiB")
+    expect(disclosure.textContent).toContain("Largest Alpha")
+    expect(disclosure.textContent).toContain("The total is partial.")
+    expect(disclosure.textContent).not.toContain("Hidden title")
+    expect(disclosure.querySelectorAll("button")).toHaveLength(0)
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
 
   function rows(): HTMLDivElement[] {
     return Array.from(container.querySelectorAll(".resource-process"))

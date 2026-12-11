@@ -116,7 +116,11 @@ fn parse_session_cached(
         return Ok(Some(summary));
     }
 
-    let summary = parse_session_with_names(path, thread_names)?;
+    let mut summary = parse_session_with_names(path, thread_names)?;
+    if let Some(summary) = summary.as_mut() {
+        // Reuse the discovery stamp; no extra file reads or directory traversal.
+        summary.file_size_bytes = Some(stamp.size);
+    }
     let mut cache = session_summary_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -5420,6 +5424,7 @@ fn parse_session_regions(
         project_key: path_key(&cwd),
         cwd,
         file_path: path.to_string_lossy().into_owned(),
+        file_size_bytes: None,
         parent_session_path,
         created_at: created_at.unwrap_or_default(),
         updated_at,
@@ -7173,6 +7178,7 @@ mod tests {
             cwd: "D:/Projects/OMP".to_owned(),
             project_key: path_key("D:/Projects/OMP"),
             file_path: r"D:\Sessions\session.jsonl".to_owned(),
+            file_size_bytes: None,
             parent_session_path: None,
             created_at: String::new(),
             updated_at: 1,
@@ -7861,6 +7867,7 @@ mod tests {
             .expect("fixture should be readable")
             .expect("fixture should contain a session header");
 
+        let first_length = fs::metadata(&path).expect("fixture metadata").len();
         fs::write(
             &path,
             format!("{{\"type\":\"title\",\"title\":\"Updated cache title\"}}\n{session_line}\n"),
@@ -7869,10 +7876,17 @@ mod tests {
         let updated = parse_session(&path)
             .expect("updated fixture should be readable")
             .expect("updated fixture should contain a session header");
+        let cached = parse_session(&path)
+            .expect("updated fixture should still be readable")
+            .expect("updated fixture should be cached");
+        let length = fs::metadata(&path).expect("fixture metadata").len();
         fs::remove_file(&path).expect("fixture should be removable");
 
         assert_eq!(first.title, "First");
         assert_eq!(updated.title, "Updated cache title");
+        assert_eq!(first.file_size_bytes, Some(first_length));
+        assert_eq!(updated.file_size_bytes, Some(length));
+        assert_eq!(cached.file_size_bytes, Some(length));
     }
 
     #[test]
@@ -11521,6 +11535,7 @@ mod tests {
             project_key: path_key(&cwd),
             cwd,
             file_path: format!("{id}.jsonl"),
+            file_size_bytes: None,
             parent_session_path: None,
             created_at: String::new(),
             updated_at,

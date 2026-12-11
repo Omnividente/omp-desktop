@@ -160,6 +160,7 @@ export interface SessionSummary {
   cwd: string
   projectKey: string
   filePath: string
+  fileSizeBytes?: number
   parentSessionPath: string | null
   createdAt: string
   updatedAt: number

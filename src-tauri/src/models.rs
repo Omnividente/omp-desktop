@@ -601,6 +601,8 @@ pub struct SessionSummary {
     pub cwd: String,
     pub project_key: String,
     pub file_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_size_bytes: Option<u64>,
     pub parent_session_path: Option<String>,
     pub created_at: String,
     pub updated_at: u64,

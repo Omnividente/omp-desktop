@@ -637,6 +637,14 @@ export const UI_TEXT = {
     resourcePurposeWorkspace: "проект",
     resourcePurposeTemporary: "временные файлы",
     resourceMeasuredAt: "Последнее измерение: {time}",
+    resourceHistoryStorage: "Размер истории сессий",
+    resourceHistoryScope:
+      "Данные из последнего списка сессий видимых проектов. Учитываются размеры файлов истории, без вложений, кэшей и архивов.",
+    resourceHistoryTotal: "Всего: {bytes}. Файлов с известным размером: {count}.",
+    resourceHistoryPartial: "У части истории нет данных о размере. Итог неполный.",
+    resourceHistoryNoSizes: "Пока нет данных о размере файлов.",
+    resourceHistoryProjects: "Проекты с самой большой историей",
+    resourceHistoryLargest: "Самые крупные файлы истории",
     resourceScopeNote:
       "Память процессов показывает RSS Desktop и прямых процессов OMP. Дочерние build/browser-процессы не профилируются постоянно.",
     resourceWarningAction: "Сохраните работу и закройте ненужные процессы или освободите место.",
@@ -2036,6 +2044,14 @@ export const UI_TEXT = {
     resourcePurposeWorkspace: "workspace",
     resourcePurposeTemporary: "temporary files",
     resourceMeasuredAt: "Last sampled: {time}",
+    resourceHistoryStorage: "Session history size",
+    resourceHistoryScope:
+      "From the last session list for visible projects. Counts history file lengths, excluding attachments, caches, and archives.",
+    resourceHistoryTotal: "Total: {bytes}. Files with known sizes: {count}.",
+    resourceHistoryPartial: "Some history sizes are unavailable. The total is partial.",
+    resourceHistoryNoSizes: "No history file sizes are available yet.",
+    resourceHistoryProjects: "Projects with the most history",
+    resourceHistoryLargest: "Largest history files",
     resourceScopeNote:
       "Process memory is RSS for Desktop and direct OMP processes. Child build/browser processes are not continuously profiled.",
     resourceWarningAction: "Save your work and close unused processes or free disk space.",
@@ -3424,6 +3440,14 @@ export const UI_TEXT = {
     resourcePurposeWorkspace: "工作区",
     resourcePurposeTemporary: "临时文件",
     resourceMeasuredAt: "最近采样：{time}",
+    resourceHistoryStorage: "会话历史大小",
+    resourceHistoryScope:
+      "数据来自可见项目的上次会话列表。只统计历史文件长度，不含附件、缓存和归档。",
+    resourceHistoryTotal: "总计：{bytes}。大小已知的文件：{count} 个。",
+    resourceHistoryPartial: "部分历史文件的大小不可用，合计不完整。",
+    resourceHistoryNoSizes: "暂无历史文件大小数据。",
+    resourceHistoryProjects: "历史文件总量最大的项目",
+    resourceHistoryLargest: "最大的历史文件",
     resourceScopeNote:
       "进程内存为 Desktop 与 OMP 直接进程的 RSS。子级构建/浏览器进程不会被持续统计。",
     resourceWarningAction: "请保存工作，并关闭不需要的进程或释放磁盘空间。",
