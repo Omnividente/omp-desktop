@@ -7619,6 +7619,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_job_object_kills_direct_child_and_descendant_on_owner_drop() {
+        use super::{captured_job_members, terminal_member_resident_bytes};
         use std::process::{Command, Stdio};
         use windows_sys::Win32::{
             Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT},
