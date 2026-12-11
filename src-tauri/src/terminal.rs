@@ -114,6 +114,115 @@ impl WindowsJobObject {
         }
     }
 }
+
+#[cfg(windows)]
+const MAX_TERMINAL_WORKING_SET_ROWS: usize = 16;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalWorkingSet {
+    terminal_id: String,
+    process_id: u32,
+    rows: Vec<TerminalWorkingSetRow>,
+    partial: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalWorkingSetRow {
+    process_id: u32,
+    resident_bytes: u64,
+}
+
+#[cfg(windows)]
+type TerminalMemberHandle = (u32, std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+fn captured_job_members(
+    job: &WindowsJobObject,
+) -> std::io::Result<(Vec<TerminalMemberHandle>, bool)> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::ERROR_MORE_DATA,
+        System::{
+            JobObjects::{IsProcessInJob, JobObjectBasicProcessIdList, QueryInformationJobObject},
+            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+
+    #[repr(C)]
+    struct MemberList {
+        assigned: u32,
+        listed: u32,
+        ids: [usize; MAX_TERMINAL_WORKING_SET_ROWS],
+    }
+    let mut list = MemberList {
+        assigned: 0,
+        listed: 0,
+        ids: [0; MAX_TERMINAL_WORKING_SET_ROWS],
+    };
+    let success = unsafe {
+        QueryInformationJobObject(
+            job.0,
+            JobObjectBasicProcessIdList,
+            (&mut list as *mut MemberList).cast(),
+            std::mem::size_of::<MemberList>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if success == 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+            return Err(error);
+        }
+    }
+
+    let count = (list.listed as usize).min(list.ids.len());
+    let mut partial = success == 0 || count != list.assigned as usize;
+    let mut members = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
+    for &entry in &list.ids[..count] {
+        let Ok(pid) = u32::try_from(entry) else {
+            partial = true;
+            continue;
+        };
+        if pid == 0 || !seen.insert(pid) {
+            partial = true;
+            continue;
+        }
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            partial = true;
+            continue;
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut belongs = 0;
+        // A PID can be reused between the list and OpenProcess. Confirm against this exact Job.
+        if unsafe { IsProcessInJob(raw, job.0, &mut belongs) } == 0 || belongs == 0 {
+            partial = true;
+            continue;
+        }
+        members.push((pid, handle));
+    }
+    Ok((members, partial))
+}
+
+#[cfg(windows)]
+fn terminal_member_resident_bytes(handle: &std::os::windows::io::OwnedHandle) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS {
+        cb: size,
+        ..Default::default()
+    };
+    let ok = unsafe { K32GetProcessMemoryInfo(handle.as_raw_handle(), &mut counters, size) };
+    (ok != 0 && counters.WorkingSetSize != 0).then_some(counters.WorkingSetSize as u64)
+}
+
 static NEXT_SWITCH_RECOVERY_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(windows)]
@@ -706,6 +815,67 @@ impl TerminalState {
             })
             .collect()
     }
+    pub fn resource_working_set(
+        &self,
+        terminal_id: String,
+        expected_pid: u32,
+    ) -> Result<TerminalWorkingSet, String> {
+        #[cfg(not(windows))]
+        {
+            let _ = (terminal_id, expected_pid);
+            Err("Подробности памяти терминала доступны только в Windows".to_owned())
+        }
+        #[cfg(windows)]
+        {
+            const STALE: &str = "Запущенный терминал уже изменился";
+            let (generation, members, mut partial) = {
+                let processes = lock_processes(self);
+                let process = processes
+                    .get(&terminal_id)
+                    .filter(|process| {
+                        !process.exited
+                            && !process.exit_pending
+                            && process.process_id == Some(expected_pid)
+                    })
+                    .ok_or_else(|| STALE.to_owned())?;
+                // Borrow the existing Job only for bounded membership capture. Retaining it
+                // would delay kill-on-close; only individual process handles leave this block.
+                let (members, partial) = captured_job_members(&process._containment)
+                    .map_err(|error| format!("Не удалось получить процессы терминала: {error}"))?;
+                (process.tool_approval_scope, members, partial)
+            };
+            let mut rows = Vec::with_capacity(members.len());
+            for (process_id, handle) in members {
+                match terminal_member_resident_bytes(&handle) {
+                    Some(resident_bytes) => rows.push(TerminalWorkingSetRow {
+                        process_id,
+                        resident_bytes,
+                    }),
+                    None => partial = true,
+                }
+            }
+            {
+                let processes = lock_processes(self);
+                if !processes.get(&terminal_id).is_some_and(|process| {
+                    !process.exited
+                        && !process.exit_pending
+                        && process.process_id == Some(expected_pid)
+                        && process.tool_approval_scope == generation
+                }) {
+                    return Err(STALE.to_owned());
+                }
+            }
+            partial |= !rows.iter().any(|row| row.process_id == expected_pid);
+            rows.sort_by_key(|row| (std::cmp::Reverse(row.resident_bytes), row.process_id));
+            Ok(TerminalWorkingSet {
+                terminal_id,
+                process_id: expected_pid,
+                rows,
+                partial,
+            })
+        }
+    }
+
     fn is_session_active(&self, path: &str) -> bool {
         let key = path_key(path);
         lock_processes(self).values().any(|process| {
@@ -7449,6 +7619,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_job_object_kills_direct_child_and_descendant_on_owner_drop() {
+        use super::{captured_job_members, terminal_member_resident_bytes};
         use std::process::{Command, Stdio};
         use windows_sys::Win32::{
             Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -7575,6 +7746,18 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         };
         assert_eq!(process_ids[0], child.id());
+
+        let (members, partial) =
+            captured_job_members(&job).expect("fixture Job membership should be readable");
+        assert!(!partial);
+        let mut actual = members.iter().map(|(pid, _)| *pid).collect::<Vec<_>>();
+        let mut expected = process_ids.clone();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+        assert!(members.iter().all(|(_, handle)| {
+            terminal_member_resident_bytes(handle).is_some_and(|resident| resident > 0)
+        }));
 
         drop(job);
         let termination_deadline = Instant::now() + Duration::from_secs(5);

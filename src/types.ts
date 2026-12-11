@@ -137,6 +137,13 @@ export interface ResourceUnavailableVolume {
   error: string
 }
 
+export interface TerminalWorkingSet {
+  terminalId: string
+  processId: number
+  rows: { processId: number; residentBytes: number }[]
+  partial: boolean
+}
+
 export interface ResourceProcessSnapshot {
   terminalId: string | null
   processId: number

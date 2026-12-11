@@ -258,6 +258,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - In **Resources → Session history size**, see the largest visible projects and history files, based on the last session list. This is the total file length from the known JSONL entries, not allocated disk space, attachments, archives or caches. Incomplete coverage is marked. Opening the summary does not rescan or delete files.
 
 - For a matching PID of a running tab, resource rows add its current title and cwd without changing RSS or sample time. This is UI context, not stronger process identity, PID-reuse protection or descendant-tree accounting.
+- On Windows, **Process memory** reads the working set of each available process belonging to the selected running tab. It is an on-demand snapshot, not an aggregate or a periodic scan. Shared pages can be present in more than one row; unmeasurable processes are not shown as zero.
 
 - Resource monitoring offers explicit refresh and navigation to a running tab; navigation rechecks both terminalId and PID against the current tab.
 
