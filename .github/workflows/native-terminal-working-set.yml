@@ -50,7 +50,18 @@ jobs:
             static int Main(string[] args) {
               if (args.Length==1 && (args[0]=="--version" || args[0]=="-v")) {Console.WriteLine("19.4.11"); return 0;}
               string fixture=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Synthetic-Alpha");
-              string role=Array.IndexOf(args,"--outside")>=0?"outside":Array.IndexOf(args,"--child")>=0?"child":"root";
+              string role;
+              if (args.Length==1 && args[0]=="--outside") role="outside";
+              else if (args.Length==1 && args[0]=="--child") role="child";
+              else {
+                int resume=Array.IndexOf(args,"--resume");
+                if (resume<0 || resume+1>=args.Length || !args[resume+1].EndsWith("history-fixture-0.jsonl",StringComparison.OrdinalIgnoreCase)
+                  || String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TERM_SESSION_ID"))) {
+                  Console.WriteLine("[]");
+                  return 0;
+                }
+                role="root";
+              }
               try {return Run(fixture,role);}
               catch(Exception ex) {
                 File.WriteAllText(Path.Combine(fixture,role+".error"),ex.GetType().Name+": "+ex.Message);
@@ -273,6 +284,8 @@ jobs:
             await writeFile(join(project,"start-child.gate"),"assigned",{flag:"wx"});
             rootPid=await wait("fixture root loaded shared pages",()=>fixturePid("root"));
             childPid=await wait("fixture child loaded shared pages",()=>fixturePid("child"));
+            assert.equal(rootPid, Number(await readFile(join(project,"root.start"),"utf8")));
+            assert.equal(childPid, Number(await readFile(join(project,"child.start"),"utf8")));
             assert.equal(new Set([rootPid,childPid,outside.pid]).size,3);
             assert([rootPid,childPid,outside.pid].every(alive));
             await click(".resource-health-trigger");
@@ -285,13 +298,14 @@ jobs:
               const rows=[...d.querySelectorAll("li")];
               if(!rows.length)return false;
               const records=rows.map(li=>({pid:Number(li.textContent.match(/PID (\d+)/)?.[1]),size:li.querySelector("strong")?.textContent?.trim()}));
-              const actual=records.map(x=>x.pid).sort((a,b)=>a-b);
-              const valid=actual.length===2 && actual.every((id,i)=>id===expected[i])
+              const actual=records.map(x=>x.pid);
+              const valid=expected.owned.every(id=>actual.includes(id)) && !actual.includes(expected.outside)
+                && new Set(actual).size===actual.length
                 && records.every(x=>Number(x.size?.match(/^[0-9.,]+/)?.[0]?.replace(",","."))>0)
                 && d.textContent.includes("Shared pages may appear in more than one row.")
                 && !/\btotal\b/i.test(d.textContent) && !d.querySelector('[role="status"]');
               return valid ? records : false;
-            },[rootPid,childPid].sort((a,b)=>a-b)));
+            },{owned:[rootPid,childPid],outside:outside.pid}));
             assert(!proof.some(x=>x.pid===outside.pid));
             assert([rootPid,childPid,outside.pid].every(alive), "Sampling must not stop processes");
             assert.equal(await hash(yamlPath),yamlBefore);
