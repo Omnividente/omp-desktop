@@ -1,0 +1,13 @@
+name: Workspace review exact source Quality Gate
+on:
+  push:
+    branches: [dot/proof-workspace-502-503]
+    paths: ['.github/workflows/dot-proof-workspace-ci.yml']
+permissions:
+  contents: read
+jobs:
+  quality:
+    if: github.repository == 'Omnividente/omp-desktop'
+    uses: Omnividente/omp-desktop/.github/workflows/pr.yml@cf1061f92408227a36cb55bd2290112471b18273
+    with:
+      ref: 92e1811600c9f29e6bba7205f17a503475f3efa5
