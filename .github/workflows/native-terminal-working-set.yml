@@ -10,8 +10,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      PROOF_BASE: 165c3c8d3aaf76b5168b8e93d80a5622df69ce8c
-      PROOF_APP_TREE: 999c896013abd7877e5c88fefd3a95e84cbecddb
+      PROOF_BASE: 29f8d72e1b4a69f6421e1666c5a497432d85b5f2
+      PROOF_APP_TREE: c03c4485bd8e5d9b8503766e0b6f084624ed9b06
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -52,6 +52,9 @@ jobs:
               string dir=Directory.GetCurrentDirectory(), shared=Path.Combine(dir,"shared.fixture");
               if (role=="outside") using(var file=new FileStream(shared,FileMode.CreateNew,FileAccess.Write,FileShare.Read)) file.SetLength(4*1024*1024);
               if(role=="root") {
+              var until=DateTime.UtcNow.AddSeconds(90);
+              while(!File.Exists(Path.Combine(dir,"start-child.gate")) && DateTime.UtcNow<until) Thread.Sleep(20);
+              if(!File.Exists(Path.Combine(dir,"start-child.gate"))) return 2;
                 var p=new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,"--child");
                 p.UseShellExecute=false; p.CreateNoWindow=true;
                 Process.Start(p);
@@ -141,12 +144,12 @@ jobs:
           await writeFile(join(cfg,"settings.json"),JSON.stringify({
             language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project,projectB]
           }),{flag:"wx"});
-          const env={...process.env};
+          const env={...process.env,PROOF_MODEL_KEY:'synthetic-not-a-credential'};
           assert.equal(execFileSync(omp,["--version"],{env,encoding:"utf8",timeout:10000}).trim(),"19.4.11");
           const hash = async (path) => createHash("sha256").update(await readFile(path)).digest("hex");
           const yamlBefore = await hash(yamlPath);
           const sessionBefore = await hash(fileA);
-          let child, socket, stage="start";
+          let child, socket, browserPort, stage="start";
           let serial=0;
           const pending=new Map();
           const send=(method,params={})=>new Promise((resolve,reject)=>{
@@ -187,10 +190,13 @@ jobs:
           }
           async function launch(){
             const server = createServer();
-            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,host,ok)});
-            const {port}=server.address();
+            const port=23053;
+            browserPort=port;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
             await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
-            child = spawn(exe, [], {env:{...env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:"ignore"});
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:["ignore","pipe","pipe"]});
+            child.stdout.on("data", data=>console.log("APP stdout:",String(data).trim().slice(0,1200)));
+            child.stderr.on("data", data=>console.error("APP stderr:",String(data).trim().slice(0,1200)));
             assert(child.pid,"Desktop did not start");
             const ownerScript = [
               "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
@@ -202,7 +208,7 @@ jobs:
               "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
               "if (!$p -or $p.ProcessId -ne "+child.pid+") {throw 'Unexpected debugger process'} }; 'owned'"
             ].join(" ");
-            await wait("owned WebView2 listener",()=>ps(ownerScript)==="owned");
+            await wait("owned WebView2 listener",()=>ps(ownerScript)==="owned",90000);
             const page=await wait("bundled Desktop page",async()=>{
               const res=await fetch("http://"+host+":"+port+"/json/list",{signal:AbortSignal.timeout(5000)});
               if(!res.ok)return false;
@@ -238,12 +244,19 @@ jobs:
           try {
             outside=spawn(omp,["--outside"],{cwd:project,env,stdio:"ignore"});
             assert(outside.pid);
+            stage="outside process ready";
+            for(const end=Date.now()+15000; !(await fixturePid("outside")); ) {
+              assert.equal(outside.exitCode,null,"Outside fixture did not start");
+              assert(Date.now()<end,"Outside fixture not ready");
+              await new Promise(r=>setTimeout(r,150));
+            }
+            assert.equal(await fixturePid("outside"),outside.pid);
             await launch();
-            await wait("outside process loaded shared pages",async()=>await fixturePid("outside")===outside.pid);
             await wait("Alpha is current",()=>run(()=>document.querySelector(".project-item.is-active")?.getAttribute("aria-label")?.startsWith("Synthetic-Alpha,")));
             await click(".workspace-continuation .workspace-resume");
             await wait("Alpha terminal running",()=>run(title=>
               document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitle));
+            await writeFile(join(project,"start-child.gate"),"assigned",{flag:"wx"});
             rootPid=await wait("fixture root loaded shared pages",()=>fixturePid("root"));
             childPid=await wait("fixture child loaded shared pages",()=>fixturePid("child"));
             assert.equal(new Set([rootPid,childPid,outside.pid]).size,3);
@@ -274,6 +287,12 @@ jobs:
             }));
           } catch (error) {
             console.error("Stage:", stage, "Fixture pids:", rootPid,childPid,outside?.pid);
+            if(child?.pid && browserPort) {
+              try {
+                const relative = "$p=@(Get-CimInstance Win32_Process -Filter 'ProcessId="+child.pid+" OR ParentProcessId="+child.pid+"'); $tcp=@(Get-NetTCPConnection -LocalPort "+browserPort+" -State Listen -ErrorAction SilentlyContinue);";
+                console.error(ps(relative+" [pscustomobject]@{owned=@($p | Select-Object ProcessId,ParentProcessId,Name,SessionId); listenerPresent=($tcp.Count -gt 0)} | ConvertTo-Json -Compress"));
+              } catch {}
+            }
             if(socket?.readyState===WebSocket.OPEN) {
               try{console.error(await run(()=>({panel:document.querySelector(".resource-panel")?.innerText.slice(0,1600),tab:document.querySelector(".terminal-tab.is-active")?.textContent})))}
               catch {}
