@@ -297,7 +297,7 @@ jobs:
               if(!d)return false;
               const rows=[...d.querySelectorAll("li")];
               if(!rows.length)return false;
-              const records=rows.map(li=>({pid:Number(li.textContent.match(/PID (\d+)/)?.[1]),size:li.querySelector("strong")?.textContent?.trim()}));
+              const records=rows.map(li=>({pid:Number(li.querySelector("span")?.textContent?.match(/^PID (\d+)(?:\s|$)/)?.[1]),size:li.querySelector("strong")?.textContent?.trim()}));
               const actual=records.map(x=>x.pid);
               const valid=expected.owned.every(id=>actual.includes(id)) && !actual.includes(expected.outside)
                 && new Set(actual).size===actual.length
