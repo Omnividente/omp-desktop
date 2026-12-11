@@ -1,0 +1,245 @@
+name: Workspace review native Linux saved tabs
+on:
+  push:
+    branches: [dot/proof-workspace-502-503]
+    paths: ['.github/workflows/dot-proof-workspace-linux-tabs.yml']
+permissions:
+  contents: read
+jobs:
+  native-webkit:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PROOF_APP_SHA: 92e1811600c9f29e6bba7205f17a503475f3efa5
+      PROOF_APP_TREE: b2d60a6846900ff0ce8903071d00e9e03ca7404b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 92e1811600c9f29e6bba7205f17a503475f3efa5
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "$PROOF_APP_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$PROOF_APP_TREE"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install native WebKit and Tauri driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb xauth openbox wmctrl
+          command -v WebKitWebDriver
+          rustup toolchain install stable --profile minimal
+          cargo +stable install tauri-driver --version 2.2.0 --locked
+      - name: Build exact Desktop tree (no packages or signing)
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Verify saved tabs and relaunch in native WebKitGTK
+        run: |
+          set -euo pipefail
+          PROOF_ROOT="$(mktemp -d "$RUNNER_TEMP/omp-linux-proof.XXXXXX")"
+          export PROOF_ROOT
+          export PROOF_APP="$GITHUB_WORKSPACE/src-tauri/target/debug/omp-desktop"
+          test -x "$PROOF_APP"
+          curl -fsSL --retry 2 -o "$PROOF_ROOT/omp" https://github.com/can1357/oh-my-pi/releases/download/v19.4.11/omp-linux-x64
+          echo "677e13a5741fbb7b5485799f90e2c5493d3aec9cc22ccb98bd8fe81cdac344e7  $PROOF_ROOT/omp" | sha256sum --check
+          chmod 700 "$PROOF_ROOT/omp"
+          export PROOF_DRIVER="$(command -v tauri-driver)"
+          export HOME="$PROOF_ROOT/home" XDG_CONFIG_HOME="$PROOF_ROOT/config" XDG_DATA_HOME="$PROOF_ROOT/data" XDG_CACHE_HOME="$PROOF_ROOT/cache" XDG_STATE_HOME="$PROOF_ROOT/state"
+          export GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 PROOF_MODEL_KEY=synthetic-not-a-credential
+          unset PI_CODING_AGENT_DIR OMP_PROFILE PI_PROFILE
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+          cat > "$PROOF_ROOT/check.mjs" <<'PROOF'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { mkdir, readFile, writeFile, utimes, readdir, readlink } from "node:fs/promises";
+          import { join } from "node:path";
+          import { setTimeout as sleep } from "node:timers/promises";
+          assert.equal(process.platform, "linux");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          const root = process.env.PROOF_ROOT;
+          const omp = join(root, "omp");
+          const cfg = join(process.env.XDG_CONFIG_HOME, "com.ompdesk.desktop");
+          const agent = join(process.env.HOME, ".omp", "agent");
+          const project = join(root, "Synthetic-Alpha");
+          const projectB = join(root, "Synthetic-Beta");
+          const sessions = join(root, "omp-copy-sessions");
+          for (const path of [agent, cfg, project, projectB, sessions]) await mkdir(path,{recursive:true});
+          const sessionTitle="Synthetic Alpha session";
+          const sessionTitleB="Synthetic Beta session";
+          async function putSession(index) {
+            const file=join(sessions,"history-fixture-"+index+".jsonl");
+            const at=new Date(Date.UTC(2026,11,1+index,12));
+            const timestamp=at.toISOString(), id="01a25586-908f-71a0-8cb5-c48c542d12"+String(index).padStart(2,"0");
+            const entries=[
+              {type:"session",version:3,id,timestamp,cwd:index ? projectB : project},
+              {type:"message",id:"usr1",parentId:null,timestamp,message:{role:"user",content:[{type:"text",text:index?sessionTitleB:sessionTitle}],timestamp:+at}},
+              {type:"message",id:"usr2",parentId:"usr1",timestamp,message:{role:"user",content:[{type:"text",text:"native scoped fixture "+(index?"Beta answer context":"Alpha answer context")}],timestamp:+at}}
+            ];
+            await writeFile(file,entries.map(item=>JSON.stringify(item)).join("\n")+"\n",{flag:"wx"});
+            await utimes(file,at,at);
+            return file;
+          }
+          const fileA=await putSession(0);
+          const fileB=await putSession(1);
+          const yamlPath = join(agent, "models.yml");
+          await writeFile(yamlPath, [
+            "# Synthetic models, no real credentials",
+            "providers:",
+            "  proof-provider:",
+            "    baseUrl: http://127.0.0.1:9/v1",
+            "    api: openai-completions",
+            "    apiKey: PROOF_MODEL_KEY",
+            "    models:",
+            "      - id: proof-large",
+            "        name: Proof Large",
+            "        contextWindow: 600000",
+            "        maxTokens: 16000",
+            "      - id: proof-neighbor",
+            "        name: Proof Neighbor",
+            "        contextWindow: 640000",
+            "        maxTokens: 16000",
+            ""
+          ].join("\n"),{flag:"wx"});
+          await writeFile(join(cfg,"settings.json"),JSON.stringify({
+            language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project,projectB]
+          }),{flag:"wx"});
+          assert.match(execFileSync(omp, ["--version"], {encoding:"utf8",timeout:25000}),/\b19\.4\.11\b/);
+          const hash = async (path) => createHash("sha256").update(await readFile(path)).digest("hex");
+          const origin = "http://127.0.0.1:4444";
+          let sid, stage="start";
+          async function request(path, method="GET", body) {
+            const r=await fetch(origin+path, {method,headers:{"content-type":"application/json"},
+              body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+            const data=await r.json();
+            if(!r.ok||data.value?.error)throw Error(method+" "+path+" "+r.status+" "+JSON.stringify(data.value));
+            return data.value;
+          }
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for(const end=Date.now()+ms;Date.now()<end;) {
+              const value=await fn(); if(value)return value;
+              await sleep(220);
+            }
+            throw Error("Timed out: "+name);
+          }
+          const run=(fn,arg=null)=>request("/session/"+sid+"/execute/sync","POST",{script:"return ("+fn.toString()+")(arguments[0]);",args:[arg]});
+          const click=async selector=>{
+            await wait("clickable: "+selector,()=>run(s=>{
+              const el=document.querySelector(s);
+              return Boolean(el&&el.getClientRects().length&&!el.disabled);
+            },selector));
+            const el=await request("/session/"+sid+"/element","POST",{using:"css selector",value:selector});
+            await request("/session/"+sid+"/element/"+el["element-6066-11e4-a52e-4f735466cecf"]+"/click","POST",{});
+          };
+          try {
+            await wait("driver ready",async()=>{try{return (await request("/status")).ready}catch{return false}},12000);
+            stage="new native WebDriver session";
+            const session=await request("/session","POST",{capabilities:{alwaysMatch:{"tauri:options":{application:process.env.PROOF_APP}},firstMatch:[{}]}});
+            sid=session.sessionId;
+            assert(sid);
+            const agentString=await run(()=>navigator.userAgent);
+            assert.match(agentString,/Linux.*AppleWebKit/);
+            assert(!agentString.includes("Chrome/"),agentString);
+            await wait("Alpha is active",()=>run(()=>document.querySelector(".project-item.is-active")?.getAttribute("aria-label")?.startsWith("Synthetic-Alpha,")));
+            await click('.project-item[aria-label^="Synthetic-Alpha,"]');
+            await click(".workspace-continuation .workspace-resume");
+            await wait("one running Alpha terminal",()=>run(title=>
+              document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitle));
+            await click(".workspace-overview-button");
+            await click('.project-item[aria-label^="Synthetic-Beta,"]');
+            await click(".workspace-continuation .workspace-resume");
+            await wait("Beta terminal started only when explicitly requested",()=>run(title=>
+              document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitleB));
+            await click(".workspace-overview-button");
+            await wait("save two running work tabs",()=>run(()=>{
+              const button=document.querySelector(".saved-work-tabs-actions button");
+              return button?.innerText.includes("(2)") && !button.disabled;
+            }));
+            await click(".saved-work-tabs-actions button");
+            await wait("two quick links are present",()=>run(()=>{
+              const rows=[...document.querySelectorAll(".saved-work-tabs-resume")];
+              return rows.length===2 && rows.every(b=>!b.disabled && b.textContent.includes("Go to open tab"));
+            }));
+            async function pidsFor(exe, fixture) {
+              const matches=[];
+              for(const entry of await readdir("/proc")) {
+                if(!/^\d+$/.test(entry))continue;
+                if(await readlink("/proc/"+entry+"/exe").catch(()=>null)!==exe)continue;
+                const args=(await readFile("/proc/"+entry+"/cmdline","utf8").catch(()=> "")).split("\0");
+                if(!fixture || (args.includes("--resume") && args.includes(fixture)))matches.push(Number(entry));
+              }
+              return matches.sort((a,b)=>a-b);
+            }
+            async function ownedTabs() {
+              return Promise.all([pidsFor(omp,fileA),pidsFor(omp,fileB)]);
+            }
+            const both=await wait("both owned fixture CLI processes",async()=>{
+              const pids=await ownedTabs();return pids.every(g=>g.length>0)?pids:false;
+            });
+            const savedTitles=await run(()=>[...document.querySelectorAll(".saved-work-tabs-resume strong")].map(e=>e.textContent));
+            assert.deepEqual(new Set(savedTitles),new Set([sessionTitle,sessionTitleB]));
+            await click(".saved-work-tabs-list li:nth-child("+(savedTitles.indexOf(sessionTitle)+1)+") .saved-work-tabs-resume");
+            await wait("Alpha saved action focuses its existing terminal",()=>run(title=>
+              document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitle));
+            assert.deepEqual(await ownedTabs(),both);
+            await click(".workspace-overview-button");
+            const betaBeforeRemove=await hash(fileB);
+            const selector=".saved-work-tabs-list li:nth-child("+(savedTitles.indexOf(sessionTitleB)+1)+") .saved-work-tabs-remove";
+            await click(selector);
+            await wait("only Alpha remains saved while both terminals still run",()=>run(title=>{
+              const section=document.querySelector(".saved-work-tabs");
+              const rows=[...section.querySelectorAll(".saved-work-tabs-resume strong")];
+              return rows.length===1 && rows[0].textContent===title && section.querySelector('[role="status"]')?.textContent.includes("history was kept");
+            },sessionTitle));
+            assert.deepEqual(await ownedTabs(),both);
+            assert.equal(await hash(fileB),betaBeforeRemove);
+            const apps=await pidsFor(process.env.PROOF_APP);
+            assert.equal(apps.length,1,"Expected only the owned Desktop instance");
+            for(const pid of (await ownedTabs()).flat())process.kill(pid,"SIGTERM");
+            await wait("owned CLI processes stopped",async()=> (await ownedTabs()).every(g=>g.length===0));
+            await wait("UI acknowledges stopped synthetic terminals",()=>run(()=>!document.querySelector(".terminal-tab .status-dot.is-running")));
+            const winRows=execFileSync("wmctrl",["-lp"],{encoding:"utf8",timeout:5000}).trim().split("\n").map(line=>line.trim().split(/\s+/,5));
+            const ownedWindows=winRows.filter(row=>Number(row[2])===apps[0]&&/^0x[0-9a-f]+$/i.test(row[0]));
+            assert.equal(ownedWindows.length,1,"Expected one native window for that Desktop process");
+            execFileSync("wmctrl",["-ic",ownedWindows[0][0]],{timeout:5000});
+            await wait("Desktop exits from native close request",async()=> (await pidsFor(process.env.PROOF_APP)).length===0);
+            await request("/session/"+sid,"DELETE").catch(()=>{});
+            sid=null;
+            stage="new native session after close";
+            sid=(await request("/session","POST",{capabilities:{alwaysMatch:{"tauri:options":{application:process.env.PROOF_APP}},firstMatch:[{}]}})).sessionId;
+            assert(sid);
+            await wait("only Alpha remains saved after Desktop relaunch",()=>run(title=>{
+              const rows=[...document.querySelectorAll(".saved-work-tabs-resume strong")];
+              return rows.length===1 && rows[0].textContent===title;
+            },sessionTitle));
+            assert.equal(await run(()=>document.querySelectorAll(".terminal-tab").length),0);
+            assert.deepEqual(await ownedTabs(),[[],[]]);
+            assert.equal(await hash(fileB),betaBeforeRemove);
+            console.log("NATIVE_LINUX_SAVED_TABS_RELAUNCH_PASS "+JSON.stringify({appTree:process.env.PROOF_APP_TREE,agentString,ownedCliPreservedAfterFocusAndRemoval:true,betaHistoryUnchanged:true,reopenedOnlyAlpha:true,fixtureCliAfterRelaunch:0}));
+          }catch(e){
+            console.error("Stage:",stage);
+            if(sid)console.error("Page excerpt:",await run(()=>document.body?.innerText.slice(0,1200)).catch(()=>"<unavailable>"));
+            throw e;
+          }finally{
+            if(sid)await request("/session/"+sid,"DELETE").catch(()=>{});
+          }
+          PROOF
+          node --check "$PROOF_ROOT/check.mjs"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash -c '
+            set -eu
+            "$PROOF_DRIVER" >"$PROOF_ROOT/driver.log" 2>&1 &
+            driver=$!
+            openbox >"$PROOF_ROOT/wm.log" 2>&1 &
+            wm=$!
+            trap "kill $driver $wm 2>/dev/null || true" EXIT
+            if ! node "$PROOF_ROOT/check.mjs"; then
+              cat "$PROOF_ROOT/driver.log"
+              exit 1
+            fi
+          '
