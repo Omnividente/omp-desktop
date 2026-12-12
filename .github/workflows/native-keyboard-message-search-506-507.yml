@@ -1,0 +1,264 @@
+name: Native Windows combined keyboard message search
+on:
+  push:
+    branches: [dot/proof-keyboard-message-search-506-507]
+    paths: ['.github/workflows/native-keyboard-message-search-506-507.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'Omnividente/omp-desktop'
+    # Use the same image as the proven Desktop WebView2 harness.
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PROOF_BASE: 489744a6ceb5db4b3bd869b1022e030b59bbbd76
+      PROOF_APP_TREE: bea21f63009ead476f5b06eec9c4ef94630d4d74
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PROOF_BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify source and build
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:PROOF_BASE) { throw 'Wrong source revision' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Wrong application tree' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Open project message search and select a result with WebView2 keyboard input
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-native-app'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          Copy-Item src-tauri/target/debug/omp-desktop.exe (Join-Path $owned 'omp-desktop.exe')
+          $source = Join-Path $env:RUNNER_TEMP 'fixture.cs'
+          @'
+          using System;
+          using System.IO;
+          class Fixture {
+            static int Main(string[] args) {
+              if (args.Length==1 && (args[0]=="--version" || args[0]=="-v")) {Console.WriteLine("19.4.11"); return 0;}
+              if (Array.IndexOf(args,"--resume")>=0 || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TERM_SESSION_ID"))) {
+                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"unexpected-terminal"),"attempted");
+                return 41;
+              }
+              Console.WriteLine("[]");
+              return 0;
+            }
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $source
+          $csc = (Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
+          & $csc /nologo /target:exe ("/out:" + (Join-Path $env:RUNNER_TEMP 'omp-proof.exe')) $source
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture did not compile' }
+          $harness = Join-Path $env:RUNNER_TEMP 'proof-keyboard-search.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { mkdir, readFile, writeFile, utimes } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { join } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-native-app");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(root, "omp-proof.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          for (const path of [cfg, local, romp]) {
+            const {stat} = await import("node:fs/promises");
+            await assert.rejects(stat(path), {code:"ENOENT"});
+          }
+          for (const key of ["PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE"]) assert(!process.env[key], key);
+          const agent = join(romp, "agent");
+          const project = join(root, "Synthetic-Alpha");
+          const projectB = join(root, "Synthetic-Beta");
+          const sessions = join(root, "omp-copy-sessions");
+          for (const path of [agent, cfg, project, projectB, sessions]) await mkdir(path,{recursive:true});
+          const titles=["Synthetic Alpha first session","Synthetic Alpha second session","Synthetic Beta excluded session"];
+          async function putSession(index) {
+            const file=join(sessions,"history-fixture-"+index+".jsonl");
+            const at=new Date(Date.UTC(2026,11,1+index,12));
+            const timestamp=at.toISOString(), id="01a25586-908f-71a0-8cb5-c48c542d12"+String(index).padStart(2,"0");
+            const entries=[
+              {type:"session",version:3,id,timestamp,cwd:index===2 ? projectB : project},
+              {type:"message",id:"usr1",parentId:null,timestamp,message:{role:"user",content:[{type:"text",text:titles[index]}],timestamp:+at}},
+              {type:"message",id:"usr2",parentId:"usr1",timestamp,message:{role:"user",content:[{type:"text",text:"native scoped fixture "+titles[index]}],timestamp:+at}}
+            ];
+            await writeFile(file,entries.map(item=>JSON.stringify(item)).join("\n")+"\n",{flag:"wx"});
+            await utimes(file,at,at);
+            return file;
+          }
+          const files=await Promise.all([0,1,2].map(putSession));
+          await writeFile(join(cfg,"settings.json"),JSON.stringify({
+            language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project,projectB]
+          }),{flag:"wx"});
+          const env={...process.env};
+          assert.equal(execFileSync(omp,["--version"],{env,encoding:"utf8",timeout:10000}).trim(),"19.4.11");
+          const hash = async (path) => createHash("sha256").update(await readFile(path)).digest("hex");
+          const before=await Promise.all(files.map(hash));
+          let child, socket, browserPort, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},6000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true});
+            assert(!obj.exceptionDetails,obj.exceptionDetails?.exception?.description ?? "Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await new Promise(r=>setTimeout(r,350));
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(){
+            const server = createServer();
+            const port=23053;
+            browserPort=port;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:["ignore","pipe","pipe"]});
+            child.stdout.on("data", data=>console.log("APP stdout:",String(data).trim().slice(0,1200)));
+            child.stderr.on("data", data=>console.error("APP stderr:",String(data).trim().slice(0,1200)));
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+") {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            await wait("owned WebView2 listener",()=>ps(ownerScript)==="owned",90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+          
+          async function key(key,code,vk,{modifiers=0,text=""}={}) {
+            const spec={key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk,modifiers};
+            await send("Input.dispatchKeyEvent",{type:text?"keyDown":"rawKeyDown",...spec,...(text?{text,unmodifiedText:text}:{})});
+            await send("Input.dispatchKeyEvent",{type:"keyUp",...spec});
+          }
+          try {
+            await launch();
+            assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+            await wait("Alpha is current",()=>run(()=>document.querySelector(".project-item.is-active")?.getAttribute("aria-label")?.startsWith("Synthetic-Alpha,")));
+            await wait("quick navigation trigger is focused",()=>run(()=>{
+              const el=document.querySelector(".desktop-navigation-trigger");
+              if(!el||el.disabled||!el.getClientRects().length)return false;
+              el.focus();
+              return document.activeElement===el;
+            }));
+            await key("P","KeyP",80,{modifiers:10});
+            await wait("Ctrl+Shift+P opens navigation",()=>run(()=>document.activeElement?.matches(".desktop-navigation input")));
+            await send("Input.insertText",{text:"conversation"});
+            await wait("only the message search command remains",()=>run(()=>{
+              const options=document.querySelectorAll(".desktop-navigation [role=option]");
+              return options.length===1 && options[0].id.endsWith("-dialogue");
+            }));
+            const enter=()=>key("Enter","Enter",13,{text:"\r"});
+            const down=()=>key("ArrowDown","ArrowDown",40);
+            const up=()=>key("ArrowUp","ArrowUp",38);
+            await enter();
+            const query=".project-dialogue input";
+            await wait("opens an empty search field without results",()=>run(s=>
+              document.activeElement?.matches(s)&&document.activeElement.value===""
+                &&!document.querySelector(".project-dialogue-hit,.terminal-tab"),query));
+            await send("Input.insertText",{text:"native scoped fixture"});
+            await enter();
+            await wait("two current-project results and query remains focused",()=>run(s=>{
+              const hits=[...document.querySelectorAll(".project-dialogue-hit")];
+              return document.activeElement?.matches(s)&&hits.length===2
+                && hits.every(b=>b.textContent.includes("Synthetic Alpha"))
+                && !hits.some(b=>b.textContent.includes("Synthetic Beta"));
+            },query));
+            const index=()=>run(()=>[...document.querySelectorAll(".project-dialogue-hit")].indexOf(document.activeElement));
+            await down();
+            await wait("first result focused",async()=>await index()===0);
+            await up();
+            await wait("back to query",()=>run(s=>document.activeElement?.matches(s),query));
+            await down();
+            await wait("first result again",async()=>await index()===0);
+            await down();
+            await wait("second result focused",async()=>await index()===1);
+            const title=await run(()=>document.activeElement?.querySelector("strong")?.textContent);
+            assert(titles.slice(0,2).includes(title),title);
+            assert(await run(()=>!document.querySelector("#transcript-title,.terminal-tab")));
+            await enter();
+            await wait("opens the focused result in the reader, without a terminal",()=>run(t=>
+              document.querySelector("#transcript-title")?.textContent===t
+              && !document.querySelector(".project-dialogue,.terminal-tab"),title));
+            await assert.rejects(readFile(join(root,"unexpected-terminal")),{code:"ENOENT"});
+            assert.deepEqual(await Promise.all(files.map(hash)),before);
+            console.log("NATIVE_WINDOWS_KEYBOARD_MESSAGE_SEARCH_PAIR_PASS "+JSON.stringify({
+              appSha:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,exactReaderTitle:title,
+              viaShortcut:true,scopeAlphaOnly:true,focusReturnsToQuery:true,noTerminal:true,historyUnchanged:true,syntheticCliOnly:true
+            }));
+          } catch (error) {
+            console.error("Stage:", stage);
+            if(child?.pid && browserPort) {
+              try {
+                const relative = "$p=@(Get-CimInstance Win32_Process -Filter 'ProcessId="+child.pid+" OR ParentProcessId="+child.pid+"'); $tcp=@(Get-NetTCPConnection -LocalPort "+browserPort+" -State Listen -ErrorAction SilentlyContinue);";
+                console.error(ps(relative+" [pscustomobject]@{owned=@($p | Select-Object ProcessId,ParentProcessId,Name,SessionId); listenerPresent=($tcp.Count -gt 0)} | ConvertTo-Json -Compress"));
+              } catch {}
+            }
+            if(socket?.readyState===WebSocket.OPEN) {
+              try{console.error(await run(()=>({active:document.activeElement?.outerHTML.slice(0,240),body:document.body?.innerText.slice(0,1000)})))}
+              catch {}
+            }
+            throw error;
+          } finally {
+            socket?.close();child?.kill();
+          }
+          
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node $harness
+          if ($LASTEXITCODE -ne 0) { throw 'Native assertions failed' }
