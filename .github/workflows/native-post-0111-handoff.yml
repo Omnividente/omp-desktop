@@ -1,0 +1,382 @@
+name: Native Windows integrated workspace and Resources handoff
+on:
+  push:
+    branches: [dot/proof-post-0111-handoff]
+    paths: ['.github/workflows/native-post-0111-handoff.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    # Use the same image as the proven Desktop WebView2 harness.
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PROOF_BASE: de4c09721d7b7c0bc8b2841320773c0225f42c44
+      PROOF_APP_TREE: 53bd3357d52937ce2c4f3b9eca6557e45a4aff06
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PROOF_BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify source and build
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:PROOF_BASE) { throw 'Wrong source revision' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Wrong application tree' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Switch projects and return to existing terminal from Resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-native-app'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          Copy-Item src-tauri/target/debug/omp-desktop.exe (Join-Path $owned 'omp-desktop.exe')
+          $source = Join-Path $env:RUNNER_TEMP 'fixture.cs'
+          @'
+          using System;
+          using System.IO;
+          using System.IO.MemoryMappedFiles;
+          using System.Diagnostics;
+          using System.Threading;
+          class Fixture {
+            static int Main(string[] args) {
+              if (args.Length==1 && (args[0]=="--version" || args[0]=="-v")) {Console.WriteLine("19.4.11"); return 0;}
+              string fixture=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Synthetic-Alpha");
+              string role;
+              if (args.Length==1 && args[0]=="--outside") role="outside";
+              else if (args.Length==1 && args[0]=="--child") role="child";
+              else {
+                int resume=Array.IndexOf(args,"--resume");
+                if (resume<0 || resume+1>=args.Length || !args[resume+1].EndsWith("history-fixture-0.jsonl",StringComparison.OrdinalIgnoreCase)
+                  || String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TERM_SESSION_ID"))) {
+                  Console.WriteLine("[]");
+                  return 0;
+                }
+                role="root";
+              }
+              try {return Run(fixture,role);}
+              catch(Exception ex) {
+                File.WriteAllText(Path.Combine(fixture,role+".error"),ex.GetType().Name+": "+ex.Message);
+                return 3;
+              }
+            }
+            static int Run(string dir,string role) {
+              string shared=Path.Combine(dir,"shared.fixture");
+              File.WriteAllText(Path.Combine(dir,role+".start"),Process.GetCurrentProcess().Id.ToString());
+              if (role=="outside") using(var file=new FileStream(shared,FileMode.CreateNew,FileAccess.Write,FileShare.Read)) file.SetLength(4*1024*1024);
+              if(role=="root") {
+                var until=DateTime.UtcNow.AddSeconds(90);
+                while(!File.Exists(Path.Combine(dir,"start-child.gate")) && DateTime.UtcNow<until) Thread.Sleep(20);
+                if(!File.Exists(Path.Combine(dir,"start-child.gate"))) throw new TimeoutException("Child start gate was not opened");
+                var p=new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,"--child");
+                p.WorkingDirectory=dir;
+                p.UseShellExecute=false; p.CreateNoWindow=true;
+                Process.Start(p);
+              }
+              using(var input=new FileStream(shared,FileMode.Open,FileAccess.Read,FileShare.Read))
+              using(var map=MemoryMappedFile.CreateFromFile(input,null,0,MemoryMappedFileAccess.Read,HandleInheritability.None,true))
+              using(var view=map.CreateViewAccessor(0,0,MemoryMappedFileAccess.Read)) {
+                var privatePages=new byte[4*1024*1024];
+                int value=0;
+                for(int i=0;i<privatePages.Length;i+=4096) {value+=view.ReadByte(i);privatePages[i]=1;}
+                File.WriteAllText(Path.Combine(dir,role+".pid"),Process.GetCurrentProcess().Id.ToString());
+                Thread.Sleep(TimeSpan.FromMinutes(3));
+                GC.KeepAlive(privatePages);
+                return value;
+              }
+            }
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $source
+          $csc = (Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
+          & $csc /nologo /target:exe ("/out:" + (Join-Path $env:RUNNER_TEMP 'omp-proof.exe')) $source
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture did not compile' }
+          $harness = Join-Path $env:RUNNER_TEMP 'proof-working-set.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { mkdir, readFile, writeFile, utimes, rename } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { join } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-native-app");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(root, "omp-proof.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          for (const path of [cfg, local, romp]) {
+            const {stat} = await import("node:fs/promises");
+            await assert.rejects(stat(path), {code:"ENOENT"});
+          }
+          for (const key of ["PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE"]) assert(!process.env[key], key);
+          const agent = join(romp, "agent");
+          const project = join(root, "Synthetic-Alpha");
+          const projectB = join(root, "Synthetic-Beta");
+          const sessions = join(root, "omp-copy-sessions");
+          for (const path of [agent, cfg, project, projectB, sessions]) await mkdir(path,{recursive:true});
+          const sessionTitle="Synthetic Alpha session";
+          async function putSession(index,projectPath,title,targetBytes) {
+            const file=join(sessions,"history-fixture-"+index+".jsonl");
+            const at=new Date(Date.UTC(2026,11,1+index,12));
+            const timestamp=at.toISOString(), id="01a25586-908f-71a0-8cb5-c48c542d12"+String(index).padStart(2,"0");
+            const entries=[
+              {type:"session",version:3,id,timestamp,cwd:projectPath},
+              {type:"message",id:"usr1",parentId:null,timestamp,message:{role:"user",content:[{type:"text",text:title}],timestamp:+at}}
+            ];
+            const prefix=entries.map(item=>JSON.stringify(item)).join("\n")+"\n";
+            const head='{"type":"comment","text":"',tail='"}\n';
+            const data=prefix+head+"x".repeat(targetBytes-Buffer.byteLength(prefix+head+tail))+tail;
+            assert.equal(Buffer.byteLength(data),targetBytes);
+            await writeFile(file,data,{flag:"wx"});
+            await utimes(file,at,at);
+            return file;
+          }
+          const fileA=await putSession(0,project,"Synthetic Alpha session",4096);
+          const fileB=await putSession(1,projectB,"Synthetic Beta session",8192);
+          const artifacts=join(sessions,"history-fixture-0");
+          await mkdir(artifacts);
+          const attachment=join(artifacts,"attachment.bin");
+          await writeFile(attachment,Buffer.alloc(64*1024),{flag:"wx"});
+          const yamlPath = join(agent, "models.yml");
+          await writeFile(yamlPath, [
+            "# Synthetic models, no real credentials",
+            "providers:",
+            "  proof-provider:",
+            "    baseUrl: http://127.0.0.1:9/v1",
+            "    api: openai-completions",
+            "    apiKey: PROOF_MODEL_KEY",
+            "    models:",
+            "      - id: proof-large",
+            "        name: Proof Large",
+            "        contextWindow: 600000",
+            "        maxTokens: 16000",
+            "      - id: proof-neighbor",
+            "        name: Proof Neighbor",
+            "        contextWindow: 640000",
+            "        maxTokens: 16000",
+            ""
+          ].join("\n"),{flag:"wx"});
+          await writeFile(join(cfg,"settings.json"),JSON.stringify({
+            language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project,projectB]
+          }),{flag:"wx"});
+          const env={...process.env,PROOF_MODEL_KEY:'synthetic-not-a-credential'};
+          assert.equal(execFileSync(omp,["--version"],{env,encoding:"utf8",timeout:10000}).trim(),"19.4.11");
+          const hash = async (path) => createHash("sha256").update(await readFile(path)).digest("hex");
+          const yamlBefore = await hash(yamlPath);
+          const filesBefore = await Promise.all([fileA,fileB,attachment].map(hash));
+          let child, socket, browserPort, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},6000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true});
+            assert(!obj.exceptionDetails,obj.exceptionDetails?.exception?.description ?? "Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await new Promise(r=>setTimeout(r,350));
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function click(selector) {
+            await wait("wait for "+selector,()=>run(s=>{
+              const e=document.querySelector(s);
+              return !!e && !e.matches(":disabled") && e.getClientRects().length>0;
+            },selector));
+            const point=await run(s=>{
+              const e=document.querySelector(s);
+              e.scrollIntoView({block:"center"});
+              const box=e.getBoundingClientRect();
+              const x=box.x+box.width/2,y=box.y+box.height/2;
+              return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
+            },selector);
+            assert(point,"Target hidden or obscured: "+selector);
+            for (const type of ["mousePressed","mouseReleased"])
+              await send("Input.dispatchMouseEvent",{type,button:"left",clickCount:1,...point});
+          }
+          async function launch(){
+            const server = createServer();
+            const port=23053;
+            browserPort=port;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:["ignore","pipe","pipe"]});
+            child.stdout.on("data", data=>console.log("APP stdout:",String(data).trim().slice(0,1200)));
+            child.stderr.on("data", data=>console.error("APP stderr:",String(data).trim().slice(0,1200)));
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+") {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            await wait("owned WebView2 listener",()=>ps(ownerScript)==="owned",90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+          
+          const pidFile = (name) => join(project,name+".pid");
+          const fixturePid = async name => {
+            const problem=await readFile(join(project,name+".error"),"utf8").catch(e=>{if(e.code==="ENOENT")return "";throw e});
+            assert(!problem,name+" fixture failed: "+problem);
+            try {const pid=Number(await readFile(pidFile(name),"utf8")); return Number.isSafeInteger(pid)&&pid>0 ? pid : false}
+            catch (error) {if(error.code==="ENOENT")return false;throw error}
+          };
+          const alive = pid => {try{process.kill(pid,0);return true}catch(error){if(error.code==="ESRCH")return false;throw error}};
+          let outside, rootPid, childPid;
+          try {
+            outside=spawn(omp,["--outside"],{cwd:project,env,stdio:"ignore"});
+            assert(outside.pid);
+            stage="outside process ready";
+            for(const end=Date.now()+15000; !(await fixturePid("outside")); ) {
+              assert.equal(outside.exitCode,null,"Outside fixture did not start");
+              assert(Date.now()<end,"Outside fixture not ready");
+              await new Promise(r=>setTimeout(r,150));
+            }
+            assert.equal(await fixturePid("outside"),outside.pid);
+            await launch();
+            await wait("Alpha is current",()=>run(()=>document.querySelector(".project-item.is-active")?.getAttribute("aria-label")?.startsWith("Synthetic-Alpha,")));
+            await click(".workspace-continuation .workspace-resume");
+            await wait("Alpha terminal running",()=>run(title=>
+              document.querySelector(".terminal-tab.is-active:has(.status-dot.is-running)")?.innerText.includes(title),sessionTitle));
+            await writeFile(join(project,"start-child.gate"),"assigned",{flag:"wx"});
+            rootPid=await wait("fixture root loaded shared pages",()=>fixturePid("root"));
+            childPid=await wait("fixture child loaded shared pages",()=>fixturePid("child"));
+            assert.equal(rootPid, Number(await readFile(join(project,"root.start"),"utf8")));
+            assert.equal(childPid, Number(await readFile(join(project,"child.start"),"utf8")));
+            assert.equal(new Set([rootPid,childPid,outside.pid]).size,3);
+            assert([rootPid,childPid,outside.pid].every(alive));
+            await click(".workspace-overview-button");
+            await click('.project-item[aria-label^="Synthetic-Beta,"]');
+            await wait("Beta is current while the Alpha terminal remains open",()=>run(()=>{
+              const active=document.querySelector(".project-item.is-active");
+              const tabs=[...document.querySelectorAll(".terminal-tab")];
+              return active?.getAttribute("aria-label")?.startsWith("Synthetic-Beta,") &&
+                tabs.length===1 && tabs[0].textContent.includes("Synthetic Alpha session") &&
+                !!tabs[0].querySelector(".status-dot.is-running");
+            }));
+            assert(alive(rootPid) && alive(childPid));
+            await click(".resource-health-trigger");
+            await wait("disk inventory is available and initially collapsed",()=>run(()=>{
+              const section=document.querySelector(".resource-session-storage");
+              return !!section && !section.open && !document.querySelector(".resource-working-set");
+            }));
+            await click(".resource-session-storage summary");
+            const diskBefore=await wait("both visible history files sum to 12 KiB, excluding the attachment",()=>run(()=>{
+              const section=document.querySelector(".resource-session-storage[open]");
+              if(!section?.querySelector(".resource-storage-total")?.textContent.includes("Total: 12.0 KiB. Files with known sizes: 2."))return false;
+              if(!section.textContent.includes("Synthetic Alpha session") || !section.textContent.includes("Synthetic Beta session"))return false;
+              if(section.textContent.includes("attachment.bin") || document.querySelector(".resource-working-set"))return false;
+              return section.textContent;
+            }));
+            const button='.resource-process button[aria-label^="Process memory:"]';
+            await wait("single available per-terminal memory action",()=>run(selector=>document.querySelectorAll(selector).length===1,button),60000);
+            await click(button);
+            const proof=await wait("working sets for own root and child",()=>run(expected=>{
+              const d=document.querySelector(".resource-working-set");
+              if(!d)return false;
+              const rows=[...d.querySelectorAll("li")];
+              if(!rows.length)return false;
+              const records=rows.map(li=>({pid:Number(li.querySelector("span")?.textContent?.match(/^PID (\d+)(?:\s|$)/)?.[1]),size:li.querySelector("strong")?.textContent?.trim()}));
+              const actual=records.map(x=>x.pid);
+              const valid=expected.owned.every(id=>actual.includes(id)) && !actual.includes(expected.outside)
+                && new Set(actual).size===actual.length
+                && records.every(x=>Number(x.size?.match(/^[0-9.,]+/)?.[0]?.replace(",","."))>0)
+                && d.textContent.includes("Shared pages may appear in more than one row.")
+                && !/\btotal\b/i.test(d.textContent) && !d.querySelector('[role="status"]');
+              return valid ? records : false;
+            },{owned:[rootPid,childPid],outside:outside.pid}));
+            assert(!proof.some(x=>x.pid===outside.pid));
+            assert([rootPid,childPid,outside.pid].every(alive), "Sampling must not stop processes");
+            assert.equal(await hash(yamlPath),yamlBefore);
+            assert.deepEqual(await Promise.all([fileA,fileB,attachment].map(hash)),filesBefore);
+            assert.equal(await run(()=>document.querySelector(".resource-session-storage[open]")?.textContent),diskBefore,
+              "Per-process measurement changed or closed disk inventory");
+            await click('.resource-process button[aria-label^="Go to tab:"]');
+            await wait("Return to the existing Alpha terminal without duplicate or modal",()=>run(()=>{
+              const tabs=[...document.querySelectorAll(".terminal-tab")];
+              return !document.querySelector(".resource-panel") && tabs.length===1 &&
+                tabs[0].matches(".is-active") && tabs[0].textContent.includes("Synthetic Alpha session") &&
+                !!tabs[0].querySelector(".status-dot.is-running");
+            }));
+            assert.equal(await fixturePid("root"),rootPid);
+            assert.equal(await fixturePid("child"),childPid);
+            assert([rootPid,childPid,outside.pid].every(alive),"Navigation must retain original processes");
+            assert.deepEqual(await Promise.all([fileA,fileB,attachment].map(hash)),filesBefore);
+            console.log("NATIVE_WINDOWS_POST_0111_HANDOFF_PASS "+JSON.stringify({
+              base:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE,exeSha256:await hash(exe),proof,unrelatedPidExcluded:true,rootAndChildSurvived:true,sharedPagesWarning:true,noMemoryTotal:true,historyTotalBytes:12288,historyCount:2,attachmentExcluded:true,diskInventoryUnchanged:true,viewedBeta:true,returnedToExistingAlpha:true,noDuplicateTerminal:true,noRealUpstream:true
+            }));
+          } catch (error) {
+            console.error("Stage:", stage, "Fixture pids:", rootPid,childPid,outside?.pid);
+            for(const name of ["root.start","child.start","root.error","child.error","outside.error","start-child.gate"]) {
+              try{console.error("fixture "+name+": "+(await readFile(join(project,name),"utf8")).slice(0,200))}
+              catch {}
+            }
+            if(child?.pid && browserPort) {
+              try {
+                const relative = "$p=@(Get-CimInstance Win32_Process -Filter 'ProcessId="+child.pid+" OR ParentProcessId="+child.pid+"'); $tcp=@(Get-NetTCPConnection -LocalPort "+browserPort+" -State Listen -ErrorAction SilentlyContinue);";
+                console.error(ps(relative+" [pscustomobject]@{owned=@($p | Select-Object ProcessId,ParentProcessId,Name,SessionId); listenerPresent=($tcp.Count -gt 0)} | ConvertTo-Json -Compress"));
+              } catch {}
+            }
+            if(socket?.readyState===WebSocket.OPEN) {
+              try{console.error(await run(()=>({panel:document.querySelector(".resource-panel")?.innerText.slice(0,1600),tab:document.querySelector(".terminal-tab.is-active")?.textContent})))}
+              catch {}
+            }
+            throw error;
+          } finally {
+            socket?.close();child?.kill();outside?.kill();
+          }
+          
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node $harness
+          if ($LASTEXITCODE -ne 0) { throw 'Native assertions failed' }
