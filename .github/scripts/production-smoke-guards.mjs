@@ -3,13 +3,13 @@ import { createHash } from "node:crypto"
 
 // Only the next candidate above this exact immutable stable release is admitted.
 export const BASE_IDENTITY = Object.freeze({
-  tag: "v0.10.1",
-  version: "0.10.1",
-  commit: "e827cc9ef18e0b7d0773c5167c913de5d58ab6c7",
-  tagObjectSha: "5797a2638bdcc08f8f27f240a5b52171cbcf4849",
-  releaseId: 474197377,
+  tag: "v0.11.1",
+  version: "0.11.1",
+  commit: "cf1061f92408227a36cb55bd2290112471b18273",
+  tagObjectSha: "d6eaa7eec47910d6749a8e51e8f7a1472393f901",
+  releaseId: 474389585,
 })
-export const TARGET_VERSION = "0.11.1"
+export const TARGET_VERSION = "0.11.2"
 export const TARGET_TAG = `v${TARGET_VERSION}`
 
 // Treat a response as data until both its byte budget and pinned digest pass.
