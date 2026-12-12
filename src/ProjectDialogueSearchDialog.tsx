@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
+import type { KeyboardEvent } from "react"
 import { errorMessage, searchProjectDialogue } from "./api"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -36,6 +37,7 @@ export function ProjectDialogueSearchDialog({
 }: Props) {
   const titleId = useId()
   const scopeId = useId()
+  const keyboardHelpId = useId()
   const panel = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const request = useRef(0)
@@ -129,6 +131,37 @@ export function ProjectDialogueSearchDialog({
     }
   }
 
+  function moveResultFocus(event: KeyboardEvent<HTMLElement>) {
+    if (
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+    )
+      return
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>(".project-dialogue-hit"),
+    )
+    if (!buttons.length) return
+    const from = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1
+    const field = input.current
+    if (from < 0 && (event.target !== field || event.key !== "ArrowDown")) return
+    const next =
+      event.key === "ArrowDown"
+        ? buttons[Math.min(from + 1, buttons.length - 1)]
+        : from === 0
+          ? field
+          : buttons[from - 1]
+    if (next) {
+      event.preventDefault()
+      next.focus()
+    }
+  }
+
   return (
     <div
       className="settings-backdrop project-dialogue-backdrop"
@@ -140,6 +173,7 @@ export function ProjectDialogueSearchDialog({
         aria-modal="true"
         className="settings-panel project-dialogue"
         onKeyDown={(event) => {
+          moveResultFocus(event)
           modalKey(event)
           event.stopPropagation()
         }}
@@ -194,7 +228,7 @@ export function ProjectDialogueSearchDialog({
           }}
         >
           <input
-            aria-describedby={scopeId}
+            aria-describedby={hits.length ? `${scopeId} ${keyboardHelpId}` : scopeId}
             aria-label={t(language, "projectDialogueQuery")}
             onChange={(event) => {
               setQuery(event.target.value)
@@ -219,6 +253,11 @@ export function ProjectDialogueSearchDialog({
             {t(language, "projectDialogueSubmit")}
           </button>
         </form>
+        {hits.length > 0 && (
+          <p className="field-help" id={keyboardHelpId}>
+            {t(language, "projectDialogueKeyboardResults")}
+          </p>
+        )}
         <div className="project-dialogue-results">
           {busy && <p role="status">{t(language, "projectDialogueBusy")}</p>}
           {error && (
