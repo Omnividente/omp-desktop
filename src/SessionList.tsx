@@ -2,6 +2,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -177,6 +178,7 @@ function SessionListContent({
     workspace: string | null
     origin: HTMLElement
     restoreFocus: boolean
+    tries: number
   } | null>(null)
   const actionFocusRef = useRef<{
     id: string
@@ -363,6 +365,15 @@ function SessionListContent({
   })
   const lastVirtualItem = virtualItems.at(-1)
 
+  // A new query starts at its first result. Polls must preserve scroll, and
+  // clearing filters as part of a selection must preserve the reveal below.
+  const resetResults = useEffectEvent(() => {
+    if (!searchSelectionRef.current && !nativePinLocate) scrollToIndex(0)
+  })
+  useLayoutEffect(() => {
+    resetResults()
+  }, [search, selectedModel, selectedPeriod, selectedWorkspacePath])
+
   // Selection clears text in App and the local filters. Reveal the result once, rather
   // than following selection during polling, ordinary scrolling or tab changes.
   const selectSession = (session: SessionSummary) => {
@@ -376,6 +387,7 @@ function SessionListContent({
             workspace: selectedWorkspacePath,
             origin,
             restoreFocus: document.activeElement === origin,
+            tries: 0,
           }
         : null
     if (filtersActive) {
@@ -411,6 +423,13 @@ function SessionListContent({
       paddingTop + item.offset + Math.min(item.height, viewportHeight) >
         list.scrollTop + viewportHeight
     ) {
+      // Stop if the WebView keeps clamping the requested offset. Repeating on
+      // every scroll event would keep rendering even with no user input.
+      if (pending.tries >= 2) {
+        searchSelectionRef.current = null
+        return
+      }
+      pending.tries++
       // scrollToIndex publishes the new window synchronously; focus its real
       // control on the following commit, never a row that is about to unmount.
       scrollToIndex(index)
@@ -615,6 +634,8 @@ function SessionListContent({
               </>
             )}
           </div>
+        </div>
+        <div className="session-launch-actions">
           <button
             aria-label={newSessionLabel}
             className="button new-session-button"
@@ -626,8 +647,8 @@ function SessionListContent({
             <Icon name="plus" size={16} />
             <span>{newSessionLabel}</span>
           </button>
+          {projectPresetActions}
         </div>
-        {projectPresetActions}
         <div className="search-box" role="search">
           <Icon name="search" size={15} />
           <input
@@ -916,7 +937,10 @@ function SessionListContent({
         )}
       </div>
 
-      <div className="session-footer">
+      <div className="session-footer" aria-live="polite" aria-atomic="true">
+        {search.trim() && selectedPeriod === null && selectedModel === null
+          ? t(lang, "sessionModelMatches").replace("{count}", String(matchingSessions.length)) + " "
+          : null}
         {t(lang, "sessionCountSummary").replace("{count}", String(workspaceSessionsCount))}
       </div>
     </section>

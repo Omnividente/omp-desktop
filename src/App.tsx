@@ -2113,17 +2113,23 @@ function App() {
     if (scheduleWorkspacePath !== null && !scheduleDialogOpen) setScheduleWorkspacePath(null)
   }, [scheduleDialogOpen, scheduleWorkspacePath])
 
-  const visibleSessions = useMemo(() => {
-    const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
-    if (!query) return workspaceSessions
-    return workspaceSessions.filter((session) =>
-      [session.title, session.model ?? "", session.id, session.source]
-        .join(" ")
-        .normalize("NFC")
-        .toLocaleLowerCase(localeTag(lang))
-        .includes(query),
+  const sessionQuery = search.trim().normalize("NFC").toLowerCase()
+  const searchingSessions = sessionQuery !== ""
+  // Like Codex history, use Unicode casing independent of the UI language.
+  // Build once per active search and release the extra strings when it ends.
+  const sessionSearchText = useMemo(() => {
+    if (!searchingSessions) return null
+    return workspaceSessions.map(({ title, model, id, source }) =>
+      `${title} ${model ?? ""} ${id} ${source}`.normalize("NFC").toLowerCase(),
     )
-  }, [lang, search, workspaceSessions])
+  }, [searchingSessions, workspaceSessions])
+  const visibleSessions = useMemo(
+    () =>
+      sessionSearchText
+        ? workspaceSessions.filter((_, index) => sessionSearchText[index].includes(sessionQuery))
+        : workspaceSessions,
+    [sessionQuery, sessionSearchText, workspaceSessions],
+  )
 
   const selectedSession =
     workspaceSessions.find((session) => session.filePath === selectedSessionPath) ?? null

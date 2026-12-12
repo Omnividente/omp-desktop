@@ -1312,17 +1312,17 @@ export function TranscriptModal({
                   {t(lang, "transcriptSource")}
                 </button>
               </div>
+              {!sourceMode && (
+                <button
+                  aria-pressed={wrapCode}
+                  className={`button secondary transcript-code-wrap${wrapCode ? " is-active" : ""}`}
+                  onClick={toggleCodeWrap}
+                  type="button"
+                >
+                  {t(lang, "transcriptWrapCode")}
+                </button>
+              )}
             </div>
-            {!sourceMode && (
-              <button
-                aria-pressed={wrapCode}
-                className={`button secondary transcript-code-wrap${wrapCode ? " is-active" : ""}`}
-                onClick={toggleCodeWrap}
-                type="button"
-              >
-                {t(lang, "transcriptWrapCode")}
-              </button>
-            )}
             {latestCompaction &&
               !transcriptLoading &&
               !transcriptError &&

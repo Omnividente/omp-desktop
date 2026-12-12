@@ -212,6 +212,7 @@
   display: grid;
   gap: 8px;
   min-height: 0;
+  scrollbar-width: thin;
   overflow: auto;
   padding: 8px;
   margin: 0 0 12px;
@@ -290,8 +291,26 @@
 }
 
 .transcript-panel .transcript-scroll {
-  flex: 1 1 42%;
+  flex: 1 1 38%;
   overscroll-behavior: contain;
+}
+
+@media (max-height: 800px) {
+  .settings-panel.transcript-panel {
+    padding-block: 14px;
+  }
+  .transcript-panel .transcript-toolbar {
+    gap: 5px;
+    padding-block: 5px;
+    margin-bottom: 8px;
+  }
+  .transcript-panel > details:not([open]),
+  .transcript-panel .transcript-header {
+    margin-bottom: 6px;
+  }
+  .transcript-panel .transcript-scroll {
+    flex-basis: 31%;
+  }
 }
 
 .transcript-panel .transcript-entries {

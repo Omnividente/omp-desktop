@@ -3993,7 +3993,7 @@ describe("App lifecycle serialization", () => {
     )
   })
 
-  it.each(["en", "ru"] as const)(
+  it.each(["en", "ru", "zh"] as const)(
     "matches canonical session titles without changing identity in %s",
     async (lang) => {
       const titles = ["Café", "Cafe\u0301", "йога", "и\u0306ога"]
@@ -4001,6 +4001,7 @@ describe("App lifecycle serialization", () => {
         ...bootstrap.sessions[0],
         id: `unicode-${index}`,
         title,
+        model: index === 1 ? "Cloud/模型" : null,
         filePath: `C:/fixture/sessions/unicode-${index}.jsonl`,
       }))
       vi.mocked(api.bootstrap).mockResolvedValue({
@@ -4033,6 +4034,9 @@ describe("App lifecycle serialization", () => {
         queryFor(query)
         expect(container.querySelectorAll(".session-select")).toHaveLength(0)
       }
+      queryFor("CLOUD/模型")
+      expect(container.querySelectorAll(".session-select")).toHaveLength(1)
+      expect(element(".session-select").getAttribute("aria-label")).toBe(titles[1])
       queryFor("unicode-1")
       expect(container.querySelectorAll(".session-select")).toHaveLength(1)
       expect(element<HTMLElement>(".session-item.is-selected").textContent).toContain(titles[1])
