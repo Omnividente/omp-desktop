@@ -10,7 +10,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Assign an optional group to an added project in the Projects rail to filter the list without switching projects or opening sessions.
 - Project sidebar with persisted recent workspaces. Use the star next to a project to keep it at the top, even after it leaves the recent list and if it has no session history. Up to 24 favorites are stored on this device. An unavailable folder listed only because it is a favorite stays visible so you can remove its star without opening it. Removing a project from the sidebar also clears its favorite. Toggling the star does not start OMP.
-- The **Quick navigation** button searches built-in screens: project overview, open-tab search, settings, resource details and runtime incidents. Use Ctrl/Cmd+Shift+P outside text fields and the terminal, then use Up/Down and Enter. It does not launch a new terminal or send input.
+- The **Quick navigation** button searches built-in screens: project overview, open-tab search, project message search, settings, resource details and runtime incidents. Use Ctrl/Cmd+Shift+P outside text fields and the terminal, then use Up/Down and Enter. It does not launch a new terminal or send input.
 
 - From **Git worktrees**, add a linked folder to Projects without switching projects or starting a terminal. Desktop rechecks the link before saving.
 - In **Git worktrees**, check and refresh the Git branch recorded for the selected folder. Detached HEAD shows a short commit. This reads local metadata without launching Git or OMP; a linked folder requires its main checkout to also be added to Desktop.

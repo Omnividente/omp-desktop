@@ -3014,6 +3014,64 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
+  it("hands quick navigation to current project message search without submitting or starting a tab", async () => {
+    await act(async () => root.render(<App />))
+    const button = element<HTMLButtonElement>(".desktop-navigation-trigger")
+    button.focus()
+    const activeProject = element(".project-item.is-active").getAttribute("aria-label")
+    act(() =>
+      button.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          ctrlKey: true,
+          shiftKey: true,
+          code: "KeyP",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    const nav = element<HTMLInputElement>(".desktop-navigation input")
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      nav,
+      "переписка",
+    )
+    act(() => nav.dispatchEvent(new Event("input", { bubbles: true })))
+    const routes = container.querySelectorAll(".desktop-navigation [role=option]")
+    expect(routes).toHaveLength(1)
+    expect(routes[0]?.id).toMatch(/-dialogue$/)
+    act(() =>
+      nav.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(container.querySelector(".desktop-navigation")).toBeNull()
+    const query = element<HTMLInputElement>(".project-dialogue input")
+    expect(document.activeElement).toBe(query)
+    expect(query.value).toBe("")
+    const held = new KeyboardEvent("keydown", {
+      key: "Enter",
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => query.dispatchEvent(held))
+    expect(held.defaultPrevented).toBe(true)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    expect(element(".project-item.is-active").getAttribute("aria-label")).toBe(activeProject)
+    act(() =>
+      query.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(container.querySelector(".project-dialogue")).toBeNull()
+    expect(document.activeElement).toBe(button)
+  })
+
   it("isolates quick navigation while project instructions have focus", async () => {
     const initial = workspacePayload("Alpha", "Beta")
     initial.workspaces = initial.workspaces.map((workspace) => ({ ...workspace, pinned: true }))

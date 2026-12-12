@@ -3,7 +3,8 @@ import { Icon, type IconName } from "./Icon"
 import { t, type Lang } from "./i18n"
 import { useModalFocus } from "./useModalFocus"
 
-export type NavigationDestination = "workspace" | "tabs" | "settings" | "resources" | "incidents"
+export type NavigationDestination =
+  "workspace" | "tabs" | "dialogue" | "settings" | "resources" | "incidents"
 
 const destinations = [
   {
@@ -17,6 +18,12 @@ const destinations = [
     title: "terminalTabPickerTitle",
     keywords: "navigationTabsKeywords",
     icon: "terminal",
+  },
+  {
+    id: "dialogue",
+    title: "projectDialogueTitle",
+    keywords: "navigationDialogueKeywords",
+    icon: "search",
   },
   { id: "settings", title: "settings", keywords: "navigationSettingsKeywords", icon: "settings" },
   {
