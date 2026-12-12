@@ -137,6 +137,13 @@ export interface ResourceUnavailableVolume {
   error: string
 }
 
+export interface TerminalWorkingSet {
+  terminalId: string
+  processId: number
+  rows: { processId: number; residentBytes: number }[]
+  partial: boolean
+}
+
 export interface ResourceProcessSnapshot {
   terminalId: string | null
   processId: number
@@ -160,6 +167,7 @@ export interface SessionSummary {
   cwd: string
   projectKey: string
   filePath: string
+  fileSizeBytes?: number
   parentSessionPath: string | null
   createdAt: string
   updatedAt: number
@@ -562,6 +570,7 @@ export interface SettingsSavePayload {
 
 export interface OmpUpdateInfo {
   hasUpdate: boolean
+  confirmedCurrent?: boolean
   currentVersion: string | null
   latestVersion: string | null
   message: string
