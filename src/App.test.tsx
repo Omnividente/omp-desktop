@@ -1631,8 +1631,12 @@ describe("App lifecycle serialization", () => {
     })
   })
 
-  describe("reopen last closed saved session", () => {
+  describe("recently closed saved tabs", () => {
     const control = `button[aria-label="${t("ru", "reopenClosedSession")}"]`
+    const open = async () => {
+      await act(async () => element(control).click())
+      await act(async () => element(".recently-closed-session:enabled").click())
+    }
 
     it("waits for native close acknowledgement, then resumes the file without sending input", async () => {
       const close = deferred<boolean>()
@@ -1650,7 +1654,7 @@ describe("App lifecycle serialization", () => {
       const original = bootstrap.sessions[0]
       const restarted = { ...started, terminalId: "terminal-reopened", processId: 103 }
       vi.mocked(api.startTerminal).mockResolvedValueOnce(restarted)
-      await act(async () => element(control).click())
+      await open()
       expect(api.startTerminal).toHaveBeenCalledTimes(2)
       expect(api.startTerminal).toHaveBeenLastCalledWith(
         original.cwd,
@@ -1666,6 +1670,55 @@ describe("App lifecycle serialization", () => {
       expect(element('[data-terminal-id="terminal-reopened"]').dataset.active).toBe("true")
       expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
       expect(container.querySelector(control)).toBeNull()
+    })
+
+    it("can pick an older closed session without opening the newer one", async () => {
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === "close_saved_terminal"),
+      )
+      const projects = workspacePayload("Alpha", "Beta")
+      vi.mocked(api.bootstrap).mockResolvedValue(projects)
+      await act(async () => root.render(<App />))
+      for (const [index, label] of ["Alpha", "Beta"].entries()) {
+        const session = projects.sessions[index]
+        vi.mocked(api.startTerminal).mockResolvedValueOnce({
+          ...started,
+          terminalId: `original-${label}`,
+          cwd: session.cwd,
+        })
+        await act(async () => element(`.project-item[aria-label^="${label},"]`).click())
+        await act(async () => element(".workspace-continuation .workspace-resume").click())
+        await act(async () => element(".tab-close").click())
+      }
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      await act(async () => element(control).click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      const rows = [...container.querySelectorAll<HTMLButtonElement>(".recently-closed-session")]
+      expect(rows).toHaveLength(2)
+      expect(rows[0].textContent).toContain("Beta")
+      expect(rows[1].textContent).toContain("Alpha")
+      act(() =>
+        element(".recently-closed-dialog").dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        ),
+      )
+      expect(container.querySelector(".recently-closed-dialog")).toBeNull()
+      expect(document.activeElement).toBe(element(control))
+      await act(async () => element(control).click())
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({
+        ...started,
+        terminalId: "only-alpha-reopened",
+        cwd: projects.sessions[0].cwd,
+      })
+      await act(async () =>
+        container.querySelectorAll<HTMLButtonElement>(".recently-closed-session")[1].click(),
+      )
+      expect(api.startTerminal).toHaveBeenCalledTimes(3)
+      expect(vi.mocked(api.startTerminal).mock.lastCall?.[1]).toBe(projects.sessions[0].filePath)
+      await act(async () => element(control).click())
+      expect(container.querySelectorAll(".recently-closed-session")).toHaveLength(1)
+      expect(element(".recently-closed-session").textContent).toContain("Beta")
+      expect(api.startTerminal).toHaveBeenCalledTimes(3)
     })
 
     it("does not remember a cancelled or failed close", async () => {
@@ -1701,6 +1754,7 @@ describe("App lifecycle serialization", () => {
       await act(async () => element(control).click())
       expect(api.startTerminal).toHaveBeenCalledTimes(1)
       expect(container.textContent).toContain(t("ru", "reopenClosedSessionUnavailable"))
+      expect(element(".recently-closed-session").disabled).toBe(true)
     })
 
     it("keeps a failed reopen available rather than opening a new blank session", async () => {
@@ -1710,7 +1764,7 @@ describe("App lifecycle serialization", () => {
       await mountAndResume()
       await act(async () => element(".tab-close").click())
       vi.mocked(api.startTerminal).mockRejectedValueOnce(new Error("Synthetic unavailable session"))
-      await act(async () => element(control).click())
+      await open()
       expect(container.textContent).toContain("Synthetic unavailable session")
       expect(container.querySelector(".terminal-tab")).toBeNull()
       expect(element(control).disabled).toBe(false)
@@ -1730,7 +1784,7 @@ describe("App lifecycle serialization", () => {
       await act(async () => element(".tab-close").click())
       const pending = deferred<TerminalStarted>()
       vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
-      await act(async () => element(control).click())
+      await open()
       await act(async () => element('.project-item[aria-label^="Beta,"]').click())
       await act(async () =>
         pending.resolve({

@@ -59,7 +59,14 @@ import {
   writeTerminal,
 } from "./api"
 import { SavedWorkTabsPanel } from "./SavedWorkTabsPanel"
-import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
+import {
+  closedSavedTab,
+  closedSessionKey,
+  recordClosedTab,
+  resolveClosedSavedTab,
+  savedSessionIdentity,
+  type RecentlyClosedTab,
+} from "./closedSavedTab"
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
@@ -78,6 +85,7 @@ import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectSwitcher } from "./ProjectSwitcher"
+import { RecentlyClosedTabsDialog } from "./RecentlyClosedTabsDialog"
 import { ProjectRail } from "./ProjectRail"
 import { ProjectRailResize, readProjectRailSize } from "./ProjectRailResize"
 import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
@@ -379,9 +387,10 @@ function App() {
   const pendingLaunchDiscoveriesRef = useRef(new Map<symbol, PendingLaunchDiscovery>())
   const [search, setSearch] = useState("")
   const [tabs, setTabs] = useState<TerminalTab[]>([])
-  const [lastClosedSavedTab, setLastClosedSavedTab] = useState<SavedSessionIdentity | null>(null)
+  const [recentlyClosedTabs, setRecentlyClosedTabs] = useState<RecentlyClosedTab[]>([])
+  const [recentlyClosedOpen, setRecentlyClosedOpen] = useState(false)
   const closedSavedTabSequenceRef = useRef(0)
-  const rememberedCloseSequenceRef = useRef(0)
+  const latestCloseAttempt = useRef(new Map<string, number>())
   const [savedCloseCount, setSavedCloseCount] = useState(0)
   const closingSavedTerminalIds = useRef(new Set<string>())
   const reopeningClosedTabRef = useRef(false)
@@ -2798,32 +2807,36 @@ function App() {
     [applyPayload, lang, refresh, showError],
   )
 
-  const reopenClosedSavedTab = useCallback(async () => {
-    if (
-      !lastClosedSavedTab ||
-      !payload?.runtime.ompAvailable ||
-      startupWorkspaceWarningRef.current ||
-      launchingRef.current ||
-      reopeningClosedTabRef.current ||
-      closingSavedTerminalIds.current.size > 0 ||
-      isInstallingClientUpdate()
-    )
-      return
-    const target = lastClosedSavedTab
-    const session = resolveClosedSavedTab(target, payload.sessions)
-    if (!session) {
-      showError(t(lang, "reopenClosedSessionUnavailable"))
-      return
-    }
-    reopeningClosedTabRef.current = true
-    try {
-      if (await launchSession(session, undefined, undefined, undefined, undefined, target)) {
-        setLastClosedSavedTab((current) => (current === target ? null : current))
+  const reopenClosedSavedTab = useCallback(
+    async (record: RecentlyClosedTab) => {
+      if (
+        !recentlyClosedTabs.includes(record) ||
+        !payload?.runtime.ompAvailable ||
+        startupWorkspaceWarningRef.current ||
+        launchingRef.current ||
+        reopeningClosedTabRef.current ||
+        closingSavedTerminalIds.current.size > 0 ||
+        isInstallingClientUpdate()
+      )
+        return
+      const target = record.identity
+      const session = resolveClosedSavedTab(target, payload.sessions)
+      if (!session) {
+        showError(t(lang, "reopenClosedSessionUnavailable"))
+        return
       }
-    } finally {
-      reopeningClosedTabRef.current = false
-    }
-  }, [isInstallingClientUpdate, lang, lastClosedSavedTab, launchSession, payload, showError])
+      setRecentlyClosedOpen(false)
+      reopeningClosedTabRef.current = true
+      try {
+        if (await launchSession(session, undefined, undefined, undefined, undefined, target)) {
+          setRecentlyClosedTabs((current) => current.filter((entry) => entry !== record))
+        }
+      } finally {
+        reopeningClosedTabRef.current = false
+      }
+    },
+    [isInstallingClientUpdate, lang, recentlyClosedTabs, launchSession, payload, showError],
+  )
 
   const copyProjectPreset = useCallback(
     async (
@@ -3565,29 +3578,26 @@ function App() {
           return
         }
         const sequence = ++closedSavedTabSequenceRef.current
+        const identityKey = closedSessionKey(closedSession)
+        latestCloseAttempt.current.set(identityKey, sequence)
         closingSavedTerminalIds.current.add(terminalId)
         setSavedCloseCount(closingSavedTerminalIds.current.size)
         void closeSavedTerminal(terminalId)
           .then((confirmedExit) => {
             if (!mountedRef.current) return
-            if (confirmedExit && sequence > rememberedCloseSequenceRef.current) {
-              rememberedCloseSequenceRef.current = sequence
-              setLastClosedSavedTab(closedSession)
-            } else if (!confirmedExit) {
-              setLastClosedSavedTab((record) =>
-                record?.id === closedSession.id &&
-                record.filePath === closedSession.filePath &&
-                record.cwd === closedSession.cwd &&
-                record.createdAt === closedSession.createdAt
-                  ? null
-                  : record,
+            if (latestCloseAttempt.current.get(identityKey) === sequence) {
+              setRecentlyClosedTabs((current) =>
+                recordClosedTab(current, { identity: closedSession, sequence }, confirmedExit),
               )
-              showNotice(t(langRef.current, "savedSessionClosedWithoutReopen"))
             }
+            if (!confirmedExit) showNotice(t(langRef.current, "savedSessionClosedWithoutReopen"))
             performCloseTab(terminalId, true)
           })
           .catch((error) => showError(errorMessage(error, langRef.current)))
           .finally(() => {
+            if (latestCloseAttempt.current.get(identityKey) === sequence) {
+              latestCloseAttempt.current.delete(identityKey)
+            }
             closingSavedTerminalIds.current.delete(terminalId)
             if (mountedRef.current) setSavedCloseCount(closingSavedTerminalIds.current.size)
           })
@@ -3911,6 +3921,7 @@ function App() {
     !projectPromptDraft &&
     !answerComparisonOpen &&
     !projectSwitcherOpen &&
+    !recentlyClosedOpen &&
     fileReferencesPath === null &&
     !showInstructions &&
     !presetEditorWorkspace &&
@@ -3978,6 +3989,7 @@ function App() {
         presetEditorWorkspace ||
         dialogueSearchOpen ||
         projectSwitcherOpen ||
+        recentlyClosedOpen ||
         fileReferencesPath !== null ||
         resourceHealthOpen ||
         scheduleDialogOpen ||
@@ -4048,6 +4060,7 @@ function App() {
     navigationTabPickerOpen,
     dialogueSearchOpen,
     projectSwitcherOpen,
+    recentlyClosedOpen,
     launchSession,
     openFolder,
     ompFilePickerOpen,
@@ -4176,7 +4189,23 @@ function App() {
           setSettingsOpenedAt(Date.now())
         }}
         onRefresh={() => void refresh()}
-        onReopenClosedSession={lastClosedSavedTab ? () => void reopenClosedSavedTab() : undefined}
+        onReopenClosedSession={
+          recentlyClosedTabs.length
+            ? () => {
+                if (
+                  document.querySelector('[aria-modal="true"]') ||
+                  startupWorkspaceWarningRef.current ||
+                  settingsRecoveryRef.current ||
+                  launchingRef.current ||
+                  reopeningClosedTabRef.current ||
+                  closingSavedTerminalIds.current.size > 0 ||
+                  isInstallingClientUpdate()
+                )
+                  return
+                setRecentlyClosedOpen(true)
+              }
+            : undefined
+        }
         reopenClosedSessionDisabled={
           launching !== null || installingClientUpdate || savedCloseCount > 0
         }
@@ -4325,6 +4354,7 @@ function App() {
           autoHidePaused={
             dialogueSearchOpen ||
             projectSwitcherOpen ||
+            recentlyClosedOpen ||
             answerComparisonOpen ||
             codexOpen ||
             fileReferencesPath !== null ||
@@ -4830,6 +4860,16 @@ function App() {
           path={instructionsTarget.path}
           workspaceKey={instructionsTarget.key}
           onClose={() => setInstructionsTarget(null)}
+        />
+      )}
+
+      {recentlyClosedOpen && (
+        <RecentlyClosedTabsDialog
+          language={lang}
+          records={recentlyClosedTabs}
+          sessions={payload.sessions}
+          onClose={() => setRecentlyClosedOpen(false)}
+          onReopen={(record) => void reopenClosedSavedTab(record)}
         />
       )}
 

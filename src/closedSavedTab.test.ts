@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
+import {
+  closedSavedTab,
+  recordClosedTab,
+  resolveClosedSavedTab,
+  savedSessionIdentity,
+} from "./closedSavedTab"
 import type { SessionSummary, TerminalTab } from "./types"
 
 const saved: SessionSummary = {
@@ -65,5 +70,32 @@ describe("last closed saved tab identity", () => {
     expect(resolveClosedSavedTab(target, [{ ...saved, createdAt: "changed" }])).toBeNull()
     expect(resolveClosedSavedTab(target, [{ ...saved, id: "different" }])).toBeNull()
     expect(resolveClosedSavedTab(target, [{ ...saved, cwd: copied.cwd }])).toBeNull()
+  })
+})
+
+describe("recently closed saved tabs", () => {
+  const identity = savedSessionIdentity(saved)!
+  const otherIdentity = savedSessionIdentity(copied)!
+
+  it("retains distinct same-ID copies in close order even when teardown completes out of order", () => {
+    const later = { identity: otherIdentity, sequence: 2 }
+    const earlier = { identity, sequence: 1 }
+    const records = recordClosedTab(recordClosedTab([], later, true), earlier, true)
+    expect(records).toEqual([later, earlier])
+    const reopenedThenClosed = { identity, sequence: 3 }
+    expect(recordClosedTab(records, reopenedThenClosed, true)).toEqual([reopenedThenClosed, later])
+    expect(recordClosedTab(records, reopenedThenClosed, false)).toEqual([later])
+  })
+
+  it("retains only the eight most recent confirmed closes", () => {
+    let records: ReturnType<typeof recordClosedTab> = []
+    for (let sequence = 10; sequence >= 1; sequence--) {
+      records = recordClosedTab(
+        records,
+        { identity: { ...identity, id: String(sequence) }, sequence },
+        true,
+      )
+    }
+    expect(records.map(({ sequence }) => sequence)).toEqual([10, 9, 8, 7, 6, 5, 4, 3])
   })
 })

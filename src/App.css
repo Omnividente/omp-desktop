@@ -4026,7 +4026,8 @@ button:disabled {
 .settings-backdrop:is(
   .terminal-tab-picker-backdrop,
   .project-dialogue-backdrop,
-  .project-switcher-backdrop
+  .project-switcher-backdrop,
+  .recently-closed-backdrop
 ) {
   align-items: flex-start;
   justify-content: center;
@@ -4035,7 +4036,12 @@ button:disabled {
   backdrop-filter: none;
 }
 
-.settings-panel:is(.terminal-tab-picker, .project-dialogue, .project-switcher) {
+.settings-panel:is(
+  .terminal-tab-picker,
+  .project-dialogue,
+  .project-switcher,
+  .recently-closed-dialog
+) {
   width: min(36rem, 100%);
   height: auto;
   max-height: 100%;
@@ -4089,6 +4095,11 @@ label.project-dialogue-workspace {
   flex: none;
 }
 
+.recently-closed-session:disabled {
+  cursor: default;
+  color: var(--chrome-text-soft, #7c857f);
+}
+
 .terminal-tab-picker-state {
   display: grid;
   gap: 4px;
@@ -4119,7 +4130,7 @@ label.project-dialogue-workspace {
 }
 
 .terminal-tab-picker-result:hover,
-.project-dialogue-hit:hover,
+.project-dialogue-hit:not(:disabled):hover,
 .project-switcher-result:is(:hover, [aria-current="true"]),
 .terminal-tab-picker-result[aria-current="true"] {
   background: var(--chrome-hover-surface, #242925);

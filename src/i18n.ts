@@ -228,7 +228,9 @@ export const UI_TEXT = {
       "Не удалось проверить файлы сессий. Прежний список не изменён.",
     savedWorkTabsOpen: "Открыть сохранённую вкладку",
     savedWorkTabsMissing: "История недоступна или изменилась.",
-    reopenClosedSession: "Вернуть последнюю закрытую сессию",
+    reopenClosedSession: "Недавно закрытые вкладки",
+    recentlyClosedHelp:
+      "Выберите сохранённую сессию. Откроется новый терминал; старый вывод и неотправленный ввод не вернутся.",
     savedSessionClosedWithoutReopen:
       "Вкладка закрыта. Повторное открытие недоступно: завершение OMP не подтверждено.",
     reopenClosedSessionUnavailable:
@@ -1629,7 +1631,9 @@ export const UI_TEXT = {
       "Could not verify the session files. The previous list was not changed.",
     savedWorkTabsOpen: "Open saved tab",
     savedWorkTabsMissing: "The session history is unavailable or has changed.",
-    reopenClosedSession: "Reopen last closed session",
+    reopenClosedSession: "Recently closed tabs",
+    recentlyClosedHelp:
+      "Choose a saved session to open in a new terminal. Previous output and unsent input aren’t restored.",
     savedSessionClosedWithoutReopen:
       "Tab closed. Reopening is unavailable because OMP exit could not be confirmed.",
     reopenClosedSessionUnavailable:
@@ -3051,7 +3055,8 @@ export const UI_TEXT = {
     savedWorkTabsVerificationFailed: "无法验证会话文件。原有列表未更改。",
     savedWorkTabsOpen: "打开已保存的标签页",
     savedWorkTabsMissing: "会话记录不可用或已更改。",
-    reopenClosedSession: "重新打开上次关闭的会话",
+    reopenClosedSession: "最近关闭的标签页",
+    recentlyClosedHelp: "选择一个已保存的会话，在新终端中打开。不会恢复之前的输出或未发送的输入。",
     savedSessionClosedWithoutReopen: "标签页已关闭。由于无法确认 OMP 已退出，不能重新打开。",
     reopenClosedSessionUnavailable: "找不到已保存的会话，或会话已更改。请刷新会话列表。",
     workspaceFolderMissing: "找不到文件夹",
