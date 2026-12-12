@@ -1,0 +1,217 @@
+name: Native Linux project message result keys
+on:
+  push:
+    branches: [dot/proof-project-message-result-keys]
+    paths: ['.github/workflows/native-project-message-result-keys.yml']
+permissions:
+  contents: read
+jobs:
+  native-webkit:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PROOF_APP_SHA: 9bb96c7c6cd65b5e7d6f0d74475e75430a3919d5
+      PROOF_APP_TREE: 546d5dc45b59f8c7ec86abc55070b38a3be2ce84
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9bb96c7c6cd65b5e7d6f0d74475e75430a3919d5
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "$PROOF_APP_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$PROOF_APP_TREE"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install native WebKit and Tauri driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb xauth openbox wmctrl
+          command -v WebKitWebDriver
+          rustup toolchain install stable --profile minimal
+          cargo +stable install tauri-driver --version 2.2.0 --locked
+      - name: Build exact Desktop tree (no packages or signing)
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Verify keyboard result movement and exact reader in WebKitGTK
+        run: |
+          set -euo pipefail
+          PROOF_ROOT="$(mktemp -d "$RUNNER_TEMP/omp-linux-proof.XXXXXX")"
+          export PROOF_ROOT
+          export PROOF_APP="$GITHUB_WORKSPACE/src-tauri/target/debug/omp-desktop"
+          test -x "$PROOF_APP"
+          cat > "$PROOF_ROOT/omp" <<'CLI'
+          #!/bin/sh
+          if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+            printf '%s\n' 19.4.11
+            exit 0
+          fi
+          for arg do
+            if [ "$arg" = "--resume" ] || [ -n "${TERM_SESSION_ID:-}" ]; then
+              printf 'unexpected terminal\n' >> "$PROOF_ROOT/unexpected-terminal"
+              exit 41
+            fi
+          done
+          printf '[]\n'
+          CLI
+          chmod 700 "$PROOF_ROOT/omp"
+          export PROOF_DRIVER="$(command -v tauri-driver)"
+          export HOME="$PROOF_ROOT/home" XDG_CONFIG_HOME="$PROOF_ROOT/config" XDG_DATA_HOME="$PROOF_ROOT/data" XDG_CACHE_HOME="$PROOF_ROOT/cache" XDG_STATE_HOME="$PROOF_ROOT/state"
+          export GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1
+          unset PI_CODING_AGENT_DIR OMP_PROFILE PI_PROFILE
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+          cat > "$PROOF_ROOT/check.mjs" <<'PROOF'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { mkdir, readFile, writeFile, utimes } from "node:fs/promises";
+          import { join } from "node:path";
+          import { setTimeout as sleep } from "node:timers/promises";
+          assert.equal(process.platform, "linux");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          const root = process.env.PROOF_ROOT;
+          const omp = join(root, "omp");
+          const cfg = join(process.env.XDG_CONFIG_HOME, "com.ompdesk.desktop");
+          const agent = join(process.env.HOME, ".omp", "agent");
+          const project = join(root, "Synthetic-Alpha");
+          const projectB = join(root, "Synthetic-Beta");
+          const sessions = join(root, "omp-copy-sessions");
+          for (const path of [agent, cfg, project, projectB, sessions]) await mkdir(path,{recursive:true});
+          const sessionTitle="Synthetic Alpha session";
+          const sessionTitleB="Synthetic Beta session";
+          async function putSession(index) {
+            const file=join(sessions,"history-fixture-"+index+".jsonl");
+            const at=new Date(Date.UTC(2026,11,1+index,12));
+            const timestamp=at.toISOString(), id="01a25586-908f-71a0-8cb5-c48c542d12"+String(index).padStart(2,"0");
+            const entries=[
+              {type:"session",version:3,id,timestamp,cwd:project},
+              {type:"message",id:"usr1",parentId:null,timestamp,message:{role:"user",content:[{type:"text",text:index?sessionTitleB:sessionTitle}],timestamp:+at}},
+              {type:"message",id:"usr2",parentId:"usr1",timestamp,message:{role:"user",content:[{type:"text",text:"native scoped fixture "+(index?"Beta answer context":"Alpha answer context")}],timestamp:+at}}
+            ];
+            const prefix=entries.map(item=>JSON.stringify(item)).join("\n")+"\n";
+            const head='{"type":"comment","text":"',tail='"}\n',bytes=index?8192:4096;
+            const data=prefix+head+"x".repeat(bytes-Buffer.byteLength(prefix+head+tail))+tail;
+            assert.equal(Buffer.byteLength(data),bytes);
+            await writeFile(file,data,{flag:"wx"});
+            await utimes(file,at,at);
+            return file;
+          }
+          const fileA=await putSession(0);
+          const fileB=await putSession(1);
+          await writeFile(join(cfg,"settings.json"),JSON.stringify({
+            language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project,projectB]
+          }),{flag:"wx"});
+          assert.match(execFileSync(omp, ["--version"], {encoding:"utf8",timeout:25000}),/\b19\.4\.11\b/);
+          const hash = async (path) => createHash("sha256").update(await readFile(path)).digest("hex");
+          const before=await Promise.all([fileA,fileB].map(hash));
+          const noTerminal=async()=>assert.equal(await readFile(join(root,"unexpected-terminal"),"utf8").catch(e=>{if(e.code==="ENOENT")return "";throw e}),"");
+          const origin = "http://127.0.0.1:4444";
+          let sid, stage="start";
+          async function request(path, method="GET", body) {
+            const r=await fetch(origin+path, {method,headers:{"content-type":"application/json"},
+              body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+            const data=await r.json();
+            if(!r.ok||data.value?.error)throw Error(method+" "+path+" "+r.status+" "+JSON.stringify(data.value));
+            return data.value;
+          }
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for(const end=Date.now()+ms;Date.now()<end;) {
+              const value=await fn(); if(value)return value;
+              await sleep(220);
+            }
+            throw Error("Timed out: "+name);
+          }
+          const run=(fn,arg=null)=>request("/session/"+sid+"/execute/sync","POST",{script:"return ("+fn.toString()+")(arguments[0]);",args:[arg]});
+          const click=async selector=>{
+            await wait("clickable: "+selector,()=>run(s=>{
+              const el=document.querySelector(s);
+              return Boolean(el&&el.getClientRects().length&&!el.disabled);
+            },selector));
+            const el=await request("/session/"+sid+"/element","POST",{using:"css selector",value:selector});
+            await request("/session/"+sid+"/element/"+el["element-6066-11e4-a52e-4f735466cecf"]+"/click","POST",{});
+          };
+          async function keys(seq) {
+            const actions=seq.map(([type,value])=>({type:"key"+type,value}));
+            await request("/session/"+sid+"/actions","POST",{actions:[{type:"key",id:"proof-keyboard",actions}]});
+          }
+          async function typeInto(selector,value) {
+            const el=await request("/session/"+sid+"/element","POST",{using:"css selector",value:selector});
+            await request("/session/"+sid+"/element/"+el["element-6066-11e4-a52e-4f735466cecf"]+"/value","POST",{text:value});
+          }
+          try {
+            await wait("driver ready",async()=>{try{return (await request("/status")).ready}catch{return false}},12000);
+            stage="new native WebDriver session";
+            const session=await request("/session","POST",{capabilities:{alwaysMatch:{"tauri:options":{application:process.env.PROOF_APP}},firstMatch:[{}]}});
+            sid=session.sessionId;
+            assert(sid);
+            const agentString=await run(()=>navigator.userAgent);
+            assert.match(agentString,/Linux.*AppleWebKit/);
+            assert(!agentString.includes("Chrome/"),agentString);
+            await wait("Alpha is active",()=>run(()=>document.querySelector(".project-item.is-active")?.getAttribute("aria-label")?.startsWith("Synthetic-Alpha,")));
+            await click('.project-item[aria-label^="Synthetic-Alpha,"]');
+            await click(".project-dialogue-trigger");
+            const query=".project-dialogue input";
+            await wait("search field is focused",()=>run(s=>document.activeElement?.matches(s),query));
+            const enter="\uE007",down="\uE015",up="\uE013";
+            const key=value=>keys([["Down",value],["Up",value]]);
+            await typeInto(query,"native scoped fixture");
+            await key(enter);
+            await wait("two results and focus stays in query",()=>run(s=>{
+              const hits=[...document.querySelectorAll(".project-dialogue-hit")];
+              return document.activeElement?.matches(s)&&hits.length===2
+                && hits.some(b=>b.textContent.includes("Alpha answer context"))
+                && hits.some(b=>b.textContent.includes("Beta answer context"));
+            },query));
+            const index=()=>run(()=>[...document.querySelectorAll(".project-dialogue-hit")].indexOf(document.activeElement));
+            await key(down);
+            await wait("first result receives focus",async()=>await index()===0);
+            await key(down);
+            await wait("second result receives focus",async()=>await index()===1);
+            const title=await run(()=>document.activeElement?.querySelector("strong")?.textContent);
+            assert(title?.startsWith("Synthetic "),title);
+            await key(up);
+            await wait("first result receives focus again",async()=>await index()===0);
+            await key(up);
+            await wait("focus returns to the query",()=>run(s=>document.activeElement?.matches(s),query));
+            await key(down);
+            await wait("first result before choosing",async()=>await index()===0);
+            await key(down);
+            await wait("second result before opening",async()=>await index()===1);
+            assert(await run(()=>!document.querySelector("#transcript-title,.terminal-tab")));
+            await key(enter);
+            await wait("reader opens exact focused result and not a terminal",()=>run(t=>
+              document.querySelector("#transcript-title")?.textContent===t
+              && !document.querySelector(".project-dialogue,.terminal-tab"),title));
+            await noTerminal();
+            assert.deepEqual(await Promise.all([fileA,fileB].map(hash)),before);
+            console.log("NATIVE_LINUX_PROJECT_MESSAGE_RESULT_KEYS_PASS "+JSON.stringify({
+              appSha:process.env.PROOF_APP_SHA,appTree:process.env.PROOF_APP_TREE,agentString,exactReaderTitle:title,
+              nativeKeyboard:true,focusReturnsToQuery:true,noTerminal:true,historyUnchanged:true,syntheticCliOnly:true
+            }));
+          }catch(e){
+            console.error("Stage:",stage);
+            if(sid)console.error("Page excerpt:",await run(()=>document.body?.innerText.slice(0,1200)).catch(()=>"<unavailable>"));
+            throw e;
+          }finally{
+            if(sid)await request("/session/"+sid,"DELETE").catch(()=>{});
+          }
+          PROOF
+          node --check "$PROOF_ROOT/check.mjs"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash -c '
+            set -eu
+            "$PROOF_DRIVER" >"$PROOF_ROOT/driver.log" 2>&1 &
+            driver=$!
+            openbox >"$PROOF_ROOT/wm.log" 2>&1 &
+            wm=$!
+            trap "kill $driver $wm 2>/dev/null || true" EXIT
+            if ! node "$PROOF_ROOT/check.mjs"; then
+              cat "$PROOF_ROOT/driver.log"
+              exit 1
+            fi
+          '
