@@ -59,6 +59,27 @@ export function collectSavedWorkTabs(tabs: readonly TerminalTab[]): WorkTabStamp
   })
 }
 
+export function savedWorkTabAction(
+  target: SavedWorkTab,
+  tabs: readonly TerminalTab[],
+): { kind: "resume" } | { kind: "blocked" } | { kind: "focus"; terminalId: string } {
+  const running = tabs.filter(
+    (tab) => tab.status === "running" && tab.sessionPath === target.filePath,
+  )
+  if (running.length === 0) return { kind: "resume" }
+  const [tab] = running
+  if (running.length !== 1 || tab.switching) return { kind: "blocked" }
+  const identity = closedSavedTab(tab)
+  if (
+    !identity ||
+    identity.id !== target.id ||
+    identity.cwd !== target.cwd ||
+    identity.createdAt !== target.createdAt
+  )
+    return { kind: "blocked" }
+  return { kind: "focus", terminalId: tab.id }
+}
+
 /** Native returns ordered stamps for the entire request or rejects it. */
 export function bindWorkTabStamps(
   requests: readonly WorkTabStampRequest[],
@@ -107,6 +128,27 @@ export function saveWorkTabs(
   } catch {
     return "unavailable"
   }
+}
+
+export function removeSavedWorkTab(
+  target: SavedWorkTab,
+  storage: SnapshotStorage | null = getStorage(),
+): "removed" | "stale" | "invalid" | "unavailable" {
+  const current = readSavedWorkTabs(storage)
+  if (current.status !== "ready") return current.status
+  const matches = (tab: SavedWorkTab) =>
+    tab.filePath === target.filePath &&
+    tab.id === target.id &&
+    tab.cwd === target.cwd &&
+    tab.createdAt === target.createdAt &&
+    tab.fileStamp === target.fileStamp
+  const remaining = current.tabs.filter((tab) => !matches(tab))
+  if (remaining.length === current.tabs.length) return "stale"
+  if (remaining.length === 0) {
+    return clearSavedWorkTabs(storage) === "cleared" ? "removed" : "unavailable"
+  }
+  const result = saveWorkTabs(remaining, storage)
+  return result === "saved" ? "removed" : result
 }
 
 export function clearSavedWorkTabs(

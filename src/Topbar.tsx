@@ -210,10 +210,15 @@ export function Topbar({
         </span>
         {onReopenClosedSession && (
           <button
+            aria-haspopup="dialog"
             aria-label={t(language, "reopenClosedSession")}
             className="icon-button"
             disabled={reopenClosedSessionDisabled || !runtime.ompAvailable}
-            onClick={onReopenClosedSession}
+            onClick={(event) => {
+              if (document.querySelector('[aria-modal="true"]')) return
+              event.currentTarget.focus({ preventScroll: true })
+              onReopenClosedSession()
+            }}
             title={t(language, "reopenClosedSession")}
             type="button"
           >

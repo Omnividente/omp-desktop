@@ -2267,6 +2267,24 @@ async fn sample_resource_health(
 }
 
 #[tauri::command]
+async fn sample_terminal_working_set(
+    terminal_id: String,
+    process_id: u32,
+    app: AppHandle,
+) -> Result<terminal::TerminalWorkingSet, AppError> {
+    run_blocking(
+        "проверки памяти процессов терминала",
+        "terminal_working_set_unavailable",
+        "Не удалось проверить память процессов терминала",
+        move || {
+            app.state::<TerminalState>()
+                .resource_working_set(terminal_id, process_id)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn start_with_defaults(app: AppHandle) -> Result<BootstrapPayload, AppError> {
     run_blocking(
         "применения настроек по умолчанию",
@@ -2898,6 +2916,7 @@ pub fn run() {
             model_context::apply_model_context,
             check_omp_update,
             sample_resource_health,
+            sample_terminal_working_set,
             desktop_updater::desktop_update_status,
             desktop_updater::desktop_update_check,
             desktop_updater::desktop_update_install,

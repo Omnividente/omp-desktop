@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react"
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { WorkspaceSummary } from "./types"
@@ -12,9 +12,23 @@ interface Props {
   onSelect: (key: string, fromEnter: boolean) => void
 }
 
+function plainKey(event: KeyboardEvent<HTMLElement>) {
+  return (
+    !event.defaultPrevented &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    !event.nativeEvent.isComposing &&
+    event.keyCode !== 229
+  )
+}
+
 export function ProjectSwitcher({ language, projects, currentKey, onClose, onSelect }: Props) {
   const titleId = useId()
   const resultsId = useId()
+  const keyboardHelpId = useId()
+  const resultList = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState("")
@@ -58,20 +72,17 @@ export function ProjectSwitcher({ language, projects, currentKey, onClose, onSel
         </header>
         <input
           aria-controls={resultsId}
+          aria-describedby={keyboardHelpId}
           aria-label={t(language, "projectSwitcherSearch")}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (
-              event.key === "Enter" &&
-              !event.isDefaultPrevented() &&
-              !event.altKey &&
-              !event.ctrlKey &&
-              !event.metaKey &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229 &&
-              results.length === 1
-            ) {
+            if (!plainKey(event)) return
+            if (event.key === "ArrowDown") {
+              const first = resultList.current?.querySelector<HTMLButtonElement>("button")
+              if (!first) return
+              event.preventDefault()
+              first.focus()
+            } else if (event.key === "Enter" && results.length === 1) {
               event.preventDefault()
               onSelect(results[0].key, true)
             }
@@ -81,7 +92,33 @@ export function ProjectSwitcher({ language, projects, currentKey, onClose, onSel
           type="search"
           value={query}
         />
-        <div className="project-switcher-results" id={resultsId}>
+        <p className="field-help" id={keyboardHelpId}>
+          {t(language, "projectSwitcherKeyboard")}
+        </p>
+        <div
+          className="project-switcher-results"
+          id={resultsId}
+          onKeyDown={(event) => {
+            if (!plainKey(event) || !(event.target instanceof HTMLButtonElement)) return
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return
+            const buttons = Array.from(event.currentTarget.querySelectorAll("button"))
+            const current = buttons.indexOf(event.target)
+            if (current < 0) return
+            event.preventDefault()
+            if (event.key === "ArrowUp" && current === 0) {
+              input.current?.focus()
+              return
+            }
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? buttons.length - 1
+                  : Math.min(buttons.length - 1, current + (event.key === "ArrowDown" ? 1 : -1))
+            buttons[next]?.focus()
+          }}
+          ref={resultList}
+        >
           <p aria-live="polite" className="field-help">
             {results.length === 0
               ? t(language, "projectSwitcherEmpty")
@@ -95,6 +132,11 @@ export function ProjectSwitcher({ language, projects, currentKey, onClose, onSel
               className="project-switcher-result"
               key={project.key}
               onClick={() => onSelect(project.key, false)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || !plainKey(event)) return
+                event.preventDefault()
+                onSelect(project.key, true)
+              }}
               type="button"
             >
               <Icon name={project.key === currentKey ? "check" : "folder"} size={16} />

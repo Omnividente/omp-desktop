@@ -1,4 +1,4 @@
-import { useId, type ReactNode, type RefObject } from "react"
+import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react"
 import type { AddWorktree } from "./ProjectWorktrees"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
@@ -77,6 +77,15 @@ export function WorkspaceHome({
   onReconnectWorkspace,
 }: WorkspaceHomeProps) {
   const savedModelDescriptionId = useId()
+  const homeRef = useRef<HTMLDivElement>(null)
+  const continuationRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (homeRef.current) homeRef.current.scrollTop = 0
+  }, [workspace?.path])
+  const selectedPath = selectedSession?.filePath
+  useLayoutEffect(() => {
+    if (selectedPath) continuationRef.current?.scrollIntoView?.({ block: "nearest" })
+  }, [selectedPath])
   if (!workspace) {
     return (
       <section className="empty-workspace">
@@ -133,45 +142,48 @@ export function WorkspaceHome({
   }
 
   return (
-    <div className="workspace-home">
+    <div className="workspace-home" ref={homeRef}>
       <div className="workspace-sheet">
         <header className="workspace-heading">
           <h1>{workspace.name}</h1>
-          {missing && onReconnectWorkspace ? (
-            <button
-              className="button primary large workspace-new"
-              onClick={() => onReconnectWorkspace(workspace)}
-              ref={primaryActionRef}
-              type="button"
-            >
-              <Icon name="folderOpen" />
-              {t(lang, "workspaceReconnect")}
-            </button>
-          ) : (
-            <button
-              className="button primary large workspace-new"
-              disabled={!canLaunch}
-              onClick={() => onLaunch()}
-              ref={primaryActionRef}
-              type="button"
-            >
-              <Icon name="plus" />
-              {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
-            </button>
-          )}
-          {onOpenProjectPromptDraft && (
-            <button
-              aria-haspopup="dialog"
-              className="button secondary workspace-prompt-draft"
-              onClick={(event) => {
-                event.currentTarget.focus({ preventScroll: true })
-                onOpenProjectPromptDraft()
-              }}
-              type="button"
-            >
-              {t(lang, "projectPromptDraft")}
-            </button>
-          )}
+          <div className="workspace-heading-actions">
+            {missing && onReconnectWorkspace ? (
+              <button
+                className="button primary large workspace-new"
+                onClick={() => onReconnectWorkspace(workspace)}
+                ref={primaryActionRef}
+                type="button"
+              >
+                <Icon name="folderOpen" />
+                {t(lang, "workspaceReconnect")}
+              </button>
+            ) : (
+              <button
+                className="button primary large workspace-new"
+                disabled={!canLaunch}
+                onClick={() => onLaunch()}
+                ref={primaryActionRef}
+                type="button"
+              >
+                <Icon name="plus" />
+                {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
+              </button>
+            )}
+            {onOpenProjectPromptDraft && (
+              <button
+                aria-haspopup="dialog"
+                className="button secondary workspace-prompt-draft"
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true })
+                  onOpenProjectPromptDraft()
+                }}
+                type="button"
+              >
+                <Icon name="edit" size={15} />
+                {t(lang, "projectPromptDraft")}
+              </button>
+            )}
+          </div>
           <div className="workspace-path-actions">
             <button
               aria-label={`${t(lang, "showInExplorer")}: ${workspace.path}`}
@@ -221,7 +233,7 @@ export function WorkspaceHome({
         )}
 
         {focusSession && (
-          <section className="workspace-continuation">
+          <section className="workspace-continuation" ref={continuationRef}>
             <div>
               <h2>{t(lang, isSelected ? "workspaceSelectedSession" : "workspaceLastSession")}</h2>
               <p>{focusSession.title}</p>
@@ -299,6 +311,7 @@ export function WorkspaceHome({
                   }}
                   type="button"
                 >
+                  <Icon name="split" size={15} />
                   {t(lang, "answerCompareTitle")}
                 </button>
               )}
@@ -326,6 +339,7 @@ export function WorkspaceHome({
                         onClick={() => onReadTranscript(session.filePath)}
                         type="button"
                       >
+                        <Icon name="history" size={14} />
                         {t(lang, "transcriptRead")}
                       </button>
                       <button

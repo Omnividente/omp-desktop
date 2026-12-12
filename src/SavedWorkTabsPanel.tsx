@@ -8,6 +8,8 @@ import {
   clearSavedWorkTabs,
   collectSavedWorkTabs,
   readSavedWorkTabs,
+  removeSavedWorkTab,
+  savedWorkTabAction,
   saveWorkTabs,
   SAVED_WORK_TABS_LIMIT,
 } from "./savedWorkTabs"
@@ -40,9 +42,6 @@ export function SavedWorkTabsPanel({
       mounted.current = false
     }
   }, [])
-  const openPaths = new Set(
-    tabs.filter(({ status }) => status === "running").map(({ sessionPath }) => sessionPath),
-  )
   const candidates = collectSavedWorkTabs(tabs).filter((target) =>
     resolveClosedSavedTab(target, sessions),
   )
@@ -83,6 +82,26 @@ export function SavedWorkTabsPanel({
     setAnnouncement({
       error: result !== "cleared",
       text: t(lang, result === "cleared" ? "savedWorkTabsCleared" : "savedWorkTabsSaveFailed"),
+    })
+  }
+
+  function remove(target: SavedWorkTab, button: HTMLButtonElement) {
+    if (savingRef.current) return
+    const result = removeSavedWorkTab(target)
+    if ((result === "removed" || result === "stale") && document.activeElement === button) {
+      headingRef.current?.focus({ preventScroll: true })
+    }
+    setSaved(readSavedWorkTabs())
+    setAnnouncement({
+      error: result !== "removed",
+      text: t(
+        lang,
+        result === "removed"
+          ? "savedWorkTabRemoved"
+          : result === "stale"
+            ? "savedWorkTabChanged"
+            : "savedWorkTabsSaveFailed",
+      ),
     })
   }
 
@@ -134,20 +153,20 @@ export function SavedWorkTabsPanel({
       {announcement && <p role={announcement.error ? "alert" : "status"}>{announcement.text}</p>}
       {saved.tabs.length > 0 && (
         <ol className="recent-list saved-work-tabs-list">
-          {saved.tabs.map((target) => {
+          {saved.tabs.map((target, index) => {
             const session = resolveClosedSavedTab(target, sessions)
             const title = session?.title ?? t(lang, "savedWorkTabsMissing")
-            const alreadyOpen = openPaths.has(target.filePath)
+            const action = savedWorkTabAction(target, tabs)
+            const label = t(
+              lang,
+              action.kind === "focus" ? "savedWorkTabsFocus" : "savedWorkTabsOpen",
+            )
             return (
               <li className="recent-session" key={target.filePath}>
                 <button
-                  aria-label={
-                    session
-                      ? `${t(lang, "savedWorkTabsOpen")}: ${title} · ${target.cwd}`
-                      : undefined
-                  }
+                  aria-label={session ? `${label}: ${title} · ${target.cwd}` : undefined}
                   className="button secondary saved-work-tabs-resume"
-                  disabled={!session || launchDisabled || saving || alreadyOpen}
+                  disabled={!session || launchDisabled || saving || action.kind === "blocked"}
                   onClick={() => onResume(target)}
                   type="button"
                 >
@@ -157,9 +176,23 @@ export function SavedWorkTabsPanel({
                   <span className="recent-copy">
                     <strong title={title}>{title}</strong>
                     {session && <small title={target.cwd}>{target.cwd}</small>}
-                    {session && alreadyOpen && <small>{t(lang, "savedWorkTabsAlreadyOpen")}</small>}
+                    {session && action.kind !== "resume" && (
+                      <small>
+                        {action.kind === "focus" ? label : t(lang, "savedWorkTabsAlreadyOpen")}
+                      </small>
+                    )}
                   </span>
                   {session && <Icon name="arrow" size={16} />}
+                </button>
+                <button
+                  aria-label={`${t(lang, "savedWorkTabRemove")}: ${title}${session ? ` · ${target.cwd}` : ` (${index + 1})`}`}
+                  className="button secondary saved-work-tabs-remove"
+                  disabled={saving}
+                  onClick={(event) => remove(target, event.currentTarget)}
+                  title={t(lang, "savedWorkTabRemove")}
+                  type="button"
+                >
+                  <Icon name="close" size={14} />
                 </button>
               </li>
             )

@@ -17,6 +17,7 @@ import type {
   TranscriptPage,
   TranscriptPageCursor,
   ResourceHealthSnapshot,
+  TerminalWorkingSet,
   RuntimeInfo,
   WorkTabStampRequest,
   SettingsSavePayload,
@@ -597,6 +598,13 @@ export function sampleResourceHealth(
   workspacePath: string | null,
 ): Promise<ResourceHealthSnapshot> {
   return invoke("sample_resource_health", { workspacePath })
+}
+
+export function sampleTerminalWorkingSet(
+  terminalId: string,
+  processId: number,
+): Promise<TerminalWorkingSet> {
+  return invoke("sample_terminal_working_set", { terminalId, processId })
 }
 
 interface BackendError {

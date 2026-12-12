@@ -42,6 +42,7 @@ import {
   reconnectWorkspace,
   renameWorkspace,
   sampleResourceHealth,
+  sampleTerminalWorkingSet,
   saveSettingsBundle,
   saveWorkspaceSelection,
   setSessionTitlePin,
@@ -59,7 +60,15 @@ import {
   writeTerminal,
 } from "./api"
 import { SavedWorkTabsPanel } from "./SavedWorkTabsPanel"
-import { closedSavedTab, resolveClosedSavedTab, savedSessionIdentity } from "./closedSavedTab"
+import { savedWorkTabAction } from "./savedWorkTabs"
+import {
+  closedSavedTab,
+  closedSessionKey,
+  recordClosedTab,
+  resolveClosedSavedTab,
+  savedSessionIdentity,
+  type RecentlyClosedTab,
+} from "./closedSavedTab"
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
@@ -78,6 +87,7 @@ import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectSwitcher } from "./ProjectSwitcher"
+import { RecentlyClosedTabsDialog } from "./RecentlyClosedTabsDialog"
 import { ProjectRail } from "./ProjectRail"
 import { ProjectRailResize, readProjectRailSize } from "./ProjectRailResize"
 import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
@@ -111,6 +121,7 @@ import {
   type RuntimeHealthStatus,
 } from "./runtimeIncidents"
 import { OtherProjectHistory } from "./OtherProjectHistory"
+import { differentResumeProfile } from "./ompResumeProfile"
 import { ResourceHealthPanel } from "./ResourceHealthPanel"
 import { SettingsPanel } from "./SettingsPanel"
 import { SettingsRecoveryScreen } from "./SettingsRecoveryScreen"
@@ -379,9 +390,10 @@ function App() {
   const pendingLaunchDiscoveriesRef = useRef(new Map<symbol, PendingLaunchDiscovery>())
   const [search, setSearch] = useState("")
   const [tabs, setTabs] = useState<TerminalTab[]>([])
-  const [lastClosedSavedTab, setLastClosedSavedTab] = useState<SavedSessionIdentity | null>(null)
+  const [recentlyClosedTabs, setRecentlyClosedTabs] = useState<RecentlyClosedTab[]>([])
+  const [recentlyClosedOpen, setRecentlyClosedOpen] = useState(false)
   const closedSavedTabSequenceRef = useRef(0)
-  const rememberedCloseSequenceRef = useRef(0)
+  const latestCloseAttempt = useRef(new Map<string, number>())
   const [savedCloseCount, setSavedCloseCount] = useState(0)
   const closingSavedTerminalIds = useRef(new Set<string>())
   const reopeningClosedTabRef = useRef(false)
@@ -1902,14 +1914,21 @@ function App() {
     try {
       const info = await checkOmpUpdate()
       if (!isCurrent()) return
-      setUpdateInfo((current) => {
-        if (!isCurrent()) return current
+      const reconcile = (current: OmpUpdateInfo | null) => {
         if (!info.hasUpdate && current?.hasUpdate) {
-          return current
+          // A registry notice can expire once that exact offer is installed.
+          // An unverified check must not erase a notice from a running terminal.
+          const installedOffer =
+            sourceTerminalId === null &&
+            info.confirmedCurrent === true &&
+            info.currentVersion !== null &&
+            info.currentVersion === current.latestVersion
+          if (!installedOffer) return current
         }
         return info
-      })
-      const effectiveHasUpdate = info.hasUpdate || updateInfoRef.current?.hasUpdate === true
+      }
+      setUpdateInfo((current) => (isCurrent() ? reconcile(current) : current))
+      const effectiveHasUpdate = reconcile(updateInfoRef.current).hasUpdate
       setUpdateNoticeVisible(
         effectiveHasUpdate && updateReminderAllowed(updateSourceTerminalIdRef.current),
       )
@@ -2113,17 +2132,23 @@ function App() {
     if (scheduleWorkspacePath !== null && !scheduleDialogOpen) setScheduleWorkspacePath(null)
   }, [scheduleDialogOpen, scheduleWorkspacePath])
 
-  const visibleSessions = useMemo(() => {
-    const query = search.trim().normalize("NFC").toLocaleLowerCase(localeTag(lang))
-    if (!query) return workspaceSessions
-    return workspaceSessions.filter((session) =>
-      [session.title, session.model ?? "", session.id, session.source]
-        .join(" ")
-        .normalize("NFC")
-        .toLocaleLowerCase(localeTag(lang))
-        .includes(query),
+  const sessionQuery = search.trim().normalize("NFC").toLowerCase()
+  const searchingSessions = sessionQuery !== ""
+  // Like Codex history, use Unicode casing independent of the UI language.
+  // Build once per active search and release the extra strings when it ends.
+  const sessionSearchText = useMemo(() => {
+    if (!searchingSessions) return null
+    return workspaceSessions.map(({ title, model, id, source }) =>
+      `${title} ${model ?? ""} ${id} ${source}`.normalize("NFC").toLowerCase(),
     )
-  }, [lang, search, workspaceSessions])
+  }, [searchingSessions, workspaceSessions])
+  const visibleSessions = useMemo(
+    () =>
+      sessionSearchText
+        ? workspaceSessions.filter((_, index) => sessionSearchText[index].includes(sessionQuery))
+        : workspaceSessions,
+    [sessionQuery, sessionSearchText, workspaceSessions],
+  )
 
   const selectedSession =
     workspaceSessions.find((session) => session.filePath === selectedSessionPath) ?? null
@@ -2516,6 +2541,12 @@ function App() {
     [lang, showError],
   )
 
+  const transcriptOtherProfile = differentResumeProfile(
+    ompConfig?.resumeProfileScope,
+    transcriptSession?.filePath ?? null,
+    payload?.runtime.platform ?? "",
+  )
+
   const launchSession = useCallback(
     async (
       session?: SessionLaunchTarget,
@@ -2550,6 +2581,15 @@ function App() {
         return
       }
       if (resumeModelSelector !== undefined) {
+        const otherProfile = differentResumeProfile(
+          ompConfig?.resumeProfileScope,
+          session?.filePath ?? null,
+          payload.runtime.platform,
+        )
+        if (otherProfile) {
+          showNotice(t(lang, "resumeOtherProfile").replace("{profile}", () => otherProfile))
+          return
+        }
         const candidates = ompConfig?.models.filter(
           (model) =>
             (model.kind ?? "chat") === "chat" &&
@@ -2798,32 +2838,36 @@ function App() {
     [applyPayload, lang, refresh, showError],
   )
 
-  const reopenClosedSavedTab = useCallback(async () => {
-    if (
-      !lastClosedSavedTab ||
-      !payload?.runtime.ompAvailable ||
-      startupWorkspaceWarningRef.current ||
-      launchingRef.current ||
-      reopeningClosedTabRef.current ||
-      closingSavedTerminalIds.current.size > 0 ||
-      isInstallingClientUpdate()
-    )
-      return
-    const target = lastClosedSavedTab
-    const session = resolveClosedSavedTab(target, payload.sessions)
-    if (!session) {
-      showError(t(lang, "reopenClosedSessionUnavailable"))
-      return
-    }
-    reopeningClosedTabRef.current = true
-    try {
-      if (await launchSession(session, undefined, undefined, undefined, undefined, target)) {
-        setLastClosedSavedTab((current) => (current === target ? null : current))
+  const reopenClosedSavedTab = useCallback(
+    async (record: RecentlyClosedTab) => {
+      if (
+        !recentlyClosedTabs.includes(record) ||
+        !payload?.runtime.ompAvailable ||
+        startupWorkspaceWarningRef.current ||
+        launchingRef.current ||
+        reopeningClosedTabRef.current ||
+        closingSavedTerminalIds.current.size > 0 ||
+        isInstallingClientUpdate()
+      )
+        return
+      const target = record.identity
+      const session = resolveClosedSavedTab(target, payload.sessions)
+      if (!session) {
+        showError(t(lang, "reopenClosedSessionUnavailable"))
+        return
       }
-    } finally {
-      reopeningClosedTabRef.current = false
-    }
-  }, [isInstallingClientUpdate, lang, lastClosedSavedTab, launchSession, payload, showError])
+      setRecentlyClosedOpen(false)
+      reopeningClosedTabRef.current = true
+      try {
+        if (await launchSession(session, undefined, undefined, undefined, undefined, target)) {
+          setRecentlyClosedTabs((current) => current.filter((entry) => entry !== record))
+        }
+      } finally {
+        reopeningClosedTabRef.current = false
+      }
+    },
+    [isInstallingClientUpdate, lang, recentlyClosedTabs, launchSession, payload, showError],
+  )
 
   const copyProjectPreset = useCallback(
     async (
@@ -2886,9 +2930,8 @@ function App() {
     (target: SavedWorkTab) => {
       if (
         closingSavedTerminalIds.current.size > 0 ||
-        tabsRef.current.some(
-          (tab) => tab.status === "running" && tab.sessionPath === target.filePath,
-        )
+        launchingRef.current ||
+        isInstallingClientUpdate()
       )
         return
       const session = resolveClosedSavedTab(target, savedWorkSessions)
@@ -2896,9 +2939,12 @@ function App() {
         showError(t(lang, "savedWorkTabsMissing"))
         return
       }
-      void launchSession(session, undefined, undefined, undefined, undefined, target)
+      const action = savedWorkTabAction(target, tabsRef.current)
+      if (action.kind === "focus") focusTerminal(action.terminalId)
+      else if (action.kind === "resume")
+        void launchSession(session, undefined, undefined, undefined, undefined, target)
     },
-    [lang, launchSession, savedWorkSessions, showError],
+    [focusTerminal, isInstallingClientUpdate, lang, launchSession, savedWorkSessions, showError],
   )
 
   const openAndRereadSession = useCallback(
@@ -3165,6 +3211,11 @@ function App() {
         !tab ||
         tab.kind !== "agent" ||
         tab.status !== "running" ||
+        differentResumeProfile(
+          ompConfig?.resumeProfileScope,
+          tab.sessionPath,
+          payload?.runtime.platform ?? "",
+        ) ||
         tab.switching ||
         tab.switchRecovery
       ) {
@@ -3227,7 +3278,7 @@ function App() {
         if (!recovery) showError(errorMessage(error, lang))
       }
     },
-    [lang, ompConfig, refresh, showError, tabs],
+    [lang, ompConfig, payload?.runtime.platform, refresh, showError, tabs],
   )
 
   const sendRecoveredSwitchInput = useCallback(
@@ -3354,6 +3405,11 @@ function App() {
         tab.status !== "running" ||
         tab.activity === "thinking" ||
         tab.sessionPath === null ||
+        differentResumeProfile(
+          ompConfig?.resumeProfileScope,
+          tab.sessionPath,
+          payload?.runtime.platform ?? "",
+        ) ||
         tab.switching ||
         tab.resumeModelUnconfirmed ||
         tab.switchRecovery ||
@@ -3469,6 +3525,8 @@ function App() {
     [
       changeUpdateSource,
       isInstallingClientUpdate,
+      ompConfig?.resumeProfileScope,
+      payload?.runtime.platform,
       readStartedApproval,
       refresh,
       setActiveTabId,
@@ -3565,29 +3623,26 @@ function App() {
           return
         }
         const sequence = ++closedSavedTabSequenceRef.current
+        const identityKey = closedSessionKey(closedSession)
+        latestCloseAttempt.current.set(identityKey, sequence)
         closingSavedTerminalIds.current.add(terminalId)
         setSavedCloseCount(closingSavedTerminalIds.current.size)
         void closeSavedTerminal(terminalId)
           .then((confirmedExit) => {
             if (!mountedRef.current) return
-            if (confirmedExit && sequence > rememberedCloseSequenceRef.current) {
-              rememberedCloseSequenceRef.current = sequence
-              setLastClosedSavedTab(closedSession)
-            } else if (!confirmedExit) {
-              setLastClosedSavedTab((record) =>
-                record?.id === closedSession.id &&
-                record.filePath === closedSession.filePath &&
-                record.cwd === closedSession.cwd &&
-                record.createdAt === closedSession.createdAt
-                  ? null
-                  : record,
+            if (latestCloseAttempt.current.get(identityKey) === sequence) {
+              setRecentlyClosedTabs((current) =>
+                recordClosedTab(current, { identity: closedSession, sequence }, confirmedExit),
               )
-              showNotice(t(langRef.current, "savedSessionClosedWithoutReopen"))
             }
+            if (!confirmedExit) showNotice(t(langRef.current, "savedSessionClosedWithoutReopen"))
             performCloseTab(terminalId, true)
           })
           .catch((error) => showError(errorMessage(error, langRef.current)))
           .finally(() => {
+            if (latestCloseAttempt.current.get(identityKey) === sequence) {
+              latestCloseAttempt.current.delete(identityKey)
+            }
             closingSavedTerminalIds.current.delete(terminalId)
             if (mountedRef.current) setSavedCloseCount(closingSavedTerminalIds.current.size)
           })
@@ -3911,6 +3966,7 @@ function App() {
     !projectPromptDraft &&
     !answerComparisonOpen &&
     !projectSwitcherOpen &&
+    !recentlyClosedOpen &&
     fileReferencesPath === null &&
     !showInstructions &&
     !presetEditorWorkspace &&
@@ -3954,6 +4010,8 @@ function App() {
       setNavigationFocusWorkspace(true)
     } else if (where === "tabs") {
       if (tabsRef.current.length) setNavigationTabPickerOpen(true)
+    } else if (where === "dialogue") {
+      if (selectedWorkspace) setDialogueSearchWorkspaceKey(selectedWorkspace.key)
     } else if (where === "settings") {
       setSettingsOpenedAt(Date.now())
     } else if (where === "resources") {
@@ -3978,6 +4036,7 @@ function App() {
         presetEditorWorkspace ||
         dialogueSearchOpen ||
         projectSwitcherOpen ||
+        recentlyClosedOpen ||
         fileReferencesPath !== null ||
         resourceHealthOpen ||
         scheduleDialogOpen ||
@@ -4048,6 +4107,7 @@ function App() {
     navigationTabPickerOpen,
     dialogueSearchOpen,
     projectSwitcherOpen,
+    recentlyClosedOpen,
     launchSession,
     openFolder,
     ompFilePickerOpen,
@@ -4176,7 +4236,23 @@ function App() {
           setSettingsOpenedAt(Date.now())
         }}
         onRefresh={() => void refresh()}
-        onReopenClosedSession={lastClosedSavedTab ? () => void reopenClosedSavedTab() : undefined}
+        onReopenClosedSession={
+          recentlyClosedTabs.length
+            ? () => {
+                if (
+                  document.querySelector('[aria-modal="true"]') ||
+                  startupWorkspaceWarningRef.current ||
+                  settingsRecoveryRef.current ||
+                  launchingRef.current ||
+                  reopeningClosedTabRef.current ||
+                  closingSavedTerminalIds.current.size > 0 ||
+                  isInstallingClientUpdate()
+                )
+                  return
+                setRecentlyClosedOpen(true)
+              }
+            : undefined
+        }
         reopenClosedSessionDisabled={
           launching !== null || installingClientUpdate || savedCloseCount > 0
         }
@@ -4325,6 +4401,7 @@ function App() {
           autoHidePaused={
             dialogueSearchOpen ||
             projectSwitcherOpen ||
+            recentlyClosedOpen ||
             answerComparisonOpen ||
             codexOpen ||
             fileReferencesPath !== null ||
@@ -4677,6 +4754,7 @@ function App() {
           available={[
             ...(selectedWorkspace ? ["workspace" as const] : []),
             ...(tabs.length ? ["tabs" as const] : []),
+            ...(selectedWorkspace ? ["dialogue" as const] : []),
             "settings",
             "resources",
             "incidents",
@@ -4713,8 +4791,16 @@ function App() {
           language={lang}
           onClose={closeResourceHealth}
           onFocusTerminal={focusResourceTerminal}
+          onInspectMemory={
+            payload.runtime.platform === "windows" ? sampleTerminalWorkingSet : undefined
+          }
           onRefresh={() => setResourceHealthRefresh((revision) => revision + 1)}
           returnFocusRef={resourceHealthTriggerRef}
+          sessionInventory={{
+            workspaces: payload.workspaces,
+            sessions: payload.sessions,
+            incomplete: payload.sessionWarnings.length > 0,
+          }}
           snapshot={resourceHealth}
           tabs={tabs}
         />
@@ -4833,6 +4919,16 @@ function App() {
         />
       )}
 
+      {recentlyClosedOpen && (
+        <RecentlyClosedTabsDialog
+          language={lang}
+          records={recentlyClosedTabs}
+          sessions={payload.sessions}
+          onClose={() => setRecentlyClosedOpen(false)}
+          onReopen={(record) => void reopenClosedSavedTab(record)}
+        />
+      )}
+
       {dialogueSearchOpen && selectedWorkspace && (
         <ProjectDialogueSearchDialog
           key={selectedWorkspace.key}
@@ -4881,7 +4977,13 @@ function App() {
           initialPosition={transcriptInitialPosition}
           initialSourceMode={transcriptInitialSourceMode}
           dialogueTarget={transcriptDialogueTarget}
+          resumeProfileNote={
+            !transcriptReadOnly && transcriptOtherProfile
+              ? t(lang, "resumeOtherProfile").replace("{profile}", () => transcriptOtherProfile)
+              : undefined
+          }
           resumeModels={
+            !transcriptOtherProfile &&
             !transcriptReadOnly &&
             !ompConfigLoading &&
             !ompConfigError &&
@@ -4895,6 +4997,7 @@ function App() {
           }
           onResumeWithModel={(model) => {
             if (
+              transcriptOtherProfile ||
               transcriptBookmarkReader ||
               transcriptReadOnly ||
               launchingRef.current ||

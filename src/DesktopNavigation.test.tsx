@@ -65,6 +65,14 @@ it("filters by translated words, then opens only the highlighted available desti
   expect(navigate).toHaveBeenCalledExactlyOnceWith("settings", true)
 })
 
+it("hides message search if there is no available project", () => {
+  const { input, navigate } = show(["settings"])
+  type(input, "переписка")
+  expect(container.querySelectorAll('[role="option"]')).toHaveLength(0)
+  key(input, "Enter")
+  expect(navigate).not.toHaveBeenCalled()
+})
+
 it("makes unavailable destinations unsearchable and returns focus on Escape", () => {
   const { input, navigate } = show(["settings"])
   type(input, "вкладки")

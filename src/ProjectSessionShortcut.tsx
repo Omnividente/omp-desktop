@@ -38,6 +38,8 @@ export function ProjectSessionShortcut({
   )
   const headingRef = useRef<HTMLHeadingElement>(null)
   const stored = snapshot.kind === "stored" && snapshot.project === project ? snapshot : null
+  const canSave = snapshot.kind === "empty" || stored !== null
+  const invalid = snapshot.kind === "invalid" && snapshot.project === project
   const known = useMemo(
     () => (stored ? matchingProjectSession(sessions, stored.identity) : null),
     [sessions, stored],
@@ -72,7 +74,7 @@ export function ProjectSessionShortcut({
     setMessage(outcome === "saved" ? (session ? "saved" : "removed") : outcome)
   }
 
-  if (!stored && !candidate && !message) return null
+  if (!stored && !candidate && !invalid && !message) return null
 
   return (
     <section
@@ -107,6 +109,7 @@ export function ProjectSessionShortcut({
       ) : stored ? (
         <p>{t(lang, "projectSessionShortcutMissing")}</p>
       ) : null}
+      {invalid && <p role="status">{t(lang, "projectSessionShortcutInvalid")}</p>}
       {snapshot.kind === "unavailable" || message === "unavailable" ? (
         <p role="status">{t(lang, "projectSessionShortcutUnavailable")}</p>
       ) : null}
@@ -114,7 +117,7 @@ export function ProjectSessionShortcut({
       {message === "saved" && <p role="status">{t(lang, "projectSessionShortcutSaved")}</p>}
       {message === "removed" && <p role="status">{t(lang, "projectSessionShortcutRemoved")}</p>}
       <div className="project-shortcut-actions">
-        {candidate && candidate.filePath !== known?.filePath && snapshot.kind !== "unavailable" && (
+        {candidate && candidate.filePath !== known?.filePath && canSave && (
           <button
             type="button"
             className="button secondary"
@@ -128,7 +131,7 @@ export function ProjectSessionShortcut({
             </span>
           </button>
         )}
-        {stored && (
+        {(stored || invalid) && (
           <button
             type="button"
             className="button secondary"

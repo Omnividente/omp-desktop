@@ -137,6 +137,13 @@ export interface ResourceUnavailableVolume {
   error: string
 }
 
+export interface TerminalWorkingSet {
+  terminalId: string
+  processId: number
+  rows: { processId: number; residentBytes: number }[]
+  partial: boolean
+}
+
 export interface ResourceProcessSnapshot {
   terminalId: string | null
   processId: number
@@ -160,6 +167,7 @@ export interface SessionSummary {
   cwd: string
   projectKey: string
   filePath: string
+  fileSizeBytes?: number
   parentSessionPath: string | null
   createdAt: string
   updatedAt: number
@@ -499,7 +507,13 @@ export interface OmpOperationalChange {
   reset: boolean
 }
 
+export interface OmpResumeProfileScope {
+  profilesRoot: string
+  catalogProfile: string | null
+}
+
 export interface OmpConfigSnapshot {
+  resumeProfileScope?: OmpResumeProfileScope | null
   roles: OmpRoleInfo[]
   agents: OmpAgentInfo[]
   agentSettingsSupported: boolean
@@ -556,6 +570,7 @@ export interface SettingsSavePayload {
 
 export interface OmpUpdateInfo {
   hasUpdate: boolean
+  confirmedCurrent?: boolean
   currentVersion: string | null
   latestVersion: string | null
   message: string

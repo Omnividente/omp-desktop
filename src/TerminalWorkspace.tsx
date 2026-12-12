@@ -14,6 +14,7 @@ import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import { SessionControls } from "./SessionControls"
+import { differentResumeProfile } from "./ompResumeProfile"
 import { TerminalView } from "./TerminalView"
 import { TerminalTabLabelDialog } from "./TerminalTabLabelDialog"
 import { TerminalTabPicker } from "./TerminalTabPicker"
@@ -881,6 +882,11 @@ export function TerminalWorkspace({
                 onTogglePrimaryProviderPin={onTogglePrimaryProviderPin}
                 runtimeStatus={activeRuntimeStatus}
                 tab={activeTab}
+                otherProfile={differentResumeProfile(
+                  ompConfig?.resumeProfileScope,
+                  activeTab.sessionPath,
+                  runtime.platform,
+                )}
               />
             )}
             {activeTab && (

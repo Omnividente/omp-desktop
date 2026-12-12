@@ -48,6 +48,7 @@ interface TranscriptModalProps {
   launching: string | null
   runtimeAvailable: boolean
   resumeModels?: OmpModelInfo[]
+  resumeProfileNote?: string
   onResumeWithModel?: (selector: string) => void
   bookmarkReader?: boolean
   visibleEntries: Array<SessionTranscript["entries"][number]>
@@ -113,6 +114,7 @@ export function TranscriptModal({
   launching,
   runtimeAvailable,
   resumeModels,
+  resumeProfileNote,
   onResumeWithModel,
   bookmarkReader,
   visibleEntries,
@@ -944,6 +946,11 @@ export function TranscriptModal({
             </button>
           </div>
         </header>
+        {!branchView && !bookmarkReader && transcript && runtimeAvailable && resumeProfileNote && (
+          <p className="session-details transcript-resume-model" role="status">
+            {resumeProfileNote}
+          </p>
+        )}
         {!branchView &&
           !bookmarkReader &&
           transcript &&
@@ -1312,17 +1319,17 @@ export function TranscriptModal({
                   {t(lang, "transcriptSource")}
                 </button>
               </div>
+              {!sourceMode && (
+                <button
+                  aria-pressed={wrapCode}
+                  className={`button secondary transcript-code-wrap${wrapCode ? " is-active" : ""}`}
+                  onClick={toggleCodeWrap}
+                  type="button"
+                >
+                  {t(lang, "transcriptWrapCode")}
+                </button>
+              )}
             </div>
-            {!sourceMode && (
-              <button
-                aria-pressed={wrapCode}
-                className={`button secondary transcript-code-wrap${wrapCode ? " is-active" : ""}`}
-                onClick={toggleCodeWrap}
-                type="button"
-              >
-                {t(lang, "transcriptWrapCode")}
-              </button>
-            )}
             {latestCompaction &&
               !transcriptLoading &&
               !transcriptError &&

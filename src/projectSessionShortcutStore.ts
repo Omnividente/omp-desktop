@@ -10,6 +10,7 @@ type SessionIdentity = Pick<SessionSummary, "filePath" | "id" | "cwd" | "created
 export type ProjectShortcutSnapshot =
   | { kind: "empty"; project: string; raw: null }
   | { kind: "stored"; project: string; raw: string; identity: SessionIdentity }
+  | { kind: "invalid"; project: string; raw: string }
   | { kind: "unavailable" }
 
 const fields = ["filePath", "id", "cwd", "createdAt"] as const
@@ -46,11 +47,16 @@ export function readProjectSessionShortcut(
   try {
     const raw = storage.getItem(key)
     if (raw === null) return { kind: "empty", project, raw }
-    if (raw.length > maxRecordChars) return { kind: "unavailable" }
-    const identity: unknown = JSON.parse(raw)
-    return validIdentity(identity) && canUseProjectShortcut(identity)
-      ? { kind: "stored", project, raw, identity }
-      : { kind: "unavailable" }
+    const invalid = { kind: "invalid", project, raw } as const
+    if (raw.length > maxRecordChars) return invalid
+    try {
+      const identity: unknown = JSON.parse(raw)
+      return validIdentity(identity) && canUseProjectShortcut(identity)
+        ? { kind: "stored", project, raw, identity }
+        : invalid
+    } catch {
+      return invalid
+    }
   } catch {
     return { kind: "unavailable" }
   }
@@ -83,6 +89,7 @@ export function writeProjectSessionShortcut(
 ): "saved" | "changed" | "unavailable" {
   const key = projectKey(project)
   if (!key || baseline.kind === "unavailable" || baseline.project !== project) return "unavailable"
+  if (baseline.kind === "invalid" && session !== null) return "unavailable"
   try {
     if (storage.getItem(key) !== baseline.raw) return "changed"
     if (session === null) {

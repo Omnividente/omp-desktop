@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, type MouseEvent, type RefObject } from "react"
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import { formatBytes, resourcePurposeLabel, resourceSeverityLabel } from "./resourceHealth"
-import type { ResourceHealthSnapshot, TerminalTab } from "./types"
+import { summarizeSessionStorage } from "./sessionStorage"
+import type { ResourceHealthSnapshot, TerminalTab, TerminalWorkingSet } from "./types"
 
 const DIALOG_FOCUSABLE_SELECTOR =
   'button:not([disabled]), summary, [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -12,8 +13,14 @@ interface ResourceHealthPanelProps {
   language: Lang
   onClose: () => void
   onFocusTerminal: (terminalId: string, processId: number) => boolean
+  onInspectMemory?: (terminalId: string, processId: number) => Promise<TerminalWorkingSet>
   onRefresh: () => void
   returnFocusRef: RefObject<HTMLButtonElement | null>
+  sessionInventory?: {
+    workspaces: Parameters<typeof summarizeSessionStorage>[0]
+    sessions: Parameters<typeof summarizeSessionStorage>[1]
+    incomplete: boolean
+  }
   snapshot: ResourceHealthSnapshot | null
   tabs: readonly Pick<TerminalTab, "id" | "label" | "cwd" | "processId" | "status">[]
 }
@@ -23,15 +30,51 @@ export function ResourceHealthPanel({
   language,
   onClose,
   onFocusTerminal,
+  onInspectMemory,
   onRefresh,
   returnFocusRef,
+  sessionInventory,
   snapshot,
   tabs,
 }: ResourceHealthPanelProps) {
+  const [detail, setDetail] = useState<{
+    terminalId: string
+    processId: number
+    sample?: TerminalWorkingSet | null
+  } | null>(null)
+  const memoryBusy = useRef(false)
+
+  async function inspectMemory(terminalId: string, processId: number) {
+    if (!onInspectMemory || memoryBusy.current) return
+    memoryBusy.current = true
+    setDetail({ terminalId, processId })
+    try {
+      const sample = await onInspectMemory(terminalId, processId)
+      setDetail({
+        terminalId,
+        processId,
+        sample: sample.terminalId === terminalId && sample.processId === processId ? sample : null,
+      })
+    } catch {
+      setDetail({ terminalId, processId, sample: null })
+    } finally {
+      memoryBusy.current = false
+    }
+  }
+
   const closeRef = useRef<HTMLButtonElement>(null)
   const restoreTriggerFocusRef = useRef(true)
   const panelRef = useRef<HTMLElement>(null)
   const tabById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs])
+  const inventoryWorkspaces = sessionInventory?.workspaces
+  const inventorySessions = sessionInventory?.sessions
+  const sessionStorage = useMemo(
+    () =>
+      inventoryWorkspaces && inventorySessions
+        ? summarizeSessionStorage(inventoryWorkspaces, inventorySessions)
+        : null,
+    [inventoryWorkspaces, inventorySessions],
+  )
 
   useEffect(() => {
     const returnFocusTarget = returnFocusRef.current
@@ -262,6 +305,50 @@ export function ResourceHealthPanel({
               ))}
             </section>
 
+            {sessionStorage && (
+              <details className="resource-card resource-session-storage">
+                <summary>{t(language, "resourceHistoryStorage")}</summary>
+                <p>{t(language, "resourceHistoryScope")}</p>
+                {sessionStorage.known > 0 ? (
+                  <p className="resource-storage-total">
+                    {t(language, "resourceHistoryTotal")
+                      .replace("{count}", String(sessionStorage.known))
+                      .replace("{bytes}", formatBytes(sessionStorage.totalBytes))}
+                  </p>
+                ) : (
+                  <p>{t(language, "resourceHistoryNoSizes")}</p>
+                )}
+                {(sessionStorage.unknown > 0 || sessionInventory?.incomplete) && (
+                  <p className="resource-error">{t(language, "resourceHistoryPartial")}</p>
+                )}
+                {sessionStorage.projects.length > 0 && (
+                  <>
+                    <h3>{t(language, "resourceHistoryProjects")}</h3>
+                    <ul>
+                      {sessionStorage.projects.map((project) => (
+                        <li key={project.key}>
+                          <span title={project.path}>{project.name}</span>
+                          <strong>{formatBytes(project.bytes)}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                    <h3>{t(language, "resourceHistoryLargest")}</h3>
+                    <ul>
+                      {sessionStorage.files.map((file) => (
+                        <li key={file.path}>
+                          <span title={file.path}>
+                            {file.title}
+                            <small>{file.projectName}</small>
+                          </span>
+                          <strong>{formatBytes(file.bytes)}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </details>
+            )}
+
             <section className="resource-group" aria-labelledby="resource-processes-title">
               <h3 id="resource-processes-title">{t(language, "resourceProcesses")}</h3>
               <div className="resource-process-list">
@@ -272,6 +359,12 @@ export function ResourceHealthPanel({
                       : undefined
                   const currentTab =
                     tab?.status === "running" && tab.processId === process.processId ? tab : null
+                  const rowDetail =
+                    currentTab &&
+                    detail?.terminalId === currentTab.id &&
+                    detail.processId === process.processId
+                      ? detail
+                      : null
                   return (
                     <div
                       className="resource-process"
@@ -307,6 +400,46 @@ export function ResourceHealthPanel({
                           <Icon name="terminal" size={13} />
                           {t(language, "resourceOpenTerminal")}
                         </button>
+                      )}
+                      {currentTab && onInspectMemory && (
+                        <button
+                          aria-label={`${t(language, "resourceInspectMemory")}: ${currentTab.label} · ${currentTab.cwd}`}
+                          aria-expanded={rowDetail !== null}
+                          className="button secondary resource-open-terminal"
+                          onClick={() => void inspectMemory(currentTab.id, process.processId)}
+                          disabled={detail !== null && detail.sample === undefined}
+                          type="button"
+                        >
+                          {t(language, "resourceInspectMemory")}
+                        </button>
+                      )}
+                      {rowDetail && (
+                        <div className="resource-working-set">
+                          {rowDetail.sample === undefined ? (
+                            <p role="status">{t(language, "resourceLoading")}</p>
+                          ) : !rowDetail.sample || rowDetail.sample.rows.length === 0 ? (
+                            <p role="status">{t(language, "resourceWorkingSetUnavailable")}</p>
+                          ) : (
+                            <>
+                              <p>{t(language, "resourceWorkingSetNote")}</p>
+                              {rowDetail.sample.partial && (
+                                <p role="status">{t(language, "resourceWorkingSetPartial")}</p>
+                              )}
+                              <ul aria-label={t(language, "resourceInspectMemory")}>
+                                {rowDetail.sample.rows.map((row) => (
+                                  <li key={row.processId}>
+                                    <span>
+                                      PID {row.processId}
+                                      {row.processId === process.processId &&
+                                        ` · ${t(language, "resourceOmpProcess")}`}
+                                    </span>
+                                    <strong>{formatBytes(row.residentBytes)}</strong>
+                                  </li>
+                                ))}
+                              </ul>
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
                   )
