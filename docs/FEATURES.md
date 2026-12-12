@@ -10,7 +10,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Assign an optional group to an added project in the Projects rail to filter the list without switching projects or opening sessions.
 - Project sidebar with persisted recent workspaces. Use the star next to a project to keep it at the top, even after it leaves the recent list and if it has no session history. Up to 24 favorites are stored on this device. An unavailable folder listed only because it is a favorite stays visible so you can remove its star without opening it. Removing a project from the sidebar also clears its favorite. Toggling the star does not start OMP.
-- The **Quick navigation** button searches built-in screens: project overview, open-tab search, settings, resource details and runtime incidents. Use Ctrl/Cmd+Shift+P outside text fields and the terminal, then use Up/Down and Enter. It does not launch a new terminal or send input.
+- The **Quick navigation** button searches built-in screens: project overview, open-tab search, project message search, settings, resource details and runtime incidents. Use Ctrl/Cmd+Shift+P outside text fields and the terminal, then use Up/Down and Enter. It does not launch a new terminal or send input.
 
 - From **Git worktrees**, add a linked folder to Projects without switching projects or starting a terminal. Desktop rechecks the link before saving.
 - In **Git worktrees**, check and refresh the Git branch recorded for the selected folder. Detached HEAD shows a short commit. This reads local metadata without launching Git or OMP; a linked folder requires its main checkout to also be added to Desktop.
@@ -172,7 +172,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 ## Terminals and rendering
 
 - The terminal toolbar can set a different text size in each open tab (8–32 px). The Default option follows Settings; a tab override is not saved and does not change other tabs or restart Oh My Pi.
-- The top bar can reopen the last individually closed, known saved OMP session during the current Desktop run. Reopen starts a normal new terminal for the same saved history; earlier terminal output and unsent input are not restored. An unavailable or changed history is not replaced with another session.
+- **Recently closed tabs** in the top bar lists up to eight individually closed tabs with saved OMP sessions during the current Desktop run. Pick one to open a new terminal for the same history; the previous terminal output and unsent input are not restored. Unavailable or changed histories cannot be selected. Opening the list does not start OMP.
 - The pencil button gives the active terminal a temporary working name, even before a session is saved. The name is searchable alongside the automatic title, and Reset restores the automatic name. This changes neither the saved session title nor the running process; closing the tab discards its working name.
 - From the project overview, save one list of up to 16 running session tabs with discovered history across projects. After restarting Desktop, open any still-available history individually. Nothing starts automatically. The list is local to the Desktop profile; it stores only history identities, not input or terminal contents. Removing the list does not delete session files. Saving requires file identity support from the local filesystem; histories replaced since opening or saving are not silently reused.
 

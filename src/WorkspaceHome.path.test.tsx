@@ -234,3 +234,14 @@ it("routes clipboard failures through the real workspace host error callback", a
   await act(async () => copy().click())
   expect(props.onError).toHaveBeenCalledExactlyOnceWith("Synthetic host error")
 })
+
+it("resets the overview on project change but preserves the reading position on refresh", () => {
+  render()
+  const home = () => container.querySelector<HTMLElement>(".workspace-home")!
+  home().scrollTop = 320
+  render({ workspace: { ...props.workspace!, lastActive: 123 } })
+  expect(home().scrollTop).toBe(320)
+  render({ workspace: { ...props.workspace!, key: "another", path: "/synthetic/Another" } })
+  expect(home().scrollTop).toBe(0)
+  expect(props.onLaunch).not.toHaveBeenCalled()
+})

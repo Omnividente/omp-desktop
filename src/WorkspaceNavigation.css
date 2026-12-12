@@ -228,6 +228,7 @@
 
 .workspace-navigation-sessions .session-list {
   contain: size;
+  overflow-anchor: none;
   min-block-size: var(--session-list-min-height);
 }
 
@@ -251,6 +252,8 @@
 
 .workspace-navigation-sessions .session-header-actions {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   flex: none;
   gap: 2px;
 }
@@ -265,10 +268,27 @@
   color: var(--text-soft);
 }
 
-.workspace-navigation-sessions .new-session-button {
+.session-launch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-launch-actions .project-preset-actions {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.session-launch-actions .project-preset-actions > button:only-child {
+  flex: 1;
+}
+
+.workspace-navigation-sessions .session-launch-actions .new-session-button {
+  flex: 1 1 auto;
   width: auto;
   max-width: 100%;
-  min-height: max(32px, 1.5rem);
+  min-height: max(34px, 1.5rem);
   margin: 0;
   padding-inline: 7px;
   gap: 4px;
@@ -483,7 +503,8 @@
     width: 100%;
   }
 
-  .workspace-navigation-sessions .new-session-button {
+  .workspace-navigation-sessions .session-launch-actions .new-session-button {
+    flex: none;
     inline-size: 34px;
     min-height: 32px;
     padding: 0;
@@ -495,6 +516,53 @@
 
   .workspace-navigation-sessions .session-model-filter {
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+}
+
+@container workspace-rail (max-width: 16rem) {
+  .workspace-navigation-sessions .session-group-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workspace-navigation-sessions .session-group-actions button {
+    overflow-wrap: anywhere;
+  }
+  /* Keep the native labels available to assistive technology. */
+  .workspace-navigation-sessions .session-model-filter > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .workspace-navigation-sessions .session-filters .session-model-filter {
+    gap: 0;
+  }
+}
+
+@media (max-height: 800px) {
+  @container workspace-rail (max-width: 16rem) {
+    .workspace-navigation .rail-heading,
+    .workspace-navigation-sessions .workspace-session-heading h2,
+    .workspace-navigation-sessions .session-group-actions button {
+      line-height: 1.15;
+    }
+    .workspace-navigation-sessions .session-header {
+      gap: 4px;
+      padding-bottom: 2px;
+    }
+  }
+  @container workspace-rail (min-width: 260px) and (max-width: 16rem) {
+    .workspace-navigation .rail-toolbar {
+      grid-template-columns: minmax(0, 1fr) minmax(100px, 35%) 32px;
+    }
+    .workspace-navigation .project-search {
+      grid-column: 1 / 2;
+    }
+    .workspace-navigation .project-order {
+      grid-column: 2 / -1;
+    }
   }
 }
 

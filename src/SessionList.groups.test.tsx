@@ -524,3 +524,86 @@ it("clears the visible model filter to reveal a different pinned OMP model", asy
   expect(current.onLaunchSession).not.toHaveBeenCalled()
   expect(current.onLoadTranscript).not.toHaveBeenCalled()
 })
+
+it("starts a new filter or project at the top without moving the list on refresh", async () => {
+  const now = Date.now()
+  const data = sessions(150, "entry").map((row, i) => ({
+    ...row,
+    parentSessionPath: null,
+    model: i % 2 ? "one" : "two",
+    updatedAt: now - i,
+  }))
+  await render(props(data))
+  const list = container.querySelector<HTMLElement>(".session-list")!
+  const input = container.querySelector<HTMLInputElement>(".search-box input")!
+  input.focus()
+  await scroll(57 * 25)
+  await render({ search: "entry", visibleSessions: [...data] })
+  expect(list.scrollTop).toBe(0)
+  expect(titles()[0]).toBe("entry 0")
+  expect(document.activeElement).toBe(input)
+
+  await scroll(57 * 20)
+  const refreshed = data.map((row) => ({ ...row }))
+  await render({ allSessions: refreshed, visibleSessions: refreshed })
+  expect(list.scrollTop).toBe(57 * 20)
+  expect(titles()).not.toContain("entry 0")
+  const model = container.querySelector<HTMLSelectElement>(".session-model-filter select")!
+  await act(async () => {
+    model.value = JSON.stringify("two")
+    model.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(list.scrollTop).toBe(0)
+  expect(titles()[0]).toBe("entry 0")
+  await scroll(57 * 20)
+  const date = container.querySelector<HTMLSelectElement>(".session-date-filter select")!
+  await act(async () => {
+    date.value = "week"
+    date.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(list.scrollTop).toBe(0)
+  await scroll(57 * 20)
+  await render({ selectedWorkspacePath: "/another" })
+  expect(list.scrollTop).toBe(0)
+  expect(titles()[0]).toBe("entry 0")
+  expect(current.onLaunchSession).not.toHaveBeenCalled()
+})
+
+it("reports direct text matches independently of visible ancestors and total sessions", async () => {
+  const data = sessions(3, "chain")
+  await render({ ...props(data), search: "chain 0", visibleSessions: [data[0]] })
+  expect(titles()).toHaveLength(3)
+  const footer = container.querySelector(".session-footer")!
+  expect(footer.textContent).toContain("Matches: 1.")
+  expect(footer.textContent).toContain("Total sessions: 3")
+  await render({ search: "", visibleSessions: data })
+  expect(footer.textContent).toBe("Total sessions: 3")
+})
+
+it("stops chasing a clamped scroll position after clearing the search", async () => {
+  const data = sessions(150, "entry").map((row) => ({ ...row, parentSessionPath: null }))
+  await render({ ...props(data), search: "entry 0", visibleSessions: [data[0]] })
+  const list = container.querySelector<HTMLElement>(".session-list")!
+  // Simulate a WebView that cannot scroll to a row while the spacers are resizing.
+  const write = vi.fn()
+  Object.defineProperty(list, "scrollTop", { configurable: true, get: () => 0, set: write })
+  const target = container.querySelector<HTMLElement>(".session-select")!
+  await act(async () => {
+    target.focus()
+    target.click()
+  })
+  await render({ search: "", selectedSessionId: data[0].id, visibleSessions: data })
+  expect(write).toHaveBeenCalled()
+  write.mockClear()
+  for (let frame = 0; frame < 5; frame++) {
+    await act(async () => {
+      list.dispatchEvent(new Event("scroll"))
+      const scheduled = [...frames.values()]
+      frames.clear()
+      for (const callback of scheduled) callback(performance.now())
+    })
+  }
+  expect(write).not.toHaveBeenCalled()
+  expect(titles()[0]).toBe("entry 149")
+  expect(current.onLaunchSession).not.toHaveBeenCalled()
+})

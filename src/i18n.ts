@@ -207,6 +207,7 @@ export const UI_TEXT = {
     navigationEmpty: "Ничего не найдено",
     navigationWorkspaceKeywords: "главная домашняя проект сессии",
     navigationTabsKeywords: "терминалы вкладки поиск",
+    navigationDialogueKeywords: "диалог история текст фраза переписка",
     navigationSettingsKeywords: "параметры модели конфигурация",
     navigationResourcesKeywords: "память процессор нагрузка диск",
     resourceDetails: "Открыть сведения о ресурсах",
@@ -232,7 +233,9 @@ export const UI_TEXT = {
     savedWorkTabsOpen: "Открыть сохранённую вкладку",
     savedWorkTabsFocus: "Перейти к открытой вкладке",
     savedWorkTabsMissing: "История недоступна или изменилась.",
-    reopenClosedSession: "Вернуть последнюю закрытую сессию",
+    reopenClosedSession: "Недавно закрытые вкладки",
+    recentlyClosedHelp:
+      "Выберите сохранённую сессию. Откроется новый терминал; старый вывод и неотправленный ввод не вернутся.",
     savedSessionClosedWithoutReopen:
       "Вкладка закрыта. Повторное открытие недоступно: завершение OMP не подтверждено.",
     reopenClosedSessionUnavailable:
@@ -353,6 +356,8 @@ export const UI_TEXT = {
     projectDialogueAllScope:
       "До {count} недавних сессий на все видимые проекты. Длинные истории проверяются частично.",
     projectDialogueQuery: "Фраза из сообщения",
+    projectDialogueKeyboardResults:
+      "Из поля поиска нажмите ↓, чтобы перейти к результатам. Стрелки выбирают результат, Enter открывает его.",
     projectDialogueSubmit: "Найти",
     projectDialogueBusy: "Поиск…",
     projectDialogueNoSessions: "Нет сессий с сообщениями.",
@@ -1630,6 +1635,7 @@ export const UI_TEXT = {
     navigationEmpty: "No matching screens",
     navigationWorkspaceKeywords: "home project overview sessions",
     navigationTabsKeywords: "terminals switch tabs search",
+    navigationDialogueKeywords: "chat conversation transcript history text phrase",
     navigationSettingsKeywords: "preferences models configuration",
     navigationResourcesKeywords: "memory cpu disk load",
     resourceDetails: "Open resource details",
@@ -1656,7 +1662,9 @@ export const UI_TEXT = {
     savedWorkTabsOpen: "Open saved tab",
     savedWorkTabsFocus: "Go to open tab",
     savedWorkTabsMissing: "The session history is unavailable or has changed.",
-    reopenClosedSession: "Reopen last closed session",
+    reopenClosedSession: "Recently closed tabs",
+    recentlyClosedHelp:
+      "Choose a saved session to open in a new terminal. Previous output and unsent input aren’t restored.",
     savedSessionClosedWithoutReopen:
       "Tab closed. Reopening is unavailable because OMP exit could not be confirmed.",
     reopenClosedSessionUnavailable:
@@ -1779,6 +1787,8 @@ export const UI_TEXT = {
     projectDialogueAllScope:
       "Up to {count} recent sessions across all visible projects. Long histories are searched in part.",
     projectDialogueQuery: "Text from a message",
+    projectDialogueKeyboardResults:
+      "From the search field, press ↓ to reach results. Use the arrow keys to move and Enter to open.",
     projectDialogueSubmit: "Search",
     projectDialogueBusy: "Searching…",
     projectDialogueNoSessions: "No sessions with messages.",
@@ -3083,6 +3093,7 @@ export const UI_TEXT = {
     navigationEmpty: "没有匹配的界面",
     navigationWorkspaceKeywords: "首页 项目 概览 会话",
     navigationTabsKeywords: "终端 切换 标签页 搜索",
+    navigationDialogueKeywords: "会话 对话 记录 文本 短语",
     navigationSettingsKeywords: "首选项 模型 配置",
     navigationResourcesKeywords: "内存 处理器 磁盘 负载",
     resourceDetails: "打开资源详情",
@@ -3106,7 +3117,8 @@ export const UI_TEXT = {
     savedWorkTabsOpen: "打开已保存的标签页",
     savedWorkTabsFocus: "转到已打开的标签页",
     savedWorkTabsMissing: "会话记录不可用或已更改。",
-    reopenClosedSession: "重新打开上次关闭的会话",
+    reopenClosedSession: "最近关闭的标签页",
+    recentlyClosedHelp: "选择一个已保存的会话，在新终端中打开。不会恢复之前的输出或未发送的输入。",
     savedSessionClosedWithoutReopen: "标签页已关闭。由于无法确认 OMP 已退出，不能重新打开。",
     reopenClosedSessionUnavailable: "找不到已保存的会话，或会话已更改。请刷新会话列表。",
     workspaceFolderMissing: "找不到文件夹",
@@ -3215,6 +3227,7 @@ export const UI_TEXT = {
     projectDialogueAllScope:
       "在所有可见项目中共搜索最近 {count} 个会话。较长的历史记录仅搜索部分内容。",
     projectDialogueQuery: "消息中的文字",
+    projectDialogueKeyboardResults: "在搜索框中按 ↓ 跳到结果。用方向键切换结果，按 Enter 打开。",
     projectDialogueSubmit: "搜索",
     projectDialogueBusy: "搜索中…",
     projectDialogueNoSessions: "没有包含消息的会话。",

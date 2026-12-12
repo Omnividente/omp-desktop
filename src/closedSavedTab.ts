@@ -33,3 +33,26 @@ export function resolveClosedSavedTab(
     ) ?? null
   )
 }
+
+export const RECENTLY_CLOSED_LIMIT = 8
+
+export interface RecentlyClosedTab {
+  identity: SavedSessionIdentity
+  sequence: number
+}
+
+export function closedSessionKey(identity: SavedSessionIdentity): string {
+  return JSON.stringify([identity.id, identity.filePath, identity.cwd, identity.createdAt])
+}
+
+/** Close order is set at confirmation, not when asynchronous teardown finishes. */
+export function recordClosedTab(
+  records: readonly RecentlyClosedTab[],
+  entry: RecentlyClosedTab,
+  confirmedExit: boolean,
+): RecentlyClosedTab[] {
+  const identity = closedSessionKey(entry.identity)
+  const others = records.filter((record) => closedSessionKey(record.identity) !== identity)
+  if (!confirmedExit) return others
+  return [...others, entry].sort((a, b) => b.sequence - a.sequence).slice(0, RECENTLY_CLOSED_LIMIT)
+}

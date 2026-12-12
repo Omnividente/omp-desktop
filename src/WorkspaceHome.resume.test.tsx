@@ -89,3 +89,58 @@ it.each(["en", "ru"] as const)("labels the Home resume target without changing i
     container.remove()
   }
 })
+
+it("reveals the newly selected session without taking focus or following metadata refreshes", () => {
+  const rootNode = document.createElement("div")
+  document.body.append(rootNode)
+  const root = createRoot(rootNode)
+  const latest = session("latest", 2)
+  const older = session("older", 1)
+  const props: ComponentProps<typeof WorkspaceHome> = {
+    primaryActionRef: { current: null },
+    workspace: {
+      key: "/synthetic",
+      path: "/synthetic",
+      name: "Synthetic",
+      sessionCount: 2,
+      lastActive: 2,
+      pinned: false,
+    },
+    sessions: [latest, older],
+    selectedSession: null,
+    runtime: {
+      platform: "linux",
+      arch: "x64",
+      language: "en",
+      ompAvailable: true,
+      ompExecutable: "omp",
+      ompVersion: null,
+      sessionRoot: "/synthetic/sessions",
+    },
+    launching: null,
+    lang: "en",
+    onLaunch: vi.fn(),
+    onReadTranscript: vi.fn(),
+    onError: vi.fn(),
+    onReveal: vi.fn(),
+    onOpenFolder: vi.fn(),
+  }
+  try {
+    act(() => root.render(<WorkspaceHome {...props} />))
+    const panel = rootNode.querySelector<HTMLElement>(".workspace-continuation")!
+    panel.scrollIntoView = vi.fn()
+    const previous = rootNode.querySelector<HTMLButtonElement>(".workspace-new")!
+    previous.focus()
+    act(() => root.render(<WorkspaceHome {...props} selectedSession={older} />))
+    expect(panel.scrollIntoView).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(previous)
+    act(() =>
+      root.render(<WorkspaceHome {...props} selectedSession={{ ...older, updatedAt: 4 }} />),
+    )
+    expect(panel.scrollIntoView).toHaveBeenCalledOnce()
+    expect(props.onLaunch).not.toHaveBeenCalled()
+  } finally {
+    act(() => root.unmount())
+    rootNode.remove()
+  }
+})
