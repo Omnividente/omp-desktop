@@ -346,6 +346,8 @@ export const UI_TEXT = {
     projectDialogueTitle: "Поиск по сообщениям проекта",
     projectDialogueWorkspace: "Где искать",
     projectDialogueQuery: "Фраза из сообщения",
+    projectDialogueKeyboardResults:
+      "Из поля поиска нажмите ↓, чтобы перейти к результатам. Стрелки выбирают результат, Enter открывает его.",
     projectDialogueSubmit: "Найти",
     projectDialogueBusy: "Поиск…",
     projectDialogueNoSessions: "Нет сессий с сообщениями.",
@@ -1749,6 +1751,8 @@ export const UI_TEXT = {
     projectDialogueTitle: "Search project messages",
     projectDialogueWorkspace: "Search in",
     projectDialogueQuery: "Text from a message",
+    projectDialogueKeyboardResults:
+      "From the search field, press ↓ to reach results. Use the arrow keys to move and Enter to open.",
     projectDialogueSubmit: "Search",
     projectDialogueBusy: "Searching…",
     projectDialogueNoSessions: "No sessions with messages.",
@@ -3159,6 +3163,7 @@ export const UI_TEXT = {
     projectDialogueTitle: "搜索项目消息",
     projectDialogueWorkspace: "搜索范围",
     projectDialogueQuery: "消息中的文字",
+    projectDialogueKeyboardResults: "在搜索框中按 ↓ 跳到结果。用方向键切换结果，按 Enter 打开。",
     projectDialogueSubmit: "搜索",
     projectDialogueBusy: "搜索中…",
     projectDialogueNoSessions: "没有包含消息的会话。",
