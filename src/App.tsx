@@ -3954,6 +3954,8 @@ function App() {
       setNavigationFocusWorkspace(true)
     } else if (where === "tabs") {
       if (tabsRef.current.length) setNavigationTabPickerOpen(true)
+    } else if (where === "dialogue") {
+      if (selectedWorkspace) setDialogueSearchWorkspaceKey(selectedWorkspace.key)
     } else if (where === "settings") {
       setSettingsOpenedAt(Date.now())
     } else if (where === "resources") {
@@ -4677,6 +4679,7 @@ function App() {
           available={[
             ...(selectedWorkspace ? ["workspace" as const] : []),
             ...(tabs.length ? ["tabs" as const] : []),
+            ...(selectedWorkspace ? ["dialogue" as const] : []),
             "settings",
             "resources",
             "incidents",
