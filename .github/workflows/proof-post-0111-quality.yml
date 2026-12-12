@@ -1,0 +1,12 @@
+name: Post-0.11.1 candidate exact Quality Gate
+on:
+  push:
+    branches: [dot/proof-post-0111-quality]
+    paths: ['.github/workflows/proof-post-0111-quality.yml']
+permissions:
+  contents: read
+jobs:
+  quality:
+    uses: Omnividente/omp-desktop/.github/workflows/pr.yml@cf1061f92408227a36cb55bd2290112471b18273
+    with:
+      ref: de4c09721d7b7c0bc8b2841320773c0225f42c44
