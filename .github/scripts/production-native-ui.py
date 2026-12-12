@@ -99,14 +99,13 @@ HEADER_BRAND = re.compile(r"\bOMP\s*Desktop(?=\b|v[0-9])")
 HEADER_VERSION = re.compile(r"\bOMP\s*Desktop\s*v?(" + VERSION + r")(?![\w.+-])")
 
 
-def match_terminal_pixels(image_path, patterns, tesseract, *, full_height=False):
+def match_terminal_pixels(image_path, patterns, tesseract):
     from PIL import Image, ImageOps
 
     with Image.open(image_path) as image:
         width, height = image.size
-        # In the small Windows VM work area the prompt can extend below 94%.
-        bottom = height if full_height else int(height * .94)
-        crop = image.convert("RGB").crop((int(width * .25), int(height * .12), width, bottom))
+        # Keep the last terminal row even when expanding an answer moves the prompt down.
+        crop = image.convert("RGB").crop((int(width * .25), int(height * .12), width, height))
     for contrast in (False, True):
         # Contrast changes how OCR segments glyphs next to the caret. The same
         # capture and complete pattern are required in either pass.
@@ -886,9 +885,7 @@ def main(q):
         with tempfile.TemporaryDirectory(prefix="native-ocr-", dir=root) as temp:
             image_path = Path(temp) / "surface.png"
             capture(image_path)
-            pass_name = match_terminal_pixels(
-                image_path, q["patterns"], q["tesseract"], full_height=windows,
-            )
+            pass_name = match_terminal_pixels(image_path, q["patterns"], q["tesseract"])
             identity["terminalObservation"] = q["label"]
         identity["method"] = f"native-window crop, 2x LANCZOS screenshot OCR ({pass_name}); raw text not retained"
     elif operation == "runtime-process":
