@@ -3267,10 +3267,22 @@ function App() {
         )
         const announced = discoveredSessionsRef.current.get(terminalId)
         const latest = tabsRef.current.find((candidate) => candidate.id === terminalId)
+        // A fresh tab can bind its first file while Rust is already verifying
+        // the switch against that file. A speculative fresh response has no path.
+        const firstConfirmedBinding =
+          tab.sessionPath === null && announced && runtime.sessionPath === announced.filePath
+            ? announced
+            : null
+        const hasCurrentBinding = (candidate: TerminalTab) =>
+          sameBinding(candidate) ||
+          (firstConfirmedBinding !== null &&
+            candidate.sessionId === firstConfirmedBinding.id &&
+            candidate.sessionPath === firstConfirmedBinding.filePath)
         const superseded =
           !latest ||
-          !sameBinding(latest) ||
-          (announced &&
+          !hasCurrentBinding(latest) ||
+          (!firstConfirmedBinding &&
+            announced &&
             announced !== initialDiscovery &&
             (announced.id !== tab.sessionId || announced.filePath !== tab.sessionPath))
         if (!superseded) {
@@ -3282,7 +3294,8 @@ function App() {
         setTabs((current) =>
           current.map((candidate) => {
             if (candidate.id !== terminalId) return candidate
-            if (superseded || !sameBinding(candidate)) return { ...candidate, switching: false }
+            if (superseded || !hasCurrentBinding(candidate))
+              return { ...candidate, switching: false }
             return {
               ...candidate,
               switching: false,

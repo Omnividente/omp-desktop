@@ -1408,6 +1408,67 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("uses a verified switch response for the first history bound during the switch", async () => {
+    const fixture = config("Initial")
+    fixture.defaultThinkingLevel = "persistent"
+    fixture.models[0].thinking = ["medium", "persistent"]
+    fixture.models.push({
+      ...fixture.models[0],
+      id: "secondary",
+      name: "Secondary",
+      selector: "provider/secondary",
+      thinking: ["low", "medium", "max"],
+    })
+    vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+    await act(async () => root.render(<App />))
+    await act(async () => element(".new-session-button").click())
+    const switchResult = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+    vi.mocked(api.switchTerminal).mockReturnValueOnce(switchResult.promise)
+    await act(async () => {
+      const model = element<HTMLSelectElement>(".session-model-select")
+      model.value = "provider/secondary"
+      model.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(api.switchTerminal).toHaveBeenCalledTimes(1)
+
+    const emitSession = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+    const firstPath = "C:/fixture/project/first-created.jsonl"
+    await act(async () =>
+      emitSession({
+        event: "pty-session",
+        id: 2,
+        payload: {
+          terminalId: started.terminalId,
+          session: {
+            ...bootstrap.sessions[0],
+            id: "first-created",
+            filePath: firstPath,
+            model: "provider/Initial",
+            thinkingLevel: "persistent",
+            configuredThinkingLevel: "persistent",
+          },
+        },
+      }),
+    )
+    expect(element<HTMLSelectElement>(".session-thinking-select").disabled).toBe(true)
+    const runtime = {
+      terminalId: started.terminalId,
+      model: "provider/secondary",
+      modelRole: "default",
+      thinkingLevel: "medium",
+      configuredThinkingLevel: "medium",
+      thinkingReset: false,
+      sessionPath: firstPath,
+    }
+    await act(async () => switchResult.resolve(runtime))
+    expect(element<HTMLSelectElement>(".session-model-select").value).toBe("provider/secondary")
+    expect(element<HTMLSelectElement>(".session-thinking-select").value).toBe("medium")
+    expect(element<HTMLSelectElement>(".session-thinking-select").disabled).toBe(false)
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+  })
+
   it("classifies saved answers and visits in order even with held runtime frames", async () => {
     await mountAndResume()
     vi.mocked(api.startTerminal).mockResolvedValueOnce({

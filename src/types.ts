@@ -602,6 +602,7 @@ export interface TerminalRuntime {
   thinkingLevel: string | null
   configuredThinkingLevel: string | null
   thinkingReset?: boolean
+  sessionPath?: string
 }
 
 export type SwitchInputRecoveryState = "pending" | "sending" | "failedSend"

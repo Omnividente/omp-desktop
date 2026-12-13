@@ -1222,6 +1222,8 @@ pub struct TerminalRuntime {
     pub thinking_level: Option<String>,
     pub configured_thinking_level: Option<String>,
     pub thinking_reset: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2450,6 +2452,7 @@ fn perform_terminal_switch(
             .configured_thinking_level
             .or_else(|| request.thinking_level.clone()),
         thinking_reset: runtime.thinking_reset,
+        session_path: Some(resume_path.to_owned()),
     })
 }
 
@@ -2526,6 +2529,7 @@ fn pending_fresh_switch_plan(
             configured_thinking_level: configured_thinking_level
                 .or_else(|| request.thinking_level.clone()),
             thinking_reset: runtime.thinking_reset,
+            session_path: None,
         },
     ))
 }
@@ -7401,6 +7405,7 @@ mod tests {
         assert_eq!(runtime.model, "provider/model");
         assert_eq!(runtime.thinking_level.as_deref(), Some("max"));
         assert_eq!(runtime.configured_thinking_level.as_deref(), Some("max"));
+        assert!(runtime.session_path.is_none());
     }
 
     #[test]
