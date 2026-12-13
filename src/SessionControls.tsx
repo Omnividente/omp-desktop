@@ -99,13 +99,10 @@ export function SessionControls({
   const selectedModel = configured.model
   const baseModel = configured.base
   const resumeUnconfirmed = !!tab.resumeModelUnconfirmed
-  const modelLabel = (name: string) =>
-    resumeUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
-  const modelTitle = t(lang, resumeUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
   const thinkingOptions = thinkingOptionsForModel(selectedModel)
+  const reportedThinking = tab.currentThinkingConfigured ?? tab.currentThinking
   const preferredThinking =
-    tab.currentThinkingConfigured ??
-    tab.currentThinking ??
+    reportedThinking ??
     (!tab.currentModel ? requested?.thinkingLevel : null) ??
     configured.thinking ??
     ompConfig.defaultThinkingLevel
@@ -114,6 +111,25 @@ export function SessionControls({
     thinkingOptions,
     ompConfig.defaultThinkingLevel,
   )
+
+  // A late catalogue or model-only event cannot confirm the requested
+  // startup effort. Keep the preset or default-role suffix in mind.
+  const startupThinking =
+    requested?.thinkingLevel ??
+    sessionModelSelection(chatModels, defaultSelector).thinking ??
+    ompConfig.defaultThinkingLevel
+  const unconfirmedStartupPersistent =
+    reportedThinking == null &&
+    !tab.currentThinkingReset &&
+    (preferredThinking === "persistent" || startupThinking === "persistent")
+  const modelUnconfirmed = resumeUnconfirmed || unconfirmedStartupPersistent
+  const modelLabel = (name: string) =>
+    modelUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
+  const modelTitle = t(lang, modelUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
+  const thinkingUnconfirmed =
+    tab.currentThinkingReset ||
+    unconfirmedStartupPersistent ||
+    (resumeUnconfirmed && preferredThinking === "persistent")
 
   const normalizedQuery = modelQuery.trim().normalize("NFC").toLocaleLowerCase()
   const matchingModels = normalizedQuery
@@ -135,13 +151,17 @@ export function SessionControls({
   )
 
   const recoveryPending = tab.switchRecovery !== null
-  const modelControlsDisabled = tab.switching || tab.primaryProviderPinPending || recoveryPending
+  const modelControlsDisabled =
+    tab.switching ||
+    tab.primaryProviderPinPending ||
+    recoveryPending ||
+    unconfirmedStartupPersistent
   const closeModelSearch = () => {
     setModelQuery("")
     setModelSearchOpen(false)
   }
   const switchSelection = (model: string, thinking: string | null) => {
-    if (!model || tab.switching || tab.primaryProviderPinPending || recoveryPending) return
+    if (!model || modelControlsDisabled) return
     onSwitch(tab.id, model, thinking)
   }
 
@@ -153,6 +173,14 @@ export function SessionControls({
     if (candidates.length !== 1 || !candidates[0].available) return
     const nextModel = candidates[0]
     const nextOptions = thinkingOptionsForModel(nextModel)
+    // An unsupported opt-in must not turn into a different explicit effort.
+    if (
+      thinkingUnconfirmed ||
+      (preferredThinking === "persistent" && !nextOptions.includes("persistent"))
+    ) {
+      switchSelection(nextModel.selector, null)
+      return
+    }
     const nextThinking = normalizeThinkingLevel(
       currentThinking,
       nextOptions,
@@ -163,7 +191,11 @@ export function SessionControls({
 
   const handleThinkingChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const nextThinking = event.target.value
-    if (nextThinking === currentThinking || !thinkingOptions.includes(nextThinking)) {
+    if (
+      thinkingUnconfirmed ||
+      nextThinking === currentThinking ||
+      !thinkingOptions.includes(nextThinking)
+    ) {
       return
     }
     switchSelection(baseModel, nextThinking)
@@ -324,14 +356,22 @@ export function SessionControls({
             tab.switching ||
             tab.primaryProviderPinPending ||
             recoveryPending ||
+            thinkingUnconfirmed ||
             thinkingOptions.length === 0
           }
           onChange={handleThinkingChange}
-          title={t(lang, "sessionThinking")}
-          value={currentThinking ?? ""}
+          title={t(
+            lang,
+            thinkingUnconfirmed && thinkingOptions.length > 0
+              ? "thinkingUnconfirmedHint"
+              : "sessionThinking",
+          )}
+          value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
         >
           {thinkingOptions.length === 0 ? (
             <option value="">{t(lang, "thinkingUnavailable")}</option>
+          ) : thinkingUnconfirmed ? (
+            <option value="">{t(lang, "thinkingUnconfirmed")}</option>
           ) : (
             thinkingOptions.map((level) => (
               <option key={level} value={level}>

@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { Terminal } from "@xterm/xterm"
 import { TerminalView } from "./TerminalView"
-import { openContentLink } from "./api"
+import { openContentLink, writeTerminal } from "./api"
 import { forgetTerminalContinuity } from "./terminalContinuity"
 import type { PtyOutputEvent, TerminalTab } from "./types"
 
@@ -336,4 +336,105 @@ it.each([
   expect(openContentLink).toHaveBeenCalledTimes(1)
   mouse("mousemove", 355)
   expect(terminal.getSelection()).toBe(selected)
+})
+
+function pointer(type: string, buttons: number, options?: MouseEventInit) {
+  const event = new MouseEvent(type, { bubbles: true, button: 0, buttons, ...options })
+  Object.defineProperties(event, { pointerType: { value: "mouse" }, pointerId: { value: 1 } })
+  act(() => {
+    container.querySelector(".xterm-screen")!.dispatchEvent(event)
+  })
+}
+
+it.each(["blur", "pointerup", "pointercancel", "pointermove", "tab switch", "hidden"])(
+  "ends xterm's unfinished selection on %s without mouseup",
+  async (end) => {
+    await act(
+      async () =>
+        new Promise<void>((resolve) => terminal.write("0123456789 some more output\r\n", resolve)),
+    )
+    pointer("pointerdown", 1)
+    mouse("mousedown", 25, 1)
+    mouse("mousemove", 75, 1)
+    const selected = terminal.getSelection()
+    expect(selected).toBe("23456")
+    if (end === "blur")
+      act(() => {
+        window.dispatchEvent(new Event("blur"))
+      })
+    else if (end === "tab switch")
+      await act(async () =>
+        root.render(
+          <TerminalView
+            tab={tab}
+            active={false}
+            focusRequestSequence={0}
+            language="en"
+            terminalFontFamily="monospace"
+            terminalFontSize={14}
+            platform="linux"
+            onExit={() => undefined}
+            onError={() => undefined}
+            onReady={() => undefined}
+          />,
+        ),
+      )
+    else if (end === "hidden") {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true)
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+    } else pointer(end, 0)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    mouse("mousemove", 215)
+    expect(terminal.getSelection()).toBe("")
+    expect(writeTerminal).not.toHaveBeenCalled()
+    expect(document.querySelector(".content-action-menu")).toBeNull()
+  },
+)
+
+it("lets ordinary pointer releases complete the selection and open the copy menu", async () => {
+  await act(
+    async () =>
+      new Promise<void>((resolve) => terminal.write("0123456789 some more output\r\n", resolve)),
+  )
+  pointer("pointerdown", 1)
+  mouse("mousedown", 25, 1)
+  mouse("mousemove", 75, 1)
+  pointer("pointerup", 0)
+  mouse("mouseup", 75)
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  expect(terminal.getSelection()).toBe("23456")
+  expect(document.querySelector(".content-action-menu button svg")).not.toBeNull()
+  expect(writeTerminal).not.toHaveBeenCalled()
+})
+
+it("cancels a retargeted Alt release outside the terminal before xterm gets mouseup", async () => {
+  await act(
+    async () =>
+      new Promise<void>((resolve) => terminal.write("0123456789 some more output", resolve)),
+  )
+  pointer("pointerdown", 1)
+  mouse("mousedown", 25, 1)
+  mouse("mousemove", 75, 1)
+  expect(terminal.getSelection()).toBe("23456")
+  pointer("pointerup", 0, { altKey: true, clientX: 25, clientY: -10 })
+  // No timeout: a compatibility mouseup follows pointerup in the same task.
+  expect(terminal.getSelection()).toBe("")
+  const retargeted = new MouseEvent("mouseup", {
+    altKey: true,
+    bubbles: true,
+    button: 0,
+    clientX: 25,
+    clientY: -10,
+  })
+  act(() => {
+    container.querySelector(".xterm-screen")!.dispatchEvent(retargeted)
+  })
+  expect(writeTerminal).not.toHaveBeenCalled()
+  expect(document.querySelector(".content-action-menu")).toBeNull()
 })

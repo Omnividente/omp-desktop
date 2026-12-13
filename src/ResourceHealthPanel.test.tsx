@@ -115,6 +115,47 @@ describe("resource terminal context", () => {
     )
   }
 
+  it("keeps the open history ranking through resource refresh and measurement failure", async () => {
+    const inventory: Parameters<typeof ResourceHealthPanel>[0]["sessionInventory"] = {
+      workspaces: [{ key: "a", name: "Alpha", path: "/alpha" }],
+      sessions: [
+        {
+          projectKey: "a",
+          title: "Alpha history",
+          filePath: "/sessions/a.jsonl",
+          fileSizeBytes: 4096,
+        },
+      ],
+      incomplete: false,
+    }
+    await render([], snapshot(), "en", null, inventory)
+    const details = container.querySelector<HTMLDetailsElement>(".resource-session-storage")!
+    await act(async () => details.querySelector("summary")!.click())
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain("Alpha history")
+
+    const refresh = container.querySelector<HTMLButtonElement>(".resource-panel-footer button")!
+    await act(async () => refresh.click())
+    expect(onRefresh).toHaveBeenCalledOnce()
+    await render([], null, "en", null, inventory)
+    expect(container.textContent).toContain(t("en", "resourceLoading"))
+    expect(container.querySelector(".resource-session-storage")).toBe(details)
+    expect(details.open).toBe(true)
+    expect(container.querySelector(".resource-process-list")).toBeNull()
+
+    await render([], null, "en", "Fixture measurement failed", inventory)
+    expect(container.textContent).toContain("Fixture measurement failed")
+    expect(container.querySelector(".resource-session-storage")).toBe(details)
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain("Alpha history")
+    expect(container.querySelector(".resource-process-list")).toBeNull()
+
+    await render([], snapshot(), "en", null, inventory)
+    expect(container.querySelector(".resource-session-storage")).toBe(details)
+    expect(details.open).toBe(true)
+    expect(container.querySelector(".resource-process-list")).not.toBeNull()
+  })
+
   it("shows a collapsed read-only ranking with partial coverage and no hidden titles", async () => {
     await render([], snapshot(), "en", null, {
       workspaces: [{ key: "a", name: "Alpha", path: "/alpha" }],
@@ -475,6 +516,58 @@ describe("resource terminal context", () => {
     expect(container.querySelector(".resource-working-set")?.textContent).toContain("16.0 KiB")
     expect(onRefresh).not.toHaveBeenCalled()
   })
+
+  it.each(["finished", "pending"] as const)(
+    "drops the %s manual memory measurement after a Resources refresh with the same PID",
+    async (when) => {
+      let finish!: (sample: TerminalWorkingSet) => void
+      const onInspectMemory = vi.fn(
+        () =>
+          new Promise<TerminalWorkingSet>((resolve) => {
+            finish = resolve
+          }),
+      )
+      const initial = snapshot()
+      const refreshed = snapshot([
+        { source: "omp", terminalId: first.id, processId: 101, residentBytes: 16 * 1024 },
+      ])
+      const memory = () =>
+        container.querySelector<HTMLButtonElement>('button[aria-label^="Process memory:"]')!
+      const refresh = () =>
+        [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => button.textContent === "Refresh measurements",
+        )!
+      const old = {
+        terminalId: first.id,
+        processId: 101,
+        rows: [{ processId: 909, residentBytes: 1024 }],
+        partial: false,
+      }
+      await render([first], initial, "en", null, undefined, onInspectMemory)
+      await act(async () => memory().click())
+      if (when === "finished") {
+        await act(async () => finish(old))
+        expect(container.querySelector(".resource-working-set")?.textContent).toContain("PID 909")
+      }
+
+      await act(async () => refresh().click())
+      expect(onRefresh).toHaveBeenCalledOnce()
+      await render([first], null, "en", null, undefined, onInspectMemory)
+      await render([first], refreshed, "en", null, undefined, onInspectMemory)
+      if (when === "pending") await act(async () => finish(old))
+      expect(container.textContent).toContain("16.0 KiB")
+      expect(container.querySelector(".resource-working-set")).toBeNull()
+      expect(onInspectMemory).toHaveBeenCalledExactlyOnceWith(first.id, 101)
+
+      expect(memory().disabled).toBe(false)
+      await act(async () => memory().click())
+      await act(async () => finish({ ...old, rows: [{ processId: 808, residentBytes: 4096 }] }))
+      expect(onInspectMemory).toHaveBeenCalledTimes(2)
+      const details = container.querySelector(".resource-working-set")
+      expect(details?.textContent).toContain("PID 808")
+      expect(details?.textContent).not.toContain("PID 909")
+    },
+  )
 
   it("does not display a late result on another tab or a restarted tab", async () => {
     let finish!: (sample: TerminalWorkingSet) => void

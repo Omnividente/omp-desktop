@@ -220,6 +220,7 @@ type SessionLaunchTarget = Pick<
   | "model"
   | "thinkingLevel"
   | "configuredThinkingLevel"
+  | "thinkingReset"
   | "primaryProviderPinned"
 > & { createdAt?: string }
 
@@ -400,7 +401,10 @@ function App() {
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
   const runtimeModelsRef = useRef(
-    new Map<string, Pick<TerminalTab, "currentModel" | "currentModelRole">>(),
+    new Map<
+      string,
+      Pick<TerminalTab, "currentModel" | "currentModelRole" | "firstVerifiedSwitch">
+    >(),
   )
   const unpublishedTerminalIdsRef = useRef(new Set<string>())
   const explicitResumeTerminalIdsRef = useRef(new Set<string>())
@@ -430,7 +434,9 @@ function App() {
   const incidentCenterTriggerRef = useRef<HTMLButtonElement>(null)
   const endedRuntimeTerminalIdsRef = useRef<string[]>([])
   const pendingProxyErrorsRef = useRef(new Set<string>())
-  const discoveredSessionsRef = useRef(new Map<string, SessionSummary>())
+  const discoveredSessionsRef = useRef(
+    new Map<string, SessionSummary & { runtimeSnapshotEnd?: number }>(),
+  )
   const earlyRuntimeRef = useRef(
     new Map<
       string,
@@ -1559,8 +1565,8 @@ function App() {
     const unlistenSession = listen<PtySessionEvent>("pty-session", ({ payload: event }) => {
       if (disposed) return
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
-      const { session, toolApprovalScope } = event
-      discoveredSessionsRef.current.set(event.terminalId, session)
+      const { session, toolApprovalScope, runtimeSnapshotEnd } = event
+      discoveredSessionsRef.current.set(event.terminalId, { ...session, runtimeSnapshotEnd })
       keepAnswerPaths((id, path) => id !== event.terminalId || path === session.filePath)
       const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
       if (pendingLaunch?.startupModel) {
@@ -1589,18 +1595,27 @@ function App() {
             prior?.toolApprovalPendingScope === toolApprovalScope ? toolApprovalScope : null,
         })
       }
+      const cachedRuntime = runtimeModelsRef.current.get(event.terminalId)
+      const verified = cachedRuntime?.firstVerifiedSwitch
+      const olderThanVerifiedSwitch = (observation: TerminalTab["firstVerifiedSwitch"]) =>
+        observation !== undefined &&
+        observation.path === session.filePath &&
+        runtimeSnapshotEnd !== undefined &&
+        runtimeSnapshotEnd <= observation.through
       if (
+        !olderThanVerifiedSwitch(verified) &&
         session.model &&
         !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
-        (published ||
-          unpublishedTerminalIdsRef.current.has(event.terminalId) ||
-          runtimeModelsRef.current.has(event.terminalId))
+        (published || unpublishedTerminalIdsRef.current.has(event.terminalId) || cachedRuntime)
       ) {
         runtimeModelsRef.current.set(event.terminalId, {
           currentModel: session.model,
-          currentModelRole:
-            runtimeModelsRef.current.get(event.terminalId)?.currentModelRole ??
-            tabsRef.current.find((tab) => tab.id === event.terminalId)?.currentModelRole,
+          currentModelRole: cachedRuntime?.currentModelRole ?? published?.currentModelRole,
+        })
+      } else if (verified && !olderThanVerifiedSwitch(verified) && cachedRuntime) {
+        runtimeModelsRef.current.set(event.terminalId, {
+          ...cachedRuntime,
+          firstVerifiedSwitch: undefined,
         })
       }
       setPayload((current) =>
@@ -1632,43 +1647,63 @@ function App() {
         setSelectedSessionPath(session.filePath)
         setSearch("")
       }
+      // Apply already received runtime events before binding this session. A
+      // delayed frame must not apply the previous session's effort afterwards.
+      if (
+        pendingRuntimeEvents.some(({ event: pending }) => pending.terminalId === event.terminalId)
+      ) {
+        if (runtimeFrame !== null) window.cancelAnimationFrame(runtimeFrame)
+        flushRuntimeEvents()
+      }
       setTabs((current) =>
-        current.map((tab) =>
-          tab.id === event.terminalId
-            ? settleProjectPresetRequest({
-                ...tab,
-                label: session.title,
-                pinnedTitle: session.pinnedTitle,
-                sessionId: session.id,
-                sessionPath: session.filePath,
-                ...(toolApprovalScope !== undefined
-                  ? {
-                      toolApprovalScope,
-                      toolApprovalPendingScope:
-                        tab.toolApprovalPendingScope === toolApprovalScope
-                          ? toolApprovalScope
-                          : null,
-                    }
-                  : {}),
-                savedSessionIdentity:
-                  tab.savedSessionIdentity?.id === session.id &&
-                  tab.savedSessionIdentity.filePath === session.filePath
-                    ? tab.savedSessionIdentity
-                    : savedSessionIdentity(session),
-                currentModel:
-                  tab.resumeModelUnconfirmed === undefined
-                    ? (session.model ?? tab.currentModel)
-                    : tab.currentModel,
-                currentThinking: session.thinkingLevel ?? tab.currentThinking,
-                currentThinkingConfigured:
-                  session.configuredThinkingLevel ??
-                  session.thinkingLevel ??
-                  tab.currentThinkingConfigured,
-                primaryProviderPinned: session.primaryProviderPinned,
-                primaryProviderPinPending: false,
-              })
-            : tab,
-        ),
+        current.map((tab) => {
+          if (tab.id !== event.terminalId) return tab
+          const sameSession = tab.sessionId === session.id && tab.sessionPath === session.filePath
+          const savedEffortKnown =
+            session.thinkingReset === true ||
+            session.configuredThinkingLevel != null ||
+            session.thinkingLevel != null
+          const verified = tab.firstVerifiedSwitch
+          const keepVerifiedSwitch = olderThanVerifiedSwitch(verified)
+          const useSavedEffort =
+            !keepVerifiedSwitch &&
+            savedEffortKnown &&
+            (!sameSession || tab.currentThinkingReset === undefined)
+          return settleProjectPresetRequest({
+            ...tab,
+            firstVerifiedSwitch: keepVerifiedSwitch ? verified : undefined,
+            label: session.title,
+            pinnedTitle: session.pinnedTitle,
+            sessionId: session.id,
+            sessionPath: session.filePath,
+            ...(toolApprovalScope !== undefined
+              ? {
+                  toolApprovalScope,
+                  toolApprovalPendingScope:
+                    tab.toolApprovalPendingScope === toolApprovalScope ? toolApprovalScope : null,
+                }
+              : {}),
+            savedSessionIdentity:
+              tab.savedSessionIdentity?.id === session.id &&
+              tab.savedSessionIdentity.filePath === session.filePath
+                ? tab.savedSessionIdentity
+                : savedSessionIdentity(session),
+            currentModel:
+              !keepVerifiedSwitch && tab.resumeModelUnconfirmed === undefined
+                ? (session.model ?? tab.currentModel)
+                : tab.currentModel,
+            ...(useSavedEffort
+              ? {
+                  currentThinkingReset: session.thinkingReset === true,
+                  currentThinking: session.thinkingLevel,
+                  currentThinkingConfigured:
+                    session.configuredThinkingLevel ?? session.thinkingLevel,
+                }
+              : {}),
+            primaryProviderPinned: session.primaryProviderPinned,
+            primaryProviderPinPending: false,
+          })
+        }),
       )
       const workspaceSelectionRequest = workspaceSelectionRequestRef.current
       const payloadRevision = payloadRevisionRef.current
@@ -1802,13 +1837,17 @@ function App() {
           unpublishedTerminalIdsRef.current.has(event.terminalId) ||
           runtimeModelsRef.current.has(event.terminalId))
       ) {
+        const cachedRuntime = runtimeModelsRef.current.get(event.terminalId)
         const next = applyRuntimeEventToTab(
-          { id: event.terminalId, ...terminal, ...runtimeModelsRef.current.get(event.terminalId) },
+          { id: event.terminalId, ...terminal, ...cachedRuntime },
           event,
         )
         runtimeModelsRef.current.set(event.terminalId, {
           currentModel: next.currentModel,
           currentModelRole: next.currentModelRole,
+          firstVerifiedSwitch: cachedRuntime
+            ? cachedRuntime.firstVerifiedSwitch
+            : terminal?.firstVerifiedSwitch,
         })
       }
       if (
@@ -2729,8 +2768,11 @@ function App() {
               ? undefined
               : !earlyRuntimeRef.current.get(started.terminalId)?.currentModel,
           currentModelRole: null,
-          currentThinking: initialThinking,
-          currentThinkingConfigured: initialConfiguredThinking,
+          currentThinking: runtimeSession?.thinkingReset ? null : initialThinking,
+          currentThinkingConfigured: runtimeSession?.thinkingReset
+            ? null
+            : initialConfiguredThinking,
+          currentThinkingReset: runtimeSession?.thinkingReset,
           primaryProviderPinned: runtimeSession?.primaryProviderPinned ?? false,
           primaryProviderPinPending: false,
           success: null,
@@ -3227,6 +3269,9 @@ function App() {
         model,
       )
 
+      const initialDiscovery = discoveredSessionsRef.current.get(terminalId)
+      const sameBinding = (candidate: TerminalTab) =>
+        candidate.sessionId === tab.sessionId && candidate.sessionPath === tab.sessionPath
       setTabs((current) =>
         current.map((candidate) =>
           candidate.id === terminalId ? { ...candidate, switching: true } : candidate,
@@ -3241,31 +3286,68 @@ function App() {
           tab.resumeModelUnconfirmed ? null : (tab.currentModel ?? null),
           tab.currentThinking ?? null,
           tab.currentThinkingConfigured ?? tab.currentThinking ?? null,
+          ...(tab.currentThinkingReset ? ([true] as const) : ([] as const)),
         )
-        runtimeModelsRef.current.set(terminalId, {
-          currentModel: runtime.model,
-          currentModelRole: runtime.modelRole,
-        })
+        const announced = discoveredSessionsRef.current.get(terminalId)
+        const latest = tabsRef.current.find((candidate) => candidate.id === terminalId)
+        // A fresh tab can bind its first file while Rust is already verifying
+        // the switch against that file. A speculative fresh response has no path.
+        const firstVerifiedSwitch =
+          tab.sessionPath === null &&
+          runtime.sessionPath !== undefined &&
+          runtime.verifiedThrough !== undefined
+            ? { path: runtime.sessionPath, through: runtime.verifiedThrough }
+            : undefined
+        const firstConfirmedBinding =
+          firstVerifiedSwitch &&
+          announced &&
+          announced.filePath === firstVerifiedSwitch.path &&
+          announced.runtimeSnapshotEnd !== undefined &&
+          announced.runtimeSnapshotEnd <= firstVerifiedSwitch.through
+            ? announced
+            : null
+        const hasCurrentBinding = (candidate: TerminalTab) =>
+          sameBinding(candidate) ||
+          (firstConfirmedBinding !== null &&
+            candidate.sessionId === firstConfirmedBinding.id &&
+            candidate.sessionPath === firstConfirmedBinding.filePath)
+        const superseded =
+          !latest ||
+          !hasCurrentBinding(latest) ||
+          (!firstConfirmedBinding &&
+            announced &&
+            announced !== initialDiscovery &&
+            (announced.id !== tab.sessionId || announced.filePath !== tab.sessionPath))
+        if (!superseded) {
+          runtimeModelsRef.current.set(terminalId, {
+            currentModel: runtime.model,
+            currentModelRole: runtime.modelRole,
+            firstVerifiedSwitch,
+          })
+        }
         setTabs((current) =>
-          current.map((candidate) =>
-            candidate.id === terminalId
-              ? {
-                  ...candidate,
-                  switching: false,
-                  switchRecovery: null,
-                  requestedStartupModel: undefined,
-                  startupPresetAutoSeen: undefined,
-                  currentModel: runtime.model,
-                  resumeModelUnconfirmed:
-                    candidate.resumeModelUnconfirmed === undefined ? undefined : false,
-                  currentModelRole: runtime.modelRole,
-                  currentThinking: runtime.thinkingLevel,
-                  currentThinkingConfigured: runtime.configuredThinkingLevel,
-                }
-              : candidate,
-          ),
+          current.map((candidate) => {
+            if (candidate.id !== terminalId) return candidate
+            if (superseded || !hasCurrentBinding(candidate))
+              return { ...candidate, switching: false }
+            return {
+              ...candidate,
+              switching: false,
+              switchRecovery: null,
+              requestedStartupModel: undefined,
+              startupPresetAutoSeen: undefined,
+              currentModel: runtime.model,
+              resumeModelUnconfirmed:
+                candidate.resumeModelUnconfirmed === undefined ? undefined : false,
+              currentModelRole: runtime.modelRole,
+              currentThinking: runtime.thinkingLevel,
+              currentThinkingConfigured: runtime.configuredThinkingLevel,
+              currentThinkingReset: runtime.thinkingReset,
+              firstVerifiedSwitch,
+            }
+          }),
         )
-        void refresh()
+        if (!superseded) void refresh()
       } catch (error) {
         const recovery = switchInputRecoveryDetails(error)
         setTabs((current) =>
@@ -3447,12 +3529,11 @@ function App() {
         const discoveredSession = discoveredSessionsRef.current.get(terminalId)
         discoveredSessionsRef.current.delete(terminalId)
         const latestTab = tabsRef.current.find((candidate) => candidate.id === terminalId)
-        const runtimeModel =
-          runtimeModelsRef.current.get(terminalId) ??
-          (latestTab && {
-            currentModel: latestTab.currentModel,
-            currentModelRole: latestTab.currentModelRole,
-          })
+        const currentModelEvidence = runtimeModelsRef.current.get(terminalId) ?? latestTab
+        const runtimeModel = currentModelEvidence && {
+          currentModel: currentModelEvidence.currentModel,
+          currentModelRole: currentModelEvidence.currentModelRole,
+        }
         runtimeModelsRef.current.delete(terminalId)
         if (runtimeModel) runtimeModelsRef.current.set(started.terminalId, runtimeModel)
         if (discoveredSession) {
@@ -3474,7 +3555,12 @@ function App() {
             candidate.id === terminalId
               ? {
                   ...replaceTerminalAfterRestart(
-                    { ...candidate, ...runtimeModel, resumeModelUnconfirmed: undefined },
+                    {
+                      ...candidate,
+                      ...runtimeModel,
+                      resumeModelUnconfirmed: undefined,
+                      firstVerifiedSwitch: undefined,
+                    },
                     terminalId,
                     started,
                     pinned,
@@ -3897,6 +3983,7 @@ function App() {
               model: pendingUpdate.sourceTab.currentModel ?? null,
               thinkingLevel: pendingUpdate.sourceTab.currentThinking ?? null,
               configuredThinkingLevel: pendingUpdate.sourceTab.currentThinkingConfigured ?? null,
+              thinkingReset: pendingUpdate.sourceTab.currentThinkingReset,
               primaryProviderPinned: pendingUpdate.sourceTab.primaryProviderPinned,
             }
             void launchSession(targetSession)

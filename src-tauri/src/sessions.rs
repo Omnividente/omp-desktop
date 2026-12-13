@@ -1179,6 +1179,7 @@ fn validated_external_import_source(path: &str) -> Result<PathBuf, String> {
 }
 
 struct TranscriptRegions {
+    file_size_at_open: u64,
     prefix: Vec<u8>,
     tail: Vec<u8>,
     tail_record_start: u64,
@@ -2455,7 +2456,7 @@ fn read_scoped_session_transcript_with_limits(
 
 fn assemble_session_transcript(
     path: &Path,
-    session: SessionSummary,
+    mut session: SessionSummary,
     regions: TranscriptRegions,
     entry_filter: TranscriptEntryFilter,
     anchor: Option<&ProjectDialogueAnchor>,
@@ -2553,6 +2554,7 @@ fn assemble_session_transcript(
         None
     };
 
+    session.file_size_bytes = Some(regions.file_size_at_open);
     SessionTranscript {
         session,
         entries,
@@ -2821,6 +2823,7 @@ fn read_transcript_regions_from_file(
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
         if full.len() <= total_limit {
             return Ok(TranscriptRegions {
+                file_size_at_open: declared_size,
                 whole_file_stamp_stable: observe_whole_stamp
                     && full.len() as u64 == declared_size
                     && before.is_file()
@@ -2887,6 +2890,7 @@ fn read_transcript_regions_from_file(
     }
 
     Ok(TranscriptRegions {
+        file_size_at_open: declared_size,
         prefix,
         tail,
         tail_record_start,
@@ -3298,6 +3302,11 @@ fn recorded_model_event(value: &Value, event_type: &str) -> Option<RecordedModel
 
 fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<TranscriptEntry> {
     transcript_entry_with_timing(value, line_index, false)
+}
+
+pub(crate) fn explicit_thinking_reset(value: &Value) -> bool {
+    value.get("thinkingLevel").is_some_and(Value::is_null)
+        && value.get("configured").is_none_or(Value::is_null)
 }
 
 fn recorded_answer_timing(value: &Value) -> Option<crate::models::TranscriptAnswerTiming> {
@@ -5243,6 +5252,17 @@ fn parse_session_with_names(
     parse_session_regions(path, thread_names, &regions)
 }
 
+fn transcript_snapshot_end(regions: &TranscriptRegions) -> u64 {
+    if let Some(last) = regions.tail.iter().rposition(|byte| *byte == b'\n') {
+        return regions.tail_record_start.saturating_add(last as u64 + 1);
+    }
+    regions
+        .prefix
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |last| last as u64 + 1)
+}
+
 fn parse_session_regions(
     path: &Path,
     thread_names: &HashMap<String, String>,
@@ -5276,6 +5296,7 @@ fn parse_session_regions(
     let mut last_model_role = None;
     let mut thinking_level = None;
     let mut configured_thinking_level = None;
+    let mut thinking_reset = false;
     let mut has_messages = false;
 
     for line in regions
@@ -5377,12 +5398,17 @@ fn parse_session_regions(
                     .get("thinkingLevel")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                configured_thinking_level = value
+                let configured = value
                     .get("configured")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                     .or_else(|| effective.clone());
-                thinking_level = effective;
+                let reset = explicit_thinking_reset(&value);
+                if effective.is_some() || configured.is_some() || reset {
+                    thinking_reset = reset;
+                    configured_thinking_level = configured;
+                    thinking_level = effective;
+                }
             }
             "message" | "custom_message" => {
                 let message = value.get("message").unwrap_or(&value);
@@ -5431,6 +5457,8 @@ fn parse_session_regions(
         model,
         thinking_level,
         configured_thinking_level,
+        thinking_reset,
+        runtime_snapshot_end: Some(transcript_snapshot_end(regions)),
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
@@ -6685,6 +6713,7 @@ mod tests {
         };
         let preview = |records: &[serde_json::Value]| {
             super::saved_answer_preview_from_regions(super::TranscriptRegions {
+                file_size_at_open: 0,
                 prefix: records
                     .iter()
                     .map(|value| format!("{value}\n"))
@@ -6753,6 +6782,7 @@ mod tests {
         }});
         let preview = |records: &[&Value]| {
             super::saved_answer_preview_from_regions(super::TranscriptRegions {
+                file_size_at_open: 0,
                 prefix: records
                     .iter()
                     .map(|v| format!("{v}\n"))
@@ -7185,6 +7215,8 @@ mod tests {
             model: None,
             thinking_level: None,
             configured_thinking_level: None,
+            thinking_reset: false,
+            runtime_snapshot_end: None,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,
@@ -7732,6 +7764,26 @@ mod tests {
     }
 
     #[test]
+    fn runtime_snapshot_uses_the_last_complete_record_even_with_an_empty_tail() {
+        let mut regions = super::TranscriptRegions {
+            file_size_at_open: 4 * 1024 * 1024,
+            prefix: b"header\nmodel\n".to_vec(),
+            tail: Vec::new(),
+            tail_record_start: 4 * 1024 * 1024,
+            truncated: true,
+            tail_reaches_end: true,
+            whole_file_stamp_stable: false,
+        };
+        assert_eq!(super::transcript_snapshot_end(&regions), 13);
+        regions.tail.extend_from_slice(b"change\npartial");
+        regions.file_size_at_open = regions.tail_record_start + regions.tail.len() as u64;
+        assert_eq!(
+            super::transcript_snapshot_end(&regions),
+            regions.tail_record_start + 7
+        );
+    }
+
+    #[test]
     fn session_parser_reads_latest_runtime_state() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -7778,12 +7830,31 @@ mod tests {
         assert_eq!(session.model.as_deref(), Some("provider/latest"));
         assert_eq!(session.thinking_level.as_deref(), Some("xhigh"));
         assert_eq!(session.configured_thinking_level.as_deref(), Some("auto"));
+        assert!(!session.thinking_reset);
         assert!(!session.primary_provider_pinned);
 
         let pins = BTreeSet::from([path_key(path.to_string_lossy().as_ref())]);
         apply_session_primary_provider_pin(&mut session, &pins);
         assert!(session.primary_provider_pinned);
         assert!(session.updated_at > 0);
+        let mut contents = fs::read_to_string(&path).expect("fixture should be readable");
+        contents.push_str(concat!(
+            r#"{"type":"thinking_level_change","thinkingLevel":null,"configured":null}"#,
+            "\n",
+            r#"{"type":"thinking_level_change"}"#,
+            "\n"
+        ));
+        fs::write(&path, contents).expect("fixture should be writable");
+        let reset = parse_session(&path)
+            .expect("fixture should be readable")
+            .expect("fixture should contain a session header");
+        assert!(reset.thinking_level.is_none());
+        assert!(reset.configured_thinking_level.is_none());
+        assert!(reset.thinking_reset);
+        assert_eq!(
+            reset.runtime_snapshot_end,
+            Some(fs::metadata(&path).expect("fixture metadata").len())
+        );
         fs::remove_file(&path).expect("fixture should be removable");
     }
 
@@ -8234,6 +8305,7 @@ mod tests {
             &reviewed_summary
         ));
         let mixed = super::TranscriptRegions {
+            file_size_at_open: full.len() as u64,
             prefix: full
                 .replace("Synthetic prompt", "Changed contents")
                 .into_bytes(),
@@ -8409,6 +8481,28 @@ mod tests {
         fs::write(&path, format!("{original}{padding}")).unwrap();
         assert!(read().saved_schedule.is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transcript_reports_full_file_size_even_for_a_bounded_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("size.jsonl");
+        let text = format!(
+            "{}\n{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"{}\"}}}}\n",
+            r#"{"type":"session","id":"size","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/fixture/project"}"#,
+            "x".repeat(4096),
+        );
+        fs::write(&path, &text).unwrap();
+        let path = path.to_str().unwrap();
+        let complete = read_session_transcript(path, dir.path()).unwrap();
+        let partial = read_session_transcript_with_limits(path, dir.path(), 512, 512).unwrap();
+        assert!(!complete.truncated);
+        assert!(partial.truncated);
+        assert_eq!(complete.session.file_size_bytes, Some(text.len() as u64));
+        assert_eq!(
+            partial.session.file_size_bytes,
+            complete.session.file_size_bytes
+        );
     }
 
     #[test]
@@ -11542,6 +11636,8 @@ mod tests {
             model: None,
             thinking_level: None,
             configured_thinking_level: None,
+            thinking_reset: false,
+            runtime_snapshot_end: None,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,

@@ -171,6 +171,10 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Terminals and rendering
 
+- While reading scrollback, the jump-to-bottom button counts new line feeds up to "999+". Rewrapped lines and initial replay do not count. On resize the view tries to keep the top line in place while it remains in the buffer.
+- Releasing over disabled controls, switching tabs or losing window focus ends selection scrolling. Right-click a selection to choose Copy.
+- If scrolling misbehaves, click the clock in the upper right within a minute, then choose a folder. The local omp-terminal-scroll.json file contains up to 60 seconds of event counts, dimensions, positions and output volume. It excludes text, commands, paths and session identifiers. The snapshot is taken on click and saved only on request.
+
 - The terminal toolbar can set a different text size in each open tab (8–32 px). The Default option follows Settings; a tab override is not saved and does not change other tabs or restart Oh My Pi.
 - **Recently closed tabs** in the top bar lists up to eight individually closed tabs with saved OMP sessions during the current Desktop run. Pick one to open a new terminal for the same history; the previous terminal output and unsent input are not restored. Unavailable or changed histories cannot be selected. Opening the list does not start OMP.
 - The pencil button gives the active terminal a temporary working name, even before a session is saved. The name is searchable alongside the automatic title, and Reset restores the automatic name. This changes neither the saved session title nor the running process; closing the tab discards its working name.

@@ -38,28 +38,39 @@ export function ResourceHealthPanel({
   tabs,
 }: ResourceHealthPanelProps) {
   const [detail, setDetail] = useState<{
-    terminalId: string
-    processId: number
+    request: { terminalId: string; processId: number }
+    snapshot: ResourceHealthSnapshot | null
     sample?: TerminalWorkingSet | null
   } | null>(null)
   const memoryBusy = useRef(false)
 
   async function inspectMemory(terminalId: string, processId: number) {
-    if (!onInspectMemory || memoryBusy.current) return
+    if (!snapshot || !onInspectMemory || memoryBusy.current) return
+    const request = { terminalId, processId }
     memoryBusy.current = true
-    setDetail({ terminalId, processId })
+    setDetail({ request, snapshot })
+    let result: TerminalWorkingSet | null = null
     try {
       const sample = await onInspectMemory(terminalId, processId)
-      setDetail({
-        terminalId,
-        processId,
-        sample: sample.terminalId === terminalId && sample.processId === processId ? sample : null,
-      })
+      if (sample.terminalId === terminalId && sample.processId === processId) result = sample
     } catch {
-      setDetail({ terminalId, processId, sample: null })
+      // Unavailable measurements are shown only if this request is still current.
     } finally {
       memoryBusy.current = false
+      setDetail((current) => {
+        if (current?.request !== request) return current
+        return current.snapshot ? { ...current, sample: result } : null
+      })
     }
+  }
+
+  const refreshMeasurements = () => {
+    // Drop the old sample without starting another process measurement. Keep a pending
+    // request serialized until it finishes, but invalidate its result immediately.
+    setDetail((current) =>
+      current && current.sample === undefined ? { ...current, snapshot: null } : null,
+    )
+    onRefresh()
   }
 
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -212,98 +223,105 @@ export function ResourceHealthPanel({
         {error && !snapshot && <p className="resource-error">{error}</p>}
         {action && <p className={`resource-action is-${severity}`}>{action}</p>}
 
-        {snapshot && (
+        {(snapshot || sessionStorage) && (
           <div className="resource-panel-scroll">
-            {snapshot.unavailableVolumes.length > 0 && (
-              <p className="resource-error" role="status">
-                {t(language, "resourcePartial")}
-              </p>
-            )}
-            <section className={`resource-card is-${snapshot.memory.severity}`}>
-              <div className="resource-card-heading">
-                <strong>{t(language, "resourceMemory")}</strong>
-                <span>{resourceSeverityLabel(language, snapshot.memory.severity)}</span>
-              </div>
-              <meter
-                aria-label={`${t(language, "resourceMemory")}: ${t(
-                  language,
-                  "resourceMemoryAvailable",
-                )
-                  .replace("{available}", formatBytes(snapshot.memory.availableBytes))
-                  .replace(
-                    "{total}",
-                    formatBytes(snapshot.memory.totalBytes),
-                  )} · ${resourceSeverityLabel(language, snapshot.memory.severity)}`}
-                max={snapshot.memory.totalBytes || 1}
-                min={0}
-                value={snapshot.memory.availableBytes}
-              />
-              <p>
-                {t(language, "resourceMemoryAvailable")
-                  .replace("{available}", formatBytes(snapshot.memory.availableBytes))
-                  .replace("{total}", formatBytes(snapshot.memory.totalBytes))}
-                {` · ${resourceSeverityLabel(language, snapshot.memory.availableSeverity)}`}
-              </p>
-              <p>
-                <strong>{t(language, "resourceSwap")}: </strong>
-                {snapshot.memory.totalSwapBytes > 0
-                  ? `${t(language, "resourceSwapUsed")
-                      .replace("{used}", formatBytes(snapshot.memory.usedSwapBytes))
-                      .replace(
-                        "{total}",
-                        formatBytes(snapshot.memory.totalSwapBytes),
-                      )} · ${resourceSeverityLabel(language, snapshot.memory.swapSeverity)}`
-                  : "—"}
-              </p>
-            </section>
-
-            <section className="resource-group" aria-labelledby="resource-disks-title">
-              <h3 id="resource-disks-title">{t(language, "resourceDisk")}</h3>
-              {snapshot.volumes.map((volume) => (
-                <article className={`resource-card is-${volume.severity}`} key={volume.mountPath}>
+            {snapshot && (
+              <>
+                {snapshot.unavailableVolumes.length > 0 && (
+                  <p className="resource-error" role="status">
+                    {t(language, "resourcePartial")}
+                  </p>
+                )}
+                <section className={`resource-card is-${snapshot.memory.severity}`}>
                   <div className="resource-card-heading">
-                    <strong>{volume.mountPath}</strong>
-                    <span>
-                      {volume.purposes
-                        .map((purpose) => resourcePurposeLabel(language, purpose))
-                        .join(" · ")}
-                      {` · ${resourceSeverityLabel(language, volume.severity)}`}
-                    </span>
+                    <strong>{t(language, "resourceMemory")}</strong>
+                    <span>{resourceSeverityLabel(language, snapshot.memory.severity)}</span>
                   </div>
                   <meter
-                    aria-label={`${volume.mountPath}: ${t(language, "resourceDiskAvailable")
-                      .replace("{available}", formatBytes(volume.availableBytes))
+                    aria-label={`${t(language, "resourceMemory")}: ${t(
+                      language,
+                      "resourceMemoryAvailable",
+                    )
+                      .replace("{available}", formatBytes(snapshot.memory.availableBytes))
                       .replace(
                         "{total}",
-                        formatBytes(volume.totalBytes),
-                      )} · ${resourceSeverityLabel(language, volume.severity)}`}
-                    max={volume.totalBytes || 1}
+                        formatBytes(snapshot.memory.totalBytes),
+                      )} · ${resourceSeverityLabel(language, snapshot.memory.severity)}`}
+                    max={snapshot.memory.totalBytes || 1}
                     min={0}
-                    value={volume.availableBytes}
+                    value={snapshot.memory.availableBytes}
                   />
                   <p>
-                    {t(language, "resourceDiskAvailable")
-                      .replace("{available}", formatBytes(volume.availableBytes))
-                      .replace("{total}", formatBytes(volume.totalBytes))}
+                    {t(language, "resourceMemoryAvailable")
+                      .replace("{available}", formatBytes(snapshot.memory.availableBytes))
+                      .replace("{total}", formatBytes(snapshot.memory.totalBytes))}
+                    {` · ${resourceSeverityLabel(language, snapshot.memory.availableSeverity)}`}
                   </p>
-                </article>
-              ))}
-              {snapshot.unavailableVolumes.map((volume) => (
-                <article
-                  className="resource-card is-warning"
-                  key={`${volume.purpose}-${volume.path}`}
-                >
-                  <div className="resource-card-heading">
-                    <strong>{volume.path}</strong>
-                    <span>
-                      {resourcePurposeLabel(language, volume.purpose)}
-                      {` · ${t(language, "resourceUnavailable")}`}
-                    </span>
-                  </div>
-                  <p className="resource-error">{volume.error}</p>
-                </article>
-              ))}
-            </section>
+                  <p>
+                    <strong>{t(language, "resourceSwap")}: </strong>
+                    {snapshot.memory.totalSwapBytes > 0
+                      ? `${t(language, "resourceSwapUsed")
+                          .replace("{used}", formatBytes(snapshot.memory.usedSwapBytes))
+                          .replace(
+                            "{total}",
+                            formatBytes(snapshot.memory.totalSwapBytes),
+                          )} · ${resourceSeverityLabel(language, snapshot.memory.swapSeverity)}`
+                      : "—"}
+                  </p>
+                </section>
+
+                <section className="resource-group" aria-labelledby="resource-disks-title">
+                  <h3 id="resource-disks-title">{t(language, "resourceDisk")}</h3>
+                  {snapshot.volumes.map((volume) => (
+                    <article
+                      className={`resource-card is-${volume.severity}`}
+                      key={volume.mountPath}
+                    >
+                      <div className="resource-card-heading">
+                        <strong>{volume.mountPath}</strong>
+                        <span>
+                          {volume.purposes
+                            .map((purpose) => resourcePurposeLabel(language, purpose))
+                            .join(" · ")}
+                          {` · ${resourceSeverityLabel(language, volume.severity)}`}
+                        </span>
+                      </div>
+                      <meter
+                        aria-label={`${volume.mountPath}: ${t(language, "resourceDiskAvailable")
+                          .replace("{available}", formatBytes(volume.availableBytes))
+                          .replace(
+                            "{total}",
+                            formatBytes(volume.totalBytes),
+                          )} · ${resourceSeverityLabel(language, volume.severity)}`}
+                        max={volume.totalBytes || 1}
+                        min={0}
+                        value={volume.availableBytes}
+                      />
+                      <p>
+                        {t(language, "resourceDiskAvailable")
+                          .replace("{available}", formatBytes(volume.availableBytes))
+                          .replace("{total}", formatBytes(volume.totalBytes))}
+                      </p>
+                    </article>
+                  ))}
+                  {snapshot.unavailableVolumes.map((volume) => (
+                    <article
+                      className="resource-card is-warning"
+                      key={`${volume.purpose}-${volume.path}`}
+                    >
+                      <div className="resource-card-heading">
+                        <strong>{volume.path}</strong>
+                        <span>
+                          {resourcePurposeLabel(language, volume.purpose)}
+                          {` · ${t(language, "resourceUnavailable")}`}
+                        </span>
+                      </div>
+                      <p className="resource-error">{volume.error}</p>
+                    </article>
+                  ))}
+                </section>
+              </>
+            )}
 
             {sessionStorage && (
               <details className="resource-card resource-session-storage">
@@ -349,104 +367,107 @@ export function ResourceHealthPanel({
               </details>
             )}
 
-            <section className="resource-group" aria-labelledby="resource-processes-title">
-              <h3 id="resource-processes-title">{t(language, "resourceProcesses")}</h3>
-              <div className="resource-process-list">
-                {snapshot.processes.map((process) => {
-                  const tab =
-                    process.source === "omp" && process.terminalId
-                      ? tabById.get(process.terminalId)
-                      : undefined
-                  const currentTab =
-                    tab?.status === "running" && tab.processId === process.processId ? tab : null
-                  const rowDetail =
-                    currentTab &&
-                    detail?.terminalId === currentTab.id &&
-                    detail.processId === process.processId
-                      ? detail
-                      : null
-                  return (
-                    <div
-                      className="resource-process"
-                      key={`${process.source}-${process.processId}`}
-                    >
-                      <div className="resource-process-identity">
-                        <span>
-                          {process.source === "desktop"
-                            ? t(language, "resourceDesktopProcess")
-                            : t(language, "resourceOmpProcess")}
-                          {process.terminalId ? ` · ${process.terminalId}` : ""}
-                        </span>
+            {snapshot && (
+              <section className="resource-group" aria-labelledby="resource-processes-title">
+                <h3 id="resource-processes-title">{t(language, "resourceProcesses")}</h3>
+                <div className="resource-process-list">
+                  {snapshot.processes.map((process) => {
+                    const tab =
+                      process.source === "omp" && process.terminalId
+                        ? tabById.get(process.terminalId)
+                        : undefined
+                    const currentTab =
+                      tab?.status === "running" && tab.processId === process.processId ? tab : null
+                    const rowDetail =
+                      currentTab &&
+                      detail?.snapshot === snapshot &&
+                      detail.request.terminalId === currentTab.id &&
+                      detail.request.processId === process.processId
+                        ? detail
+                        : null
+                    return (
+                      <div
+                        className="resource-process"
+                        key={`${process.source}-${process.processId}`}
+                      >
+                        <div className="resource-process-identity">
+                          <span>
+                            {process.source === "desktop"
+                              ? t(language, "resourceDesktopProcess")
+                              : t(language, "resourceOmpProcess")}
+                            {process.terminalId ? ` · ${process.terminalId}` : ""}
+                          </span>
+                          {currentTab && (
+                            <div className="resource-process-tab">
+                              <span>
+                                {t(language, "resourceCurrentTab").replace(
+                                  "{title}",
+                                  () => currentTab.label,
+                                )}
+                              </span>
+                              <span>{currentTab.cwd}</span>
+                            </div>
+                          )}
+                        </div>
+                        <strong>{formatBytes(process.residentBytes)}</strong>
                         {currentTab && (
-                          <div className="resource-process-tab">
-                            <span>
-                              {t(language, "resourceCurrentTab").replace(
-                                "{title}",
-                                () => currentTab.label,
-                              )}
-                            </span>
-                            <span>{currentTab.cwd}</span>
+                          <button
+                            aria-label={`${t(language, "resourceOpenTerminal")}: ${currentTab.label} · ${currentTab.cwd}`}
+                            className="button secondary resource-open-terminal"
+                            onClick={() => focusTerminal(currentTab.id, process.processId)}
+                            type="button"
+                          >
+                            <Icon name="terminal" size={13} />
+                            {t(language, "resourceOpenTerminal")}
+                          </button>
+                        )}
+                        {currentTab && onInspectMemory && (
+                          <button
+                            aria-label={`${t(language, "resourceInspectMemory")}: ${currentTab.label} · ${currentTab.cwd}`}
+                            aria-expanded={rowDetail !== null}
+                            className="button secondary resource-open-terminal"
+                            onClick={() => void inspectMemory(currentTab.id, process.processId)}
+                            disabled={detail !== null && detail.sample === undefined}
+                            type="button"
+                          >
+                            {t(language, "resourceInspectMemory")}
+                          </button>
+                        )}
+                        {rowDetail && (
+                          <div className="resource-working-set">
+                            {rowDetail.sample === undefined ? (
+                              <p role="status">{t(language, "resourceLoading")}</p>
+                            ) : !rowDetail.sample || rowDetail.sample.rows.length === 0 ? (
+                              <p role="status">{t(language, "resourceWorkingSetUnavailable")}</p>
+                            ) : (
+                              <>
+                                <p>{t(language, "resourceWorkingSetNote")}</p>
+                                {rowDetail.sample.partial && (
+                                  <p role="status">{t(language, "resourceWorkingSetPartial")}</p>
+                                )}
+                                <ul aria-label={t(language, "resourceInspectMemory")}>
+                                  {rowDetail.sample.rows.map((row) => (
+                                    <li key={row.processId}>
+                                      <span>
+                                        PID {row.processId}
+                                        {row.processId === process.processId &&
+                                          ` · ${t(language, "resourceOmpProcess")}`}
+                                      </span>
+                                      <strong>{formatBytes(row.residentBytes)}</strong>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </>
+                            )}
                           </div>
                         )}
                       </div>
-                      <strong>{formatBytes(process.residentBytes)}</strong>
-                      {currentTab && (
-                        <button
-                          aria-label={`${t(language, "resourceOpenTerminal")}: ${currentTab.label} · ${currentTab.cwd}`}
-                          className="button secondary resource-open-terminal"
-                          onClick={() => focusTerminal(currentTab.id, process.processId)}
-                          type="button"
-                        >
-                          <Icon name="terminal" size={13} />
-                          {t(language, "resourceOpenTerminal")}
-                        </button>
-                      )}
-                      {currentTab && onInspectMemory && (
-                        <button
-                          aria-label={`${t(language, "resourceInspectMemory")}: ${currentTab.label} · ${currentTab.cwd}`}
-                          aria-expanded={rowDetail !== null}
-                          className="button secondary resource-open-terminal"
-                          onClick={() => void inspectMemory(currentTab.id, process.processId)}
-                          disabled={detail !== null && detail.sample === undefined}
-                          type="button"
-                        >
-                          {t(language, "resourceInspectMemory")}
-                        </button>
-                      )}
-                      {rowDetail && (
-                        <div className="resource-working-set">
-                          {rowDetail.sample === undefined ? (
-                            <p role="status">{t(language, "resourceLoading")}</p>
-                          ) : !rowDetail.sample || rowDetail.sample.rows.length === 0 ? (
-                            <p role="status">{t(language, "resourceWorkingSetUnavailable")}</p>
-                          ) : (
-                            <>
-                              <p>{t(language, "resourceWorkingSetNote")}</p>
-                              {rowDetail.sample.partial && (
-                                <p role="status">{t(language, "resourceWorkingSetPartial")}</p>
-                              )}
-                              <ul aria-label={t(language, "resourceInspectMemory")}>
-                                {rowDetail.sample.rows.map((row) => (
-                                  <li key={row.processId}>
-                                    <span>
-                                      PID {row.processId}
-                                      {row.processId === process.processId &&
-                                        ` · ${t(language, "resourceOmpProcess")}`}
-                                    </span>
-                                    <strong>{formatBytes(row.residentBytes)}</strong>
-                                  </li>
-                                ))}
-                              </ul>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-              <p className="resource-scope-note">{t(language, "resourceScopeNote")}</p>
-            </section>
+                    )
+                  })}
+                </div>
+                <p className="resource-scope-note">{t(language, "resourceScopeNote")}</p>
+              </section>
+            )}
           </div>
         )}
 
@@ -455,7 +476,7 @@ export function ResourceHealthPanel({
             className="button secondary"
             aria-disabled={!snapshot && !error}
             onClick={() => {
-              if (snapshot || error) onRefresh()
+              if (snapshot || error) refreshMeasurements()
             }}
             type="button"
           >

@@ -174,6 +174,27 @@ describe("TerminalWorkspace tab drag and drop", () => {
     container.remove()
   })
 
+  it("reports the actual exit state even with stale activity and keeps the close action separate", () => {
+    const ended = initialTabs.map((t, idx): TerminalTab => ({
+      ...t,
+      status: "exited",
+      activity: "thinking",
+      success: [true, false, null][idx],
+    }))
+    act(() => root.render(<Harness visibleTabs={ended} />))
+    const tabs = container.querySelectorAll(".terminal-tab.is-exited")
+    expect(tabs).toHaveLength(3)
+    expect(container.querySelector(".terminal-tab-thinking")).toBeNull()
+    for (const [i, msg] of [
+      "Process completed successfully",
+      "Process exited with an error",
+      "Process exited",
+    ].entries()) {
+      expect(tabs[i].querySelector("button")?.getAttribute("aria-label")).toContain(msg)
+    }
+    expect(tabs[1].querySelector(".status-dot.is-error")).not.toBeNull()
+  })
+
   it("moves the dragged tab to the dropped tab position", () => {
     const tabs = () => Array.from(container.querySelectorAll<HTMLElement>(".terminal-tab"))
     const labels = () =>
