@@ -174,6 +174,7 @@ export interface SessionSummary {
   model: string | null
   thinkingLevel: string | null
   configuredThinkingLevel: string | null
+  thinkingReset?: boolean
   source: string
   hasMessages: boolean
   primaryProviderPinned: boolean
@@ -600,6 +601,9 @@ export interface TerminalRuntime {
   modelRole: string | null
   thinkingLevel: string | null
   configuredThinkingLevel: string | null
+  thinkingReset?: boolean
+  sessionPath?: string
+  verifiedThrough?: number
 }
 
 export type SwitchInputRecoveryState = "pending" | "sending" | "failedSend"
@@ -640,6 +644,7 @@ export interface TerminalCapture {
 export interface PtySessionEvent {
   terminalId: string
   toolApprovalScope?: number
+  runtimeSnapshotEnd?: number
   session: SessionSummary
 }
 
@@ -724,6 +729,8 @@ export interface TerminalTab {
   currentModelRole?: string | null
   currentThinking?: string | null
   currentThinkingConfigured?: string | null
+  currentThinkingReset?: boolean
+  firstVerifiedSwitch?: { path: string; through: number }
   completedResponseVersion?: number
   toolApprovalScope?: number
   toolApprovalPendingScope?: number | null

@@ -129,6 +129,156 @@ describe("SessionControls primary provider pin", () => {
     },
   )
 
+  it.each([false, true])(
+    "only offers sustained reasoning when the current model advertises it (%s)",
+    (supported) => {
+      const snapshot = config()
+      if (supported) snapshot.models[0].thinking.push("persistent")
+      const onSwitch = vi.fn()
+      act(() => {
+        root.render(
+          <SessionControls
+            installingDesktopUpdate={false}
+            lang="en"
+            ompConfig={snapshot}
+            onDiscardSwitchRecovery={vi.fn()}
+            onSendSwitchRecovery={vi.fn()}
+            onSwitch={onSwitch}
+            onTogglePrimaryProviderPin={vi.fn()}
+            runtimeStatus="normal"
+            tab={tab}
+          />,
+        )
+      })
+      const select = container.querySelector<HTMLSelectElement>(".session-thinking-select")!
+      expect(select.value).toBe("medium")
+      const option = select.querySelector('option[value="persistent"]')
+      if (!supported) {
+        expect(option).toBeNull()
+        return
+      }
+      expect(option?.textContent).toBe("Sustained reasoning")
+      act(() => {
+        select.value = "persistent"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(onSwitch).toHaveBeenCalledExactlyOnceWith(
+        "terminal-1",
+        "provider/primary",
+        "persistent",
+      )
+    },
+  )
+
+  it.each([
+    { targetThinking: ["low", "medium", "max"], global: "max", expected: null },
+    {
+      targetThinking: ["low", "medium", "max", "persistent"],
+      global: "max",
+      expected: "persistent",
+    },
+  ])(
+    "does not apply the global level when leaving sustained reasoning ($expected)",
+    ({ targetThinking, global, expected }) => {
+      const snapshot = config()
+      const primary = snapshot.models[0]
+      primary.thinking.push("persistent")
+      snapshot.defaultThinkingLevel = global
+      snapshot.models.push({
+        ...primary,
+        id: "secondary",
+        name: "Secondary",
+        selector: "provider/secondary",
+        thinking: targetThinking,
+      })
+      const onSwitch = vi.fn()
+      act(() => {
+        root.render(
+          <SessionControls
+            installingDesktopUpdate={false}
+            lang="en"
+            ompConfig={snapshot}
+            onDiscardSwitchRecovery={vi.fn()}
+            onSendSwitchRecovery={vi.fn()}
+            onSwitch={onSwitch}
+            onTogglePrimaryProviderPin={vi.fn()}
+            runtimeStatus="normal"
+            tab={{ ...tab, currentThinking: "persistent", currentThinkingConfigured: "persistent" }}
+          />,
+        )
+      })
+      const select = container.querySelector<HTMLSelectElement>(".session-model-select")!
+      act(() => {
+        select.value = "provider/secondary"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(onSwitch).toHaveBeenCalledExactlyOnceWith("terminal-1", "provider/secondary", expected)
+    },
+  )
+
+  it("keeps a requested sustained startup level guarded after only the model is confirmed", () => {
+    const snapshot = config()
+    snapshot.models[0].thinking.push("persistent")
+    const onSwitch = vi.fn()
+    act(() => {
+      root.render(
+        <SessionControls
+          installingDesktopUpdate={false}
+          lang="en"
+          ompConfig={snapshot}
+          onDiscardSwitchRecovery={vi.fn()}
+          onSendSwitchRecovery={vi.fn()}
+          onSwitch={onSwitch}
+          onTogglePrimaryProviderPin={vi.fn()}
+          runtimeStatus="normal"
+          tab={{
+            ...tab,
+            currentThinking: null,
+            currentThinkingConfigured: null,
+            requestedStartupModel: { selector: "provider/primary", thinkingLevel: "persistent" },
+          }}
+        />,
+      )
+    })
+    expect(container.querySelector<HTMLSelectElement>(".session-model-select")!.disabled).toBe(true)
+    const thinking = container.querySelector<HTMLSelectElement>(".session-thinking-select")!
+    expect(thinking.disabled).toBe(true)
+    expect(thinking.value).toBe("")
+    expect(onSwitch).not.toHaveBeenCalled()
+  })
+
+  it("does not display stale sustained reasoning as a verified resumed level", () => {
+    const snapshot = config()
+    snapshot.defaultThinkingLevel = "max"
+    snapshot.models[0].thinking = ["low", "medium", "max"]
+    const onSwitch = vi.fn()
+    act(() => {
+      root.render(
+        <SessionControls
+          installingDesktopUpdate={false}
+          lang="en"
+          ompConfig={snapshot}
+          onDiscardSwitchRecovery={vi.fn()}
+          onSendSwitchRecovery={vi.fn()}
+          onSwitch={onSwitch}
+          onTogglePrimaryProviderPin={vi.fn()}
+          runtimeStatus="normal"
+          tab={{
+            ...tab,
+            resumeModelUnconfirmed: true,
+            currentThinking: "persistent",
+            currentThinkingConfigured: "persistent",
+          }}
+        />,
+      )
+    })
+    const select = container.querySelector<HTMLSelectElement>(".session-thinking-select")!
+    expect(select.disabled).toBe(true)
+    expect(select.value).toBe("")
+    expect(select.selectedOptions[0].textContent).toBe("Not confirmed")
+    expect(onSwitch).not.toHaveBeenCalled()
+  })
+
   it("enables the pin without a runtime capability handshake", () => {
     const onToggle = vi.fn()
     act(() => {

@@ -1054,6 +1054,7 @@ export const UI_TEXT = {
     thinkingHigh: "Высокий",
     thinkingXhigh: "Очень высокий",
     thinkingMax: "Максимальный",
+    thinkingPersistent: "Длительное рассуждение",
     thinkingAuto: "Автоматически",
     sessionModel: "Модель текущей сессии",
     requestedSessionModel: "Запрошена: {model}",
@@ -1075,6 +1076,8 @@ export const UI_TEXT = {
     transcriptRereadNotSent:
       "Запрос на перечитывание не отправлен. Снова откройте историю и выберите «Открыть и перечитать».",
     thinkingUnavailable: "Не поддерживается",
+    thinkingUnconfirmed: "Не подтверждён",
+    thinkingUnconfirmedHint: "Выберите уровень рассуждений в терминале",
     switchingSession: "Переключаем…",
     switchRecoveryTitle: "Сохранённый ввод",
     switchRecoveryPending:
@@ -2485,6 +2488,7 @@ export const UI_TEXT = {
     thinkingHigh: "High",
     thinkingXhigh: "Extra high",
     thinkingMax: "Maximum",
+    thinkingPersistent: "Sustained reasoning",
     thinkingAuto: "Automatic",
     sessionModel: "Current session model",
     requestedSessionModel: "Requested: {model}",
@@ -2505,6 +2509,8 @@ export const UI_TEXT = {
     transcriptRereadNotSent:
       "The reread request wasn’t sent. Reopen the history and choose Open and reread again.",
     thinkingUnavailable: "Not supported",
+    thinkingUnconfirmed: "Not confirmed",
+    thinkingUnconfirmedHint: "Choose the reasoning level in the terminal",
     switchingSession: "Switching…",
     switchRecoveryTitle: "Preserved input",
     switchRecoveryPending:
@@ -3867,6 +3873,7 @@ export const UI_TEXT = {
     thinkingHigh: "高",
     thinkingXhigh: "极高",
     thinkingMax: "最高",
+    thinkingPersistent: "持续推理",
     thinkingAuto: "自动",
     sessionModel: "当前会话模型",
     requestedSessionModel: "已请求：{model}",
@@ -3881,6 +3888,8 @@ export const UI_TEXT = {
     primaryProviderPinBusy: "请等待当前请求完成。",
     primaryProviderPinNotReady: "会话尚未准备好重启。",
     thinkingUnavailable: "不支持",
+    thinkingUnconfirmed: "尚未确认",
+    thinkingUnconfirmedHint: "请在终端中选择推理级别",
     switchingSession: "正在切换…",
     switchRecoveryTitle: "保留的输入",
     switchRecoveryPending: "模型切换未完成。已保留 {count} 字节输入且未发送。",
@@ -4274,6 +4283,7 @@ export function thinkingLevelLabel(lang: Lang | string | null | undefined, level
     high: "thinkingHigh",
     xhigh: "thinkingXhigh",
     max: "thinkingMax",
+    persistent: "thinkingPersistent",
     auto: "thinkingAuto",
   }
   return t(lang, keyByLevel[level] ?? "thinkingAuto")
