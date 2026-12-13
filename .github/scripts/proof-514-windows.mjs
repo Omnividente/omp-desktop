@@ -339,9 +339,9 @@ try {
   const gestureFrom = [layout.left + 36, prompt.y]
   const outside = [gestureFrom[0], layout.host.top - 7]
   assert(outside[1] < layout.host.top && outside[1] > 0)
-  // Validate that the PTY recorder sees real keyboard input before testing silence.
-  await native("click", { point: [layout.left + 180, prompt.y], ratio })
+  // Jumping to the latest output already focuses xterm. An extra click can move its input cursor.
   await until("live PTY keyboard focus", focusInTerminal)
+  assert.equal((await readFile(received)).length, 0, "Preparation sent terminal input")
   await native("key", { key: "k" })
   await until("positive PTY input recording", async () => (await readFile(received)).length > 0)
   const priorInput = await readFile(received)
