@@ -4251,6 +4251,16 @@ label.project-dialogue-workspace {
   box-shadow: 0 0 0 3px rgba(129, 201, 149, 0.08);
 }
 
+.status-dot.is-running.is-normal {
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--success);
+}
+.terminal-tab.is-exited .status-dot {
+  border-radius: 1px;
+}
+.terminal-tab.is-exited .status-dot.is-error + svg {
+  color: var(--danger);
+}
 .status-dot.is-exited {
   background: var(--chrome-muted-fill, #69716c);
 }
@@ -4800,17 +4810,26 @@ label.project-dialogue-workspace {
   z-index: 5;
   right: 20px;
   bottom: 64px;
-  display: grid;
-  width: 36px;
+  display: flex;
+  min-width: 36px;
   height: 36px;
-  place-items: center;
-  padding: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 8px;
   color: var(--accent);
   border: 1px solid var(--chrome-border, #506449);
-  border-radius: 50%;
+  border-radius: 18px;
   background: var(--chrome-surface-raised, rgba(25, 33, 27, 0.96));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
   cursor: pointer;
+}
+
+.terminal-scroll-bottom span {
+  padding-left: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .terminal-scroll-bottom svg {
@@ -4854,6 +4873,15 @@ label.project-dialogue-workspace {
   cursor: pointer;
 }
 
+.content-action-menu button:has(svg) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.content-action-menu button svg {
+  flex: none;
+}
 .content-action-menu button:hover:not(:disabled),
 .content-action-menu button:focus-visible:not(:disabled) {
   background: var(--panel-soft);
@@ -4866,10 +4894,6 @@ label.project-dialogue-workspace {
 }
 
 .terminal-input-help-trigger {
-  position: absolute;
-  z-index: 5;
-  top: 8px;
-  right: 14px;
   display: grid;
   width: 25px;
   height: 25px;
@@ -4895,13 +4919,44 @@ label.project-dialogue-workspace {
   position: absolute;
   z-index: 5;
   top: 8px;
-  right: 46px;
+  right: 14px;
   display: flex;
-  gap: 4px;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--chrome-border, #303a33);
+  background: var(--chrome-surface, rgba(16, 19, 18, 0.94));
+  border-radius: 8px;
 }
 
-.terminal-output-mark > .terminal-input-help-trigger {
-  position: static;
+.terminal-output-mark > button {
+  opacity: 1;
+  background: transparent;
+  border-color: transparent;
+  border-radius: 5px;
+}
+.terminal-output-mark
+  > button:is(:hover, :focus-visible, [aria-expanded="true"]):not([aria-disabled="true"]) {
+  background: var(--chrome-hover-surface, #283626);
+  color: var(--accent);
+}
+.terminal-output-mark > button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.terminal-trace-status:not(:empty) {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: max-content;
+  max-width: min(360px, calc(100vw - 48px));
+  padding: 7px 10px;
+  color: var(--chrome-text, #cbd4ce);
+  background: var(--chrome-surface-raised, #131815);
+  border: 1px solid var(--chrome-border, #3a463e);
+  border-radius: 6px;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }
 
 .terminal-output-mark > [aria-disabled="true"] {
@@ -4920,7 +4975,7 @@ label.project-dialogue-workspace {
 .terminal-input-help {
   position: absolute;
   z-index: 6;
-  top: 39px;
+  top: 44px;
   right: 14px;
   width: min(440px, calc(100% - 28px));
   padding: 9px 11px;

@@ -87,6 +87,36 @@ interface TerminalWorkspaceProps {
   onSetTabTextSize?: (tabId: string, size: number | undefined) => void
 }
 
+function tabIndicator(tab: TerminalTab, health: RuntimeHealthStatus, language: Lang) {
+  if (tab.status === "exited") {
+    if (tab.success === false)
+      return { state: "error", label: t(language, "terminalExitFailure"), icon: "alert" } as const
+    if (tab.success === true)
+      return { state: "normal", label: t(language, "terminalExitSuccess"), icon: "check" } as const
+    return {
+      state: "normal",
+      label: t(language, "terminalTabPickerStateExited"),
+      icon: "terminal",
+    } as const
+  }
+  const state = isWaitingForToolApproval(tab)
+    ? "approval"
+    : health !== "normal"
+      ? health
+      : tab.activity === "thinking"
+        ? "thinking"
+        : "normal"
+  return { state, label: t(language, tabIndicatorTitles[state]), icon: "terminal" } as const
+}
+
+const tabIndicatorTitles = {
+  approval: "sessionApprovalPending",
+  error: "sessionErrorTitle",
+  fallback: "sessionFallbackTitle",
+  thinking: "sessionThinkingTitle",
+  normal: "sessionOpenTitle",
+} as const
+
 function revealTabHeader(strip: HTMLDivElement, header: HTMLElement) {
   const stripRect = strip.getBoundingClientRect()
   const headerRect = header.getBoundingClientRect()
@@ -572,31 +602,20 @@ export function TerminalWorkspace({
               }}
             >
               {tabs.map((tab, index) => {
-                const runtimeStatus = runtimeStatusByTerminal[tab.id] ?? "normal"
+                const exited = tab.status === "exited"
+                const runtimeStatus = exited
+                  ? "normal"
+                  : (runtimeStatusByTerminal[tab.id] ?? "normal")
                 const hasNewAnswer = tabsWithNewAnswers.has(tab.id)
-                const awaitingApproval = isWaitingForToolApproval(tab)
-                const visualStatus = awaitingApproval
-                  ? "approval"
-                  : runtimeStatus !== "normal"
-                    ? runtimeStatus
-                    : tab.activity === "thinking"
-                      ? "thinking"
-                      : "normal"
-                const accessibleStatus = awaitingApproval
-                  ? t(language, "sessionApprovalPending")
-                  : runtimeStatus === "error"
-                    ? t(language, "sessionErrorTitle")
-                    : runtimeStatus === "fallback"
-                      ? t(language, "sessionFallbackTitle")
-                      : tab.activity === "thinking"
-                        ? t(language, "sessionThinkingTitle")
-                        : tab.status === "running"
-                          ? t(language, "sessionOpenTitle")
-                          : t(language, "close")
+                const {
+                  state: visualStatus,
+                  label: accessibleStatus,
+                  icon,
+                } = tabIndicator(tab, runtimeStatus, language)
 
                 return (
                   <div
-                    className={`terminal-tab${tab.id === activeTabId ? " is-active" : ""} is-${tab.activity} is-runtime-${runtimeStatus}`}
+                    className={`terminal-tab${tab.id === activeTabId ? " is-active" : ""} is-${exited ? "exited" : tab.activity} is-runtime-${runtimeStatus}`}
                     draggable
                     key={tab.id}
                     ref={tab.id === activeTabId ? activeHeaderRef : null}
@@ -653,7 +672,7 @@ export function TerminalWorkspace({
                       type="button"
                     >
                       <span className={`status-dot is-${tab.status} is-${visualStatus}`} />
-                      <Icon name="terminal" size={14} />
+                      <Icon name={icon} size={14} />
                       <span className="terminal-tab-label" title={tab.workingLabel}>
                         {terminalTabLabel(tab)}
                       </span>
@@ -666,25 +685,23 @@ export function TerminalWorkspace({
                           <Icon name="check" size={11} />
                         </span>
                       )}
-                      {awaitingApproval && (
+                      {visualStatus === "approval" && (
                         <span aria-live="polite" className="terminal-tab-approval">
                           {t(language, "sessionApprovalShort")}
                         </span>
                       )}
-                      {!awaitingApproval &&
-                        runtimeStatus === "normal" &&
-                        tab.activity === "thinking" && (
-                          <span aria-live="polite" className="terminal-tab-thinking">
-                            <span className="thinking-pulse" />
-                            {t(language, "thinkingShort")}
-                          </span>
-                        )}
-                      {!awaitingApproval && runtimeStatus === "error" && (
+                      {visualStatus === "thinking" && (
+                        <span aria-live="polite" className="terminal-tab-thinking">
+                          <span className="thinking-pulse" />
+                          {t(language, "thinkingShort")}
+                        </span>
+                      )}
+                      {!exited && visualStatus === "error" && (
                         <span aria-live="assertive" className="terminal-tab-error">
                           {t(language, "sessionErrorShort")}
                         </span>
                       )}
-                      {!awaitingApproval && runtimeStatus === "fallback" && (
+                      {visualStatus === "fallback" && (
                         <span aria-live="polite" className="terminal-tab-fallback">
                           {t(language, "fallbackActive")}
                         </span>

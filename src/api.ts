@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core"
+import type { ScrollSample } from "./terminalTrace"
 import type {
   BootstrapPayload,
   DesktopUpdateStatus,
@@ -512,6 +513,13 @@ export function readScopedSessionTranscript(
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
   return invoke("read_session_answers", { path })
+}
+
+export function saveTerminalScrollTrace(
+  samples: ScrollSample[],
+  language: Lang,
+): Promise<string | null> {
+  return invoke("save_terminal_scroll_trace", { samples, language })
 }
 
 export function saveLoadedDialogue(markdown: string, language: Lang): Promise<string | null> {

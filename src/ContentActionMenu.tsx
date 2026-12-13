@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { Icon, type IconName } from "./Icon"
 import { createPortal } from "react-dom"
 
 interface ContentActionMenuProps {
   left: number
   top: number
-  actions: Array<{ label: string; disabled?: boolean; run: () => void }>
+  actions: Array<{ label: string; icon?: IconName; disabled?: boolean; run: () => void }>
   onDismiss: (restoreFocus: boolean) => void
 }
 
@@ -98,6 +99,7 @@ export function ContentActionMenu({ left, top, actions, onDismiss }: ContentActi
           disabled={action.disabled}
           onClick={action.run}
         >
+          {action.icon && <Icon name={action.icon} size={14} />}
           {action.label}
         </button>
       ))}
