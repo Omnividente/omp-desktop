@@ -603,6 +603,7 @@ export interface TerminalRuntime {
   configuredThinkingLevel: string | null
   thinkingReset?: boolean
   sessionPath?: string
+  verifiedThrough?: number
 }
 
 export type SwitchInputRecoveryState = "pending" | "sending" | "failedSend"
@@ -643,6 +644,7 @@ export interface TerminalCapture {
 export interface PtySessionEvent {
   terminalId: string
   toolApprovalScope?: number
+  runtimeSnapshotEnd?: number
   session: SessionSummary
 }
 
@@ -728,6 +730,7 @@ export interface TerminalTab {
   currentThinking?: string | null
   currentThinkingConfigured?: string | null
   currentThinkingReset?: boolean
+  firstVerifiedSwitch?: { path: string; through: number }
   completedResponseVersion?: number
   toolApprovalScope?: number
   toolApprovalPendingScope?: number | null

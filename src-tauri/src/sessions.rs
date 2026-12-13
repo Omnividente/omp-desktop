@@ -5443,6 +5443,13 @@ fn parse_session_regions(
         thinking_level,
         configured_thinking_level,
         thinking_reset,
+        runtime_snapshot_end: if !regions.truncated {
+            Some(regions.prefix.len() as u64)
+        } else if !regions.tail.is_empty() {
+            Some(regions.tail_record_start + regions.tail.len() as u64)
+        } else {
+            None
+        },
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
@@ -7198,6 +7205,7 @@ mod tests {
             thinking_level: None,
             configured_thinking_level: None,
             thinking_reset: false,
+            runtime_snapshot_end: None,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,
@@ -7812,6 +7820,10 @@ mod tests {
         assert!(reset.thinking_level.is_none());
         assert!(reset.configured_thinking_level.is_none());
         assert!(reset.thinking_reset);
+        assert_eq!(
+            reset.runtime_snapshot_end,
+            Some(fs::metadata(&path).expect("fixture metadata").len())
+        );
         fs::remove_file(&path).expect("fixture should be removable");
     }
 
@@ -11571,6 +11583,7 @@ mod tests {
             thinking_level: None,
             configured_thinking_level: None,
             thinking_reset: false,
+            runtime_snapshot_end: None,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,

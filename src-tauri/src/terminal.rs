@@ -1224,6 +1224,8 @@ pub struct TerminalRuntime {
     pub thinking_reset: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_through: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1315,6 +1317,8 @@ struct PtyExitSignal {
 struct PtySessionEvent {
     terminal_id: String,
     tool_approval_scope: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_snapshot_end: Option<u64>,
     session: crate::models::SessionSummary,
 }
 
@@ -2453,6 +2457,7 @@ fn perform_terminal_switch(
             .or_else(|| request.thinking_level.clone()),
         thinking_reset: runtime.thinking_reset,
         session_path: Some(resume_path.to_owned()),
+        verified_through: Some(cursor.offset.saturating_sub(cursor.line.len() as u64)),
     })
 }
 
@@ -2530,6 +2535,7 @@ fn pending_fresh_switch_plan(
                 .or_else(|| request.thinking_level.clone()),
             thinking_reset: runtime.thinking_reset,
             session_path: None,
+            verified_through: None,
         },
     ))
 }
@@ -3593,6 +3599,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
                 "pty-session",
                 PtySessionEvent {
                     terminal_id: terminal_id.to_owned(),
+                    runtime_snapshot_end: session.runtime_snapshot_end,
                     session,
                     tool_approval_scope: scope,
                 },
@@ -6420,6 +6427,7 @@ mod tests {
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
                     tool_approval_scope: scope,
+                    runtime_snapshot_end: session.runtime_snapshot_end,
                     session: *session,
                 });
             }
@@ -6605,6 +6613,7 @@ mod tests {
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
                     tool_approval_scope: scope,
+                    runtime_snapshot_end: session.runtime_snapshot_end,
                     session: *session,
                 });
             }
@@ -7406,6 +7415,7 @@ mod tests {
         assert_eq!(runtime.thinking_level.as_deref(), Some("max"));
         assert_eq!(runtime.configured_thinking_level.as_deref(), Some("max"));
         assert!(runtime.session_path.is_none());
+        assert!(runtime.verified_through.is_none());
     }
 
     #[test]

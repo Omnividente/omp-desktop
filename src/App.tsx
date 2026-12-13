@@ -431,7 +431,9 @@ function App() {
   const incidentCenterTriggerRef = useRef<HTMLButtonElement>(null)
   const endedRuntimeTerminalIdsRef = useRef<string[]>([])
   const pendingProxyErrorsRef = useRef(new Set<string>())
-  const discoveredSessionsRef = useRef(new Map<string, SessionSummary>())
+  const discoveredSessionsRef = useRef(
+    new Map<string, SessionSummary & { runtimeSnapshotEnd?: number }>(),
+  )
   const earlyRuntimeRef = useRef(
     new Map<
       string,
@@ -1560,8 +1562,8 @@ function App() {
     const unlistenSession = listen<PtySessionEvent>("pty-session", ({ payload: event }) => {
       if (disposed) return
       forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, event.terminalId)
-      const { session, toolApprovalScope } = event
-      discoveredSessionsRef.current.set(event.terminalId, session)
+      const { session, toolApprovalScope, runtimeSnapshotEnd } = event
+      discoveredSessionsRef.current.set(event.terminalId, { ...session, runtimeSnapshotEnd })
       keepAnswerPaths((id, path) => id !== event.terminalId || path === session.filePath)
       const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
       if (pendingLaunch?.startupModel) {
@@ -1649,10 +1651,19 @@ function App() {
             session.thinkingReset === true ||
             session.configuredThinkingLevel != null ||
             session.thinkingLevel != null
+          const verified = tab.firstVerifiedSwitch
+          const keepVerifiedSwitch =
+            verified !== undefined &&
+            verified.path === session.filePath &&
+            runtimeSnapshotEnd !== undefined &&
+            runtimeSnapshotEnd <= verified.through
           const useSavedEffort =
-            savedEffortKnown && (!sameSession || tab.currentThinkingReset === undefined)
+            !keepVerifiedSwitch &&
+            savedEffortKnown &&
+            (!sameSession || tab.currentThinkingReset === undefined)
           return settleProjectPresetRequest({
             ...tab,
+            firstVerifiedSwitch: keepVerifiedSwitch ? verified : undefined,
             label: session.title,
             pinnedTitle: session.pinnedTitle,
             sessionId: session.id,
@@ -1670,7 +1681,7 @@ function App() {
                 ? tab.savedSessionIdentity
                 : savedSessionIdentity(session),
             currentModel:
-              tab.resumeModelUnconfirmed === undefined
+              !keepVerifiedSwitch && tab.resumeModelUnconfirmed === undefined
                 ? (session.model ?? tab.currentModel)
                 : tab.currentModel,
             ...(useSavedEffort
@@ -3269,8 +3280,18 @@ function App() {
         const latest = tabsRef.current.find((candidate) => candidate.id === terminalId)
         // A fresh tab can bind its first file while Rust is already verifying
         // the switch against that file. A speculative fresh response has no path.
+        const firstVerifiedSwitch =
+          tab.sessionPath === null &&
+          runtime.sessionPath !== undefined &&
+          runtime.verifiedThrough !== undefined
+            ? { path: runtime.sessionPath, through: runtime.verifiedThrough }
+            : undefined
         const firstConfirmedBinding =
-          tab.sessionPath === null && announced && runtime.sessionPath === announced.filePath
+          firstVerifiedSwitch &&
+          announced &&
+          announced.filePath === firstVerifiedSwitch.path &&
+          announced.runtimeSnapshotEnd !== undefined &&
+          announced.runtimeSnapshotEnd <= firstVerifiedSwitch.through
             ? announced
             : null
         const hasCurrentBinding = (candidate: TerminalTab) =>
@@ -3309,6 +3330,7 @@ function App() {
               currentThinking: runtime.thinkingLevel,
               currentThinkingConfigured: runtime.configuredThinkingLevel,
               currentThinkingReset: runtime.thinkingReset,
+              firstVerifiedSwitch,
             }
           }),
         )
