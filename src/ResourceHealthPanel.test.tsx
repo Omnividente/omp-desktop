@@ -517,6 +517,58 @@ describe("resource terminal context", () => {
     expect(onRefresh).not.toHaveBeenCalled()
   })
 
+  it.each(["finished", "pending"] as const)(
+    "drops the %s manual memory measurement after a Resources refresh with the same PID",
+    async (when) => {
+      let finish!: (sample: TerminalWorkingSet) => void
+      const onInspectMemory = vi.fn(
+        () =>
+          new Promise<TerminalWorkingSet>((resolve) => {
+            finish = resolve
+          }),
+      )
+      const initial = snapshot()
+      const refreshed = snapshot([
+        { source: "omp", terminalId: first.id, processId: 101, residentBytes: 16 * 1024 },
+      ])
+      const memory = () =>
+        container.querySelector<HTMLButtonElement>('button[aria-label^="Process memory:"]')!
+      const refresh = () =>
+        [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => button.textContent === "Refresh measurements",
+        )!
+      const old = {
+        terminalId: first.id,
+        processId: 101,
+        rows: [{ processId: 909, residentBytes: 1024 }],
+        partial: false,
+      }
+      await render([first], initial, "en", null, undefined, onInspectMemory)
+      await act(async () => memory().click())
+      if (when === "finished") {
+        await act(async () => finish(old))
+        expect(container.querySelector(".resource-working-set")?.textContent).toContain("PID 909")
+      }
+
+      await act(async () => refresh().click())
+      expect(onRefresh).toHaveBeenCalledOnce()
+      await render([first], null, "en", null, undefined, onInspectMemory)
+      await render([first], refreshed, "en", null, undefined, onInspectMemory)
+      if (when === "pending") await act(async () => finish(old))
+      expect(container.textContent).toContain("16.0 KiB")
+      expect(container.querySelector(".resource-working-set")).toBeNull()
+      expect(onInspectMemory).toHaveBeenCalledExactlyOnceWith(first.id, 101)
+
+      expect(memory().disabled).toBe(false)
+      await act(async () => memory().click())
+      await act(async () => finish({ ...old, rows: [{ processId: 808, residentBytes: 4096 }] }))
+      expect(onInspectMemory).toHaveBeenCalledTimes(2)
+      const details = container.querySelector(".resource-working-set")
+      expect(details?.textContent).toContain("PID 808")
+      expect(details?.textContent).not.toContain("PID 909")
+    },
+  )
+
   it("does not display a late result on another tab or a restarted tab", async () => {
     let finish!: (sample: TerminalWorkingSet) => void
     const onInspectMemory = vi.fn(
