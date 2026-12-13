@@ -2892,6 +2892,7 @@ pub fn run() {
             list_codex_sessions,
             read_session_transcript,
             dialogue_export::save_loaded_dialogue,
+            dialogue_export::save_terminal_scroll_trace,
             read_recorded_file_changes,
             read_recorded_file_edits,
             read_saved_side_questions,
