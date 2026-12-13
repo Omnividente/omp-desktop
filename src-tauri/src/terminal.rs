@@ -1108,6 +1108,8 @@ pub struct SwitchRequest {
     pub current_model: Option<String>,
     pub current_thinking: Option<String>,
     pub current_thinking_configured: Option<String>,
+    #[serde(default)]
+    pub current_thinking_reset: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1219,6 +1221,7 @@ pub struct TerminalRuntime {
     pub model_role: Option<String>,
     pub thinking_level: Option<String>,
     pub configured_thinking_level: Option<String>,
+    pub thinking_reset: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2299,6 +2302,7 @@ struct SessionRuntimeState {
     model_role: Option<String>,
     thinking_level: Option<String>,
     configured_thinking_level: Option<String>,
+    thinking_reset: bool,
 }
 
 impl SessionRuntimeState {
@@ -2308,6 +2312,7 @@ impl SessionRuntimeState {
             model_role: None,
             thinking_level: request.current_thinking.clone(),
             configured_thinking_level: request.current_thinking_configured.clone(),
+            thinking_reset: request.current_thinking_reset,
         }
     }
 
@@ -2327,7 +2332,11 @@ impl SessionRuntimeState {
         {
             self.thinking_level = None;
             self.configured_thinking_level = None;
+            self.thinking_reset = true;
             return;
+        }
+        if event.thinking_level.is_some() || event.configured_thinking_level.is_some() {
+            self.thinking_reset = false;
         }
         if let Some(thinking_level) = event.thinking_level {
             self.thinking_level = Some(thinking_level);
@@ -2414,6 +2423,9 @@ fn perform_terminal_switch(
     }
 
     if let Some(target) = request.thinking_level.as_deref() {
+        if runtime.thinking_reset {
+            return Err(SWITCH_THINKING_UNCONFIRMED.to_owned());
+        }
         apply_thinking_level(
             &request.terminal_id,
             target,
@@ -2437,6 +2449,7 @@ fn perform_terminal_switch(
         configured_thinking_level: runtime
             .configured_thinking_level
             .or_else(|| request.thinking_level.clone()),
+        thinking_reset: runtime.thinking_reset,
     })
 }
 
@@ -2454,7 +2467,8 @@ fn switch_needs_confirmed_thinking(request: &SwitchRequest, pending_fresh: bool)
         .or(request.current_thinking.as_deref());
     // An unconfirmed resume can carry persistent from a different model,
     // even if the destination also supports it.
-    (request.current_model.is_none() && current == Some("persistent"))
+    (request.current_thinking_reset && request.thinking_level.is_some())
+        || (request.current_model.is_none() && current == Some("persistent"))
         || (pending_fresh && unsupported_persistent(current, &request.supported_thinking))
 }
 
@@ -2511,6 +2525,7 @@ fn pending_fresh_switch_plan(
             thinking_level: thinking_level.or_else(|| request.thinking_level.clone()),
             configured_thinking_level: configured_thinking_level
                 .or_else(|| request.thinking_level.clone()),
+            thinking_reset: runtime.thinking_reset,
         },
     ))
 }
@@ -4946,8 +4961,7 @@ fn runtime_event_from_value(terminal_id: &str, value: &Value) -> Option<PtyRunti
                 .map(str::to_owned)
                 .or_else(|| thinking_level.clone());
             // Only an explicitly null effort can clear the existing state.
-            let reset = value.get("thinkingLevel").is_some_and(Value::is_null)
-                && value.get("configured").is_none_or(Value::is_null);
+            let reset = crate::sessions::explicit_thinking_reset(value);
             if thinking_level.is_none() && configured_thinking_level.is_none() && !reset {
                 return None;
             }
@@ -6778,6 +6792,7 @@ mod tests {
             current_model: Some("provider/old".to_owned()),
             current_thinking: Some("xhigh".to_owned()),
             current_thinking_configured: Some("xhigh".to_owned()),
+            current_thinking_reset: false,
         }
     }
 
@@ -7403,6 +7418,15 @@ mod tests {
 
         request.current_model = Some("provider/old".to_owned());
         assert!(!super::switch_needs_confirmed_thinking(&request, true));
+        assert!(!super::switch_needs_confirmed_thinking(&request, false));
+
+        request.current_thinking_configured = None;
+        request.current_thinking = None;
+        request.current_thinking_reset = true;
+        assert!(!super::switch_needs_confirmed_thinking(&request, false));
+        request.thinking_level = Some("low".to_owned());
+        assert!(super::switch_needs_confirmed_thinking(&request, false));
+        request.current_thinking_reset = false;
         assert!(!super::switch_needs_confirmed_thinking(&request, false));
     }
 
@@ -8844,6 +8868,15 @@ mod tests {
         state.apply(reset);
         assert!(state.thinking_level.is_none());
         assert!(state.configured_thinking_level.is_none());
+        assert!(state.thinking_reset);
+        let explicit = runtime_event_from_line(
+            "terminal-1",
+            br#"{"type":"thinking_level_change","thinkingLevel":"off","configured":"off"}"#,
+        )
+        .expect("explicit effort should parse");
+        state.apply(explicit);
+        assert_eq!(state.configured_thinking_level.as_deref(), Some("off"));
+        assert!(!state.thinking_reset);
     }
 
     #[test]

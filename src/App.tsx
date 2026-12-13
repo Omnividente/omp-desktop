@@ -220,6 +220,7 @@ type SessionLaunchTarget = Pick<
   | "model"
   | "thinkingLevel"
   | "configuredThinkingLevel"
+  | "thinkingReset"
   | "primaryProviderPinned"
 > & { createdAt?: string }
 
@@ -1659,11 +1660,17 @@ function App() {
                   tab.resumeModelUnconfirmed === undefined
                     ? (session.model ?? tab.currentModel)
                     : tab.currentModel,
-                currentThinking: session.thinkingLevel ?? tab.currentThinking,
+                currentThinkingReset: tab.currentThinkingReset ?? session.thinkingReset,
+                currentThinking:
+                  (tab.currentThinkingReset ?? session.thinkingReset)
+                    ? null
+                    : (session.thinkingLevel ?? tab.currentThinking),
                 currentThinkingConfigured:
-                  session.configuredThinkingLevel ??
-                  session.thinkingLevel ??
-                  tab.currentThinkingConfigured,
+                  (tab.currentThinkingReset ?? session.thinkingReset)
+                    ? null
+                    : (session.configuredThinkingLevel ??
+                      session.thinkingLevel ??
+                      tab.currentThinkingConfigured),
                 primaryProviderPinned: session.primaryProviderPinned,
                 primaryProviderPinPending: false,
               })
@@ -2729,8 +2736,11 @@ function App() {
               ? undefined
               : !earlyRuntimeRef.current.get(started.terminalId)?.currentModel,
           currentModelRole: null,
-          currentThinking: initialThinking,
-          currentThinkingConfigured: initialConfiguredThinking,
+          currentThinking: runtimeSession?.thinkingReset ? null : initialThinking,
+          currentThinkingConfigured: runtimeSession?.thinkingReset
+            ? null
+            : initialConfiguredThinking,
+          currentThinkingReset: runtimeSession?.thinkingReset,
           primaryProviderPinned: runtimeSession?.primaryProviderPinned ?? false,
           primaryProviderPinPending: false,
           success: null,
@@ -3241,6 +3251,7 @@ function App() {
           tab.resumeModelUnconfirmed ? null : (tab.currentModel ?? null),
           tab.currentThinking ?? null,
           tab.currentThinkingConfigured ?? tab.currentThinking ?? null,
+          ...(tab.currentThinkingReset ? ([true] as const) : ([] as const)),
         )
         runtimeModelsRef.current.set(terminalId, {
           currentModel: runtime.model,
@@ -3261,6 +3272,7 @@ function App() {
                   currentModelRole: runtime.modelRole,
                   currentThinking: runtime.thinkingLevel,
                   currentThinkingConfigured: runtime.configuredThinkingLevel,
+                  currentThinkingReset: runtime.thinkingReset,
                 }
               : candidate,
           ),
@@ -3897,6 +3909,7 @@ function App() {
               model: pendingUpdate.sourceTab.currentModel ?? null,
               thinkingLevel: pendingUpdate.sourceTab.currentThinking ?? null,
               configuredThinkingLevel: pendingUpdate.sourceTab.currentThinkingConfigured ?? null,
+              thinkingReset: pendingUpdate.sourceTab.currentThinkingReset,
               primaryProviderPinned: pendingUpdate.sourceTab.primaryProviderPinned,
             }
             void launchSession(targetSession)

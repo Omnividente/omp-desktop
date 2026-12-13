@@ -174,6 +174,7 @@ export interface SessionSummary {
   model: string | null
   thinkingLevel: string | null
   configuredThinkingLevel: string | null
+  thinkingReset?: boolean
   source: string
   hasMessages: boolean
   primaryProviderPinned: boolean
@@ -600,6 +601,7 @@ export interface TerminalRuntime {
   modelRole: string | null
   thinkingLevel: string | null
   configuredThinkingLevel: string | null
+  thinkingReset?: boolean
 }
 
 export type SwitchInputRecoveryState = "pending" | "sending" | "failedSend"
@@ -724,6 +726,7 @@ export interface TerminalTab {
   currentModelRole?: string | null
   currentThinking?: string | null
   currentThinkingConfigured?: string | null
+  currentThinkingReset?: boolean
   completedResponseVersion?: number
   toolApprovalScope?: number
   toolApprovalPendingScope?: number | null

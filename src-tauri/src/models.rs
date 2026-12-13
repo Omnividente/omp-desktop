@@ -609,6 +609,8 @@ pub struct SessionSummary {
     pub model: Option<String>,
     pub thinking_level: Option<String>,
     pub configured_thinking_level: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thinking_reset: bool,
     pub source: String,
     pub has_messages: bool,
     pub primary_provider_pinned: bool,

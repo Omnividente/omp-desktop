@@ -115,7 +115,8 @@ export function SessionControls({
     ompConfig.defaultThinkingLevel,
   )
 
-  const thinkingUnconfirmed = resumeUnconfirmed && preferredThinking === "persistent"
+  const thinkingUnconfirmed =
+    tab.currentThinkingReset || (resumeUnconfirmed && preferredThinking === "persistent")
 
   const normalizedQuery = modelQuery.trim().normalize("NFC").toLocaleLowerCase()
   const matchingModels = normalizedQuery
@@ -156,7 +157,10 @@ export function SessionControls({
     const nextModel = candidates[0]
     const nextOptions = thinkingOptionsForModel(nextModel)
     // An unsupported opt-in must not turn into a different explicit effort.
-    if (preferredThinking === "persistent" && !nextOptions.includes("persistent")) {
+    if (
+      thinkingUnconfirmed ||
+      (preferredThinking === "persistent" && !nextOptions.includes("persistent"))
+    ) {
       switchSelection(nextModel.selector, null)
       return
     }
@@ -339,13 +343,18 @@ export function SessionControls({
             thinkingOptions.length === 0
           }
           onChange={handleThinkingChange}
-          title={t(lang, thinkingUnconfirmed ? "requestedSessionModelHint" : "sessionThinking")}
+          title={t(
+            lang,
+            thinkingUnconfirmed && thinkingOptions.length > 0
+              ? "thinkingUnconfirmedHint"
+              : "sessionThinking",
+          )}
           value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
         >
-          {thinkingUnconfirmed ? (
-            <option value="">{t(lang, "thinkingUnconfirmed")}</option>
-          ) : thinkingOptions.length === 0 ? (
+          {thinkingOptions.length === 0 ? (
             <option value="">{t(lang, "thinkingUnavailable")}</option>
+          ) : thinkingUnconfirmed ? (
+            <option value="">{t(lang, "thinkingUnconfirmed")}</option>
           ) : (
             thinkingOptions.map((level) => (
               <option key={level} value={level}>

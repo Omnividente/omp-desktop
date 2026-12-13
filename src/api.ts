@@ -293,6 +293,7 @@ export function switchTerminal(
   currentModel: string | null,
   currentThinking: string | null,
   currentThinkingConfigured: string | null,
+  currentThinkingReset = false,
 ): Promise<TerminalRuntime> {
   return invoke("switch_terminal", {
     request: {
@@ -303,6 +304,7 @@ export function switchTerminal(
       currentModel,
       currentThinking,
       currentThinkingConfigured,
+      ...(currentThinkingReset && { currentThinkingReset }),
     },
   })
 }

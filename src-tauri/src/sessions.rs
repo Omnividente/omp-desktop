@@ -3300,6 +3300,11 @@ fn transcript_entry_from_value(value: &Value, line_index: usize) -> Option<Trans
     transcript_entry_with_timing(value, line_index, false)
 }
 
+pub(crate) fn explicit_thinking_reset(value: &Value) -> bool {
+    value.get("thinkingLevel").is_some_and(Value::is_null)
+        && value.get("configured").is_none_or(Value::is_null)
+}
+
 fn recorded_answer_timing(value: &Value) -> Option<crate::models::TranscriptAnswerTiming> {
     let message = value.get("message")?;
     let measured_ms = |name| {
@@ -5276,6 +5281,7 @@ fn parse_session_regions(
     let mut last_model_role = None;
     let mut thinking_level = None;
     let mut configured_thinking_level = None;
+    let mut thinking_reset = false;
     let mut has_messages = false;
 
     for line in regions
@@ -5377,12 +5383,17 @@ fn parse_session_regions(
                     .get("thinkingLevel")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                configured_thinking_level = value
+                let configured = value
                     .get("configured")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                     .or_else(|| effective.clone());
-                thinking_level = effective;
+                let reset = explicit_thinking_reset(&value);
+                if effective.is_some() || configured.is_some() || reset {
+                    thinking_reset = reset;
+                    configured_thinking_level = configured;
+                    thinking_level = effective;
+                }
             }
             "message" | "custom_message" => {
                 let message = value.get("message").unwrap_or(&value);
@@ -5431,6 +5442,7 @@ fn parse_session_regions(
         model,
         thinking_level,
         configured_thinking_level,
+        thinking_reset,
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
@@ -7185,6 +7197,7 @@ mod tests {
             model: None,
             thinking_level: None,
             configured_thinking_level: None,
+            thinking_reset: false,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,
@@ -7778,12 +7791,27 @@ mod tests {
         assert_eq!(session.model.as_deref(), Some("provider/latest"));
         assert_eq!(session.thinking_level.as_deref(), Some("xhigh"));
         assert_eq!(session.configured_thinking_level.as_deref(), Some("auto"));
+        assert!(!session.thinking_reset);
         assert!(!session.primary_provider_pinned);
 
         let pins = BTreeSet::from([path_key(path.to_string_lossy().as_ref())]);
         apply_session_primary_provider_pin(&mut session, &pins);
         assert!(session.primary_provider_pinned);
         assert!(session.updated_at > 0);
+        let mut contents = fs::read_to_string(&path).expect("fixture should be readable");
+        contents.push_str(concat!(
+            r#"{"type":"thinking_level_change","thinkingLevel":null,"configured":null}"#,
+            "\n",
+            r#"{"type":"thinking_level_change"}"#,
+            "\n"
+        ));
+        fs::write(&path, contents).expect("fixture should be writable");
+        let reset = parse_session(&path)
+            .expect("fixture should be readable")
+            .expect("fixture should contain a session header");
+        assert!(reset.thinking_level.is_none());
+        assert!(reset.configured_thinking_level.is_none());
+        assert!(reset.thinking_reset);
         fs::remove_file(&path).expect("fixture should be removable");
     }
 
@@ -11542,6 +11570,7 @@ mod tests {
             model: None,
             thinking_level: None,
             configured_thinking_level: None,
+            thinking_reset: false,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,
