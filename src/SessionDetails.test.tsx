@@ -43,25 +43,37 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
 })
-function values() {
-  return Array.from(container.querySelectorAll("dd"), (element) => element.textContent)
+function fields() {
+  return Array.from(
+    container.querySelectorAll("dt"),
+    (label) => [label.textContent, label.nextElementSibling?.textContent] as const,
+  )
+}
+
+function field(label: string) {
+  return new Map(fields()).get(label)
 }
 
 it("starts collapsed and exposes exact recorded fields after explicit expansion", () => {
-  act(() => root.render(<SessionDetails session={session} lang="en" onError={onError} />))
+  act(() =>
+    root.render(
+      <SessionDetails session={{ ...session, fileSizeBytes: 4096 }} lang="en" onError={onError} />,
+    ),
+  )
   const details = container.querySelector("details")!
   const summary = container.querySelector("summary")!
   expect(details.open).toBe(false)
   expect(summary.textContent).toBe("Session details")
   act(() => summary.click())
   expect(details.open).toBe(true)
-  expect(values()).toEqual([
-    session.id,
-    session.cwd,
-    session.filePath,
-    session.createdAt,
-    session.model,
-    session.parentSessionPath,
+  expect(fields()).toEqual([
+    ["Session ID", session.id],
+    ["Recorded project folder", session.cwd],
+    ["History file", session.filePath],
+    ["History file size at load", "4.00 KiB"],
+    ["Recorded creation timestamp", session.createdAt],
+    ["Saved model", session.model],
+    ["Previous-session reference", session.parentSessionPath],
   ])
   expect(container.textContent).toContain("not current OMP state")
   expect(container.querySelector<HTMLElement>(".session-details-content")?.tabIndex).toBe(0)
@@ -69,7 +81,7 @@ it("starts collapsed and exposes exact recorded fields after explicit expansion"
   expect(details.open).toBe(false)
 })
 
-it("labels absent optional values without guessing a date, model or parent", () => {
+it("labels absent optional values without guessing size, date, model or parent", () => {
   act(() =>
     root.render(
       <SessionDetails
@@ -79,7 +91,14 @@ it("labels absent optional values without guessing a date, model or parent", () 
       />,
     ),
   )
-  expect(values().slice(3)).toEqual(["Not recorded", "Not recorded", "Not recorded"])
+  for (const label of [
+    "History file size at load",
+    "Recorded creation timestamp",
+    "Saved model",
+    "Previous-session reference",
+  ]) {
+    expect(field(label)).toBe("Not recorded")
+  }
 })
 
 it("renders untrusted strings as plain selectable text without links or HTML", () => {
@@ -93,8 +112,8 @@ it("renders untrusted strings as plain selectable text without links or HTML", (
       />,
     ),
   )
-  expect(values()[0]).toBe(recorded)
-  expect(values().at(-1)).toBe("https://synthetic.invalid")
+  expect(field("Session ID")).toBe(recorded)
+  expect(field("Previous-session reference")).toBe("https://synthetic.invalid")
   expect(container.querySelector("a, img, script")).toBeNull()
 })
 
@@ -104,7 +123,7 @@ it("updates an open snapshot and switches labels to Russian without retaining ol
   act(() =>
     root.render(
       <SessionDetails
-        session={{ ...session, model: "synthetic/new", createdAt: "invalid" }}
+        session={{ ...session, model: "synthetic/new", createdAt: "invalid", fileSizeBytes: 0 }}
         lang="ru"
         onError={onError}
       />,
@@ -112,8 +131,9 @@ it("updates an open snapshot and switches labels to Russian without retaining ol
   )
   expect(container.querySelector("details")?.open).toBe(true)
   expect(container.querySelector("summary")?.textContent).toBe("Сведения о сессии")
-  expect(values()[3]).toBe("invalid")
-  expect(values()[4]).toBe("synthetic/new")
+  expect(field("Размер файла при открытии")).toBe("0 B")
+  expect(field("Записанная дата создания")).toBe("invalid")
+  expect(field("Сохранённая модель")).toBe("synthetic/new")
   expect(container.textContent).not.toContain("synthetic/model:high")
 })
 
@@ -139,7 +159,8 @@ it.each([
     expect(button.textContent).toBe(
       lang === "ru" ? "Скопировано" : lang === "zh" ? "已复制" : "Copied",
     )
-    expect(values()[2]).toBe(filePath)
+    const fileLabel = { en: "History file", ru: "Файл истории", zh: "历史文件" }[lang]
+    expect(field(fileLabel)).toBe(filePath)
     expect(onError).not.toHaveBeenCalled()
   },
 )
@@ -149,7 +170,7 @@ it.each(["", " \t\n "])("offers no file copy action for an unrecorded path %j", 
     root.render(<SessionDetails session={{ ...session, filePath }} lang="en" onError={onError} />),
   )
   act(() => container.querySelector("summary")!.click())
-  expect(values()[2]).toBe("Not recorded")
+  expect(field("History file")).toBe("Not recorded")
   expect(container.querySelector("button")).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
 })
@@ -295,7 +316,7 @@ it("shows only structured model events and explains configured versus recorded t
   expect(panel.textContent).not.toContain("not the source of model metadata")
   act(() => toggle.click())
   expect(container.querySelector(".session-model-history")).toBeNull()
-  expect(values()).toContain(session.filePath)
+  expect(field("History file")).toBe(session.filePath)
 })
 
 it("limits model history to the last 100 recognized records in file order", () => {
