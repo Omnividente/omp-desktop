@@ -1,0 +1,83 @@
+name: OMP 513 native Windows history-size acceptance
+on:
+  push:
+    branches: [dot/proof-513-windows]
+    paths:
+      - .github/workflows/proof-513-windows.yml
+      - .github/scripts/proof-513-windows.mjs
+permissions:
+  contents: read
+jobs:
+  native-proof:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      PROOF_APP_SHA: 0adcb91b7e9a9fe8a524c0e4dc67d42ee1e2592f
+      PROOF_APP_TREE: b589a6eeca6cf199081453176d49b71f2a3674dc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PROOF_APP_SHA }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build exact standalone candidate
+        working-directory: app
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
+          if ((git rev-parse HEAD).Trim() -ne $env:PROOF_APP_SHA -or (git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Source identity mismatch' }
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
+          exit $LASTEXITCODE
+      - name: Install native process observation dependency
+        shell: pwsh
+        run: python -m pip install psutil==6.1.1
+      - name: Exercise the Desktop history and Resources in an isolated profile
+        shell: pwsh
+        run: |
+          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) { throw 'Interactive VM required' }
+          $env:PROOF_CLI = Join-Path $env:RUNNER_TEMP 'omp-synthetic.exe'
+          $fixtureSource = Join-Path $env:RUNNER_TEMP 'HistoryProofFixture.cs'
+          @'
+          using System;
+          public class HistoryProofFixture {
+            public static int Main(string[] args) {
+              if (args.Length == 1 && (args[0] == "--version" || args[0] == "-v")) { Console.WriteLine("19.6.0"); return 0; }
+              if (Array.IndexOf(args, "--session-dir") >= 0 || Array.IndexOf(args, "--resume") >= 0) {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "unexpected-513-terminal.txt"), "unexpected");
+                return 88;
+              }
+              Console.WriteLine("[]");
+              return 0;
+            }
+          }
+          '@ | Set-Content -LiteralPath $fixtureSource -Encoding utf8
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc '/nologo' '/target:exe' ('/out:' + $env:PROOF_CLI) $fixtureSource
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PROOF_CLI_SHA = (Get-FileHash -LiteralPath $env:PROOF_CLI -Algorithm SHA256).Hash.ToLowerInvariant()
+          $env:PROOF_ROAMING = [Environment]::GetFolderPath('ApplicationData')
+          $env:PROOF_LOCAL = [Environment]::GetFolderPath('LocalApplicationData')
+          $env:PROOF_HOME = [Environment]::GetFolderPath('UserProfile')
+          node harness/.github/scripts/proof-513-windows.mjs app/src-tauri/target/debug/omp-desktop.exe
+          exit $LASTEXITCODE
+      - name: Upload synthetic acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: omp-513-windows-evidence
+          path: ${{ runner.temp }}/omp-513-windows-evidence/result.json
+          retention-days: 7
