@@ -217,7 +217,30 @@ try {
   const oldDetail = () => observe(() => {
     return Boolean(document.querySelector(".resource-working-set"))
   })
-  await until("Resources PID available", () => observe(selector => Boolean(document.querySelector(selector)), memoryButton))
+  stage = "refresh the application snapshot after the PTY starts"
+  await refresh()
+  const resourcesState = (selector, id) => observe((choice, terminal) => {
+    const rows = [...document.querySelectorAll(".resource-panel .resource-process")]
+    const target = rows.find(row => row.querySelector(".resource-process-identity")?.textContent.includes(terminal))
+    return {
+      lang: document.documentElement.lang,
+      rowCount: rows.length,
+      knownTerminalRow: Boolean(target),
+      liveTab: Boolean(target?.querySelector(".resource-process-tab")),
+      button: Boolean(target?.querySelector(choice)),
+      resourceTitle: document.querySelector("#resource-health-title")?.textContent,
+      resourceStatus: document.querySelector(".resource-summary")?.textContent.trim(),
+    }
+  }, selector, id)
+  try {
+    await until("Resources PID available after refresh", async () =>
+      (await resourcesState(memoryButton, terminalId.id)).button)
+  } catch (error) {
+    report.checks.admission = await resourcesState(memoryButton, terminalId.id)
+    console.error("Resources diagnostic: " + JSON.stringify(report.checks.admission))
+    throw error
+  }
+  report.checks.admission = await resourcesState(memoryButton, terminalId.id)
 
   // Pass through to the real Rust command. Hold only its second completed response.
   await observe(() => {
