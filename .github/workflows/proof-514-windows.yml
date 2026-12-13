@@ -2,37 +2,60 @@ name: Terminal package 514 native proof
 on:
   push:
     branches: [dot/proof-514-windows]
+    paths:
+      - .github/workflows/proof-514-windows.yml
+      - .github/scripts/proof-514-windows.*
 permissions:
   contents: read
 jobs:
   native-proof:
-    runs-on: windows-latest
-    timeout-minutes: 18
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PROOF_APP_SHA: d02f3f3c17868f6d295693aff42bf1236c9e3577
+      PROOF_APP_TREE: 0b2cb5dcfb39c9f4c3ec47c0e239900b5575edf1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.PROOF_APP_SHA }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
           cache: npm
-      - name: Check that the proof branch only adds the harness
+          cache-dependency-path: app/package-lock.json
+      - name: Build the verified application commit without packaging
+        working-directory: app
         shell: pwsh
         run: |
-          git fetch origin d02f3f3c17868f6d295693aff42bf1236c9e3577
-          $files=@(git diff --name-only d02f3f3c17868f6d295693aff42bf1236c9e3577 HEAD)
-          if ($files.Count -ne 2 -or @($files | Where-Object { $_ -notin @('.github/workflows/proof-514-windows.yml','.github/scripts/proof-514-windows.mjs') }).Count) { throw 'Source differs from frozen candidate' }
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
-      - name: Build exact candidate without packaging
-        shell: pwsh
-        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:PROOF_APP_SHA -or (git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Source identity mismatch' }
           npm ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:TAURI_CONFIG='{"identifier":"com.ompdesk.desktop.terminalreview","build":{"devUrl":null},"bundle":{"active":false}}'
-          cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Exercise Windows terminal in an isolated WebView2
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
+          exit $LASTEXITCODE
+      - name: Install native observation dependencies
         shell: pwsh
-        run: node .github/scripts/proof-514-windows.mjs
+        run: |
+          python -m pip install pywinauto==0.6.9 psutil==6.1.1 Pillow==11.1.0
+          exit $LASTEXITCODE
+      - name: Exercise Windows gestures and export through the real application
+        shell: pwsh
+        run: node harness/.github/scripts/proof-514-windows.mjs app/src-tauri/target/debug/omp-desktop.exe
+      - name: Upload bounded synthetic scenario evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: terminal-514-windows-evidence
+          path: |
+            ${{ runner.temp }}/terminal-514-evidence/*.json
+            ${{ runner.temp }}/terminal-514-evidence/*.png
+          retention-days: 7
