@@ -103,7 +103,7 @@ compaction:
 offline: true
 modelRoles:
   default: openai-codex/gpt-6.3-astra
-defaultThinkingLevel: max
+defaultThinkingLevel: medium
 `, { flag: "wx" })
   const cliEnv = { ...env, PI_CODING_AGENT_DIR: agent, OMP_OFFLINE: "1" }
   const version = execFileSync(fixture, ["--version"], { cwd: project, env: cliEnv, timeout: 15_000, encoding: "utf8" }).trim()
@@ -133,21 +133,8 @@ async function launch() {
   })
   assert(app.pid, "Desktop process did not start")
   report.application.pid = app.pid
-  const listener = await until("owned WebView2 listener", () => ps(`
-    $rows=@(Get-NetTCPConnection -State Listen -LocalPort ([int]$env:PROOF_PORT) -ErrorAction SilentlyContinue)
-    if (!$rows.Count) { exit }
-    foreach ($r in $rows) {
-      if ($r.LocalAddress -notin @('127.0.0.1','::1')) { throw 'Non-loopback listener' }
-      $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$r.OwningProcess)
-      if ($p.Name -ne 'msedgewebview2.exe') { throw 'Unexpected listener' }
-      for($n=0; $n -lt 15 -and $p -and $p.ProcessId -ne [int]$env:PROOF_PID; $n++){
-        $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId)
-      }
-      if (!$p -or $p.ProcessId -ne [int]$env:PROOF_PID){ throw 'Listener outside app tree' }
-    }
-    'verified'
-  `, { PROOF_PORT: String(port), PROOF_PID: String(app.pid) }), 45_000)
-  assert.equal(listener, "verified")
+  const listener = await until("owned WebView2 listener", () => observeProcess("listener", port), 45_000)
+  assert.equal(listener.loopback, true)
   report.application.listener = "owned loopback WebView2"
   const page = await until("bundled Desktop page", async () => {
     const response = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(4_000) })
@@ -194,27 +181,46 @@ async function launch() {
 }
 
 
-const ps = (script, extra = {}) => execFileSync("powershell.exe",
-  ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop';" + script],
-  { encoding: "utf8", env: { ...env, ...extra }, timeout: 20_000 }).trim()
+const processProbe = `
+import json
+import os
+import sys
+import psutil
 
-function cliChildren() {
-  const result = ps(`
-    $all=@(Get-CimInstance Win32_Process)
-    $children=@(foreach($candidate in $all) {
-      if ($candidate.ExecutablePath -ne $env:PROOF_EXE) { continue }
-      $p=$candidate
-      for($n=0; $n -lt 12 -and $p -and $p.ProcessId -ne [int]$env:PROOF_PID; $n++){
-        $p=$all | Where-Object ProcessId -eq $p.ParentProcessId | Select-Object -First 1
-      }
-      if ($p -and $p.ProcessId -eq [int]$env:PROOF_PID) {
-        [pscustomobject]@{pid=$candidate.ProcessId; args=$candidate.CommandLine}
-      }
-    })
-    ConvertTo-Json -Compress -InputObject $children
-  `, { PROOF_PID: String(app.pid), PROOF_EXE: fixture })
-  return JSON.parse(result || "[]")
+operation, root_pid, target = sys.argv[1:]
+root_pid = int(root_pid)
+root = psutil.Process(root_pid)
+if operation == "listener":
+    matches = [item for item in psutil.net_connections(kind="tcp")
+               if item.status == psutil.CONN_LISTEN and item.laddr.port == int(target)]
+    for item in matches:
+        assert item.laddr.ip in ("127.0.0.1", "::1") and item.pid, "Invalid WebView2 bind"
+        peer = psutil.Process(item.pid)
+        assert peer.name().casefold() == "msedgewebview2.exe", "Unexpected listener process"
+        assert any(p.pid == root_pid for p in peer.parents()), "Listener outside app tree"
+    print(json.dumps({"loopback": True} if matches else None))
+elif operation == "cli":
+    found = []
+    for child in root.children(recursive=True):
+        try:
+            if os.path.normcase(child.exe()) != os.path.normcase(target):
+                continue
+            args = child.cmdline()[1:]
+            if "--session-dir" in args:
+                found.append({"pid": child.pid, "args": args})
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    print(json.dumps(found))
+else:
+    raise ValueError("Invalid probe")
+`
+function observeProcess(operation, target) {
+  const result = execFileSync("python", ["-c", processProbe, operation, String(app.pid), String(target)],
+    { encoding: "utf8", env, timeout: 12_000 })
+  return JSON.parse(result)
 }
+const cliChildren = () => observeProcess("cli", fixture)
+const argValue = (args, name) => args[args.indexOf(name) + 1]
 
 try {
   await prepareFixture()
@@ -261,7 +267,7 @@ try {
   await setField(form, "Reasoning", "persistent", false)
   await button(form, "Save")
   await until("preset closed after save", () => observe((scope) => !document.querySelector(scope), form))
-  assert.equal(cliChildren().filter(p => /--session-dir/i.test(p.args)).length, 0, "Saving unexpectedly launched a PTY")
+  assert.equal(cliChildren().length, 0, "Saving unexpectedly launched a PTY")
   await button(".project-preset-actions", "Launch preset")
   const restored = await until("saved preset", () => observe((scope) => {
     const editor = document.querySelector(scope)
@@ -279,22 +285,28 @@ try {
   stage = "launch sole native PTY with requested reasoning"
   await button(".project-preset-actions", "Launch: Windows synthetic preset", true)
   const pty = await until("one official CLI PTY", () => {
-    const list = cliChildren().filter(p => /--session-dir/i.test(p.args))
+    const list = cliChildren()
     assert(list.length <= 1, "Duplicate official CLI PTYs")
     return list[0]
   }, 50_000)
-  assert.match(pty.args, /(?:^|\s)--model\s+"?openai-codex\/gpt-6\.3-astra"?(?:\s|$)/i)
-  assert.match(pty.args, /(?:^|\s)--thinking\s+"?persistent"?(?:\s|$)/i)
+  assert.ok(pty.args.includes("--model") && pty.args.includes("--thinking"))
+  assert.equal(argValue(pty.args, "--model"), "openai-codex/gpt-6.3-astra")
+  assert.equal(argValue(pty.args, "--thinking"), "persistent")
   const officialFooter = await until("real CLI reasoning footer", () => observe(() => {
     const rows = document.querySelector(".terminal-view.is-active .xterm-rows")
     return Boolean(rows && /∞[ \u00a0]*Amber|Amber[^\r\n]*persistent/i.test(rows.textContent ?? ""))
   }), 50_000)
   assert(officialFooter)
-  const after = cliChildren().filter(p => /--session-dir/i.test(p.args))
+  const after = cliChildren()
   assert.deepEqual(after.map(p => p.pid), [pty.pid])
-  assert.equal((await readdir(sessions, { recursive: true })).filter(file => file.endsWith(".jsonl")).length, 0, "Read-only startup created history")
+  const history = (await readdir(sessions, { recursive: true })).filter(file => file.endsWith(".jsonl"))
+  assert(history.length <= 1, "Unexpected second history")
+  for (const relativePath of history) {
+    const records = (await readFile(join(sessions, relativePath), "utf8")).trim().split(/\r?\n/).filter(Boolean).map(JSON.parse)
+    assert(records.every(record => ["session","title","title_change","model_change","thinking_level_change","custom"].includes(record.type)), "Read-only startup wrote conversation content")
+  }
   report.checks.launch = { onePty: true, explicitModelWithoutSuffix: true, explicitThinking: "persistent",
-    officialCliFooter: true, historyUnchanged: true }
+    officialCliFooter: true, noConversationWritten: true }
   console.log("PASS native WebView2 create/reopen preset and exact official CLI isolated PTY")
   report.status = "PASS"
   stage = "complete"

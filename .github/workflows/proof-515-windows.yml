@@ -43,6 +43,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
           exit $LASTEXITCODE
+      - name: Install native process observation dependency
+        shell: pwsh
+        run: python -m pip install psutil==6.1.1
       - name: Exercise the Desktop and exact Oh My Pi in an isolated profile
         shell: pwsh
         run: |
