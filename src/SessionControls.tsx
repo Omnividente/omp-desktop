@@ -99,13 +99,10 @@ export function SessionControls({
   const selectedModel = configured.model
   const baseModel = configured.base
   const resumeUnconfirmed = !!tab.resumeModelUnconfirmed
-  const modelLabel = (name: string) =>
-    resumeUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
-  const modelTitle = t(lang, resumeUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
   const thinkingOptions = thinkingOptionsForModel(selectedModel)
+  const reportedThinking = tab.currentThinkingConfigured ?? tab.currentThinking
   const preferredThinking =
-    tab.currentThinkingConfigured ??
-    tab.currentThinking ??
+    reportedThinking ??
     (!tab.currentModel ? requested?.thinkingLevel : null) ??
     configured.thinking ??
     ompConfig.defaultThinkingLevel
@@ -115,8 +112,18 @@ export function SessionControls({
     ompConfig.defaultThinkingLevel,
   )
 
+  // The catalogue can arrive after a terminal starts. Its default is not
+  // evidence that this fresh terminal is actually using persistent.
+  const unconfirmedStartupPersistent =
+    reportedThinking == null && !tab.currentThinkingReset && preferredThinking === "persistent"
+  const modelUnconfirmed = resumeUnconfirmed || unconfirmedStartupPersistent
+  const modelLabel = (name: string) =>
+    modelUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
+  const modelTitle = t(lang, modelUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
   const thinkingUnconfirmed =
-    tab.currentThinkingReset || (resumeUnconfirmed && preferredThinking === "persistent")
+    tab.currentThinkingReset ||
+    unconfirmedStartupPersistent ||
+    (resumeUnconfirmed && preferredThinking === "persistent")
 
   const normalizedQuery = modelQuery.trim().normalize("NFC").toLocaleLowerCase()
   const matchingModels = normalizedQuery
@@ -138,13 +145,17 @@ export function SessionControls({
   )
 
   const recoveryPending = tab.switchRecovery !== null
-  const modelControlsDisabled = tab.switching || tab.primaryProviderPinPending || recoveryPending
+  const modelControlsDisabled =
+    tab.switching ||
+    tab.primaryProviderPinPending ||
+    recoveryPending ||
+    unconfirmedStartupPersistent
   const closeModelSearch = () => {
     setModelQuery("")
     setModelSearchOpen(false)
   }
   const switchSelection = (model: string, thinking: string | null) => {
-    if (!model || tab.switching || tab.primaryProviderPinPending || recoveryPending) return
+    if (!model || modelControlsDisabled) return
     onSwitch(tab.id, model, thinking)
   }
 
