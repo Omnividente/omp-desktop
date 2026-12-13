@@ -1633,49 +1633,58 @@ function App() {
         setSelectedSessionPath(session.filePath)
         setSearch("")
       }
+      // Apply already received runtime events before binding this session. A
+      // delayed frame must not apply the previous session's effort afterwards.
+      if (
+        pendingRuntimeEvents.some(({ event: pending }) => pending.terminalId === event.terminalId)
+      ) {
+        if (runtimeFrame !== null) window.cancelAnimationFrame(runtimeFrame)
+        flushRuntimeEvents()
+      }
       setTabs((current) =>
-        current.map((tab) =>
-          tab.id === event.terminalId
-            ? settleProjectPresetRequest({
-                ...tab,
-                label: session.title,
-                pinnedTitle: session.pinnedTitle,
-                sessionId: session.id,
-                sessionPath: session.filePath,
-                ...(toolApprovalScope !== undefined
-                  ? {
-                      toolApprovalScope,
-                      toolApprovalPendingScope:
-                        tab.toolApprovalPendingScope === toolApprovalScope
-                          ? toolApprovalScope
-                          : null,
-                    }
-                  : {}),
-                savedSessionIdentity:
-                  tab.savedSessionIdentity?.id === session.id &&
-                  tab.savedSessionIdentity.filePath === session.filePath
-                    ? tab.savedSessionIdentity
-                    : savedSessionIdentity(session),
-                currentModel:
-                  tab.resumeModelUnconfirmed === undefined
-                    ? (session.model ?? tab.currentModel)
-                    : tab.currentModel,
-                currentThinkingReset: tab.currentThinkingReset ?? session.thinkingReset,
-                currentThinking:
-                  (tab.currentThinkingReset ?? session.thinkingReset)
-                    ? null
-                    : (session.thinkingLevel ?? tab.currentThinking),
-                currentThinkingConfigured:
-                  (tab.currentThinkingReset ?? session.thinkingReset)
-                    ? null
-                    : (session.configuredThinkingLevel ??
-                      session.thinkingLevel ??
-                      tab.currentThinkingConfigured),
-                primaryProviderPinned: session.primaryProviderPinned,
-                primaryProviderPinPending: false,
-              })
-            : tab,
-        ),
+        current.map((tab) => {
+          if (tab.id !== event.terminalId) return tab
+          const sameSession = tab.sessionId === session.id && tab.sessionPath === session.filePath
+          const savedEffortKnown =
+            session.thinkingReset === true ||
+            session.configuredThinkingLevel != null ||
+            session.thinkingLevel != null
+          const useSavedEffort =
+            savedEffortKnown && (!sameSession || tab.currentThinkingReset === undefined)
+          return settleProjectPresetRequest({
+            ...tab,
+            label: session.title,
+            pinnedTitle: session.pinnedTitle,
+            sessionId: session.id,
+            sessionPath: session.filePath,
+            ...(toolApprovalScope !== undefined
+              ? {
+                  toolApprovalScope,
+                  toolApprovalPendingScope:
+                    tab.toolApprovalPendingScope === toolApprovalScope ? toolApprovalScope : null,
+                }
+              : {}),
+            savedSessionIdentity:
+              tab.savedSessionIdentity?.id === session.id &&
+              tab.savedSessionIdentity.filePath === session.filePath
+                ? tab.savedSessionIdentity
+                : savedSessionIdentity(session),
+            currentModel:
+              tab.resumeModelUnconfirmed === undefined
+                ? (session.model ?? tab.currentModel)
+                : tab.currentModel,
+            ...(useSavedEffort
+              ? {
+                  currentThinkingReset: session.thinkingReset === true,
+                  currentThinking: session.thinkingLevel,
+                  currentThinkingConfigured:
+                    session.configuredThinkingLevel ?? session.thinkingLevel,
+                }
+              : {}),
+            primaryProviderPinned: session.primaryProviderPinned,
+            primaryProviderPinPending: false,
+          })
+        }),
       )
       const workspaceSelectionRequest = workspaceSelectionRequestRef.current
       const payloadRevision = payloadRevisionRef.current
@@ -3237,6 +3246,9 @@ function App() {
         model,
       )
 
+      const initialDiscovery = discoveredSessionsRef.current.get(terminalId)
+      const sameBinding = (candidate: TerminalTab) =>
+        candidate.sessionId === tab.sessionId && candidate.sessionPath === tab.sessionPath
       setTabs((current) =>
         current.map((candidate) =>
           candidate.id === terminalId ? { ...candidate, switching: true } : candidate,
@@ -3253,31 +3265,41 @@ function App() {
           tab.currentThinkingConfigured ?? tab.currentThinking ?? null,
           ...(tab.currentThinkingReset ? ([true] as const) : ([] as const)),
         )
-        runtimeModelsRef.current.set(terminalId, {
-          currentModel: runtime.model,
-          currentModelRole: runtime.modelRole,
-        })
+        const announced = discoveredSessionsRef.current.get(terminalId)
+        const latest = tabsRef.current.find((candidate) => candidate.id === terminalId)
+        const superseded =
+          !latest ||
+          !sameBinding(latest) ||
+          (announced &&
+            announced !== initialDiscovery &&
+            (announced.id !== tab.sessionId || announced.filePath !== tab.sessionPath))
+        if (!superseded) {
+          runtimeModelsRef.current.set(terminalId, {
+            currentModel: runtime.model,
+            currentModelRole: runtime.modelRole,
+          })
+        }
         setTabs((current) =>
-          current.map((candidate) =>
-            candidate.id === terminalId
-              ? {
-                  ...candidate,
-                  switching: false,
-                  switchRecovery: null,
-                  requestedStartupModel: undefined,
-                  startupPresetAutoSeen: undefined,
-                  currentModel: runtime.model,
-                  resumeModelUnconfirmed:
-                    candidate.resumeModelUnconfirmed === undefined ? undefined : false,
-                  currentModelRole: runtime.modelRole,
-                  currentThinking: runtime.thinkingLevel,
-                  currentThinkingConfigured: runtime.configuredThinkingLevel,
-                  currentThinkingReset: runtime.thinkingReset,
-                }
-              : candidate,
-          ),
+          current.map((candidate) => {
+            if (candidate.id !== terminalId) return candidate
+            if (superseded || !sameBinding(candidate)) return { ...candidate, switching: false }
+            return {
+              ...candidate,
+              switching: false,
+              switchRecovery: null,
+              requestedStartupModel: undefined,
+              startupPresetAutoSeen: undefined,
+              currentModel: runtime.model,
+              resumeModelUnconfirmed:
+                candidate.resumeModelUnconfirmed === undefined ? undefined : false,
+              currentModelRole: runtime.modelRole,
+              currentThinking: runtime.thinkingLevel,
+              currentThinkingConfigured: runtime.configuredThinkingLevel,
+              currentThinkingReset: runtime.thinkingReset,
+            }
+          }),
         )
-        void refresh()
+        if (!superseded) void refresh()
       } catch (error) {
         const recovery = switchInputRecoveryDetails(error)
         setTabs((current) =>

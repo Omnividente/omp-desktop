@@ -1241,6 +1241,118 @@ describe("App lifecycle serialization", () => {
       })
   }
 
+  it.each([false, true])(
+    "uses the new session file’s explicit effort state after rebind (prior reset: %s)",
+    async (priorReset) => {
+      const fixture = config("Initial")
+      fixture.models[0].thinking = ["medium", "persistent"]
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+      await mountAndResume()
+      const scheduler = runtimeScheduler()
+      await act(async () => {
+        runtimeInput()({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: priorReset ? null : "persistent",
+          configuredThinkingLevel: priorReset ? null : "persistent",
+        })
+        scheduler.flush()
+      })
+      const before = element<HTMLSelectElement>(".session-thinking-select")
+      expect(before.disabled).toBe(priorReset)
+      expect(before.value).toBe(priorReset ? "" : "persistent")
+
+      // An old event was received before the bind, but its frame has not run.
+      await act(async () => {
+        runtimeInput()({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: priorReset ? null : "persistent",
+          configuredThinkingLevel: priorReset ? null : "persistent",
+        })
+      })
+      const emitSession = vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+      await act(async () =>
+        emitSession({
+          event: "pty-session",
+          id: 2,
+          payload: {
+            terminalId: started.terminalId,
+            session: {
+              ...bootstrap.sessions[0],
+              id: "rebound-session",
+              filePath: "C:/fixture/project/rebound.jsonl",
+              model: "provider/Initial",
+              thinkingLevel: priorReset ? "medium" : null,
+              configuredThinkingLevel: priorReset ? "medium" : null,
+              thinkingReset: priorReset ? undefined : true,
+            },
+          },
+        }),
+      )
+      await act(async () => scheduler.flush())
+      const after = element<HTMLSelectElement>(".session-thinking-select")
+      expect(after.disabled).toBe(!priorReset)
+      expect(after.value).toBe(priorReset ? "medium" : "")
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it("does not apply an old switch response to a newly bound history", async () => {
+    const fixture = config("Initial")
+    fixture.models[0].thinking = ["medium", "persistent"]
+    vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+    await mountAndResume()
+    const switchResult = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+    vi.mocked(api.switchTerminal).mockReturnValueOnce(switchResult.promise)
+    await act(async () => {
+      const thinking = element<HTMLSelectElement>(".session-thinking-select")
+      thinking.value = "persistent"
+      thinking.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(api.switchTerminal).toHaveBeenCalledTimes(1)
+
+    const emitSession = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+    await act(async () =>
+      emitSession({
+        event: "pty-session",
+        id: 2,
+        payload: {
+          terminalId: started.terminalId,
+          session: {
+            ...bootstrap.sessions[0],
+            id: "rebound-session",
+            filePath: "C:/fixture/project/rebound.jsonl",
+            model: "provider/Initial",
+            thinkingLevel: null,
+            configuredThinkingLevel: null,
+            thinkingReset: true,
+          },
+        },
+      }),
+    )
+    await act(async () =>
+      switchResult.resolve({
+        terminalId: started.terminalId,
+        model: "provider/Initial",
+        modelRole: "default",
+        thinkingLevel: "persistent",
+        configuredThinkingLevel: "persistent",
+        thinkingReset: false,
+      }),
+    )
+    const thinking = element<HTMLSelectElement>(".session-thinking-select")
+    expect(thinking.value).toBe("")
+    expect(thinking.disabled).toBe(true)
+    expect(element<HTMLSelectElement>(".session-model-select").disabled).toBe(false)
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+  })
+
   it("classifies saved answers and visits in order even with held runtime frames", async () => {
     await mountAndResume()
     vi.mocked(api.startTerminal).mockResolvedValueOnce({
