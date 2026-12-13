@@ -4,7 +4,13 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { listen } from "@tauri-apps/api/event"
-import { attachTerminal, resizeTerminal, writeTerminal, writeTerminalBinary } from "./api"
+import {
+  saveTerminalScrollTrace,
+  attachTerminal,
+  resizeTerminal,
+  writeTerminal,
+  writeTerminalBinary,
+} from "./api"
 import { TerminalView } from "./TerminalView"
 import type { PtyOutputEvent, PtyExitEvent, TerminalTab } from "./types"
 import { forgetTerminalContinuity } from "./terminalContinuity"
@@ -37,6 +43,7 @@ const terminalState = vi.hoisted(() => ({
   paste: vi.fn(),
   clear: vi.fn(),
   selectionChanged: null as (() => void) | null,
+  lineFeed: null as (() => void) | null,
   scrollChanged: null as (() => void) | null,
   exitListener: null as ((event: { payload: PtyExitEvent }) => void) | null,
   outputListener: null as ((event: { payload: PtyOutputEvent }) => void) | null,
@@ -44,6 +51,7 @@ const terminalState = vi.hoisted(() => ({
   written: [] as string[],
   searchRows: [] as string[],
   scrollToBottom: vi.fn(),
+  delaySmoothBottom: false,
   scrollToLine: vi.fn(),
   markJumpAppliedImmediately: false,
   registerMarker: vi.fn(),
@@ -192,6 +200,14 @@ vi.mock("@xterm/xterm", () => ({
       terminalState.selectionChanged = callback
       return { dispose() {} }
     }
+    onLineFeed(callback: () => void) {
+      terminalState.lineFeed = callback
+      return {
+        dispose() {
+          terminalState.lineFeed = null
+        },
+      }
+    }
     onWriteParsed(callback: () => void) {
       terminalState.parsedFind = callback
       return { dispose() {} }
@@ -234,6 +250,7 @@ vi.mock("@xterm/xterm", () => ({
     }
     scrollToBottom() {
       terminalState.scrollToBottom()
+      if (terminalState.delaySmoothBottom && this.options.smoothScrollDuration) return
       this.buffer.active.viewportY = this.buffer.active.baseY
       terminalState.scrollChanged?.()
     }
@@ -248,6 +265,7 @@ vi.mock("@xterm/xterm", () => ({
 }))
 vi.mock("./api", () => ({
   openContentLink: vi.fn().mockResolvedValue(undefined),
+  saveTerminalScrollTrace: vi.fn().mockResolvedValue(null),
   attachTerminal: vi.fn().mockResolvedValue({
     data: "",
     generation: 1,
@@ -1228,7 +1246,7 @@ it("reports buffered terminal text as unavailable until the attachment replay is
   expect(read?.("snapshot marker", "en")).toBe("unavailable")
 })
 
-async function renderMotionTerminal(platform = "windows") {
+async function renderMotionTerminal(platform = "windows", fontSize = 14) {
   await act(async () =>
     root.render(
       <TerminalView
@@ -1237,7 +1255,7 @@ async function renderMotionTerminal(platform = "windows") {
         focusRequestSequence={0}
         language="en"
         terminalFontFamily="monospace"
-        terminalFontSize={14}
+        terminalFontSize={fontSize}
         platform={platform}
         onExit={() => undefined}
         onError={() => undefined}
@@ -1871,4 +1889,158 @@ it("keeps the normal-buffer mark during find and clears both on a fullscreen tra
   expect(panel.querySelector('[role="status"]')?.textContent).toBe("")
   expect(document.activeElement).toBe(input)
   expect(writeTerminal).not.toHaveBeenCalled()
+})
+
+it("counts only new normal-buffer line feeds while reading and resets at the bottom", () => {
+  vi.useFakeTimers()
+  try {
+    const buffer = terminalState.instance!.buffer.active
+    const button = () => container.querySelector<HTMLButtonElement>(".terminal-scroll-bottom")
+    act(() => {
+      terminalState.lineFeed?.()
+      buffer.baseY = 55
+      buffer.viewportY = 12
+      terminalState.scrollChanged?.()
+      terminalState.lineFeed?.()
+      terminalState.lineFeed?.()
+      buffer.type = "alternate"
+      terminalState.lineFeed?.()
+      buffer.type = "normal"
+      vi.advanceTimersByTime(149)
+    })
+    expect(button()?.textContent).toBe("")
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(button()?.textContent).toBe("+2")
+    act(() => {
+      for (let i = 0; i < 2000; i++) terminalState.lineFeed?.()
+      vi.advanceTimersByTime(200)
+    })
+    expect(button()?.textContent).toBe("999+")
+    act(() => button()!.click())
+    expect(button()).toBeNull()
+    act(() => {
+      buffer.viewportY = 12
+      terminalState.scrollChanged?.()
+    })
+    expect(button()?.textContent).toBe("")
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("freezes an explicit scroll log before the picker and ignores overlapping saves", async () => {
+  let finish!: (name: string | null) => void
+  vi.mocked(saveTerminalScrollTrace).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+  )
+  const host = container.querySelector(".terminal-host")!
+  const button = container.querySelector<HTMLButtonElement>(".terminal-trace-save")!
+  act(() => {
+    host.dispatchEvent(new WheelEvent("wheel", { deltaY: -5 }))
+  })
+  expect(saveTerminalScrollTrace).not.toHaveBeenCalled()
+  act(() => {
+    button.click()
+    button.click()
+  })
+  expect(saveTerminalScrollTrace).toHaveBeenCalledTimes(1)
+  const [snapshot, lang] = vi.mocked(saveTerminalScrollTrace).mock.calls[0]
+  act(() => {
+    host.dispatchEvent(new WheelEvent("wheel", { deltaY: -5 }))
+  })
+  expect(lang).toBe("en")
+  expect(snapshot.reduce((total, row) => total + row.wheelUp, 0)).toBe(1)
+  expect(JSON.stringify(snapshot)).not.toContain(tab.id)
+  expect(button.getAttribute("aria-busy")).toBe("true")
+  await act(async () => finish("omp-terminal-scroll.json"))
+  expect(container.querySelector(".terminal-trace-status")?.textContent).toContain(
+    "omp-terminal-scroll.json",
+  )
+  expect(button.getAttribute("aria-busy")).toBe("false")
+})
+it("handles cancelling or failing a scroll log export without revealing error details", async () => {
+  const status = () => container.querySelector(".terminal-trace-status")?.textContent
+  const button = container.querySelector<HTMLButtonElement>(".terminal-trace-save")!
+  await act(async () => button.click())
+  expect(status()).toBe("")
+  vi.mocked(saveTerminalScrollTrace).mockRejectedValueOnce(new Error("/sensitive/path"))
+  await act(async () => button.click())
+  expect(status()).toBe("Could not save scroll log")
+})
+
+it("does not restore a reading anchor over a pending smooth jump to the bottom", async () => {
+  mockMotion(false)
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800)
+  const frames = new Map<number, FrameRequestCallback>()
+  let next = 0
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+    frames.set(++next, frame)
+    return next
+  })
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id))
+  const flush = () => {
+    for (const [id, frame] of [...frames]) {
+      frames.delete(id)
+      frame(performance.now())
+    }
+  }
+  await renderMotionTerminal()
+  act(flush)
+  const terminal = terminalState.instance!
+  Object.assign(terminal.buffer.active, { viewportY: 3, baseY: 40, cursorY: 12, length: 64 })
+  act(() => terminalState.scrollChanged?.())
+  terminalState.delaySmoothBottom = true
+  try {
+    act(() => container.querySelector<HTMLButtonElement>(".terminal-scroll-bottom")!.click())
+    expect(terminal.buffer.active.viewportY).toBe(3)
+    await renderMotionTerminal("windows", 16)
+    act(flush)
+    act(flush)
+    expect(terminal.cols).toBe(70)
+    expect(terminalState.registerMarker).not.toHaveBeenCalled()
+    expect(terminalState.scrollToBottom).toHaveBeenCalledTimes(2)
+  } finally {
+    terminalState.delaySmoothBottom = false
+  }
+})
+
+it("counts live line feeds while a queued write follows the attachment replay", async () => {
+  const baseline = await vi.mocked(attachTerminal).mock.results[0].value
+  let finish!: (value: typeof baseline) => void
+  vi.mocked(attachTerminal).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+  await renderMotionTerminal()
+  const buffer = terminalState.instance!.buffer.active
+  Object.assign(buffer, { viewportY: 3, baseY: 40, cursorY: 12, length: 64 })
+  act(() => {
+    terminalState.scrollChanged?.()
+    terminalState.outputListener?.({
+      payload: { terminalId: tab.id, generation: 1, seq: 2, data: btoa("live\r\n") },
+    })
+  })
+  await act(async () =>
+    finish({
+      ...baseline,
+      data: btoa("replay\r\n"),
+      firstSeq: 1,
+      lastSeq: 1,
+      nextSeq: 2,
+    }),
+  )
+  expect(terminalState.writeCallbacks).toHaveLength(2)
+  vi.useFakeTimers()
+  try {
+    act(() => {
+      terminalState.lineFeed?.() // replay
+      terminalState.writeCallbacks.shift()?.()
+      terminalState.lineFeed?.() // deferred live output, before queue drains
+      vi.advanceTimersByTime(150)
+    })
+    expect(container.querySelector(".terminal-scroll-bottom")?.textContent).toBe("+1")
+  } finally {
+    vi.useRealTimers()
+  }
 })

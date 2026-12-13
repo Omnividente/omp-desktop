@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core"
+import type { ScrollSample } from "./terminalTrace"
 import type {
   BootstrapPayload,
   DesktopUpdateStatus,
@@ -292,6 +293,7 @@ export function switchTerminal(
   currentModel: string | null,
   currentThinking: string | null,
   currentThinkingConfigured: string | null,
+  currentThinkingReset = false,
 ): Promise<TerminalRuntime> {
   return invoke("switch_terminal", {
     request: {
@@ -302,6 +304,7 @@ export function switchTerminal(
       currentModel,
       currentThinking,
       currentThinkingConfigured,
+      ...(currentThinkingReset && { currentThinkingReset }),
     },
   })
 }
@@ -512,6 +515,13 @@ export function readScopedSessionTranscript(
 
 export function readSessionAnswers(path: string): Promise<SessionTranscript> {
   return invoke("read_session_answers", { path })
+}
+
+export function saveTerminalScrollTrace(
+  samples: ScrollSample[],
+  language: Lang,
+): Promise<string | null> {
+  return invoke("save_terminal_scroll_trace", { samples, language })
 }
 
 export function saveLoadedDialogue(markdown: string, language: Lang): Promise<string | null> {
@@ -852,6 +862,11 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     ru: "Не удалось сменить модель",
     en: "Failed to switch models",
     zh: "切换模型失败",
+  },
+  terminal_switch_thinking_unconfirmed: {
+    ru: "Уровень рассуждений ещё не подтверждён. Выберите модель и уровень в терминале.",
+    en: "The reasoning level isn’t confirmed yet. Choose the model and level in the terminal.",
+    zh: "推理级别尚未确认，请在终端中选择模型和级别。",
   },
   terminal_switch_busy: {
     ru: "Смена модели уже выполняется",

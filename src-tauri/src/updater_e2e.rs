@@ -14,7 +14,7 @@ const TARGET_ARG: &str = "--updater-e2e-target=";
 
 // The diagnostic overlay changes Tauri's running version, not the Cargo source version.
 const PRODUCTION_TARGET_VERSION: &str = env!("CARGO_PKG_VERSION");
-const PRODUCTION_PROBE_VERSION: &str = "0.11.1";
+const PRODUCTION_PROBE_VERSION: &str = "0.11.2";
 
 fn process_value(env_name: &str, argument_prefix: &str) -> Option<String> {
     env::var(env_name)

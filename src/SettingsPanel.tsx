@@ -2031,6 +2031,12 @@ export function SettingsPanel({
                       onChange={(event) => setThinkingLevel(event.target.value)}
                       value={thinkingLevel}
                     >
+                      {(thinkingLevel === "persistent" ||
+                        ompConfig?.defaultThinkingLevel === "persistent") && (
+                        <option value="persistent">
+                          {thinkingLevelLabel(language, "persistent")}
+                        </option>
+                      )}
                       {THINKING_LEVELS.map((level) => (
                         <option key={level} value={level}>
                           {thinkingLevelLabel(language, level)}

@@ -115,6 +115,47 @@ describe("resource terminal context", () => {
     )
   }
 
+  it("keeps the open history ranking through resource refresh and measurement failure", async () => {
+    const inventory: Parameters<typeof ResourceHealthPanel>[0]["sessionInventory"] = {
+      workspaces: [{ key: "a", name: "Alpha", path: "/alpha" }],
+      sessions: [
+        {
+          projectKey: "a",
+          title: "Alpha history",
+          filePath: "/sessions/a.jsonl",
+          fileSizeBytes: 4096,
+        },
+      ],
+      incomplete: false,
+    }
+    await render([], snapshot(), "en", null, inventory)
+    const details = container.querySelector<HTMLDetailsElement>(".resource-session-storage")!
+    await act(async () => details.querySelector("summary")!.click())
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain("Alpha history")
+
+    const refresh = container.querySelector<HTMLButtonElement>(".resource-panel-footer button")!
+    await act(async () => refresh.click())
+    expect(onRefresh).toHaveBeenCalledOnce()
+    await render([], null, "en", null, inventory)
+    expect(container.textContent).toContain(t("en", "resourceLoading"))
+    expect(container.querySelector(".resource-session-storage")).toBe(details)
+    expect(details.open).toBe(true)
+    expect(container.querySelector(".resource-process-list")).toBeNull()
+
+    await render([], null, "en", "Fixture measurement failed", inventory)
+    expect(container.textContent).toContain("Fixture measurement failed")
+    expect(container.querySelector(".resource-session-storage")).toBe(details)
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain("Alpha history")
+    expect(container.querySelector(".resource-process-list")).toBeNull()
+
+    await render([], snapshot(), "en", null, inventory)
+    expect(container.querySelector(".resource-session-storage")).toBe(details)
+    expect(details.open).toBe(true)
+    expect(container.querySelector(".resource-process-list")).not.toBeNull()
+  })
+
   it("shows a collapsed read-only ranking with partial coverage and no hidden titles", async () => {
     await render([], snapshot(), "en", null, {
       workspaces: [{ key: "a", name: "Alpha", path: "/alpha" }],

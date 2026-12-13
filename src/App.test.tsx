@@ -1241,6 +1241,268 @@ describe("App lifecycle serialization", () => {
       })
   }
 
+  it.each([false, true])(
+    "uses the new session file’s explicit effort state after rebind (prior reset: %s)",
+    async (priorReset) => {
+      const fixture = config("Initial")
+      fixture.models[0].thinking = ["medium", "persistent"]
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+      await mountAndResume()
+      const scheduler = runtimeScheduler()
+      await act(async () => {
+        runtimeInput()({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: priorReset ? null : "persistent",
+          configuredThinkingLevel: priorReset ? null : "persistent",
+        })
+        scheduler.flush()
+      })
+      const before = element<HTMLSelectElement>(".session-thinking-select")
+      expect(before.disabled).toBe(priorReset)
+      expect(before.value).toBe(priorReset ? "" : "persistent")
+
+      // An old event was received before the bind, but its frame has not run.
+      await act(async () => {
+        runtimeInput()({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: priorReset ? null : "persistent",
+          configuredThinkingLevel: priorReset ? null : "persistent",
+        })
+      })
+      const emitSession = vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+      await act(async () =>
+        emitSession({
+          event: "pty-session",
+          id: 2,
+          payload: {
+            terminalId: started.terminalId,
+            session: {
+              ...bootstrap.sessions[0],
+              id: "rebound-session",
+              filePath: "C:/fixture/project/rebound.jsonl",
+              model: "provider/Initial",
+              thinkingLevel: priorReset ? "medium" : null,
+              configuredThinkingLevel: priorReset ? "medium" : null,
+              thinkingReset: priorReset ? undefined : true,
+            },
+          },
+        }),
+      )
+      await act(async () => scheduler.flush())
+      const after = element<HTMLSelectElement>(".session-thinking-select")
+      expect(after.disabled).toBe(!priorReset)
+      expect(after.value).toBe(priorReset ? "medium" : "")
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it("does not apply an old switch response to a newly bound history", async () => {
+    const fixture = config("Initial")
+    fixture.models[0].thinking = ["medium", "persistent"]
+    vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+    await mountAndResume()
+    const switchResult = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+    vi.mocked(api.switchTerminal).mockReturnValueOnce(switchResult.promise)
+    await act(async () => {
+      const thinking = element<HTMLSelectElement>(".session-thinking-select")
+      thinking.value = "persistent"
+      thinking.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(api.switchTerminal).toHaveBeenCalledTimes(1)
+
+    const emitSession = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+    await act(async () =>
+      emitSession({
+        event: "pty-session",
+        id: 2,
+        payload: {
+          terminalId: started.terminalId,
+          session: {
+            ...bootstrap.sessions[0],
+            id: "rebound-session",
+            filePath: "C:/fixture/project/rebound.jsonl",
+            model: "provider/Initial",
+            thinkingLevel: null,
+            configuredThinkingLevel: null,
+            thinkingReset: true,
+          },
+        },
+      }),
+    )
+    await act(async () =>
+      switchResult.resolve({
+        terminalId: started.terminalId,
+        model: "provider/Initial",
+        modelRole: "default",
+        thinkingLevel: "persistent",
+        configuredThinkingLevel: "persistent",
+        thinkingReset: false,
+      }),
+    )
+    const thinking = element<HTMLSelectElement>(".session-thinking-select")
+    expect(thinking.value).toBe("")
+    expect(thinking.disabled).toBe(true)
+    expect(element<HTMLSelectElement>(".session-model-select").disabled).toBe(false)
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["global", "role"] as const)(
+    "does not use the %s catalogue default as confirmed runtime state on a cold launch",
+    async (source) => {
+      const catalogue = deferred<OmpConfigSnapshot>()
+      vi.mocked(api.loadOmpConfig).mockReturnValue(catalogue.promise)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".new-session-button").click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+
+      const fixture = config("Initial")
+      fixture.defaultThinkingLevel = source === "global" ? "persistent" : "medium"
+      if (source === "role") fixture.roles[0].selector += ":persistent"
+      fixture.models[0].thinking = ["medium", "persistent"]
+      fixture.models.push({
+        ...fixture.models[0],
+        id: "secondary",
+        name: "Secondary",
+        selector: "provider/secondary",
+        thinking: ["medium"],
+      })
+      await act(async () => catalogue.resolve(fixture))
+      const model = element<HTMLSelectElement>(".session-model-select")
+      const thinking = element<HTMLSelectElement>(".session-thinking-select")
+      expect(model.disabled).toBe(true)
+      expect(thinking.disabled).toBe(true)
+      expect(thinking.value).toBe("")
+      await act(async () => {
+        model.value = "provider/secondary"
+        model.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+
+      const scheduler = runtimeScheduler()
+      await act(async () => {
+        runtimeInput()({ kind: "modelChange", model: "provider/Initial", activity: null })
+        scheduler.flush()
+      })
+      expect(model.disabled).toBe(true)
+      expect(thinking.disabled).toBe(true)
+      await act(async () => {
+        runtimeInput()({
+          kind: "thinkingLevelChange",
+          activity: null,
+          model: "provider/Initial",
+          thinkingLevel: "persistent",
+          configuredThinkingLevel: "persistent",
+        })
+        scheduler.flush()
+      })
+      expect(model.disabled).toBe(false)
+      expect(thinking.disabled).toBe(false)
+      expect(thinking.value).toBe("persistent")
+    },
+  )
+
+  it.each([
+    { order: "discovery-first", snapshotEnd: 100 },
+    { order: "response-first", snapshotEnd: 100 },
+    { order: "discovery-first", snapshotEnd: 300 },
+    { order: "response-first", snapshotEnd: 300 },
+  ])(
+    "reconciles the first history and switch result ($order, $snapshotEnd)",
+    async ({ order, snapshotEnd }) => {
+      const fixture = config("Initial")
+      fixture.defaultThinkingLevel = "persistent"
+      fixture.models[0].thinking = ["medium", "persistent"]
+      fixture.models.push({
+        ...fixture.models[0],
+        id: "secondary",
+        name: "Secondary",
+        selector: "provider/secondary",
+        thinking: ["low", "medium", "max"],
+      })
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".new-session-button").click())
+      const switchResult = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+      vi.mocked(api.switchTerminal).mockReturnValueOnce(switchResult.promise)
+      await act(async () => {
+        const model = element<HTMLSelectElement>(".session-model-select")
+        model.value = "provider/secondary"
+        model.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.switchTerminal).toHaveBeenCalledTimes(1)
+
+      const emitSession = vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+      const firstPath = "C:/fixture/project/first-created.jsonl"
+      const bind = () =>
+        act(async () =>
+          emitSession({
+            event: "pty-session",
+            id: 2,
+            payload: {
+              terminalId: started.terminalId,
+              runtimeSnapshotEnd: snapshotEnd,
+              session: {
+                ...bootstrap.sessions[0],
+                id: "first-created",
+                filePath: firstPath,
+                model: "provider/Initial",
+                thinkingLevel: "persistent",
+                configuredThinkingLevel: "persistent",
+              },
+            },
+          }),
+        )
+      const runtime = {
+        terminalId: started.terminalId,
+        model: "provider/secondary",
+        modelRole: "default",
+        thinkingLevel: "medium",
+        configuredThinkingLevel: "medium",
+        thinkingReset: false,
+        sessionPath: firstPath,
+        verifiedThrough: 200,
+      }
+      const complete = () => act(async () => switchResult.resolve(runtime))
+      if (order === "discovery-first") {
+        await bind()
+        expect(element<HTMLSelectElement>(".session-thinking-select").disabled).toBe(true)
+        await complete()
+      } else {
+        await complete()
+        await bind()
+      }
+      const model = element<HTMLSelectElement>(".session-model-select")
+      const thinking = element<HTMLSelectElement>(".session-thinking-select")
+      expect(model.value).toBe(snapshotEnd < 200 ? "provider/secondary" : "provider/Initial")
+      expect(thinking.value).toBe(snapshotEnd < 200 ? "medium" : "persistent")
+      expect(element<HTMLSelectElement>(".session-thinking-select").disabled).toBe(false)
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+
+      const replacement = {
+        ...started,
+        terminalId: "restarted-after-first-binding",
+        processId: 102,
+      }
+      vi.mocked(api.setTerminalPrimaryProviderPin).mockResolvedValueOnce(replacement)
+      await act(async () => element(".primary-provider-pin").click())
+      expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledTimes(1)
+      expect(
+        element(`[data-terminal-id="${replacement.terminalId}"]`).getAttribute(
+          "data-runtime-model",
+        ),
+      ).toBe(snapshotEnd < 200 ? "provider/secondary" : "provider/Initial")
+    },
+  )
+
   it("classifies saved answers and visits in order even with held runtime frames", async () => {
     await mountAndResume()
     vi.mocked(api.startTerminal).mockResolvedValueOnce({
@@ -3737,114 +3999,123 @@ describe("App lifecycle serialization", () => {
     expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
   })
 
-  it("saves a project launch preset and requests it only on explicit preset start", async () => {
-    await act(async () => root.render(<App />))
-    const edit = () =>
-      Array.from(
-        container.querySelectorAll<HTMLButtonElement>(".project-preset-actions button"),
-      ).find((button) => button.textContent === t("ru", "projectLaunchPreset"))!
-    await act(async () => edit().click())
-    const editor = element<HTMLElement>(".project-preset-dialog")
-    const name = editor.querySelector<HTMLInputElement>("input")!
-    const [model, thinking] = editor.querySelectorAll<HTMLSelectElement>("select")
-    const preset = {
-      name: "Review $&",
-      model: { selector: "provider/Initial", thinkingLevel: "auto" },
-    }
-    vi.mocked(api.saveSettingsBundle).mockResolvedValue({
-      bootstrap: {
-        ...bootstrap,
-        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
-      },
-      ompConfig: null,
-    })
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        name,
-        " Review $& ",
-      )
-      name.dispatchEvent(new Event("input", { bubbles: true }))
-      model.value = preset.model.selector
-      model.dispatchEvent(new Event("change", { bubbles: true }))
-    })
-    act(() => {
-      thinking.value = "auto"
-      thinking.dispatchEvent(new Event("change", { bubbles: true }))
-    })
-    await act(async () => editor.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
-    expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
-      update: {
-        workspaceLaunchPreset: {
-          workspacePath: bootstrap.workspaces[0].path,
-          workspaceKey: bootstrap.workspaces[0].key,
-          previous: null,
-          preset,
+  it.each(["auto", "persistent"] as const)(
+    "saves a %s project preset and passes it only on explicit preset start",
+    async (level) => {
+      const fixture = config("Initial")
+      if (level === "persistent") fixture.models[0].thinking.push("persistent")
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+      await act(async () => root.render(<App />))
+      const edit = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(".project-preset-actions button"),
+        ).find((button) => button.textContent === t("ru", "projectLaunchPreset"))!
+      await act(async () => edit().click())
+      const editor = element<HTMLElement>(".project-preset-dialog")
+      const name = editor.querySelector<HTMLInputElement>("input")!
+      const [model, thinking] = editor.querySelectorAll<HTMLSelectElement>("select")
+      const preset = {
+        name: "Review $&",
+        model: { selector: "provider/Initial", thinkingLevel: level },
+      }
+      vi.mocked(api.saveSettingsBundle).mockResolvedValue({
+        bootstrap: {
+          ...bootstrap,
+          settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
         },
-      },
-      ompConfig: null,
-    })
-    expect(api.startTerminal).not.toHaveBeenCalled()
-    expect(container.querySelector(".project-preset-dialog")).toBeNull()
-    const start = container.querySelector<HTMLButtonElement>(".project-preset-actions button")!
-    expect(start.textContent).toContain("Review $&")
-    await act(async () => start.click())
-    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
-      started.cwd,
-      null,
-      120,
-      36,
-      null,
-      false,
-      preset.model,
-    )
-    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
-    expect(element<HTMLElement>("[data-terminal-id]").dataset.runtimeModel).toBe("")
-    const emitSession = vi
-      .mocked(listen)
-      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
-    await act(async () =>
-      emitSession({
-        event: "pty-session",
-        id: 1,
-        payload: {
-          terminalId: started.terminalId,
-          session: {
-            ...bootstrap.sessions[0],
-            model: "provider/Initial",
-            thinkingLevel: "medium",
-            configuredThinkingLevel: null,
+        ompConfig: null,
+      })
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          name,
+          " Review $& ",
+        )
+        name.dispatchEvent(new Event("input", { bubbles: true }))
+        model.value = preset.model.selector
+        model.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect([...thinking.options].map((option) => option.value)).toContain(level)
+      act(() => {
+        thinking.value = level
+        thinking.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      await act(async () =>
+        editor.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+      )
+      expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
+        update: {
+          workspaceLaunchPreset: {
+            workspacePath: bootstrap.workspaces[0].path,
+            workspaceKey: bootstrap.workspaces[0].key,
+            previous: null,
+            preset,
           },
         },
-      }),
-    )
-    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
-    expect(container.textContent).not.toContain("Запрошен режим")
-    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(true)
-    const scheduler = runtimeScheduler()
-    const runtime = runtimeInput()
-    await act(async () => {
-      runtime({
-        kind: "thinkingLevelChange",
-        activity: null,
-        thinkingLevel: "medium",
-        configuredThinkingLevel: "auto",
+        ompConfig: null,
       })
-      scheduler.flush()
-    })
-    expect(container.textContent).not.toContain("Запрошено при запуске")
-    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
-    await act(async () => {
-      runtime({
-        kind: "thinkingLevelChange",
-        activity: null,
-        thinkingLevel: "low",
-        configuredThinkingLevel: "low",
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(container.querySelector(".project-preset-dialog")).toBeNull()
+      const start = container.querySelector<HTMLButtonElement>(".project-preset-actions button")!
+      expect(start.textContent).toContain("Review $&")
+      await act(async () => start.click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        started.cwd,
+        null,
+        120,
+        36,
+        null,
+        false,
+        preset.model,
+      )
+      expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+      expect(element<HTMLElement>("[data-terminal-id]").dataset.runtimeModel).toBe("")
+      const emitSession = vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+      await act(async () =>
+        emitSession({
+          event: "pty-session",
+          id: 1,
+          payload: {
+            terminalId: started.terminalId,
+            session: {
+              ...bootstrap.sessions[0],
+              model: "provider/Initial",
+              thinkingLevel: level === "auto" ? "medium" : null,
+              configuredThinkingLevel: null,
+            },
+          },
+        }),
+      )
+      expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+      expect(container.textContent).not.toContain("Запрошен режим")
+      expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(true)
+      const scheduler = runtimeScheduler()
+      const runtime = runtimeInput()
+      await act(async () => {
+        runtime({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: level === "auto" ? "medium" : level,
+          configuredThinkingLevel: level,
+        })
+        scheduler.flush()
       })
-      scheduler.flush()
-    })
-    expect(container.textContent).not.toContain("Запрошено при запуске")
-    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
-  })
+      expect(container.textContent).not.toContain("Запрошено при запуске")
+      expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
+      await act(async () => {
+        runtime({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: "low",
+          configuredThinkingLevel: "low",
+        })
+        scheduler.flush()
+      })
+      expect(container.textContent).not.toContain("Запрошено при запуске")
+      expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
+    },
+  )
 
   it.each(["runtime", "session", "split", "split-reverse"] as const)(
     "retains matching startup acknowledgement from %s across a pre-publication runtime tail",
