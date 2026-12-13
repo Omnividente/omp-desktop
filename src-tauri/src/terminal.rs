@@ -2321,6 +2321,14 @@ impl SessionRuntimeState {
             self.model = Some(model);
             self.model_role = Some(model_role.unwrap_or_else(|| "default".to_owned()));
         }
+        if event.kind == PtyRuntimeEventKind::ThinkingLevelChange
+            && event.thinking_level.is_none()
+            && event.configured_thinking_level.is_none()
+        {
+            self.thinking_level = None;
+            self.configured_thinking_level = None;
+            return;
+        }
         if let Some(thinking_level) = event.thinking_level {
             self.thinking_level = Some(thinking_level);
         }
@@ -2444,14 +2452,10 @@ fn switch_needs_confirmed_thinking(request: &SwitchRequest, pending_fresh: bool)
         .current_thinking_configured
         .as_deref()
         .or(request.current_thinking.as_deref());
-    if !unsupported_persistent(current, &request.supported_thinking) {
-        return false;
-    }
-
-    // With no session file there is no event that can anchor the effort after
-    // switching models. A resume with an unconfirmed model may also carry an
-    // effort from the old model; do not send keys based on it.
-    pending_fresh || request.current_model.is_none()
+    // An unconfirmed resume can carry persistent from a different model,
+    // even if the destination also supports it.
+    (request.current_model.is_none() && current == Some("persistent"))
+        || (pending_fresh && unsupported_persistent(current, &request.supported_thinking))
 }
 
 fn pending_fresh_switch_plan(
@@ -4941,6 +4945,12 @@ fn runtime_event_from_value(terminal_id: &str, value: &Value) -> Option<PtyRunti
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .or_else(|| thinking_level.clone());
+            // Only an explicitly null effort can clear the existing state.
+            let reset = value.get("thinkingLevel").is_some_and(Value::is_null)
+                && value.get("configured").is_none_or(Value::is_null);
+            if thinking_level.is_none() && configured_thinking_level.is_none() && !reset {
+                return None;
+            }
             Some(PtyRuntimeEvent {
                 terminal_id: terminal_id.to_owned(),
                 kind: PtyRuntimeEventKind::ThinkingLevelChange,
@@ -7389,6 +7399,9 @@ mod tests {
         request.current_model = None;
         assert!(super::switch_needs_confirmed_thinking(&request, false));
         request.supported_thinking.push("persistent".to_owned());
+        assert!(super::switch_needs_confirmed_thinking(&request, false));
+
+        request.current_model = Some("provider/old".to_owned());
         assert!(!super::switch_needs_confirmed_thinking(&request, true));
         assert!(!super::switch_needs_confirmed_thinking(&request, false));
     }
@@ -8801,6 +8814,36 @@ mod tests {
         assert_eq!(events[1].fallback_role.as_deref(), Some("default"));
         assert_eq!(events[2].thinking_level.as_deref(), Some("high"));
         assert_eq!(events[2].configured_thinking_level.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn runtime_thinking_reset_clears_the_previous_effort() {
+        let mut state = SessionRuntimeState {
+            thinking_level: Some("persistent".to_owned()),
+            configured_thinking_level: Some("persistent".to_owned()),
+            ..Default::default()
+        };
+        let model = runtime_event_from_line(
+            "terminal-1",
+            br#"{"type":"model_change","model":"provider/no-reasoning"}"#,
+        )
+        .expect("model change should parse");
+        state.apply(model);
+        assert_eq!(state.thinking_level.as_deref(), Some("persistent"));
+        assert!(runtime_event_from_line(
+            "terminal-1",
+            br#"{"type":"thinking_level_change"}"#,
+        )
+        .is_none());
+
+        let reset = runtime_event_from_line(
+            "terminal-1",
+            br#"{"type":"thinking_level_change","thinkingLevel":null,"configured":null}"#,
+        )
+        .expect("explicit reset should parse");
+        state.apply(reset);
+        assert!(state.thinking_level.is_none());
+        assert!(state.configured_thinking_level.is_none());
     }
 
     #[test]

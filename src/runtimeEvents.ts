@@ -126,6 +126,10 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
     return { ...tab, toolApprovalPendingScope: event.kind === "toolApprovalPending" ? scope : null }
   }
 
+  const thinkingReset =
+    event.kind === "thinkingLevelChange" &&
+    event.thinkingLevel === null &&
+    event.configuredThinkingLevel === null
   return {
     ...tab,
     currentModel: event.model ?? tab.currentModel,
@@ -136,8 +140,10 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
         : event.kind === "retryFallbackApplied"
           ? (event.fallbackRole ?? event.modelRole ?? tab.currentModelRole)
           : (event.modelRole ?? "default"),
-    currentThinking: event.thinkingLevel ?? tab.currentThinking,
-    currentThinkingConfigured: event.configuredThinkingLevel ?? tab.currentThinkingConfigured,
+    currentThinking: thinkingReset ? null : (event.thinkingLevel ?? tab.currentThinking),
+    currentThinkingConfigured: thinkingReset
+      ? null
+      : (event.configuredThinkingLevel ?? tab.currentThinkingConfigured),
     activity: event.activity ?? tab.activity,
     // A completion must survive thinking -> idle events batched into one React render.
     completedResponseVersion:

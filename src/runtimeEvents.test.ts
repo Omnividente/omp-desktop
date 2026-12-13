@@ -96,6 +96,24 @@ describe("runtime event contract", () => {
     expect(updated.currentModelRole).toBe("review")
   })
 
+  it("clears both levels only when the runtime reports a thinking reset", () => {
+    const sustained = {
+      ...tab,
+      currentThinking: "persistent",
+      currentThinkingConfigured: "persistent",
+    }
+    const modelChanged = applyRuntimeEventToTab(
+      sustained,
+      event({ kind: "modelChange", model: "provider/no-reasoning" }),
+    )
+    expect(modelChanged.currentThinking).toBe("persistent")
+    expect(modelChanged.currentThinkingConfigured).toBe("persistent")
+
+    const reset = applyRuntimeEventToTab(modelChanged, event({ kind: "thinkingLevelChange" }))
+    expect(reset.currentThinking).toBeNull()
+    expect(reset.currentThinkingConfigured).toBeNull()
+  })
+
   it("uses fallback metadata without treating the upstream role as a fallback marker", () => {
     const fallback = event({
       kind: "retryFallbackApplied",

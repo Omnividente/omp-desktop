@@ -115,6 +115,8 @@ export function SessionControls({
     ompConfig.defaultThinkingLevel,
   )
 
+  const thinkingUnconfirmed = resumeUnconfirmed && preferredThinking === "persistent"
+
   const normalizedQuery = modelQuery.trim().normalize("NFC").toLocaleLowerCase()
   const matchingModels = normalizedQuery
     ? chatModels.filter((model) =>
@@ -168,7 +170,11 @@ export function SessionControls({
 
   const handleThinkingChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const nextThinking = event.target.value
-    if (nextThinking === currentThinking || !thinkingOptions.includes(nextThinking)) {
+    if (
+      thinkingUnconfirmed ||
+      nextThinking === currentThinking ||
+      !thinkingOptions.includes(nextThinking)
+    ) {
       return
     }
     switchSelection(baseModel, nextThinking)
@@ -329,13 +335,16 @@ export function SessionControls({
             tab.switching ||
             tab.primaryProviderPinPending ||
             recoveryPending ||
+            thinkingUnconfirmed ||
             thinkingOptions.length === 0
           }
           onChange={handleThinkingChange}
-          title={t(lang, "sessionThinking")}
-          value={currentThinking ?? ""}
+          title={t(lang, thinkingUnconfirmed ? "requestedSessionModelHint" : "sessionThinking")}
+          value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
         >
-          {thinkingOptions.length === 0 ? (
+          {thinkingUnconfirmed ? (
+            <option value="">{t(lang, "thinkingUnconfirmed")}</option>
+          ) : thinkingOptions.length === 0 ? (
             <option value="">{t(lang, "thinkingUnavailable")}</option>
           ) : (
             thinkingOptions.map((level) => (

@@ -216,6 +216,38 @@ describe("SessionControls primary provider pin", () => {
     },
   )
 
+  it("does not display stale sustained reasoning as a verified resumed level", () => {
+    const snapshot = config()
+    snapshot.defaultThinkingLevel = "max"
+    snapshot.models[0].thinking = ["low", "medium", "max"]
+    const onSwitch = vi.fn()
+    act(() => {
+      root.render(
+        <SessionControls
+          installingDesktopUpdate={false}
+          lang="en"
+          ompConfig={snapshot}
+          onDiscardSwitchRecovery={vi.fn()}
+          onSendSwitchRecovery={vi.fn()}
+          onSwitch={onSwitch}
+          onTogglePrimaryProviderPin={vi.fn()}
+          runtimeStatus="normal"
+          tab={{
+            ...tab,
+            resumeModelUnconfirmed: true,
+            currentThinking: "persistent",
+            currentThinkingConfigured: "persistent",
+          }}
+        />,
+      )
+    })
+    const select = container.querySelector<HTMLSelectElement>(".session-thinking-select")!
+    expect(select.disabled).toBe(true)
+    expect(select.value).toBe("")
+    expect(select.selectedOptions[0].textContent).toBe("Not confirmed")
+    expect(onSwitch).not.toHaveBeenCalled()
+  })
+
   it("enables the pin without a runtime capability handshake", () => {
     const onToggle = vi.fn()
     act(() => {

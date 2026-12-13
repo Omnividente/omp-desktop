@@ -1076,6 +1076,7 @@ export const UI_TEXT = {
     transcriptRereadNotSent:
       "Запрос на перечитывание не отправлен. Снова откройте историю и выберите «Открыть и перечитать».",
     thinkingUnavailable: "Не поддерживается",
+    thinkingUnconfirmed: "Не подтверждён",
     switchingSession: "Переключаем…",
     switchRecoveryTitle: "Сохранённый ввод",
     switchRecoveryPending:
@@ -2507,6 +2508,7 @@ export const UI_TEXT = {
     transcriptRereadNotSent:
       "The reread request wasn’t sent. Reopen the history and choose Open and reread again.",
     thinkingUnavailable: "Not supported",
+    thinkingUnconfirmed: "Not confirmed",
     switchingSession: "Switching…",
     switchRecoveryTitle: "Preserved input",
     switchRecoveryPending:
@@ -3884,6 +3886,7 @@ export const UI_TEXT = {
     primaryProviderPinBusy: "请等待当前请求完成。",
     primaryProviderPinNotReady: "会话尚未准备好重启。",
     thinkingUnavailable: "不支持",
+    thinkingUnconfirmed: "尚未确认",
     switchingSession: "正在切换…",
     switchRecoveryTitle: "保留的输入",
     switchRecoveryPending: "模型切换未完成。已保留 {count} 字节输入且未发送。",
