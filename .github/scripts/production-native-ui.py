@@ -150,16 +150,28 @@ def main(q):
         import win32process
         from pywinauto import Desktop, mouse
         from pywinauto.keyboard import send_keys
-        candidates = []
-        for w in Desktop(backend="uia").windows(title="OMP Desktop", visible_only=True):
-            p = psutil.Process(w.process_id())
-            if Path(p.exe()).resolve() == executable:
-                candidates.append((w, p.pid))
-        require(len(candidates) == 1)
-        window, pid = candidates[0]
-        require(pid not in q.get("excludePids", []))
-        if q.get("pid"):
-            require(pid == q["pid"])
+        desktop = Desktop(backend="uia")
+        expected_pid = q.get("pid")
+        excluded_pids = set(q.get("excludePids", []))
+
+        def owned_window():
+            candidates = []
+            for candidate in desktop.windows(title="OMP Desktop", visible_only=True):
+                candidate_pid = candidate.process_id()
+                if candidate_pid in excluded_pids or (expected_pid and candidate_pid != expected_pid):
+                    continue
+                try:
+                    if Path(psutil.Process(candidate_pid).exe()).resolve() == executable:
+                        candidates.append((candidate, candidate_pid))
+                except psutil.NoSuchProcess:
+                    # A window can disappear between enumeration and the identity check.
+                    continue
+            require(len(candidates) <= 1, "native-window-ambiguous")
+            return candidates[0] if candidates else None
+
+        found = wait_for(owned_window)
+        require(found, "native-window-unavailable")
+        window, pid = found
         if copying and not q.get("pid"):
             area = win32api.GetMonitorInfo(win32api.MonitorFromWindow(
                 window.handle, win32con.MONITOR_DEFAULTTONEAREST))["Work"]
@@ -167,9 +179,16 @@ def main(q):
             win32gui.SetWindowPos(window.handle, 0, area[0], area[1], area[2] - area[0], area[3] - area[1],
                                  win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
             window.set_focus()
-        require(window.is_visible() and not window.is_minimized())
-        bounds = window.rectangle()
-        require(bounds.width() >= 800 and bounds.height() >= 500)
+
+        def window_bounds():
+            if window.is_visible() and not window.is_minimized():
+                rect = window.rectangle()
+                if rect.width() >= 800 and rect.height() >= 500:
+                    return rect
+            return None
+
+        bounds = wait_for(window_bounds)
+        require(bounds, "native-window-bounds-unavailable")
 
         def nodes():
             return [window] + window.descendants()

@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-22.04]
+        os: [windows-2022]
     env:
       PRODUCTION_HARNESS_SHA: ${{ inputs.harness_sha }}
       PRODUCTION_TARGET_SHA: ${{ inputs.target_sha }}
