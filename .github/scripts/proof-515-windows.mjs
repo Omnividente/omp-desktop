@@ -207,7 +207,8 @@ elif operation == "cli":
                 continue
             args = child.cmdline()[1:]
             if "--session-dir" in args:
-                found.append({"pid": child.pid, "args": args})
+                found.append({"pid": child.pid, "args": args,
+                              "ancestorPids": [p.pid for p in child.parents()]})
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     print(json.dumps(found))
@@ -255,6 +256,12 @@ try {
     field.dispatchEvent(new Event(isInput ? "input" : "change", { bubbles: true }))
     return true
   }, scope, label, value, input))
+  const managed = () => observe(async () => {
+    const snapshot = await window.__TAURI_INTERNALS__.invoke("sample_resource_health", { workspacePath: null })
+    return snapshot.processes.filter(p => p.source === "omp").map(p => ({
+      terminalId: p.terminalId, processId: p.processId,
+    }))
+  })
   const form = ".project-preset-form"
   stage = "preset save and reopen"
   await button(".project-preset-actions", "Launch preset")
@@ -267,7 +274,8 @@ try {
   await setField(form, "Reasoning", "persistent", false)
   await button(form, "Save")
   await until("preset closed after save", () => observe((scope) => !document.querySelector(scope), form))
-  assert.equal(cliChildren().length, 0, "Saving unexpectedly launched a PTY")
+  assert.deepEqual(await managed(), [], "Saving unexpectedly registered a PTY")
+  assert.equal(cliChildren().length, 0, "Saving unexpectedly launched a CLI")
   await button(".project-preset-actions", "Launch preset")
   const restored = await until("saved preset", () => observe((scope) => {
     const editor = document.querySelector(scope)
@@ -286,8 +294,7 @@ try {
   await button(".project-preset-actions", "Launch: Windows synthetic preset", true)
   const pty = await until("one official CLI PTY", () => {
     const list = cliChildren()
-    assert(list.length <= 1, "Duplicate official CLI PTYs")
-    return list[0]
+    return list.find(item => !list.some(other => item.ancestorPids.includes(other.pid)))
   }, 50_000)
   assert.ok(pty.args.includes("--model") && pty.args.includes("--thinking"))
   assert.equal(argValue(pty.args, "--model"), "openai-codex/gpt-6.3-astra")
@@ -297,8 +304,17 @@ try {
     return Boolean(rows && /∞[ \u00a0]*Amber|Amber[^\r\n]*persistent/i.test(rows.textContent ?? ""))
   }), 50_000)
   assert(officialFooter)
+  const registered = await managed()
   const after = cliChildren()
-  assert.deepEqual(after.map(p => p.pid), [pty.pid])
+  report.checks.processObservation = { registered, observed: after.map(candidate => ({
+    pid: candidate.pid, ancestorPids: candidate.ancestorPids,
+  })) }
+  assert.equal(registered.length, 1, "Expected exactly one registered terminal")
+  assert.ok(registered[0].terminalId)
+  assert.equal(registered[0].processId, pty.pid, "Desktop terminal root changed")
+  assert.ok(after.some(p => p.pid === pty.pid), "Terminal root exited unexpectedly")
+  assert.ok(after.every(p => p.pid === pty.pid || p.ancestorPids.includes(pty.pid)),
+    "OMP process outside the one registered terminal tree")
   const history = (await readdir(sessions, { recursive: true })).filter(file => file.endsWith(".jsonl"))
   assert(history.length <= 1, "Unexpected second history")
   for (const relativePath of history) {
