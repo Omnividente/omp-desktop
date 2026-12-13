@@ -7766,6 +7766,7 @@ mod tests {
     #[test]
     fn runtime_snapshot_uses_the_last_complete_record_even_with_an_empty_tail() {
         let mut regions = super::TranscriptRegions {
+            file_size_at_open: 4 * 1024 * 1024,
             prefix: b"header\nmodel\n".to_vec(),
             tail: Vec::new(),
             tail_record_start: 4 * 1024 * 1024,
@@ -7775,6 +7776,7 @@ mod tests {
         };
         assert_eq!(super::transcript_snapshot_end(&regions), 13);
         regions.tail.extend_from_slice(b"change\npartial");
+        regions.file_size_at_open = regions.tail_record_start + regions.tail.len() as u64;
         assert_eq!(
             super::transcript_snapshot_end(&regions),
             regions.tail_record_start + 7
