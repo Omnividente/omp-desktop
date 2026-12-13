@@ -16,7 +16,7 @@ interface ModelPickerProps {
   selectorSuggestions?: string[]
 }
 
-const THINKING_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max|auto)$/i
+const THINKING_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max|persistent|auto)$/i
 const THINKING_LEVEL_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"] as const
 
 export function splitSelector(selector: string): { base: string; thinking: string | null } {
@@ -71,7 +71,11 @@ export function normalizeThinkingLevel(
     }
     if (nearest) return nearest.level
   }
-  return options.includes("auto") ? "auto" : options[0]
+  // Long-running mode is opt-in. It may be preserved by an exact preference,
+  // but must not be a nearest-level substitution or a fallback to the first option.
+  return options.includes("auto")
+    ? "auto"
+    : (options.find((level) => level !== "persistent") ?? null)
 }
 
 export function selectorWithThinking(selector: string, thinking: string | null): string {

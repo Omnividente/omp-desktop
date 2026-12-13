@@ -1048,6 +1048,7 @@ export const UI_TEXT = {
     thinkingHigh: "Высокий",
     thinkingXhigh: "Очень высокий",
     thinkingMax: "Максимальный",
+    thinkingPersistent: "Длительное рассуждение",
     thinkingAuto: "Автоматически",
     sessionModel: "Модель текущей сессии",
     requestedSessionModel: "Запрошена: {model}",
@@ -2473,6 +2474,7 @@ export const UI_TEXT = {
     thinkingHigh: "High",
     thinkingXhigh: "Extra high",
     thinkingMax: "Maximum",
+    thinkingPersistent: "Sustained reasoning",
     thinkingAuto: "Automatic",
     sessionModel: "Current session model",
     requestedSessionModel: "Requested: {model}",
@@ -3849,6 +3851,7 @@ export const UI_TEXT = {
     thinkingHigh: "高",
     thinkingXhigh: "极高",
     thinkingMax: "最高",
+    thinkingPersistent: "持续推理",
     thinkingAuto: "自动",
     sessionModel: "当前会话模型",
     requestedSessionModel: "已请求：{model}",
@@ -4256,6 +4259,7 @@ export function thinkingLevelLabel(lang: Lang | string | null | undefined, level
     high: "thinkingHigh",
     xhigh: "thinkingXhigh",
     max: "thinkingMax",
+    persistent: "thinkingPersistent",
     auto: "thinkingAuto",
   }
   return t(lang, keyByLevel[level] ?? "thinkingAuto")

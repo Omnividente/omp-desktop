@@ -72,7 +72,7 @@ const MAX_RUNTIME_WATERMARK_KEYS: usize = 256;
 const RUNTIME_BASELINE_REGION_BYTES: u64 = 2 * 1024 * 1024;
 const RUNTIME_TITLE_BASELINE_LINES: usize = 64;
 const THINKING_LEVELS: &[&str] = &[
-    "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+    "off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent", "auto",
 ];
 const MAX_SWITCH_INPUT_BUFFER: usize = 64 * 1024;
 
@@ -2556,7 +2556,7 @@ fn normalize_thinking_level<'a>(level: &str, levels: &'a [String]) -> &'a str {
             let rank = THINKING_LEVELS
                 .iter()
                 .position(|known| *known == candidate.as_str())?;
-            if matches!(candidate.as_str(), "off" | "auto") {
+            if matches!(candidate.as_str(), "off" | "auto" | "persistent") {
                 return None;
             }
             Some((candidate.as_str(), rank.abs_diff(target_rank), rank))
@@ -8475,9 +8475,40 @@ mod tests {
     }
 
     #[test]
+    fn switch_accepts_advertised_persistent_without_requiring_it() {
+        let mut request = switch_request();
+        request.supported_thinking.push("persistent".to_owned());
+        assert!(validate_switch_request(&request).is_ok());
+
+        request.thinking_level = Some("persistent".to_owned());
+        assert!(validate_switch_request(&request).is_ok());
+        let levels = thinking_cycle(&request.supported_thinking);
+        assert_eq!(levels, ["off", "auto", "low", "xhigh", "max", "persistent"]);
+        assert_eq!(normalize_thinking_level("persistent", &levels), "persistent");
+        request.supported_thinking.pop();
+        assert!(validate_switch_request(&request).is_err());
+
+        let persistent_only = thinking_cycle(&["persistent".to_owned()]);
+        assert_eq!(normalize_thinking_level("max", &persistent_only), "off");
+    }
+
+    #[test]
+    fn explicit_startup_persistent_is_passed_as_a_separate_cli_argument() {
+        let selection = super::StartupModelSelection {
+            selector: "provider/model".to_owned(),
+            thinking_level: Some("persistent".to_owned()),
+        };
+        assert!(selection.validate().is_ok());
+        let mut args = Vec::new();
+        selection.append_args(&mut args);
+        assert_eq!(args, ["--model", "provider/model", "--thinking", "persistent"]);
+    }
+
+    #[test]
     fn retry_fallback_model_strips_only_a_known_final_thinking_suffix() {
         for (selector, expected_model) in [
             ("openai/gpt-5.6:high", "openai/gpt-5.6"),
+            ("provider/model:persistent", "provider/model"),
             ("ollama/llama3.1:8b", "ollama/llama3.1:8b"),
             ("ollama/llama3.1:8b:high", "ollama/llama3.1:8b"),
             ("ollama/llama3.1:8b:HIGH", "ollama/llama3.1:8b"),

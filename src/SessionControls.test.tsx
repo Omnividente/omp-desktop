@@ -129,6 +129,47 @@ describe("SessionControls primary provider pin", () => {
     },
   )
 
+  it.each([false, true])(
+    "only offers sustained reasoning when the current model advertises it (%s)",
+    (supported) => {
+      const snapshot = config()
+      if (supported) snapshot.models[0].thinking.push("persistent")
+      const onSwitch = vi.fn()
+      act(() => {
+        root.render(
+          <SessionControls
+            installingDesktopUpdate={false}
+            lang="en"
+            ompConfig={snapshot}
+            onDiscardSwitchRecovery={vi.fn()}
+            onSendSwitchRecovery={vi.fn()}
+            onSwitch={onSwitch}
+            onTogglePrimaryProviderPin={vi.fn()}
+            runtimeStatus="normal"
+            tab={tab}
+          />,
+        )
+      })
+      const select = container.querySelector<HTMLSelectElement>(".session-thinking-select")!
+      expect(select.value).toBe("medium")
+      const option = select.querySelector('option[value="persistent"]')
+      if (!supported) {
+        expect(option).toBeNull()
+        return
+      }
+      expect(option?.textContent).toBe("Sustained reasoning")
+      act(() => {
+        select.value = "persistent"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(onSwitch).toHaveBeenCalledExactlyOnceWith(
+        "terminal-1",
+        "provider/primary",
+        "persistent",
+      )
+    },
+  )
+
   it("enables the pin without a runtime capability handshake", () => {
     const onToggle = vi.fn()
     act(() => {

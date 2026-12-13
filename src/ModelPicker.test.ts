@@ -13,6 +13,7 @@ import {
   thinkingOptionsForModel,
 } from "./ModelPicker"
 import type { OmpModelInfo } from "./types"
+import { thinkingLevelLabel } from "./i18n"
 import { useModalFocus } from "./useModalFocus"
 
 const model: OmpModelInfo = {
@@ -45,6 +46,7 @@ describe("splitSelector", () => {
     ["anthropic/claude-sonnet-4-20250514:xhigh", "xhigh"],
     ["claude-sonnet-4:auto", "auto"],
     ["ollama/llama3.1:8b:high", "high"],
+    ["provider/model:PERSISTENT", "persistent"],
   ])("splits the supported thinking suffix from %s", (selector, thinking) => {
     expect(splitSelector(selector)).toEqual({
       base: selector.slice(0, selector.lastIndexOf(":")),
@@ -486,4 +488,21 @@ describe("ModelPicker model changes", () => {
     expect(container.querySelector(".model-picker-panel")).toBeNull()
     expect(document.activeElement).toBe(outside)
   })
+})
+
+it("offers persistent only when advertised and labels it independently of Auto", () => {
+  expect(thinkingOptionsForModel({ ...model, thinking: ["max", "persistent"] })).toEqual([
+    "off",
+    "auto",
+    "max",
+    "persistent",
+  ])
+  expect(thinkingOptionsForModel(model)).not.toContain("persistent")
+  expect(thinkingLevelLabel("en", "persistent")).toBe("Sustained reasoning")
+  expect(normalizeThinkingLevel("persistent", ["off", "auto", "max", "persistent"])).toBe(
+    "persistent",
+  )
+  expect(normalizeThinkingLevel("persistent", ["off", "auto", "max"])).toBe("auto")
+  expect(normalizeThinkingLevel("max", ["off", "auto", "persistent"])).toBe("auto")
+  expect(normalizeThinkingLevel("max", ["persistent"])).toBeNull()
 })

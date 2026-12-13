@@ -2966,6 +2966,7 @@ fn selector_thinking_rank(selector: &str) -> u8 {
         Some("high") => 4,
         Some("xhigh") => 5,
         Some("max") => 6,
+        Some("persistent") => 7,
         _ => 0,
     }
 }
@@ -3238,7 +3239,10 @@ fn validate_fallback_selector(selector: &str) -> Result<(), String> {
 }
 fn strip_thinking(selector: &str) -> String {
     match selector.rsplit_once(':') {
-        Some((base, "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto")) => {
+        Some((
+            base,
+            "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent" | "auto",
+        )) => {
             base.to_owned()
         }
         _ => selector.to_owned(),
@@ -4123,6 +4127,7 @@ providers:
         for selector in [
             "provider/model",
             "provider/model:high",
+            "provider/model:persistent",
             "ollama/qwen3:30b",
             "gpt-5.3-codex",
             "@slow:xhigh",
