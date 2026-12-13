@@ -38,28 +38,39 @@ export function ResourceHealthPanel({
   tabs,
 }: ResourceHealthPanelProps) {
   const [detail, setDetail] = useState<{
-    terminalId: string
-    processId: number
+    request: { terminalId: string; processId: number }
+    snapshot: ResourceHealthSnapshot | null
     sample?: TerminalWorkingSet | null
   } | null>(null)
   const memoryBusy = useRef(false)
 
   async function inspectMemory(terminalId: string, processId: number) {
-    if (!onInspectMemory || memoryBusy.current) return
+    if (!snapshot || !onInspectMemory || memoryBusy.current) return
+    const request = { terminalId, processId }
     memoryBusy.current = true
-    setDetail({ terminalId, processId })
+    setDetail({ request, snapshot })
+    let result: TerminalWorkingSet | null = null
     try {
       const sample = await onInspectMemory(terminalId, processId)
-      setDetail({
-        terminalId,
-        processId,
-        sample: sample.terminalId === terminalId && sample.processId === processId ? sample : null,
-      })
+      if (sample.terminalId === terminalId && sample.processId === processId) result = sample
     } catch {
-      setDetail({ terminalId, processId, sample: null })
+      // Unavailable measurements are shown only if this request is still current.
     } finally {
       memoryBusy.current = false
+      setDetail((current) => {
+        if (current?.request !== request) return current
+        return current.snapshot ? { ...current, sample: result } : null
+      })
     }
+  }
+
+  const refreshMeasurements = () => {
+    // Drop the old sample without starting another process measurement. Keep a pending
+    // request serialized until it finishes, but invalidate its result immediately.
+    setDetail((current) =>
+      current && current.sample === undefined ? { ...current, snapshot: null } : null,
+    )
+    onRefresh()
   }
 
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -369,8 +380,9 @@ export function ResourceHealthPanel({
                       tab?.status === "running" && tab.processId === process.processId ? tab : null
                     const rowDetail =
                       currentTab &&
-                      detail?.terminalId === currentTab.id &&
-                      detail.processId === process.processId
+                      detail?.snapshot === snapshot &&
+                      detail.request.terminalId === currentTab.id &&
+                      detail.request.processId === process.processId
                         ? detail
                         : null
                     return (
@@ -464,7 +476,7 @@ export function ResourceHealthPanel({
             className="button secondary"
             aria-disabled={!snapshot && !error}
             onClick={() => {
-              if (snapshot || error) onRefresh()
+              if (snapshot || error) refreshMeasurements()
             }}
             type="button"
           >
