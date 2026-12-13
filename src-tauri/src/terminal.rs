@@ -8854,11 +8854,10 @@ mod tests {
         .expect("model change should parse");
         state.apply(model);
         assert_eq!(state.thinking_level.as_deref(), Some("persistent"));
-        assert!(runtime_event_from_line(
-            "terminal-1",
-            br#"{"type":"thinking_level_change"}"#,
-        )
-        .is_none());
+        assert!(
+            runtime_event_from_line("terminal-1", br#"{"type":"thinking_level_change"}"#,)
+                .is_none()
+        );
 
         let reset = runtime_event_from_line(
             "terminal-1",
