@@ -1353,56 +1353,60 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
   })
 
-  it("does not use a catalogue default as confirmed runtime state on a cold launch", async () => {
-    const catalogue = deferred<OmpConfigSnapshot>()
-    vi.mocked(api.loadOmpConfig).mockReturnValue(catalogue.promise)
-    await act(async () => root.render(<App />))
-    await act(async () => element(".new-session-button").click())
-    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+  it.each(["global", "role"] as const)(
+    "does not use the %s catalogue default as confirmed runtime state on a cold launch",
+    async (source) => {
+      const catalogue = deferred<OmpConfigSnapshot>()
+      vi.mocked(api.loadOmpConfig).mockReturnValue(catalogue.promise)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".new-session-button").click())
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
 
-    const fixture = config("Initial")
-    fixture.defaultThinkingLevel = "persistent"
-    fixture.models[0].thinking = ["medium", "persistent"]
-    fixture.models.push({
-      ...fixture.models[0],
-      id: "secondary",
-      name: "Secondary",
-      selector: "provider/secondary",
-      thinking: ["medium"],
-    })
-    await act(async () => catalogue.resolve(fixture))
-    const model = element<HTMLSelectElement>(".session-model-select")
-    const thinking = element<HTMLSelectElement>(".session-thinking-select")
-    expect(model.disabled).toBe(true)
-    expect(thinking.disabled).toBe(true)
-    expect(thinking.value).toBe("")
-    await act(async () => {
-      model.value = "provider/secondary"
-      model.dispatchEvent(new Event("change", { bubbles: true }))
-    })
-    expect(api.switchTerminal).not.toHaveBeenCalled()
-
-    const scheduler = runtimeScheduler()
-    await act(async () => {
-      runtimeInput()({ kind: "modelChange", model: "provider/Initial", activity: null })
-      scheduler.flush()
-    })
-    expect(model.disabled).toBe(true)
-    expect(thinking.disabled).toBe(true)
-    await act(async () => {
-      runtimeInput()({
-        kind: "thinkingLevelChange",
-        activity: null,
-        model: "provider/Initial",
-        thinkingLevel: "persistent",
-        configuredThinkingLevel: "persistent",
+      const fixture = config("Initial")
+      fixture.defaultThinkingLevel = source === "global" ? "persistent" : "medium"
+      if (source === "role") fixture.roles[0].selector += ":persistent"
+      fixture.models[0].thinking = ["medium", "persistent"]
+      fixture.models.push({
+        ...fixture.models[0],
+        id: "secondary",
+        name: "Secondary",
+        selector: "provider/secondary",
+        thinking: ["medium"],
       })
-      scheduler.flush()
-    })
-    expect(model.disabled).toBe(false)
-    expect(thinking.disabled).toBe(false)
-    expect(thinking.value).toBe("persistent")
-  })
+      await act(async () => catalogue.resolve(fixture))
+      const model = element<HTMLSelectElement>(".session-model-select")
+      const thinking = element<HTMLSelectElement>(".session-thinking-select")
+      expect(model.disabled).toBe(true)
+      expect(thinking.disabled).toBe(true)
+      expect(thinking.value).toBe("")
+      await act(async () => {
+        model.value = "provider/secondary"
+        model.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+
+      const scheduler = runtimeScheduler()
+      await act(async () => {
+        runtimeInput()({ kind: "modelChange", model: "provider/Initial", activity: null })
+        scheduler.flush()
+      })
+      expect(model.disabled).toBe(true)
+      expect(thinking.disabled).toBe(true)
+      await act(async () => {
+        runtimeInput()({
+          kind: "thinkingLevelChange",
+          activity: null,
+          model: "provider/Initial",
+          thinkingLevel: "persistent",
+          configuredThinkingLevel: "persistent",
+        })
+        scheduler.flush()
+      })
+      expect(model.disabled).toBe(false)
+      expect(thinking.disabled).toBe(false)
+      expect(thinking.value).toBe("persistent")
+    },
+  )
 
   it("classifies saved answers and visits in order even with held runtime frames", async () => {
     await mountAndResume()

@@ -216,6 +216,37 @@ describe("SessionControls primary provider pin", () => {
     },
   )
 
+  it("keeps a requested sustained startup level guarded after only the model is confirmed", () => {
+    const snapshot = config()
+    snapshot.models[0].thinking.push("persistent")
+    const onSwitch = vi.fn()
+    act(() => {
+      root.render(
+        <SessionControls
+          installingDesktopUpdate={false}
+          lang="en"
+          ompConfig={snapshot}
+          onDiscardSwitchRecovery={vi.fn()}
+          onSendSwitchRecovery={vi.fn()}
+          onSwitch={onSwitch}
+          onTogglePrimaryProviderPin={vi.fn()}
+          runtimeStatus="normal"
+          tab={{
+            ...tab,
+            currentThinking: null,
+            currentThinkingConfigured: null,
+            requestedStartupModel: { selector: "provider/primary", thinkingLevel: "persistent" },
+          }}
+        />,
+      )
+    })
+    expect(container.querySelector<HTMLSelectElement>(".session-model-select")!.disabled).toBe(true)
+    const thinking = container.querySelector<HTMLSelectElement>(".session-thinking-select")!
+    expect(thinking.disabled).toBe(true)
+    expect(thinking.value).toBe("")
+    expect(onSwitch).not.toHaveBeenCalled()
+  })
+
   it("does not display stale sustained reasoning as a verified resumed level", () => {
     const snapshot = config()
     snapshot.defaultThinkingLevel = "max"

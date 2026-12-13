@@ -112,10 +112,16 @@ export function SessionControls({
     ompConfig.defaultThinkingLevel,
   )
 
-  // The catalogue can arrive after a terminal starts. Its default is not
-  // evidence that this fresh terminal is actually using persistent.
+  // A late catalogue or model-only event cannot confirm the requested
+  // startup effort. Keep the preset or default-role suffix in mind.
+  const startupThinking =
+    requested?.thinkingLevel ??
+    sessionModelSelection(chatModels, defaultSelector).thinking ??
+    ompConfig.defaultThinkingLevel
   const unconfirmedStartupPersistent =
-    reportedThinking == null && !tab.currentThinkingReset && preferredThinking === "persistent"
+    reportedThinking == null &&
+    !tab.currentThinkingReset &&
+    (preferredThinking === "persistent" || startupThinking === "persistent")
   const modelUnconfirmed = resumeUnconfirmed || unconfirmedStartupPersistent
   const modelLabel = (name: string) =>
     modelUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
