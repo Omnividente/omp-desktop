@@ -1,0 +1,38 @@
+name: Terminal package 514 native proof
+on:
+  push:
+    branches: [dot/proof-514-windows]
+permissions:
+  contents: read
+jobs:
+  native-proof:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check that the proof branch only adds the harness
+        shell: pwsh
+        run: |
+          git fetch origin d02f3f3c17868f6d295693aff42bf1236c9e3577
+          $files=@(git diff --name-only d02f3f3c17868f6d295693aff42bf1236c9e3577 HEAD)
+          if ($files.Count -ne 2 -or @($files | Where-Object { $_ -notin @('.github/workflows/proof-514-windows.yml','.github/scripts/proof-514-windows.mjs') }).Count) { throw 'Source differs from frozen candidate' }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
+      - name: Build exact candidate without packaging
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:TAURI_CONFIG='{"identifier":"com.ompdesk.desktop.terminalreview","build":{"devUrl":null},"bundle":{"active":false}}'
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise Windows terminal in an isolated WebView2
+        shell: pwsh
+        run: node .github/scripts/proof-514-windows.mjs
