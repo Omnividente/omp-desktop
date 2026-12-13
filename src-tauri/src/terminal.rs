@@ -1948,6 +1948,12 @@ fn switch_terminal_blocking(
         ));
     }
 
+    if switch_needs_confirmed_thinking(&request, pending_fresh) {
+        return Err(TerminalSwitchError::new(
+            "terminal_switch_thinking_unconfirmed",
+            SWITCH_THINKING_UNCONFIRMED,
+        ));
+    }
     begin_terminal_switch(&request, &resume_path, &terminals)?;
 
     let result = if pending_fresh {
@@ -2391,6 +2397,14 @@ fn perform_terminal_switch(
         settle_runtime_state(path, &mut cursor, &mut runtime)?;
     }
 
+    let current = runtime
+        .configured_thinking_level
+        .as_deref()
+        .or(runtime.thinking_level.as_deref());
+    if unsupported_persistent(current, &request.supported_thinking) {
+        return Err(SWITCH_THINKING_UNCONFIRMED.to_owned());
+    }
+
     if let Some(target) = request.thinking_level.as_deref() {
         apply_thinking_level(
             &request.terminal_id,
@@ -2416,6 +2430,28 @@ fn perform_terminal_switch(
             .configured_thinking_level
             .or_else(|| request.thinking_level.clone()),
     })
+}
+
+const SWITCH_THINKING_UNCONFIRMED: &str =
+    "Уровень рассуждений ещё не подтверждён. Выберите модель и уровень в терминале.";
+
+fn unsupported_persistent(current: Option<&str>, supported: &[String]) -> bool {
+    current == Some("persistent") && !supported.iter().any(|level| level == "persistent")
+}
+
+fn switch_needs_confirmed_thinking(request: &SwitchRequest, pending_fresh: bool) -> bool {
+    let current = request
+        .current_thinking_configured
+        .as_deref()
+        .or(request.current_thinking.as_deref());
+    if !unsupported_persistent(current, &request.supported_thinking) {
+        return false;
+    }
+
+    // With no session file there is no event that can anchor the effort after
+    // switching models. A resume with an unconfirmed model may also carry an
+    // effort from the old model; do not send keys based on it.
+    pending_fresh || request.current_model.is_none()
 }
 
 fn pending_fresh_switch_plan(
@@ -7340,6 +7376,21 @@ mod tests {
         assert_eq!(runtime.model, "provider/model");
         assert_eq!(runtime.thinking_level.as_deref(), Some("max"));
         assert_eq!(runtime.configured_thinking_level.as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn unsupported_persistent_requires_a_confirmable_switch() {
+        let mut request = switch_request();
+        request.current_thinking_configured = Some("persistent".to_owned());
+        request.thinking_level = None;
+        assert!(super::switch_needs_confirmed_thinking(&request, true));
+        assert!(!super::switch_needs_confirmed_thinking(&request, false));
+
+        request.current_model = None;
+        assert!(super::switch_needs_confirmed_thinking(&request, false));
+        request.supported_thinking.push("persistent".to_owned());
+        assert!(!super::switch_needs_confirmed_thinking(&request, true));
+        assert!(!super::switch_needs_confirmed_thinking(&request, false));
     }
 
     #[test]

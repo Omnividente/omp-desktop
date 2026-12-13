@@ -861,6 +861,11 @@ const BACKEND_ERROR_TEXT: Record<string, Record<Lang, string>> = {
     en: "Failed to switch models",
     zh: "切换模型失败",
   },
+  terminal_switch_thinking_unconfirmed: {
+    ru: "Уровень рассуждений ещё не подтверждён. Выберите модель и уровень в терминале.",
+    en: "The reasoning level isn’t confirmed yet. Choose the model and level in the terminal.",
+    zh: "推理级别尚未确认，请在终端中选择模型和级别。",
+  },
   terminal_switch_busy: {
     ru: "Смена модели уже выполняется",
     en: "A model switch is in progress",

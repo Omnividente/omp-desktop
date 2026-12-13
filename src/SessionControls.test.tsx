@@ -170,6 +170,52 @@ describe("SessionControls primary provider pin", () => {
     },
   )
 
+  it.each([
+    { targetThinking: ["low", "medium", "max"], global: "max", expected: null },
+    {
+      targetThinking: ["low", "medium", "max", "persistent"],
+      global: "max",
+      expected: "persistent",
+    },
+  ])(
+    "does not apply the global level when leaving sustained reasoning ($expected)",
+    ({ targetThinking, global, expected }) => {
+      const snapshot = config()
+      const primary = snapshot.models[0]
+      primary.thinking.push("persistent")
+      snapshot.defaultThinkingLevel = global
+      snapshot.models.push({
+        ...primary,
+        id: "secondary",
+        name: "Secondary",
+        selector: "provider/secondary",
+        thinking: targetThinking,
+      })
+      const onSwitch = vi.fn()
+      act(() => {
+        root.render(
+          <SessionControls
+            installingDesktopUpdate={false}
+            lang="en"
+            ompConfig={snapshot}
+            onDiscardSwitchRecovery={vi.fn()}
+            onSendSwitchRecovery={vi.fn()}
+            onSwitch={onSwitch}
+            onTogglePrimaryProviderPin={vi.fn()}
+            runtimeStatus="normal"
+            tab={{ ...tab, currentThinking: "persistent", currentThinkingConfigured: "persistent" }}
+          />,
+        )
+      })
+      const select = container.querySelector<HTMLSelectElement>(".session-model-select")!
+      act(() => {
+        select.value = "provider/secondary"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(onSwitch).toHaveBeenCalledExactlyOnceWith("terminal-1", "provider/secondary", expected)
+    },
+  )
+
   it("enables the pin without a runtime capability handshake", () => {
     const onToggle = vi.fn()
     act(() => {

@@ -153,6 +153,11 @@ export function SessionControls({
     if (candidates.length !== 1 || !candidates[0].available) return
     const nextModel = candidates[0]
     const nextOptions = thinkingOptionsForModel(nextModel)
+    // An unsupported opt-in must not turn into a different explicit effort.
+    if (preferredThinking === "persistent" && !nextOptions.includes("persistent")) {
+      switchSelection(nextModel.selector, null)
+      return
+    }
     const nextThinking = normalizeThinkingLevel(
       currentThinking,
       nextOptions,
