@@ -49,7 +49,13 @@ jobs:
           exit $LASTEXITCODE
       - name: Exercise Windows gestures and export through the real application
         shell: pwsh
-        run: node harness/.github/scripts/proof-514-windows.mjs app/src-tauri/target/debug/omp-desktop.exe
+        run: |
+          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) { throw 'Interactive VM required' }
+          $env:PROOF_ROAMING = [Environment]::GetFolderPath('ApplicationData')
+          $env:PROOF_LOCAL = [Environment]::GetFolderPath('LocalApplicationData')
+          $env:PROOF_HOME = [Environment]::GetFolderPath('UserProfile')
+          node harness/.github/scripts/proof-514-windows.mjs app/src-tauri/target/debug/omp-desktop.exe
+          exit $LASTEXITCODE
       - name: Upload bounded synthetic scenario evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

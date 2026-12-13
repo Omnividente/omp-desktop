@@ -27,11 +27,6 @@ const allowedEnvironment = /^(SystemRoot|WINDIR|SystemDrive|COMSPEC|TEMP|TMP|USE
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => allowedEnvironment.test(key))
   .map(([key, value]) => [key.toUpperCase(), value]))
-const powershell = join(env.SYSTEMROOT, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-const ps = (body, extra = {}) => execFileSync(powershell, [
-  "-NoProfile", "-NonInteractive", "-STA", "-Command",
-  "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + body,
-], { encoding: "utf8", env: { ...env, ...extra }, timeout: 15_000 }).trim()
 const fixture = join(root, "omp-fixture.exe")
 const received = join(root, "stdin.bin")
 const exe = join(root, "omp-desktop.exe")
@@ -58,16 +53,12 @@ async function until(description, read, timeout = 20_000) {
 const same = (left, right) => left && right && resolve(left).toLowerCase() === resolve(right).toLowerCase()
 
 async function prepareFixture() {
-  const folders = JSON.parse(ps(`[pscustomobject]@{
-    roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData');
-    home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive;
-    session=(Get-Process -Id $PID).SessionId
-  } | ConvertTo-Json -Compress`))
-  assert(folders.interactive && folders.session > 0 && same(folders.roaming, env.APPDATA) &&
-    same(folders.local, env.LOCALAPPDATA) && same(folders.home, env.USERPROFILE), "Interactive VM profile required")
-  const config = join(folders.roaming, "com.ompdesk.desktop")
-  const omp = join(folders.home, ".omp")
-  for (const directory of [config, join(folders.local, "com.ompdesk.desktop"), omp]) {
+  const { PROOF_ROAMING, PROOF_LOCAL, PROOF_HOME } = process.env
+  assert(same(PROOF_ROAMING, env.APPDATA) && same(PROOF_LOCAL, env.LOCALAPPDATA) &&
+    same(PROOF_HOME, env.USERPROFILE), "Interactive VM profile required")
+  const config = join(PROOF_ROAMING, "com.ompdesk.desktop")
+  const omp = join(PROOF_HOME, ".omp")
+  for (const directory of [config, join(PROOF_LOCAL, "com.ompdesk.desktop"), omp]) {
     await assert.rejects(access(directory), { code: "ENOENT" }, "Test account already has app or runtime data")
   }
   await Promise.all([project, sessions, exportsDir, config, join(omp, "agent")].map((directory) => mkdir(directory, { recursive: true })))
@@ -103,8 +94,8 @@ class Fixture {
 }
 `, { flag: "wx" })
   const csc = join(env.SYSTEMROOT, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
-  execFileSync(csc, ["/nologo", "/target:exe", "/out:" + fixture, fixtureSource], { env, stdio: "inherit" })
-  assert.equal(execFileSync(fixture, ["--version"], { env, encoding: "utf8" }).trim(), "19.5.1")
+  execFileSync(csc, ["/nologo", "/target:exe", "/out:" + fixture, fixtureSource], { env, timeout: 30_000, stdio: "inherit" })
+  assert.equal(execFileSync(fixture, ["--version"], { env, timeout: 10_000, encoding: "utf8" }).trim(), "19.5.1")
   await writeFile(join(config, "settings.json"), JSON.stringify({
     ompExecutable: fixture, sessionRoot: sessions, language: "en", lastWorkspace: project,
     recentWorkspaces: [project], railMode: "expanded",
@@ -129,20 +120,11 @@ async function launch() {
   })
   assert(app.pid, "Desktop process did not start")
   report.application.pid = app.pid
-  await until("owned WebView2 listener", () => ps(`
-    $listeners=@(Get-NetTCPConnection -State Listen -LocalPort ([int]$env:PROOF_PORT) -ErrorAction SilentlyContinue)
-    if (!$listeners.Count) {return}
-    foreach ($row in $listeners) {
-      if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'}
-      $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess)
-      if ($p.Name -ne 'msedgewebview2.exe') {throw 'Listener is not WebView2'}
-      for ($n=0; $p -and $p.ProcessId -ne [int]$env:PROOF_PID -and $n -lt 20; $n++) {
-        $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId)
-      }
-      if (!$p -or $p.ProcessId -ne [int]$env:PROOF_PID) {throw 'Listener outside owned process tree'}
-    }
-    'owned'
-  `, { PROOF_PORT: String(port), PROOF_PID: String(app.pid) }) === "owned", 90_000)
+  native = nativeDriver()
+  report.application.window = await native("prepare")
+  console.log("Windows application window opened")
+  const listener = await until("owned WebView2 listener", () => native("listener", { port }), 45_000)
+  report.application.listener = listener
   const page = await until("bundled Desktop page", async () => {
     const response = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(4_000) })
     assert(response.ok, "WebView2 target inventory failed")
@@ -210,8 +192,7 @@ try {
   await prepareFixture()
   stage = "native WebView2 and profile admission"
   const observe = await launch()
-  native = nativeDriver()
-  const nativeWindow = await native("prepare")
+  const nativeWindow = report.application.window
   assert.equal(nativeWindow.pid, app.pid)
   const bridge = await until("mounted native Desktop", () => observe(() => {
     if (!document.querySelector(".app-shell") || typeof window.__TAURI_INTERNALS__?.invoke !== "function") return null
@@ -220,7 +201,6 @@ try {
   assert.match(bridge.ua, /Windows NT/)
   const { ratio } = bridge
   assert(Math.abs(bridge.width * ratio - nativeWindow.width) <= 4 && Math.abs(bridge.height * ratio - nativeWindow.height) <= 4, "WebView and Win32 coordinates disagree")
-  report.application.hwnd = nativeWindow.hwnd
   report.application.profileIsolated = true
   console.log("Windows stand ready: owned WebView2, native HWND and synthetic profile")
 

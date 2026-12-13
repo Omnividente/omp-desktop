@@ -176,6 +176,20 @@ def perform(q):
         win32gui.MoveWindow(window, left_x + 4, top_y + 4, width, height, True)
         _, _, width, height = win32gui.GetClientRect(window)
         return {"hwnd": window, "pid": pid, "width": width, "height": height}
+    if operation == "listener":
+        listeners = [conn for conn in psutil.net_connections(kind="tcp") if conn.status == psutil.CONN_LISTEN
+                     and conn.laddr.port == q["port"]]
+        if not listeners:
+            return None
+        processes = []
+        for conn in listeners:
+            assert conn.laddr.ip in ("127.0.0.1", "::1"), "Non-loopback listener"
+            assert conn.pid, "Listener PID unavailable"
+            process = psutil.Process(conn.pid)
+            assert process.name().lower() == "msedgewebview2.exe", "Listener is not WebView2"
+            assert any(parent.pid == pid for parent in process.parents()), "Listener outside application process tree"
+            processes.append(process.pid)
+        return {"pids": sorted(set(processes)), "loopback": True}
     if operation == "focus":
         target = q.get("pid", pid)
         handle = window if target == pid else wait_for(lambda: visible_window(target), "Peer window missing")
