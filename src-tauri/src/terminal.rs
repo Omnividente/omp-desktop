@@ -72,7 +72,15 @@ const MAX_RUNTIME_WATERMARK_KEYS: usize = 256;
 const RUNTIME_BASELINE_REGION_BYTES: u64 = 2 * 1024 * 1024;
 const RUNTIME_TITLE_BASELINE_LINES: usize = 64;
 const THINKING_LEVELS: &[&str] = &[
-    "off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent", "auto",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "persistent",
+    "auto",
 ];
 const MAX_SWITCH_INPUT_BUFFER: usize = 64 * 1024;
 
@@ -8484,7 +8492,10 @@ mod tests {
         assert!(validate_switch_request(&request).is_ok());
         let levels = thinking_cycle(&request.supported_thinking);
         assert_eq!(levels, ["off", "auto", "low", "xhigh", "max", "persistent"]);
-        assert_eq!(normalize_thinking_level("persistent", &levels), "persistent");
+        assert_eq!(
+            normalize_thinking_level("persistent", &levels),
+            "persistent"
+        );
         request.supported_thinking.pop();
         assert!(validate_switch_request(&request).is_err());
 
@@ -8501,7 +8512,10 @@ mod tests {
         assert!(selection.validate().is_ok());
         let mut args = Vec::new();
         selection.append_args(&mut args);
-        assert_eq!(args, ["--model", "provider/model", "--thinking", "persistent"]);
+        assert_eq!(
+            args,
+            ["--model", "provider/model", "--thinking", "persistent"]
+        );
     }
 
     #[test]

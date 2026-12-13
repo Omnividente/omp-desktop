@@ -3242,9 +3242,7 @@ fn strip_thinking(selector: &str) -> String {
         Some((
             base,
             "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent" | "auto",
-        )) => {
-            base.to_owned()
-        }
+        )) => base.to_owned(),
         _ => selector.to_owned(),
     }
 }
