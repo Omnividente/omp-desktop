@@ -513,11 +513,16 @@ it("shows loaded session details without launching, rereading or copying", async
   const loaded = {
     ...session,
     id: "loaded-identity",
+    fileSizeBytes: 4194304,
     cwd: "/synthetic/loaded-project",
     model: "synthetic/loaded-model",
     parentSessionPath: "raw-previous-reference",
   }
-  vi.mocked(readSessionTranscript).mockResolvedValue({ ...transcript, session: loaded })
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    truncated: true,
+    session: loaded,
+  })
   await click("Open transcript")
   const calls = vi.mocked(readSessionTranscript).mock.calls.length
   const details = container.querySelector<HTMLDetailsElement>(".session-details")!
@@ -525,6 +530,8 @@ it("shows loaded session details without launching, rereading or copying", async
   await act(async () => details.querySelector("summary")!.click())
   expect(details.open).toBe(true)
   expect(details.textContent).toContain("loaded-identity")
+  expect(details.textContent).toContain("History file size at load")
+  expect(details.textContent).toContain("4.00 MiB")
   expect(details.textContent).toContain("/synthetic/loaded-project")
   expect(details.textContent).toContain("synthetic/loaded-model")
   expect(details.textContent).toContain("raw-previous-reference")

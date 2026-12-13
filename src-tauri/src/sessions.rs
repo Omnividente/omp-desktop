@@ -1179,6 +1179,7 @@ fn validated_external_import_source(path: &str) -> Result<PathBuf, String> {
 }
 
 struct TranscriptRegions {
+    file_size_at_open: u64,
     prefix: Vec<u8>,
     tail: Vec<u8>,
     tail_record_start: u64,
@@ -2455,7 +2456,7 @@ fn read_scoped_session_transcript_with_limits(
 
 fn assemble_session_transcript(
     path: &Path,
-    session: SessionSummary,
+    mut session: SessionSummary,
     regions: TranscriptRegions,
     entry_filter: TranscriptEntryFilter,
     anchor: Option<&ProjectDialogueAnchor>,
@@ -2553,6 +2554,7 @@ fn assemble_session_transcript(
         None
     };
 
+    session.file_size_bytes = Some(regions.file_size_at_open);
     SessionTranscript {
         session,
         entries,
@@ -2821,6 +2823,7 @@ fn read_transcript_regions_from_file(
             .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
         if full.len() <= total_limit {
             return Ok(TranscriptRegions {
+                file_size_at_open: declared_size,
                 whole_file_stamp_stable: observe_whole_stamp
                     && full.len() as u64 == declared_size
                     && before.is_file()
@@ -2887,6 +2890,7 @@ fn read_transcript_regions_from_file(
     }
 
     Ok(TranscriptRegions {
+        file_size_at_open: declared_size,
         prefix,
         tail,
         tail_record_start,
@@ -6685,6 +6689,7 @@ mod tests {
         };
         let preview = |records: &[serde_json::Value]| {
             super::saved_answer_preview_from_regions(super::TranscriptRegions {
+                file_size_at_open: 0,
                 prefix: records
                     .iter()
                     .map(|value| format!("{value}\n"))
@@ -6753,6 +6758,7 @@ mod tests {
         }});
         let preview = |records: &[&Value]| {
             super::saved_answer_preview_from_regions(super::TranscriptRegions {
+                file_size_at_open: 0,
                 prefix: records
                     .iter()
                     .map(|v| format!("{v}\n"))
@@ -8234,6 +8240,7 @@ mod tests {
             &reviewed_summary
         ));
         let mixed = super::TranscriptRegions {
+            file_size_at_open: full.len() as u64,
             prefix: full
                 .replace("Synthetic prompt", "Changed contents")
                 .into_bytes(),
@@ -8409,6 +8416,28 @@ mod tests {
         fs::write(&path, format!("{original}{padding}")).unwrap();
         assert!(read().saved_schedule.is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transcript_reports_full_file_size_even_for_a_bounded_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("size.jsonl");
+        let text = format!(
+            "{}\n{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"{}\"}}}}\n",
+            r#"{"type":"session","id":"size","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/fixture/project"}"#,
+            "x".repeat(4096),
+        );
+        fs::write(&path, &text).unwrap();
+        let path = path.to_str().unwrap();
+        let complete = read_session_transcript(path, dir.path()).unwrap();
+        let partial = read_session_transcript_with_limits(path, dir.path(), 512, 512).unwrap();
+        assert!(!complete.truncated);
+        assert!(partial.truncated);
+        assert_eq!(complete.session.file_size_bytes, Some(text.len() as u64));
+        assert_eq!(
+            partial.session.file_size_bytes,
+            complete.session.file_size_bytes
+        );
     }
 
     #[test]
