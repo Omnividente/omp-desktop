@@ -134,7 +134,7 @@ try {
   await until(`!![...document.querySelectorAll("button")].find(b=>!b.disabled&&b.getClientRects().length&&b.textContent.trim()==="New session")`,"New session control unavailable")
   await ev(`[...document.querySelectorAll("button")].find(b=>!b.disabled&&b.getClientRects().length&&b.textContent.trim()==="New session").click();true`)
   await until('!!document.querySelector(".terminal-view.is-active .xterm-screen")',"Synthetic PTY not mounted")
-  await until('document.querySelector(".terminal-view.is-active .xterm-rows")?.textContent.includes("TerminalSmoke-419")',"PTY output not rendered")
+  await until('document.querySelector(".terminal-view.is-active .xterm-rows")?.textContent.includes("NewSyntheticLine-")',"PTY output not rendered")
   const box=await ev('document.querySelector(".terminal-view.is-active .xterm-screen").getBoundingClientRect().toJSON()')
   assert.ok(box.width>100 && box.height>120)
   const x=Math.round(box.left+110), y=Math.round(box.top+90)
