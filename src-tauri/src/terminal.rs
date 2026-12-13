@@ -2355,6 +2355,7 @@ impl SessionRuntimeState {
 
 struct RuntimeCursor {
     offset: u64,
+    complete_offset: u64,
     line: Vec<u8>,
     line_overflow: bool,
 }
@@ -2371,9 +2372,17 @@ impl RuntimeCursor {
             .len();
         Ok(Self {
             offset,
+            complete_offset: offset,
             line: Vec::with_capacity(1024),
             line_overflow: false,
         })
+    }
+
+    fn note_read(&mut self, bytes: &[u8]) {
+        if let Some(last) = bytes.iter().rposition(|byte| *byte == b'\n') {
+            self.complete_offset = self.offset.saturating_add(last as u64 + 1);
+        }
+        self.offset = self.offset.saturating_add(bytes.len() as u64);
     }
 }
 
@@ -2457,7 +2466,7 @@ fn perform_terminal_switch(
             .or_else(|| request.thinking_level.clone()),
         thinking_reset: runtime.thinking_reset,
         session_path: Some(resume_path.to_owned()),
-        verified_through: Some(cursor.offset.saturating_sub(cursor.line.len() as u64)),
+        verified_through: Some(cursor.complete_offset),
     })
 }
 
@@ -2724,7 +2733,7 @@ fn read_runtime_updates(
         if read == 0 {
             break;
         }
-        cursor.offset = cursor.offset.saturating_add(read as u64);
+        cursor.note_read(&buffer[..read]);
         feed_runtime_lines(
             &buffer[..read],
             &mut cursor.line,
@@ -8853,6 +8862,22 @@ mod tests {
         assert_eq!(events[1].fallback_role.as_deref(), Some("default"));
         assert_eq!(events[2].thinking_level.as_deref(), Some("high"));
         assert_eq!(events[2].configured_thinking_level.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn runtime_cursor_keeps_last_complete_offset_across_long_partial_reads() {
+        let mut cursor = super::RuntimeCursor {
+            offset: 100,
+            complete_offset: 100,
+            line: Vec::new(),
+            line_overflow: false,
+        };
+        cursor.note_read(b"record\npartial");
+        assert_eq!(cursor.complete_offset, 107);
+        cursor.note_read(&vec![b'x'; MAX_RUNTIME_EVENT_LINE + 1]);
+        assert_eq!(cursor.complete_offset, 107);
+        cursor.note_read(b"\npartial");
+        assert_eq!(cursor.complete_offset, cursor.offset - 7);
     }
 
     #[test]

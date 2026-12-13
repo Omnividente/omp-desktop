@@ -5248,6 +5248,17 @@ fn parse_session_with_names(
     parse_session_regions(path, thread_names, &regions)
 }
 
+fn transcript_snapshot_end(regions: &TranscriptRegions) -> u64 {
+    if let Some(last) = regions.tail.iter().rposition(|byte| *byte == b'\n') {
+        return regions.tail_record_start.saturating_add(last as u64 + 1);
+    }
+    regions
+        .prefix
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |last| last as u64 + 1)
+}
+
 fn parse_session_regions(
     path: &Path,
     thread_names: &HashMap<String, String>,
@@ -5443,13 +5454,7 @@ fn parse_session_regions(
         thinking_level,
         configured_thinking_level,
         thinking_reset,
-        runtime_snapshot_end: if !regions.truncated {
-            Some(regions.prefix.len() as u64)
-        } else if !regions.tail.is_empty() {
-            Some(regions.tail_record_start + regions.tail.len() as u64)
-        } else {
-            None
-        },
+        runtime_snapshot_end: Some(transcript_snapshot_end(regions)),
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
@@ -7750,6 +7755,24 @@ mod tests {
         // The function strips leading slashes/backslashes and replaces separators with `-`.
         let name = encode_session_dir_name("/absolute/unix/path");
         assert_eq!(name, "--absolute-unix-path--");
+    }
+
+    #[test]
+    fn runtime_snapshot_uses_the_last_complete_record_even_with_an_empty_tail() {
+        let mut regions = super::TranscriptRegions {
+            prefix: b"header\nmodel\n".to_vec(),
+            tail: Vec::new(),
+            tail_record_start: 4 * 1024 * 1024,
+            truncated: true,
+            tail_reaches_end: true,
+            whole_file_stamp_stable: false,
+        };
+        assert_eq!(super::transcript_snapshot_end(&regions), 13);
+        regions.tail.extend_from_slice(b"change\npartial");
+        assert_eq!(
+            super::transcript_snapshot_end(&regions),
+            regions.tail_record_start + 7
+        );
     }
 
     #[test]

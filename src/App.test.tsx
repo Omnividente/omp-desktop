@@ -1486,6 +1486,20 @@ describe("App lifecycle serialization", () => {
       expect(thinking.value).toBe(snapshotEnd < 200 ? "medium" : "persistent")
       expect(element<HTMLSelectElement>(".session-thinking-select").disabled).toBe(false)
       expect(api.startTerminal).toHaveBeenCalledTimes(1)
+
+      const replacement = {
+        ...started,
+        terminalId: "restarted-after-first-binding",
+        processId: 102,
+      }
+      vi.mocked(api.setTerminalPrimaryProviderPin).mockResolvedValueOnce(replacement)
+      await act(async () => element(".primary-provider-pin").click())
+      expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledTimes(1)
+      expect(
+        element(`[data-terminal-id="${replacement.terminalId}"]`).getAttribute(
+          "data-runtime-model",
+        ),
+      ).toBe(snapshotEnd < 200 ? "provider/secondary" : "provider/Initial")
     },
   )
 

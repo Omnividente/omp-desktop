@@ -401,7 +401,10 @@ function App() {
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
   const runtimeModelsRef = useRef(
-    new Map<string, Pick<TerminalTab, "currentModel" | "currentModelRole">>(),
+    new Map<
+      string,
+      Pick<TerminalTab, "currentModel" | "currentModelRole" | "firstVerifiedSwitch">
+    >(),
   )
   const unpublishedTerminalIdsRef = useRef(new Set<string>())
   const explicitResumeTerminalIdsRef = useRef(new Set<string>())
@@ -1592,18 +1595,27 @@ function App() {
             prior?.toolApprovalPendingScope === toolApprovalScope ? toolApprovalScope : null,
         })
       }
+      const cachedRuntime = runtimeModelsRef.current.get(event.terminalId)
+      const verified = cachedRuntime?.firstVerifiedSwitch
+      const olderThanVerifiedSwitch = (observation: TerminalTab["firstVerifiedSwitch"]) =>
+        observation !== undefined &&
+        observation.path === session.filePath &&
+        runtimeSnapshotEnd !== undefined &&
+        runtimeSnapshotEnd <= observation.through
       if (
+        !olderThanVerifiedSwitch(verified) &&
         session.model &&
         !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
-        (published ||
-          unpublishedTerminalIdsRef.current.has(event.terminalId) ||
-          runtimeModelsRef.current.has(event.terminalId))
+        (published || unpublishedTerminalIdsRef.current.has(event.terminalId) || cachedRuntime)
       ) {
         runtimeModelsRef.current.set(event.terminalId, {
           currentModel: session.model,
-          currentModelRole:
-            runtimeModelsRef.current.get(event.terminalId)?.currentModelRole ??
-            tabsRef.current.find((tab) => tab.id === event.terminalId)?.currentModelRole,
+          currentModelRole: cachedRuntime?.currentModelRole ?? published?.currentModelRole,
+        })
+      } else if (verified && !olderThanVerifiedSwitch(verified) && cachedRuntime) {
+        runtimeModelsRef.current.set(event.terminalId, {
+          ...cachedRuntime,
+          firstVerifiedSwitch: undefined,
         })
       }
       setPayload((current) =>
@@ -1652,11 +1664,7 @@ function App() {
             session.configuredThinkingLevel != null ||
             session.thinkingLevel != null
           const verified = tab.firstVerifiedSwitch
-          const keepVerifiedSwitch =
-            verified !== undefined &&
-            verified.path === session.filePath &&
-            runtimeSnapshotEnd !== undefined &&
-            runtimeSnapshotEnd <= verified.through
+          const keepVerifiedSwitch = olderThanVerifiedSwitch(verified)
           const useSavedEffort =
             !keepVerifiedSwitch &&
             savedEffortKnown &&
@@ -1829,13 +1837,17 @@ function App() {
           unpublishedTerminalIdsRef.current.has(event.terminalId) ||
           runtimeModelsRef.current.has(event.terminalId))
       ) {
+        const cachedRuntime = runtimeModelsRef.current.get(event.terminalId)
         const next = applyRuntimeEventToTab(
-          { id: event.terminalId, ...terminal, ...runtimeModelsRef.current.get(event.terminalId) },
+          { id: event.terminalId, ...terminal, ...cachedRuntime },
           event,
         )
         runtimeModelsRef.current.set(event.terminalId, {
           currentModel: next.currentModel,
           currentModelRole: next.currentModelRole,
+          firstVerifiedSwitch: cachedRuntime
+            ? cachedRuntime.firstVerifiedSwitch
+            : terminal?.firstVerifiedSwitch,
         })
       }
       if (
@@ -3310,6 +3322,7 @@ function App() {
           runtimeModelsRef.current.set(terminalId, {
             currentModel: runtime.model,
             currentModelRole: runtime.modelRole,
+            firstVerifiedSwitch,
           })
         }
         setTabs((current) =>
@@ -3516,12 +3529,11 @@ function App() {
         const discoveredSession = discoveredSessionsRef.current.get(terminalId)
         discoveredSessionsRef.current.delete(terminalId)
         const latestTab = tabsRef.current.find((candidate) => candidate.id === terminalId)
-        const runtimeModel =
-          runtimeModelsRef.current.get(terminalId) ??
-          (latestTab && {
-            currentModel: latestTab.currentModel,
-            currentModelRole: latestTab.currentModelRole,
-          })
+        const currentModelEvidence = runtimeModelsRef.current.get(terminalId) ?? latestTab
+        const runtimeModel = currentModelEvidence && {
+          currentModel: currentModelEvidence.currentModel,
+          currentModelRole: currentModelEvidence.currentModelRole,
+        }
         runtimeModelsRef.current.delete(terminalId)
         if (runtimeModel) runtimeModelsRef.current.set(started.terminalId, runtimeModel)
         if (discoveredSession) {
@@ -3543,7 +3555,12 @@ function App() {
             candidate.id === terminalId
               ? {
                   ...replaceTerminalAfterRestart(
-                    { ...candidate, ...runtimeModel, resumeModelUnconfirmed: undefined },
+                    {
+                      ...candidate,
+                      ...runtimeModel,
+                      resumeModelUnconfirmed: undefined,
+                      firstVerifiedSwitch: undefined,
+                    },
                     terminalId,
                     started,
                     pinned,
