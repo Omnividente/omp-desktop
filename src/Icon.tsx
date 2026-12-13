@@ -8,6 +8,7 @@ export type IconName =
   | "chevron"
   | "clock"
   | "close"
+  | "copy"
   | "command"
   | "document"
   | "download"
@@ -47,6 +48,7 @@ const paths: Record<Exclude<IconName, "logo">, string[]> = {
   at: ["M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z", "M16 8v6a3 3 0 0 0 6 0v-2a10 10 0 1 0-6 9.2"],
   check: ["m5 12 4 4L19 6"],
   chevron: ["m9 18 6-6-6-6"],
+  copy: ["M9 9h11v12H9z", "M15 6V3H4v12h2"],
   clock: ["M12 6v6l4 2", "M22 12a10 10 0 1 1-10-10 10 10 0 0 1 10 10Z"],
   close: ["m6 6 12 12", "m18 6-12 12"],
   command: ["M18 9a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12Z"],

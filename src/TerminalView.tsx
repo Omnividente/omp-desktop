@@ -1,3 +1,7 @@
+import { terminalReadingPosition, scrollImmediately } from "./terminalReading"
+import { guardTerminalSelection } from "./terminalSelection"
+import { terminalTrace, type ScrollSample } from "./terminalTrace"
+import { TerminalTraceButton } from "./TerminalTraceButton"
 import { terminalMotion } from "./terminalMotion"
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event"
@@ -122,6 +126,10 @@ export function TerminalView({
   const [inputSelectionArmed, setInputSelectionArmed] = useState(false)
   const [inputHelpOpen, setInputHelpOpen] = useState(false)
   const [scrolledUp, setScrolledUp] = useState(false)
+  const [newLines, setNewLines] = useState(0)
+  const traceSnapshot = useRef<(() => ScrollSample[]) | null>(null)
+  const abortDragRef = useRef<(() => void) | null>(null)
+  const linesRef = useRef(0)
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState("")
   const [findStatus, setFindStatus] = useState<
@@ -528,9 +536,15 @@ export function TerminalView({
 
     // Focus can reach xterm by keyboard traversal, pointer or an existing
     // Desktop action. Its input must never sit under an open search panel.
-    const handleTerminalFocusIn = () => closeFind(false)
+    const handleTerminalFocusIn = () => {
+      trace.record("focus", followingOutput)
+      closeFind(false)
+    }
     const handleFocusOut = (event: FocusEvent) => {
-      if (!container.contains(event.relatedTarget as Node | null)) clearArmedSelection()
+      if (!container.contains(event.relatedTarget as Node | null)) {
+        trace.record("blur", followingOutput)
+        clearArmedSelection()
+      }
     }
     const handleMouseDown = (event: MouseEvent) => {
       closeFind(false)
@@ -548,6 +562,18 @@ export function TerminalView({
           : null
     }
     const handleMouseUp = (event: MouseEvent) => {
+      // Capturing an outside release must not open a menu over another control.
+      const bounds = container.getBoundingClientRect()
+      if (
+        bounds.width &&
+        (event.clientX < bounds.left ||
+          event.clientX >= bounds.right ||
+          event.clientY < bounds.top ||
+          event.clientY >= bounds.bottom)
+      ) {
+        pointerDownCell = null
+        return
+      }
       if (hoveredLink !== null) {
         pointerDownCell = null
         return
@@ -610,12 +636,63 @@ export function TerminalView({
     let followingOutput = true
     let restoringBottom = false
     let userScrolledDuringWrite = false
+    const trace = terminalTrace(terminal)
+    traceSnapshot.current = () => {
+      trace.record("state", followingOutput)
+      return trace.snapshot()
+    }
+    const drag = guardTerminalSelection(
+      container,
+      terminal,
+      () => {
+        pointerDownCell = null
+      },
+      (event) => trace.record(event, followingOutput),
+    )
+    abortDragRef.current = drag.abort
+
+    let reading = false
+    let replayParsed = false
+    let lineTimer: number | undefined
+    linesRef.current = 0
+    setNewLines(0)
+    setScrolledUp(false)
+    const lineSubscription = terminal.onLineFeed(() => {
+      // Count hard line feeds, not reflowed rows, redraws or the initial replay.
+      if (
+        !reading ||
+        !replayParsed ||
+        terminal.buffer.active.type !== "normal" ||
+        monitoringRef.current ||
+        linesRef.current >= 1000
+      )
+        return
+      linesRef.current++
+      if (activeRef.current && lineTimer === undefined) {
+        lineTimer = window.setTimeout(() => {
+          lineTimer = undefined
+          setNewLines(linesRef.current)
+        }, 150)
+      }
+    })
     const atBottom = () => {
       const buffer = terminal.buffer.active
       return buffer.viewportY >= buffer.baseY
     }
+    const position = terminalReadingPosition(terminal, () => syncScrollPosition())
     const syncScrollPosition = () => {
+      if (position.pending()) return
       const bottom = atBottom()
+      const nextReading = !bottom
+      if (terminal.buffer.active.type === "normal" && reading !== nextReading) {
+        reading = nextReading
+        if (bottom) {
+          window.clearTimeout(lineTimer)
+          lineTimer = undefined
+          linesRef.current = 0
+          setNewLines(0)
+        }
+      }
       setScrolledUp(!bottom)
       // Alternate screens have no scrollback. Their bottom is not evidence that
       // the user resumed following output in the preserved normal buffer.
@@ -628,6 +705,7 @@ export function TerminalView({
       }
     }
     const markUserScroll = () => {
+      position.cancel()
       followingOutput = false
       restoringBottom = false
       if (pendingWrites > 0) userScrolledDuringWrite = true
@@ -680,21 +758,18 @@ export function TerminalView({
         }
         markUserScroll()
         // Commit this explicit position before fresh output can cancel a smooth jump.
-        const duration = terminal.options.smoothScrollDuration
-        try {
-          terminal.options.smoothScrollDuration = 0
-          terminal.scrollToLine(outputMark.line)
-        } finally {
-          terminal.options.smoothScrollDuration = duration
-        }
+        trace.record("jumps", followingOutput)
+        scrollImmediately(terminal, outputMark.line)
       },
     }
     setOutputMarkState(terminal.buffer.active.type === "alternate" ? "fullscreen" : "ready")
     const markBufferSubscription = terminal.buffer.onBufferChange((buffer) => {
+      position.cancel()
       discardOutputMark()
       setOutputMarkState(buffer.type === "alternate" ? "fullscreen" : "ready")
     })
     const handleScrollKey = (event: KeyboardEvent) => {
+      position.cancel()
       if (
         event.key === "PageUp" ||
         event.key === "PageDown" ||
@@ -703,11 +778,17 @@ export function TerminalView({
       )
         markUserScroll()
     }
-    container.addEventListener("wheel", markUserScroll, { passive: true })
+    const wheel = (event: WheelEvent) => {
+      markUserScroll()
+      if (!event.deltaY) return
+      trace.record(event.deltaY > 0 ? "wheelDown" : "wheelUp", followingOutput)
+    }
+    container.addEventListener("wheel", wheel, { passive: true })
     container.addEventListener("pointerdown", markUserScroll)
     container.addEventListener("keydown", handleScrollKey, true)
     const scrollSubscription = terminal.onScroll(() => {
       syncScrollPosition()
+      trace.record("scrolls", followingOutput)
       setSelectionReply(null)
       setLinkMenu(null)
       leaveLink()
@@ -787,14 +868,26 @@ export function TerminalView({
       }
       syncScrollPosition()
     }
-    const writeOutput = (output: string | Uint8Array) => {
+    const writeOutput = (output: string | Uint8Array, onParsed?: () => void) => {
+      trace.record(
+        "writes",
+        followingOutput,
+        typeof output === "string"
+          ? new TextEncoder().encode(output).byteLength
+          : output.byteLength,
+      )
       pendingWrites += 1
-      terminal.write(output, afterWrite)
+      terminal.write(output, () => {
+        onParsed?.()
+        afterWrite()
+      })
     }
     jumpToBottomRef.current = (focus) => {
+      position.cancel()
       followingOutput = true
       userScrolledDuringWrite = false
       restoringBottom = true
+      trace.record("jumps", followingOutput)
       terminal.scrollToBottom()
       syncScrollPosition()
       if (focus) terminal.focus()
@@ -878,7 +971,8 @@ export function TerminalView({
           )
             return
         }
-        const followAfterFit = monitoringRef.current || (followingOutput && atBottom())
+        const followAfterFit =
+          monitoringRef.current || (followingOutput && (atBottom() || restoringBottom))
         const previousCols = terminal.cols
         const previousRows = terminal.rows
         const previousWebglFit = lastWebglFit
@@ -888,7 +982,10 @@ export function TerminalView({
           lastWebglFit = null
           releaseWebgl()
         } else activateWebgl(width, height)
-        fitAddon.fit()
+        if (followAfterFit) {
+          position.cancel()
+          fitAddon.fit()
+        } else position.fit(() => fitAddon.fit())
         // A reflow can merge/split physical rows, so do not promise the old position.
         if (terminal.cols !== previousCols) loseOutputMark()
         if (
@@ -914,6 +1011,7 @@ export function TerminalView({
         // A layout/visibility change can invalidate the surface without changing the grid.
         terminal.refresh(0, terminal.rows - 1)
         if (terminal.cols !== lastCols || terminal.rows !== lastRows) {
+          trace.record("resizes", followingOutput)
           lastCols = terminal.cols
           lastRows = terminal.rows
           void resizeTerminal(tab.id, terminal.cols, terminal.rows).catch(() => undefined)
@@ -997,15 +1095,21 @@ export function TerminalView({
       if (continuity.gap && continuity.receivedSeq !== null) {
         reportOutputGap(continuity.expectedSeq, continuity.receivedSeq)
       }
+      // End replay at its last parser callback, not when the whole write queue drains.
+      const endReplay = () => {
+        replayParsed = true
+      }
       if (attachment.truncated) {
         writeOutput(
           `\r\n\x1b[33m${t(languageRef.current, "terminalOutputTruncated").replace(
             "{bytes}",
             String(attachment.droppedBytes),
           )}\x1b[0m\r\n`,
+          attachment.data ? undefined : endReplay,
         )
       }
-      if (attachment.data) writeOutput(decodeBase64(attachment.data))
+      if (attachment.data) writeOutput(decodeBase64(attachment.data), endReplay)
+      else if (!attachment.truncated) endReplay()
       outputReady = true
       for (const output of deferredOutput) handleOutputEvent(output)
       deferredOutput = []
@@ -1063,6 +1167,7 @@ export function TerminalView({
       void detachTerminal(tab.id, attachmentId).catch(() => undefined)
       outputBatcher.dispose()
       deferredOutput = []
+      position.cancel()
       resizeObserver.disconnect()
       if (fitFrame !== null) window.cancelAnimationFrame(fitFrame)
       if (isLinuxRuntime) document.removeEventListener("visibilitychange", handleVisibilityChange)
@@ -1073,7 +1178,12 @@ export function TerminalView({
       container.removeEventListener("focusout", handleFocusOut)
       container.removeEventListener("mousedown", preserveContextSelection, true)
       container.removeEventListener("contextmenu", handleContextMenu)
-      container.removeEventListener("wheel", markUserScroll)
+      container.removeEventListener("wheel", wheel)
+      drag.dispose()
+      abortDragRef.current = null
+      traceSnapshot.current = null
+      lineSubscription.dispose()
+      window.clearTimeout(lineTimer)
       container.removeEventListener("pointerdown", markUserScroll)
       container.removeEventListener("keydown", handleScrollKey, true)
       selectAllArmedRef.current = false
@@ -1142,7 +1252,11 @@ export function TerminalView({
   }, [active, focusRequestSequence, monitoring, platform, tab.id, tab.preserveFocusOnAttach])
 
   useEffect(() => {
-    if (active) return
+    if (active) {
+      setNewLines(linesRef.current)
+      return
+    }
+    abortDragRef.current?.()
     closeFind(false)
     selectAllArmedRef.current = false
     setInputHelpOpen(false)
@@ -1216,6 +1330,20 @@ export function TerminalView({
               type="button"
             >
               <Icon name="search" size={14} />
+            </button>
+          )}
+          <TerminalTraceButton lang={language} snapshot={() => traceSnapshot.current?.() ?? []} />
+          {tab.kind === "agent" && (
+            <button
+              aria-controls={inputHelpId}
+              aria-expanded={inputHelpOpen}
+              aria-label={t(language, "terminalInputHelp")}
+              className="terminal-input-help-trigger"
+              onClick={() => setInputHelpOpen((current) => !current)}
+              title={t(language, "terminalInputHelp")}
+              type="button"
+            >
+              <Icon name="command" size={13} />
             </button>
           )}
           <span className="terminal-output-mark-status" role="status">
@@ -1312,12 +1440,20 @@ export function TerminalView({
       </section>
       {active && scrolledUp && (
         <button
-          aria-label={t(language, "terminalScrollToBottom")}
+          aria-label={
+            newLines
+              ? t(language, "terminalUnreadLines").replace(
+                  "{count}",
+                  newLines >= 1000 ? "999+" : String(newLines),
+                )
+              : t(language, "terminalScrollToBottom")
+          }
           className="terminal-scroll-bottom"
           onClick={() => jumpToBottomRef.current?.(true)}
           title={t(language, "terminalScrollToBottom")}
           type="button"
         >
+          {newLines > 0 && <span>{newLines >= 1000 ? "999+" : "+" + newLines}</span>}
           <Icon name="arrow" size={18} />
         </button>
       )}
@@ -1332,11 +1468,12 @@ export function TerminalView({
           top={selectionReply.top}
           onDismiss={dismissContentMenu}
           actions={[
-            { label: t(language, "copySelection"), run: copySelection },
+            { label: t(language, "copySelection"), icon: "copy", run: copySelection },
             ...(tab.kind === "agent" && selectionReply.text.trim()
               ? [
                   {
                     label: t(language, "terminalReplyToSelection"),
+                    icon: "reply" as const,
                     disabled: inputBlockedRef.current,
                     run: replyToSelection,
                   },
@@ -1355,19 +1492,6 @@ export function TerminalView({
             { label: t(language, "contentLinkReveal"), run: () => openMenuLink("reveal") },
           ]}
         />
-      )}
-      {tab.kind === "agent" && (
-        <button
-          aria-controls={inputHelpId}
-          aria-expanded={inputHelpOpen}
-          aria-label={t(language, "terminalInputHelp")}
-          className="terminal-input-help-trigger"
-          onClick={() => setInputHelpOpen((current) => !current)}
-          title={t(language, "terminalInputHelp")}
-          type="button"
-        >
-          <Icon name="command" size={13} />
-        </button>
       )}
       {tab.kind === "agent" && (
         <div className="terminal-input-help" hidden={!inputHelpOpen} id={inputHelpId} role="note">

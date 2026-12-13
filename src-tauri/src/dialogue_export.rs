@@ -58,6 +58,87 @@ pub(crate) async fn save_loaded_dialogue(
     if !valid_dialogue(&markdown) {
         return Err("invalid_dialogue_export");
     }
+    save_export(
+        window,
+        language.folder_title(),
+        markdown.into_bytes(),
+        "omp-dialogue",
+        "md",
+    )
+    .await
+}
+
+// Only the fixed, numeric schema crosses this boundary. In particular there is
+// no free-form field for commands, output, project paths or session names.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ScrollSample {
+    age_ms: u32,
+    press: u32,
+    release: u32,
+    cancel: u32,
+    focus: u32,
+    blur: u32,
+    wheel_up: u32,
+    wheel_down: u32,
+    scrolls: u32,
+    resizes: u32,
+    jumps: u32,
+    writes: u32,
+    output_bytes: u32,
+    viewport: u32,
+    base: u32,
+    min_viewport: u32,
+    max_viewport: u32,
+    rows: u32,
+    cols: u32,
+    alternate: bool,
+    following: bool,
+}
+
+fn encode_scroll_trace(samples: &[ScrollSample]) -> Result<Vec<u8>, &'static str> {
+    if samples.is_empty()
+        || samples.len() > 240
+        || samples.iter().any(|sample| sample.age_ms >= 60_000)
+    {
+        return Err("invalid_scroll_trace");
+    }
+    serde_json::to_vec_pretty(&serde_json::json!({
+        "version": 1,
+        "intervalMs": 250,
+        "samples": samples,
+    }))
+    .map_err(|_| "invalid_scroll_trace")
+}
+
+#[tauri::command]
+pub(crate) async fn save_terminal_scroll_trace(
+    window: tauri::WebviewWindow,
+    samples: Vec<ScrollSample>,
+    language: ExportLanguage,
+) -> Result<Option<String>, &'static str> {
+    let title = match language {
+        ExportLanguage::Ru => "Выберите папку для журнала прокрутки",
+        ExportLanguage::En => "Choose a folder for the terminal scroll log",
+        ExportLanguage::Zh => "选择终端滚动日志的保存文件夹",
+    };
+    save_export(
+        window,
+        title,
+        encode_scroll_trace(&samples)?,
+        "omp-terminal-scroll",
+        "json",
+    )
+    .await
+}
+
+async fn save_export(
+    window: tauri::WebviewWindow,
+    title: &'static str,
+    contents: Vec<u8>,
+    stem: &'static str,
+    extension: &'static str,
+) -> Result<Option<String>, &'static str> {
     let pending = PendingExport::acquire().ok_or("dialogue_export_in_progress")?;
     tauri::async_runtime::spawn_blocking(move || {
         let _pending = pending;
@@ -66,12 +147,12 @@ pub(crate) async fn save_loaded_dialogue(
             .dialog()
             .file()
             .set_parent(&window)
-            .set_title(language.folder_title())
+            .set_title(title)
             .blocking_pick_folder()
         {
             None => Ok(None),
             Some(FilePath::Path(folder)) if folder.is_absolute() => {
-                write_new_dialogue(&folder, markdown.as_bytes())
+                write_new_export(&folder, &contents, stem, extension)
                     .map(Some)
                     .map_err(|_| "dialogue_export_failed")
             }
@@ -82,7 +163,12 @@ pub(crate) async fn save_loaded_dialogue(
     .map_err(|_| "dialogue_export_failed")?
 }
 
-fn write_new_dialogue(folder: &Path, contents: &[u8]) -> io::Result<String> {
+fn write_new_export(
+    folder: &Path,
+    contents: &[u8],
+    stem: &str,
+    extension: &str,
+) -> io::Result<String> {
     let mut temp = tempfile::Builder::new()
         .prefix(".omp-dialogue-")
         .suffix(".tmp")
@@ -91,9 +177,9 @@ fn write_new_dialogue(folder: &Path, contents: &[u8]) -> io::Result<String> {
     temp.as_file().sync_all()?;
     for index in 1..=MAX_EXPORT_NAMES {
         let name = if index == 1 {
-            "omp-dialogue.md".to_owned()
+            format!("{stem}.{extension}")
         } else {
-            format!("omp-dialogue-{index}.md")
+            format!("{stem}-{index}.{extension}")
         };
         // Do not overwrite an older export or any file created while the export is running.
         match temp.persist_noclobber(folder.join(&name)) {
@@ -112,6 +198,36 @@ fn write_new_dialogue(folder: &Path, contents: &[u8]) -> io::Result<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn write_new_dialogue(folder: &Path, contents: &[u8]) -> io::Result<String> {
+        write_new_export(folder, contents, "omp-dialogue", "md")
+    }
+
+    #[test]
+    fn scroll_trace_only_accepts_bounded_numeric_samples_and_never_overwrites() {
+        let mut row = serde_json::json!({
+            "focus": 1, "blur": 0,
+            "ageMs": 5, "press": 1, "release": 0, "cancel": 1, "wheelUp": 0, "wheelDown": 0,
+            "scrolls": 2, "resizes": 0, "jumps": 0, "writes": 1, "outputBytes": 120,
+            "viewport": 4, "base": 7, "minViewport": 1, "maxViewport": 4,
+            "rows": 24, "cols": 80, "alternate": false, "following": false
+        });
+        let mut samples: Vec<ScrollSample> =
+            serde_json::from_value(serde_json::Value::Array(vec![row.clone(); 241])).unwrap();
+        assert!(encode_scroll_trace(&samples).is_err());
+        samples.truncate(1);
+        let trace = encode_scroll_trace(&samples).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&trace).unwrap();
+        assert_eq!(data["samples"][0], row);
+        samples[0].age_ms = 60_000;
+        assert!(encode_scroll_trace(&samples).is_err());
+        row["text"] = serde_json::json!("must not be exported");
+        assert!(serde_json::from_value::<ScrollSample>(row).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let write = || write_new_export(dir.path(), &trace, "omp-terminal-scroll", "json").unwrap();
+        assert_eq!(write(), "omp-terminal-scroll.json");
+        assert_eq!(write(), "omp-terminal-scroll-2.json");
+    }
 
     #[test]
     fn dialogue_export_is_utf8_and_never_overwrites_earlier_files() {
