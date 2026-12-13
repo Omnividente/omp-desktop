@@ -3999,114 +3999,123 @@ describe("App lifecycle serialization", () => {
     expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
   })
 
-  it("saves a project launch preset and requests it only on explicit preset start", async () => {
-    await act(async () => root.render(<App />))
-    const edit = () =>
-      Array.from(
-        container.querySelectorAll<HTMLButtonElement>(".project-preset-actions button"),
-      ).find((button) => button.textContent === t("ru", "projectLaunchPreset"))!
-    await act(async () => edit().click())
-    const editor = element<HTMLElement>(".project-preset-dialog")
-    const name = editor.querySelector<HTMLInputElement>("input")!
-    const [model, thinking] = editor.querySelectorAll<HTMLSelectElement>("select")
-    const preset = {
-      name: "Review $&",
-      model: { selector: "provider/Initial", thinkingLevel: "auto" },
-    }
-    vi.mocked(api.saveSettingsBundle).mockResolvedValue({
-      bootstrap: {
-        ...bootstrap,
-        settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
-      },
-      ompConfig: null,
-    })
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        name,
-        " Review $& ",
-      )
-      name.dispatchEvent(new Event("input", { bubbles: true }))
-      model.value = preset.model.selector
-      model.dispatchEvent(new Event("change", { bubbles: true }))
-    })
-    act(() => {
-      thinking.value = "auto"
-      thinking.dispatchEvent(new Event("change", { bubbles: true }))
-    })
-    await act(async () => editor.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
-    expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
-      update: {
-        workspaceLaunchPreset: {
-          workspacePath: bootstrap.workspaces[0].path,
-          workspaceKey: bootstrap.workspaces[0].key,
-          previous: null,
-          preset,
+  it.each(["auto", "persistent"] as const)(
+    "saves a %s project preset and passes it only on explicit preset start",
+    async (level) => {
+      const fixture = config("Initial")
+      if (level === "persistent") fixture.models[0].thinking.push("persistent")
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+      await act(async () => root.render(<App />))
+      const edit = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(".project-preset-actions button"),
+        ).find((button) => button.textContent === t("ru", "projectLaunchPreset"))!
+      await act(async () => edit().click())
+      const editor = element<HTMLElement>(".project-preset-dialog")
+      const name = editor.querySelector<HTMLInputElement>("input")!
+      const [model, thinking] = editor.querySelectorAll<HTMLSelectElement>("select")
+      const preset = {
+        name: "Review $&",
+        model: { selector: "provider/Initial", thinkingLevel: level },
+      }
+      vi.mocked(api.saveSettingsBundle).mockResolvedValue({
+        bootstrap: {
+          ...bootstrap,
+          settings: { ...bootstrap.settings, workspaceLaunchPresets: { project: [preset] } },
         },
-      },
-      ompConfig: null,
-    })
-    expect(api.startTerminal).not.toHaveBeenCalled()
-    expect(container.querySelector(".project-preset-dialog")).toBeNull()
-    const start = container.querySelector<HTMLButtonElement>(".project-preset-actions button")!
-    expect(start.textContent).toContain("Review $&")
-    await act(async () => start.click())
-    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
-      started.cwd,
-      null,
-      120,
-      36,
-      null,
-      false,
-      preset.model,
-    )
-    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
-    expect(element<HTMLElement>("[data-terminal-id]").dataset.runtimeModel).toBe("")
-    const emitSession = vi
-      .mocked(listen)
-      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
-    await act(async () =>
-      emitSession({
-        event: "pty-session",
-        id: 1,
-        payload: {
-          terminalId: started.terminalId,
-          session: {
-            ...bootstrap.sessions[0],
-            model: "provider/Initial",
-            thinkingLevel: "medium",
-            configuredThinkingLevel: null,
+        ompConfig: null,
+      })
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          name,
+          " Review $& ",
+        )
+        name.dispatchEvent(new Event("input", { bubbles: true }))
+        model.value = preset.model.selector
+        model.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect([...thinking.options].map((option) => option.value)).toContain(level)
+      act(() => {
+        thinking.value = level
+        thinking.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      await act(async () =>
+        editor.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+      )
+      expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith({
+        update: {
+          workspaceLaunchPreset: {
+            workspacePath: bootstrap.workspaces[0].path,
+            workspaceKey: bootstrap.workspaces[0].key,
+            previous: null,
+            preset,
           },
         },
-      }),
-    )
-    expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
-    expect(container.textContent).not.toContain("Запрошен режим")
-    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(true)
-    const scheduler = runtimeScheduler()
-    const runtime = runtimeInput()
-    await act(async () => {
-      runtime({
-        kind: "thinkingLevelChange",
-        activity: null,
-        thinkingLevel: "medium",
-        configuredThinkingLevel: "auto",
+        ompConfig: null,
       })
-      scheduler.flush()
-    })
-    expect(container.textContent).not.toContain("Запрошено при запуске")
-    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
-    await act(async () => {
-      runtime({
-        kind: "thinkingLevelChange",
-        activity: null,
-        thinkingLevel: "low",
-        configuredThinkingLevel: "low",
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(container.querySelector(".project-preset-dialog")).toBeNull()
+      const start = container.querySelector<HTMLButtonElement>(".project-preset-actions button")!
+      expect(start.textContent).toContain("Review $&")
+      await act(async () => start.click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        started.cwd,
+        null,
+        120,
+        36,
+        null,
+        false,
+        preset.model,
+      )
+      expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+      expect(element<HTMLElement>("[data-terminal-id]").dataset.runtimeModel).toBe("")
+      const emitSession = vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+      await act(async () =>
+        emitSession({
+          event: "pty-session",
+          id: 1,
+          payload: {
+            terminalId: started.terminalId,
+            session: {
+              ...bootstrap.sessions[0],
+              model: "provider/Initial",
+              thinkingLevel: level === "auto" ? "medium" : null,
+              configuredThinkingLevel: null,
+            },
+          },
+        }),
+      )
+      expect(container.textContent).toContain("Запрошено при запуске: provider/Initial")
+      expect(container.textContent).not.toContain("Запрошен режим")
+      expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(true)
+      const scheduler = runtimeScheduler()
+      const runtime = runtimeInput()
+      await act(async () => {
+        runtime({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: level === "auto" ? "medium" : level,
+          configuredThinkingLevel: level,
+        })
+        scheduler.flush()
       })
-      scheduler.flush()
-    })
-    expect(container.textContent).not.toContain("Запрошено при запуске")
-    expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
-  })
+      expect(container.textContent).not.toContain("Запрошено при запуске")
+      expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
+      await act(async () => {
+        runtime({
+          kind: "thinkingLevelChange",
+          activity: null,
+          thinkingLevel: "low",
+          configuredThinkingLevel: "low",
+        })
+        scheduler.flush()
+      })
+      expect(container.textContent).not.toContain("Запрошено при запуске")
+      expect(element<HTMLButtonElement>(".primary-provider-pin").disabled).toBe(false)
+    },
+  )
 
   it.each(["runtime", "session", "split", "split-reverse"] as const)(
     "retains matching startup acknowledgement from %s across a pre-publication runtime tail",

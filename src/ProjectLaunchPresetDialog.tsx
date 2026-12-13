@@ -10,7 +10,17 @@ import type {
 } from "./types"
 import { useModalFocus } from "./useModalFocus"
 
-const effortNames = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]
+const effortNames = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "persistent",
+  "auto",
+]
 
 function safeSelector(selector: string): boolean {
   const slash = selector.indexOf("/")
