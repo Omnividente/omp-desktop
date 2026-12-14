@@ -62,6 +62,7 @@ const terminalState = vi.hoisted(() => ({
     cols: number
     rows: number
     options: Record<string, unknown>
+    modes: { mouseTrackingMode: string }
     buffer: { active: MockBuffer }
   } | null,
 }))
@@ -1124,23 +1125,52 @@ it("recovers an output-induced viewport jump when following live output", () => 
   expect(terminalState.scrollToBottom).toHaveBeenCalledOnce()
 })
 
-it("does not override a user's scroll while PTY output is pending", () => {
-  const buffer = terminalState.instance!.buffer.active
+it.each(["none", "x10"])(
+  "keeps a wheel scroll consumed by xterm while output is pending (%s)",
+  (mode) => {
+    terminalState.instance!.modes.mouseTrackingMode = mode
+    const buffer = terminalState.instance!.buffer.active
+    const wheelSurface = document.createElement("div")
+    container.querySelector(".terminal-host")!.append(wheelSurface)
+    // xterm consumes wheel events after scrolling its viewport.
+    wheelSurface.addEventListener("wheel", (event) => event.stopPropagation())
+    act(() => {
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next\r\n") },
+      })
+      wheelSurface.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }))
+      buffer.baseY = 31
+      buffer.viewportY = 11
+      terminalState.scrollChanged?.()
+      terminalState.writeCallbacks.shift()?.()
+    })
+    expect(buffer.viewportY).toBe(11)
+    expect(terminalState.scrollToBottom).not.toHaveBeenCalled()
+    expect(container.querySelector(".terminal-scroll-bottom")).not.toBeNull()
+  },
+)
+
+it.each([
+  ["a horizontal wheel event", { deltaX: 120 }, "none"],
+  ["a wheel event reported to the PTY", { deltaY: -120 }, "any"],
+] as const)("does not stop following output for %s", (_label, delta, mouseTrackingMode) => {
+  const terminal = terminalState.instance!
+  terminal.modes.mouseTrackingMode = mouseTrackingMode
+  const buffer = terminal.buffer.active
   act(() => {
     terminalState.outputListener?.({
       payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next\r\n") },
     })
     container
       .querySelector(".terminal-host")!
-      .dispatchEvent(new WheelEvent("wheel", { bubbles: true }))
+      .dispatchEvent(new WheelEvent("wheel", { bubbles: true, ...delta }))
     buffer.baseY = 31
     buffer.viewportY = 11
     terminalState.scrollChanged?.()
     terminalState.writeCallbacks.shift()?.()
   })
-  expect(buffer.viewportY).toBe(11)
-  expect(terminalState.scrollToBottom).not.toHaveBeenCalled()
-  expect(container.querySelector(".terminal-scroll-bottom")).not.toBeNull()
+  expect(buffer.viewportY).toBe(31)
+  expect(terminalState.scrollToBottom).toHaveBeenCalledOnce()
 })
 
 it("replays a new display and de-duplicates live events received while attachment is pending", async () => {

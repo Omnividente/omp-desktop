@@ -24,15 +24,19 @@ export function terminalReadingPosition(terminal: Terminal, onRestored: () => vo
     anchor?.marker.dispose()
     anchor = undefined
   }
-  function restore() {
-    frame = undefined
+  function applyAnchor() {
     const buffer = terminal.buffer.active
     if (anchor && !anchor.marker.isDisposed && buffer.type === "normal") {
       let line = anchor.marker.line
       const last = line + anchor.offset
       while (line < last && line < buffer.baseY && buffer.getLine(line + 1)?.isWrapped) line++
-      scrollImmediately(terminal, Math.min(line, buffer.baseY))
+      const target = Math.min(line, buffer.baseY)
+      if (buffer.viewportY !== target) scrollImmediately(terminal, target)
     }
+  }
+  function restore() {
+    frame = undefined
+    applyAnchor()
     cancel()
     onRestored()
   }
@@ -48,8 +52,9 @@ export function terminalReadingPosition(terminal: Terminal, onRestored: () => vo
     try {
       resize()
       if (anchor && (cols !== terminal.cols || rows !== terminal.rows)) {
-        // The viewport syncs its scroll range in the render frame after fit.
-        // An earlier jump would be clamped to the old range.
+        // xterm draws before it syncs the scrollbar range. Restore the logical
+        // line now, then recheck after sync in case the old range clamped it.
+        applyAnchor()
         if (frame !== undefined) window.cancelAnimationFrame(frame)
         frame = window.requestAnimationFrame(restore)
       }

@@ -43,7 +43,7 @@ function reader() {
 
 afterEach(() => vi.unstubAllGlobals())
 
-it("keeps a wrapped line after the scrollbar range settles and corrects one stale pixel delta", () => {
+it("restores a wrapped line before xterm draws and avoids a duplicate jump after sync", () => {
   const { marker, terminal, position, active, restored, resize, flush } = reader()
   terminal.scrollToLine.mockImplementationOnce(() => {
     active.viewportY = 16
@@ -51,7 +51,8 @@ it("keeps a wrapped line after the scrollbar range settles and corrects one stal
   position.fit(resize)
   expect(position.pending()).toBe(true)
   expect(terminal.registerMarker).toHaveBeenCalledWith(-83)
-  expect(terminal.scrollToLine).not.toHaveBeenCalled()
+  expect(terminal.scrollToLine).toHaveBeenCalledTimes(2)
+  expect(active.viewportY).toBe(19)
   flush()
   expect(terminal.scrollToLine).toHaveBeenCalledTimes(2)
   expect(active.viewportY).toBe(19)
@@ -63,17 +64,23 @@ it("keeps a wrapped line after the scrollbar range settles and corrects one stal
 it("does not undo a wheel, search or explicit jump before the next frame", () => {
   const { marker, terminal, position, resize, flush } = reader()
   position.fit(resize)
+  terminal.scrollToLine.mockClear()
+  terminal.buffer.active.viewportY = 8
   position.cancel()
   flush()
+  expect(terminal.buffer.active.viewportY).toBe(8)
   expect(marker.dispose).toHaveBeenCalledOnce()
   expect(terminal.scrollToLine).not.toHaveBeenCalled()
 })
 it("does not revive a trimmed line or keep a marker after a failed fit", () => {
   const { marker, terminal, position, resize, flush } = reader()
   position.fit(resize)
+  terminal.scrollToLine.mockClear()
+  terminal.buffer.active.viewportY = 7
   marker.isDisposed = true
   flush()
   expect(terminal.scrollToLine).not.toHaveBeenCalled()
+  expect(terminal.buffer.active.viewportY).toBe(7)
   expect(() =>
     position.fit(() => {
       throw Error("fit")
@@ -88,4 +95,60 @@ it("does not anchor the live tail or a full-screen application", () => {
   active.type = "alternate"
   position.fit(resize)
   expect(terminal.registerMarker).not.toHaveBeenCalled()
+})
+
+it("rechecks on the next frame when the previous scrollbar range clamps both passes", () => {
+  const { terminal, position, active, restored, resize, flush } = reader()
+  const clamp = () => {
+    active.viewportY = 16
+  }
+  terminal.scrollToLine.mockImplementationOnce(clamp).mockImplementationOnce(clamp)
+  position.fit(resize)
+  expect(active.viewportY).toBe(16)
+  flush()
+  expect(active.viewportY).toBe(19)
+  expect(terminal.scrollToLine).toHaveBeenCalledTimes(3)
+  expect(restored).toHaveBeenCalledOnce()
+})
+
+it("a second reflow uses the same logical marker until the range has settled", () => {
+  const { terminal, position, active, marker, restored, resize, flush } = reader()
+  position.fit(resize)
+  expect(active.viewportY).toBe(19)
+  position.fit(() => {
+    terminal.cols = 80
+    marker.line = 12
+    active.viewportY = 24
+  })
+  expect(active.viewportY).toBe(13)
+  expect(terminal.registerMarker).toHaveBeenCalledOnce()
+  flush()
+  expect(active.viewportY).toBe(13)
+  expect(terminal.scrollToLine).toHaveBeenCalledTimes(2)
+  expect(marker.dispose).toHaveBeenCalledOnce()
+  expect(restored).toHaveBeenCalledOnce()
+})
+
+it("never restores a marker trimmed by the reflow itself", () => {
+  const { terminal, position, active, marker, resize, flush } = reader()
+  position.fit(() => {
+    resize()
+    marker.isDisposed = true
+  })
+  flush()
+  expect(terminal.scrollToLine).not.toHaveBeenCalled()
+  expect(active.viewportY).toBe(3)
+  expect(position.pending()).toBe(false)
+})
+
+it("does not scroll a viewport that reflow has already positioned correctly", () => {
+  const { terminal, position, active, resize, flush } = reader()
+  position.fit(() => {
+    resize()
+    active.viewportY = 19
+  })
+  flush()
+  expect(terminal.scrollToLine).not.toHaveBeenCalled()
+  expect(active.viewportY).toBe(19)
+  expect(position.pending()).toBe(false)
 })

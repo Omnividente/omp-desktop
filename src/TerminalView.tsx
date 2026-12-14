@@ -779,11 +779,16 @@ export function TerminalView({
         markUserScroll()
     }
     const wheel = (event: WheelEvent) => {
-      markUserScroll()
       if (!event.deltaY) return
+      const mode = terminal.modes.mouseTrackingMode
+      // X10 reports button presses, but leaves wheel scrolling in the viewport.
+      if (terminal.buffer.active.type === "normal" && (mode === "none" || mode === "x10")) {
+        markUserScroll()
+      }
       trace.record(event.deltaY > 0 ? "wheelDown" : "wheelUp", followingOutput)
     }
-    container.addEventListener("wheel", wheel, { passive: true })
+    // xterm stops propagation after consuming a wheel event in its viewport.
+    container.addEventListener("wheel", wheel, { capture: true, passive: true })
     container.addEventListener("pointerdown", markUserScroll)
     container.addEventListener("keydown", handleScrollKey, true)
     const scrollSubscription = terminal.onScroll(() => {
@@ -1178,7 +1183,7 @@ export function TerminalView({
       container.removeEventListener("focusout", handleFocusOut)
       container.removeEventListener("mousedown", preserveContextSelection, true)
       container.removeEventListener("contextmenu", handleContextMenu)
-      container.removeEventListener("wheel", wheel)
+      container.removeEventListener("wheel", wheel, true)
       drag.dispose()
       abortDragRef.current = null
       traceSnapshot.current = null
