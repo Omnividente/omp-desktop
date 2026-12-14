@@ -342,6 +342,10 @@ export function TerminalView({
     const disposeMotion = motion.subscribe((duration) => {
       terminal.options.smoothScrollDuration = duration
     })
+    let beforeRendererResize: (() => void) | undefined
+    // Subscribe before open installs the Windows DOM renderer's resize listener.
+    const earlyResizeSubscription =
+      platform === "windows" ? terminal.onResize(() => beforeRendererResize?.()) : undefined
     terminal.open(container)
     terminal.textarea?.setAttribute("aria-describedby", focusEscapeHelpId)
     if (isLinuxRuntime) terminal.element?.setAttribute(WEBGL_SIMPLE_COLOR_ATTRIBUTE, "")
@@ -680,6 +684,7 @@ export function TerminalView({
       return buffer.viewportY >= buffer.baseY
     }
     const position = terminalReadingPosition(terminal, () => syncScrollPosition())
+    beforeRendererResize = position.beforeRendererResize
     const syncScrollPosition = () => {
       if (position.pending()) return
       const bottom = atBottom()
@@ -1172,6 +1177,7 @@ export function TerminalView({
       bufferSubscription.dispose()
       parsedFindSubscription.dispose()
       resizeFindSubscription.dispose()
+      earlyResizeSubscription?.dispose()
       void detachTerminal(tab.id, attachmentId).catch(() => undefined)
       outputBatcher.dispose()
       deferredOutput = []
