@@ -14,21 +14,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - kind: stable
-            sha: 5fc85c04d780101700986b7de4d147e43f632829
-            tree: 717365b8475197838af27e87de7c9258c1af80f8
           - kind: head
             sha: 204aea68cf4c0eedefee71233061f8c718fc753c
             tree: 3af37748625709bd508ce4979e09fe3970520ee1
+            parent: 4adf4b9f38f17d484cba71d1bfd38a0d7b87f694
+            baseDepth: 2
+          - kind: head
+            sha: b0860380eea339603130dd232acb9ffab5cfeb6c
+            tree: 7a5f590bd5446ea170d8c47e486b7165b0ed9231
+            parent: 204aea68cf4c0eedefee71233061f8c718fc753c
+            baseDepth: 3
     env:
       PROOF_KIND: ${{ matrix.kind }}
       PROOF_BASE: ${{ matrix.sha }}
       PROOF_APP_TREE: ${{ matrix.tree }}
+      PROOF_PARENT: ${{ matrix.parent }}
+      PROOF_DEPTH: ${{ matrix.baseDepth }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ env.PROOF_BASE }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -38,8 +44,8 @@ jobs:
         run: |
           if ((git rev-parse HEAD).Trim() -ne $env:PROOF_BASE) { throw 'Wrong source revision' }
           if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Wrong application tree' }
-          if ($env:PROOF_KIND -eq 'head' -and 'parent 4adf4b9f38f17d484cba71d1bfd38a0d7b87f694' -notin @(git cat-file -p HEAD)) { throw 'Unexpected pull request base' }
-          if ($env:PROOF_KIND -eq 'head' -and (git rev-parse 'HEAD~2').Trim() -ne 'a723e5f573783692d15ecf09183d66bc0afb6ddd') { throw 'Wrong PR base' }
+          if (('parent ' + $env:PROOF_PARENT) -notin @(git cat-file -p HEAD)) { throw 'Unexpected pull request base' }
+          if ((git rev-parse ('HEAD~' + $env:PROOF_DEPTH)).Trim() -ne 'a723e5f573783692d15ecf09183d66bc0afb6ddd') { throw 'Wrong PR base' }
           Write-Host "APP_CHECKOUT $env:PROOF_KIND $env:PROOF_BASE $env:PROOF_APP_TREE"
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -48,7 +54,7 @@ jobs:
           cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --exit-code HEAD --; if ($LASTEXITCODE -ne 0) { throw 'Tracked files changed during build' }
-      - name: Exercise Win32 wheel, ConPTY burst, native resize, pixels and return to tail
+      - name: Compile isolated ConPTY fixture and optical probe
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -111,32 +117,63 @@ jobs:
             [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr h,uint kind);
             [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
             [DllImport("user32")] static extern void mouse_event(uint flags,uint x,uint y,int wheel,UIntPtr info);
-            // Screen pixels, not renderer callbacks. Keep only the first decoded synthetic colour per sample.
+            [StructLayout(LayoutKind.Sequential)] struct ClientRect {public int left,top,right,bottom;}
+            [DllImport("user32")] static extern bool GetClientRect(IntPtr hwnd,out ClientRect rect);
+            static long us(){return (long)(Stopwatch.GetTimestamp()*(1000000.0/Stopwatch.Frequency));}
+            static string geometry(IntPtr hwnd){
+              ClientRect r;Point origin=Point.Empty;
+              check(GetClientRect(hwnd,out r)&&ClientToScreen(hwnd,ref origin));
+              return origin.X+","+origin.Y+","+r.right+","+r.bottom;
+            }
+            static int decode(byte[] raw,int i){
+              int r=raw[i+2]-28,g=raw[i+1]-45;
+              if(raw[i]!=172||r<0||r>186||g<0||g>152||r%6!=0||g%8!=0)return 0;
+              return r/6+32*(g/8);
+            }
+            // Match the original 56 px scan. Separately corroborate it with a second
+            // 56 px band, vertical extent and subsequent rows. Do not retain images.
+            static string scan(byte[] raw,int width,int height){
+              var groups=new System.Collections.Generic.List<int[]>();
+              for(int y=0;y<height && groups.Count<6;y+=2){
+                int start=y*width*4,count=0,mark=0;
+                for(int i=start;i<start+56*4;i+=4){
+                  int value=decode(raw,i);
+                  if(value==0)continue;
+                  count=value==mark?count+1:1;mark=value;
+                  if(count>=12)break;
+                }
+                if(count<12)continue;
+                int left=0,right=0;
+                for(int j=0;j<56;j++){
+                  if(decode(raw,start+4*j)==mark)left++;
+                  if(decode(raw,start+4*(64+j))==mark)right++;
+                }
+                if(groups.Count==0||groups[groups.Count-1][0]!=mark)groups.Add(new int[]{mark,y,y,0,0,0,0});
+                int[] g=groups[groups.Count-1];g[2]=y;g[3]++;if(right>=12)g[4]++;
+                g[5]=Math.Max(g[5],left);g[6]=Math.Max(g[6],right);
+              }
+              return groups.Count==0?"-":String.Join(";",groups.ConvertAll(g=>String.Join(",",g)));
+            }
             static void pixels(Point p,IntPtr hwnd){
-              const int width=56,height=350;
+              const int width=120,height=350;
               using(var bitmap=new Bitmap(width,height,PixelFormat.Format32bppRgb))
               using(var graphics=Graphics.FromImage(bitmap))
               using(var log=new StreamWriter(path("pixels"))){
                 byte[] raw=new byte[width*height*4];
+                Point corner=new Point(p.X+width-1,p.Y+height-1);
                 while(!File.Exists(path("stop")) && clock.ElapsedMilliseconds<25000){
-                  long t=now(); int mark=0,at=-1;
-                  if(GetAncestor(WindowFromPoint(p),2)==hwnd){
-                    graphics.CopyFromScreen(p,Point.Empty,bitmap.Size);
+                  string ga=geometry(hwnd);
+                  bool own=GetAncestor(WindowFromPoint(p),2)==hwnd && GetAncestor(WindowFromPoint(corner),2)==hwnd;
+                  long t=now(),qa=us();
+                  if(own)graphics.CopyFromScreen(p,Point.Empty,bitmap.Size);
+                  long qb=us(),end=now();string gb=geometry(hwnd),sequence="-";
+                  if(own){
                     var data=bitmap.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadOnly,bitmap.PixelFormat);
                     Marshal.Copy(data.Scan0,raw,0,raw.Length);
                     bitmap.UnlockBits(data);
-                    for(int y=0;y<height && mark==0;y+=2){
-                      int count=0,last=0;
-                      for(int i=y*width*4;i<(y+1)*width*4;i+=4){
-                        int r=raw[i+2]-28,g=raw[i+1]-45;
-                        if(raw[i]!=172||r<0||r>186||g<0||g>152||r%6!=0||g%8!=0)continue;
-                        int value=r/6+32*(g/8);
-                        count=value==last?count+1:1;last=value;
-                        if(count>=12){mark=value;at=y;break;}
-                      }
-                    }
+                    sequence=scan(raw,width,height);
                   }
-                  log.WriteLine(t+" "+now()+" "+mark+" "+at);
+                  log.WriteLine(t+" "+end+" "+qa+" "+qb+" "+ga+" "+gb+" "+(own?1:0)+" "+p.X+" "+p.Y+" "+sequence);
                   Thread.Sleep(7);
                 }
               }
@@ -147,10 +184,20 @@ jobs:
               check(String.Equals(app.MainModule.FileName,Path.Combine(root,@"owned-native-app\omp-desktop.exe"),StringComparison.OrdinalIgnoreCase));
               var hwnd=app.MainWindowHandle;check(hwnd!=IntPtr.Zero && app.MainWindowTitle.StartsWith("OMP Desktop"));
               var p=new Point(int.Parse(args[3]),int.Parse(args[4]));
-              if(args[2]=="size"){check(SetWindowPos(hwnd,IntPtr.Zero,0,0,p.X,p.Y,0x10));return;}
+              if(args[2]=="size"){
+                string from=geometry(hwnd);long t=now(),qa=us();
+                check(SetWindowPos(hwnd,IntPtr.Zero,0,0,p.X,p.Y,0x10));
+                long qb=us(),end=now();
+                File.AppendAllText(path("window"),t+" "+end+" "+qa+" "+qb+" "+from+" "+geometry(hwnd)+"\n");
+                return;
+              }
               check(ClientToScreen(hwnd,ref p));
               if(args[2]=="pixels"){pixels(p,hwnd);return;}
-              check(args[2]=="wheel" && SetCursorPos(p.X,p.Y));Thread.Sleep(60);
+              check((args[2]=="wheel"||args[2]=="horizontal") && SetCursorPos(p.X,p.Y));Thread.Sleep(60);
+              if(args[2]=="horizontal"){
+                check(GetAncestor(WindowFromPoint(p),2)==hwnd);
+                mouse_event(0x1000,0,0,120,UIntPtr.Zero);return;
+              }
               for(int i=0;i<16;i++){
                 check(GetAncestor(WindowFromPoint(p),2)==hwnd);
                 mouse_event(0x800,0,0,120,UIntPtr.Zero);Thread.Sleep(23);
@@ -178,6 +225,9 @@ jobs:
           $csc = (Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
           & $csc /nologo /target:exe /r:System.Drawing.dll ("/out:" + (Join-Path $env:RUNNER_TEMP 'omp-proof.exe')) $source
           if ($LASTEXITCODE -ne 0) { throw 'Fixture did not compile' }
+      - name: Stage read-only CDP observer
+        shell: pwsh
+        run: |
           $harness = Join-Path $env:RUNNER_TEMP 'terminal-519.mjs'
           @'
           import assert from "node:assert/strict";
@@ -220,7 +270,7 @@ jobs:
           const log=async name=>(await readFile(flag(name),"utf8")).trim().split(/\r?\n/).map(x=>x.split(" "));
           const control=(cmd,x,y)=>["--native519",String(child.pid),cmd,String(x),String(y)];
           const act=(...args)=>execFileSync(omp,control(...args),{env,windowsHide:true,timeout:6000});
-          const stable=process.env.PROOF_KIND==="stable";
+          assert.equal(process.env.PROOF_KIND,"head");
           const meta={kind:process.env.PROOF_KIND,appSha:process.env.PROOF_BASE,appTree:process.env.PROOF_APP_TREE};
           let camera,closed;
           let child, socket, browserPort, stage="start";
@@ -320,15 +370,65 @@ jobs:
             };
             term.onRender(()=>{if(marks.length<4000)marks.push(read())});
             term.onLineFeed(()=>lines++);
-            elem.addEventListener("wheel",e=>events.push({t:Date.now(),trusted:e.isTrusted,delta:e.deltaY,dx:e.deltaX,shift:e.shiftKey,
-              queued:term._core?._writeBuffer?._pendingData??null}),{passive:true,capture:true});
+            // Briefly sample DOM and buffer separately: redraw-only paints can skip public onRender.
+            const timeline=[],rows=elem.querySelector(".xterm-rows"),screen=elem.querySelector(".xterm-screen");
+            if(!rows||!screen)throw Error("Windows DOM renderer required");
+            let watching=false,until=0,raf=0,previous="",frames=0;
+            const stamp=why=>{
+              if(!watching || timeline.length>=240)return;
+              const b=term.buffer.active,first=rows.firstElementChild;
+              const dom=id(first?.textContent),row=id(b.getLine(b.viewportY)?.translateToString(true));
+              const key=[term.cols,term.rows,b.viewportY,row,dom,innerWidth,innerHeight].join("/");
+              if(why==="scroll"&&key===previous)return;
+              previous=key;
+              const rec={t:+(performance.timeOrigin+performance.now()).toFixed(2),why,cols:term.cols,y:b.viewportY,row,dom};
+              if(why==="raf"||why==="begin"||why==="end"){
+                const a=screen.getBoundingClientRect(),r=first?.getBoundingClientRect();
+                rec.view=[innerWidth,innerHeight,a.x,a.y,r?.y,r?.height,devicePixelRatio];
+                rec.style=[screen.style.transform,rows.style.transform,first?.style.transform];
+              }
+              timeline.push(rec);
+            };
+            const domObserver=new MutationObserver(()=>stamp("mutation"));
+            const internal=term._core?._renderService?.onRender?.(()=>stamp("internal-render"));
+            term.onRender(()=>stamp("public-render"));
+            term.onResize(()=>stamp("resize"));
+            term.onScroll(()=>stamp("scroll"));
+            const frame=()=>{
+              if(!watching||performance.now()>=until)return;
+              frames++;stamp("raf");raf=requestAnimationFrame(frame);
+            };
+            const watch=()=>{
+              watching=true;until=performance.now()+2400;
+              domObserver.observe(rows,{childList:true});
+              domObserver.observe(rows.firstElementChild,{childList:true,subtree:true,characterData:true});
+              stamp("begin");raf=requestAnimationFrame(frame);
+            };
+            const stop=()=>{
+              stamp("end");watching=false;domObserver.disconnect();cancelAnimationFrame(raf);internal?.dispose();
+              return {frames,internal:!!internal,timeline};
+            };
+            elem.addEventListener("wheel",e=>{
+              const a={t:Date.now(),trusted:e.isTrusted,delta:e.deltaY,dx:e.deltaX,shift:e.shiftKey,mode:e.deltaMode,
+                wd:e.wheelDelta??null,wx:e.wheelDeltaX??null,wy:e.wheelDeltaY??null,queued:term._core?._writeBuffer?._pendingData??null,
+                y:term.buffer.active.viewportY,base:term.buffer.active.baseY};
+              events.push(a);
+              setTimeout(()=>{a.prevented=e.defaultPrevented;a.after=term.buffer.active.viewportY},0);
+            },{passive:true,capture:true});
             elem.parentElement.addEventListener("wheel",()=>bubbled++,{passive:true});
-            window.proof519={read,marks,events,trace:()=>snapshot(),sample:()=>{
+            window.proof519={read,marks,events,watch,stop,trace:()=>snapshot(),sample:()=>{
               const trace=snapshot();
               return {...read(),following:trace.at(-1).following,wheelUp:trace.reduce((n,x)=>n+x.wheelUp,0),bubbled};
             }};
             return {scrollback:term.options.scrollback,mode:term.modes.mouseTrackingMode,dpr:devicePixelRatio};
           }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+      - name: Measure native wheel, resize and screen rows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'terminal-519.mjs'
+          @'
           const snap=()=>run(()=>proof519.sample());
           const show=async name=>{const s=await snap();console.log(name,JSON.stringify(s));return s};
           const geom=()=>run(()=>{
@@ -388,10 +488,12 @@ jobs:
             await pause(480);
             const before=await show("BEFORE_RESIZE");
             stage="native resize and reflow";
+            await run(()=>proof519.watch());
             await size(1030,805);
             const narrow=await show("NARROW");
             await size(1480,930);
             const wide=await show("WIDE");
+            const browser=await run(()=>proof519.stop());
             await phase("stream-end");await until(542);await pause(400);
             const end=await show("END");
             await trigger("check");await phase("check");await until(589);await pause(430);
@@ -411,11 +513,29 @@ jobs:
             await send("Input.dispatchMouseEvent",{type:"mouseWheel",modifiers:8,x:x/g.ratio,y:y/g.ratio,deltaX:0,deltaY:-120});
             await pause(380);
             const shift=await show("SHIFT");
-            stage="WebView2 predominantly horizontal wheel";
+            stage="pure Win32 horizontal wheel";
+            act("horizontal",x,y);await pause(380);
+            const nativeX=await run(n=>proof519.events.slice(n).some(e=>e.trusted&&!e.shift&&e.dx!==0&&e.delta===0),data.events.length);
+            if(!nativeX){
+              await send("Input.dispatchMouseEvent",{type:"mouseWheel",x:x/g.ratio,y:y/g.ratio,deltaX:120,deltaY:0});
+              await pause(380);
+            }
+            const horizontal=await show("HORIZONTAL");
+            stage="WebView2 mixed axes";
             await send("Input.dispatchMouseEvent",{type:"mouseWheel",x:x/g.ratio,y:y/g.ratio,deltaX:120,deltaY:-1});
             await pause(380);
-            const horizontal=await show("HORIZONTAL");
+            const mixed=await show("MIXED");
             const extra=await run(n=>proof519.events.slice(n),data.events.length);
+            const diagonal=extra.find(e=>e.trusted&&!e.shift&&e.delta<0&&Math.abs(e.dx)>Math.abs(e.delta));
+            // xterm 6 StandardWheelEvent in Chromium prefers wheelDeltaX/Y.
+            // scrollPredominantAxis (default true) resolves equal magnitudes vertically.
+            const dx=diagonal?.wx,dy=diagonal?.wy;
+            const normalizedUp=Number.isFinite(dx)&&Number.isFinite(dy)&&dy>0&&Math.abs(dy)>=Math.abs(dx);
+            const moved=mixed.y<horizontal.y;
+            const mixedValid=!!diagonal && mixed.base===horizontal.base && (normalizedUp
+              ? moved&&mixed.button&&!mixed.following&&diagonal.prevented
+              : !moved&&mixed.y===mixed.base&&mixed.following&&!mixed.button);
+            console.log("NATIVE_519_AXES",JSON.stringify({vertical:data.events[0],nativeX,extra,normalizedUp,moved,mixedValid}));
             await trigger("finish");await phase("finish");
             const records=await log("pty");
             const get=label=>Number(records.find(row=>row[0]===label)[1]);
@@ -426,16 +546,40 @@ jobs:
             const {events,marks}=data;
             const readings=[start,before,narrow,wide,end,check];
             const renders=marks.filter(e=>e.t>start.t&&e.t<=check.t);
-            const samples=(await log("pixels")).map(a=>a.map(Number));
+            const coord=s=>s.split(",").map(Number);
+            const sizes=(await log("window")).slice(-2).map(([t,end,qa,qb,from,to])=>
+              ({t:+t,end:+end,qa:+qa,qb:+qb,from:coord(from),to:coord(to)}));
+            const samples=(await log("pixels")).map(([t,end,qa,qb,ga,gb,owned,x,y,seq])=>{
+              const groups=seq==="-"?[]:seq.split(";").map(coord);
+              const [row=0,at=-1,last=-1,scans=0,both=0]=groups[0]??[];
+              const from=coord(ga),to=coord(gb),originY=+y+at-from[1];
+              const nearWide=Math.abs(originY-px(g.y))<=3,nearSmall=Math.abs(originY-px(g0.y))<=3;
+              const stableGeometry=ga===gb;
+              const matchOrigin=(nearWide&&from[2]===sizes[0].from[2])||(nearSmall&&from[2]===sizes[0].to[2]);
+              const supported=!!row && both>=3 && scans>=3 && last-at>=4 && groups[1]?.[0]===row+1;
+              return {t:+t,end:+end,qa:+qa,qb:+qb,from,to,owned:+owned,x:+x,y:+y,row,at,originY,stableGeometry,matchOrigin,supported,groups};
+            });
             const runs=[];
-            for(const [t,last,row,at] of samples){
-              if(runs.at(-1)?.row===row)runs.at(-1).last=last;
-              else runs.push({row,t,last,at});
+            for(const a of samples){
+              if(runs.at(-1)?.row===a.row && runs.at(-1)?.at===a.at){runs.at(-1).last=a.end;runs.at(-1).n++}
+              else runs.push({row:a.row,t:a.t,last:a.end,at:a.at,n:1});
             }
-            const visible=samples.filter(a=>a[2]>0);
-            const gap=Math.max(...samples.map((a,i)=>i?a[0]-samples[i-1][0]:0));
-            const opt={samples:samples.length,visible:visible.length,maxGapMs:gap,other:visible.filter(a=>a[2]!==start.root).length,
-              intervals:[before,narrow,wide,check].map(r=>visible.filter(a=>a[0]>=r.t-250&&a[0]<=r.t).length),runs:runs.slice(0,16)};
+            const visible=samples.filter(a=>a.row>0),wrong=visible.filter(a=>a.row!==start.root);
+            const strong=visible.filter(a=>a.supported&&a.stableGeometry&&a.matchOrigin);
+            const gap=Math.max(...samples.map((a,i)=>i?a.t-samples[i-1].t:0));
+            const opt={samples:samples.length,visible:visible.length,supported:strong.length,maxGapMs:gap,other:wrong.length,
+              otherStrong:strong.filter(a=>a.row!==start.root).length,unowned:samples.filter(a=>!a.owned).length,
+              intervals:[before,narrow,wide,check].map(r=>strong.filter(a=>a.t>=r.t-250&&a.t<=r.t).length),runs:runs.slice(0,16)};
+            console.log("NATIVE_519_WINDOW",JSON.stringify({sizes,unit:"qa/qb: QPC microseconds before/after API, not time displayed",
+              groupFields:"marker,top,bottom,scanlines,bothBands,maxLeft,maxRight",view:"clientWidth,clientHeight,screenX,screenY,firstRowY,firstRowH,dpr"}));
+            for(const resize of sizes){
+              const hits=samples.filter(s=>s.qb>=resize.qa-45000&&s.qa<=resize.qb+200000);
+              const frames=browser.timeline.filter(m=>m.t>=resize.t-50&&m.t<=resize.end+200);
+              console.log("NATIVE_519_DESKTOP_STRIP",JSON.stringify(hits.slice(0,14)));
+              console.log("NATIVE_519_DOM",JSON.stringify({frames:browser.frames,internal:browser.internal,entries:frames.slice(0,60)}));
+            }
+            const otherDom=browser.timeline.filter(s=>s.dom&&s.dom!==start.root);
+            console.log("NATIVE_519_SUSPECT",JSON.stringify({wrong:wrong.slice(0,5),otherDom:otherDom.slice(0,10)}));
             // A live burst is required. The private xterm queue snapshot is best-effort, not proof of an unparsed write.
             const proof={...meta,ptys,inputRecords,resize,source:"offline-cli-19.6.0",events:events.length,
               trusted:events.every(e=>e.trusted&&e.delta<0&&!e.shift),overlap:[...events,narrow,wide].every(e=>active(e.t)),
@@ -445,7 +589,7 @@ jobs:
               otherDOM:renders.filter(e=>e.dom&&e.dom!==start.root).length,
               counter:check.count-end.count,hardFeeds:check.lines-end.lines,
               buttonJump:check.button&&jumpsBefore===0&&afterJump===1,follow:[jump,append].every(s=>s.y===s.base&&!s.button&&s.following&&s.count===0),
-              extra,dominantPreserved:horizontal.y===horizontal.base&&horizontal.following&&!horizontal.button,shiftPreserved:shift.y===shift.base&&shift.following&&!shift.button};
+              extra,horizontalPreserved:horizontal.y===horizontal.base&&horizontal.following&&!horizontal.button,shiftPreserved:shift.y===shift.base&&shift.following&&!shift.button};
             console.log("NATIVE_519_PIXELS",JSON.stringify(opt));
             console.log("NATIVE_519_EVIDENCE",JSON.stringify(proof));
             stage="validity and comparison";
@@ -453,18 +597,24 @@ jobs:
             assert(resize.some(a=>a[1]===small.cols)&&resize.some(a=>a[1]===large.cols));
             assert(narrow.cols===small.cols&&wide.cols===large.cols&&renders.length>=2);
             assert(extra.some(e=>e.trusted&&e.shift),"Missing trusted Shift wheel");
-            assert(extra.some(e=>e.trusted&&!e.shift&&Math.abs(e.dx)>Math.abs(e.delta)),"Missing trusted horizontal wheel");
-            assert(visible.length>0&&opt.intervals.every(n=>n>0),"No presented screen evidence");
-            if(!stable){
-              assert(start.root>0&&readings.every(s=>s.root===start.root&&s.button&&!s.following&&s.y<s.base));
-              assert.equal(check.wheelUp,events.length);
-              assert.equal(horizontal.wheelUp,check.wheelUp);
-              assert.equal(proof.counter,proof.hardFeeds);
-              assert.equal(proof.counter,47);
-              assert(proof.buttonJump&&proof.follow&&proof.shiftPreserved&&proof.dominantPreserved);
-              assert.equal(opt.other,0,"A different logical line appeared on screen");
-            }
-            console.log(stable?"NATIVE_WINDOWS_519_BASELINE_RECORDED":"NATIVE_WINDOWS_519_HEAD_PASS",JSON.stringify(meta));
+            assert(extra.some(e=>e.trusted&&!e.shift&&e.dx!==0&&e.delta===0),"Missing pure horizontal event");
+            assert(diagonal&&Number.isFinite(dx)&&Number.isFinite(dy),"Missing trusted mixed wheel or legacy axis data");
+            assert(visible.length>0&&opt.intervals.every(n=>n>0),"No corroborated presented screen evidence");
+            assert(sizes.length===2&&sizes[0].to[2]<sizes[0].from[2]&&sizes[1].to[2]===sizes[0].from[2]);
+            assert(browser.frames>=2&&browser.timeline.length<240&&browser.timeline.some(s=>s.why==="mutation"),"DOM trace incomplete");
+            assert(start.root>0&&readings.every(s=>s.root===start.root&&s.button&&!s.following&&s.y<s.base));
+            assert.equal(check.wheelUp,events.length);
+            assert.equal(horizontal.wheelUp,check.wheelUp);
+            assert.equal(mixed.wheelUp,check.wheelUp);
+            assert.equal(proof.counter,proof.hardFeeds);
+            assert.equal(proof.counter,47);
+            assert(proof.buttonJump&&proof.follow&&proof.shiftPreserved&&proof.horizontalPreserved);
+            assert(mixedValid,"Mixed wheel disagreed with measured legacy axis direction");
+            // Strong and ambiguous cross-row samples both block; confidence is diagnostic only.
+            assert.equal(opt.other,0,"Different synthetic row decoded on screen; inspect NATIVE_519_SUSPECT");
+            assert.equal(proof.otherRender,0,"Different logical line during onRender");
+            assert.equal(proof.otherDOM,0,"Different DOM row during onRender");
+            console.log("NATIVE_WINDOWS_519_HEAD_PASS",JSON.stringify(meta));
           }catch(error){
             console.error("Stage:",stage);
             try{console.error("PTY",JSON.stringify((await log("pty")).slice(-20)))}catch{}
@@ -477,6 +627,6 @@ jobs:
             if(camera&&camera.exitCode===null)camera.kill();
             socket?.close();child?.kill();
           }
-          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          '@ | Add-Content -Encoding utf8 -LiteralPath $harness
           node $harness
           if ($LASTEXITCODE -ne 0) { throw 'Native assertions failed' }
