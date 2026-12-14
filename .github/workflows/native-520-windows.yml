@@ -1,0 +1,465 @@
+name: Windows native terminal history repaint (520)
+on:
+  push:
+    branches: [dot/proof-520-windows]
+    paths: ['.github/workflows/native-520-windows.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PROOF_HEAD: '41e0738eabb3f70fb2fb3d94a0416fc2bf99b982'
+      PROOF_APP_TREE: '6520bdeed44d5489380cfa09f7ba36d9d63e56df'
+      PROOF_PARENT: '7210473d40c98f6876e0617229f45c82d778d707'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PROOF_HEAD }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify source and build
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:PROOF_HEAD) { throw 'Wrong source revision' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Wrong application tree' }
+          if ((git show -s --format=%P HEAD).Trim() -ne $env:PROOF_PARENT) { throw 'Unexpected parent' }
+          if ((git rev-parse 'HEAD~1^{tree}').Trim() -ne 'ce43a22c4adb2c74dcd18f9ec2415006107f68c0') { throw 'Wrong parent tree' }
+          $expected = @{
+            'src/TerminalView.tsx' = 'bb976779bd7225e4c6404a03a1ff8d1964888860'
+            'src/TerminalView.test.tsx' = '0be8bdbd10c8fe8fe7ef7d1314de5f737afb776e'
+            'src/TerminalView.links.test.tsx' = '07d4ce4328a8a348333f08964dd1a7a4ac53f927'
+          }
+          foreach ($entry in $expected.GetEnumerator()) {
+            if ((git rev-parse ("HEAD:" + $entry.Key)).Trim() -ne $entry.Value) { throw 'Wrong candidate blob' }
+          }
+          Write-Host "APP_CHECKOUT $env:PROOF_HEAD $env:PROOF_APP_TREE parent=$env:PROOF_PARENT harness=$env:GITHUB_SHA"
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code HEAD --; if ($LASTEXITCODE -ne 0) { throw 'Tracked files changed during build' }
+      - name: Compile isolated ConPTY fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-native-app'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          Copy-Item src-tauri/target/debug/omp-desktop.exe (Join-Path $owned 'omp-desktop.exe')
+          $source = Join-Path $env:RUNNER_TEMP 'fixture.cs'
+          @'
+          using System;
+          using System.IO;
+          using System.Drawing;
+          using System.Runtime.InteropServices;
+          using System.Diagnostics;
+          using System.Threading;
+          class Fixture {
+            static string root=AppDomain.CurrentDomain.BaseDirectory;
+            static string path(string n){return Path.Combine(root,"probeED3-"+n);}
+            static long now(){return (DateTime.UtcNow.Ticks-621355968000000000L)/10000;}
+            static void check(bool ok){if(!ok)throw new Exception("Native precondition failed");}
+            [DllImport("kernel32")] static extern IntPtr GetStdHandle(int id);
+            [DllImport("kernel32")] static extern bool GetConsoleMode(IntPtr h,out uint mode);
+            [DllImport("kernel32")] static extern bool SetConsoleMode(IntPtr h,uint mode);
+            [DllImport("kernel32")] static extern bool GetNumberOfConsoleInputEvents(IntPtr h,out uint count);
+            [DllImport("kernel32")] static extern bool ReadConsoleInputW(IntPtr h,[Out] byte[] buf,uint len,out uint n);
+            static int input,n,w,h;
+            static IntPtr stdin;
+            static void note(string phase){
+              File.AppendAllText(path("pty"),String.Join(" ",new object[]{phase,now(),n,w,h,input})+"\n");
+            }
+            static void poll(int ms){
+              Thread.Sleep(ms);
+              uint k;
+              check(GetNumberOfConsoleInputEvents(stdin,out k));
+              while(k-->0){
+                uint read; byte[] b=new byte[20]; check(ReadConsoleInputW(stdin,b,1,out read)&&read==1);
+                if(b[0]==1 || b[0]==2)input++;
+              }
+              int x=Console.WindowWidth,y=Console.WindowHeight;
+              if(w!=x||h!=y){w=x;h=y;note("size");}
+              if(clock.ElapsedMilliseconds>95000) Environment.Exit(92);
+            }
+            static Stopwatch clock=Stopwatch.StartNew();
+            static void gate(string name){while(!File.Exists(path(name)))poll(8);}
+            [DllImport("kernel32",CharSet=CharSet.Unicode,ExactSpelling=true)]
+            static extern bool WriteConsoleW(IntPtr output,string s,uint len,out uint written,IntPtr reserved);
+            static void emit(string s){
+              uint written;
+              check(WriteConsoleW(GetStdHandle(-11),s,(uint)s.Length,out written,IntPtr.Zero) && written==s.Length);
+            }
+            static string row(string tag,int i){return "R"+i.ToString("D6")+"."+tag+"\r\n";}
+            static void burst(string tag,int first,int last,int delay){
+              for(int i=first;i<=last;i++){n=i;emit(row(tag,i));poll(i==1?35:delay);}
+            }
+            [DllImport("user32")] static extern bool SetProcessDPIAware();
+            [DllImport("user32")] static extern bool SetWindowPos(IntPtr a,IntPtr order,int x,int y,int w,int h,uint flags);
+            [DllImport("user32")] static extern bool ClientToScreen(IntPtr hwnd,ref Point p);
+            [DllImport("user32")] static extern IntPtr WindowFromPoint(Point p);
+            [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr h,uint kind);
+            [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32")] static extern void mouse_event(uint flags,uint x,uint y,int wheel,UIntPtr info);
+            static void act(string[] args){
+              SetProcessDPIAware();
+              var app=Process.GetProcessById(int.Parse(args[1]));
+              check(String.Equals(app.MainModule.FileName,Path.Combine(root,@"owned-native-app\omp-desktop.exe"),StringComparison.OrdinalIgnoreCase));
+              var hwnd=app.MainWindowHandle;check(hwnd!=IntPtr.Zero && app.MainWindowTitle.StartsWith("OMP Desktop"));
+              var p=new Point(int.Parse(args[3]),int.Parse(args[4]));
+              if(args[2]=="size"){
+                check(SetWindowPos(hwnd,IntPtr.Zero,0,0,p.X,p.Y,0x10));return;
+              }
+              bool up=args[2]=="up";
+              check((up||args[2]=="down") && ClientToScreen(hwnd,ref p));
+              check(GetAncestor(WindowFromPoint(p),2)==hwnd && SetCursorPos(p.X,p.Y));Thread.Sleep(60);
+              for(int i=0;i<(up?8:1);i++){
+                check(GetAncestor(WindowFromPoint(p),2)==hwnd);
+                mouse_event(0x800,0,0,up?120:-120,UIntPtr.Zero);Thread.Sleep(32);
+              }
+            }
+            static int Main(string[] args){
+              check(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true" && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted");
+              if(args.Length==5 && args[0]=="--nativeED3"){act(args);return 0;}
+              if(args.Length==1 && (args[0]=="--version"||args[0]=="-v")){Console.WriteLine("19.6.0");return 0;}
+              if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TERM_SESSION_ID"))){Console.WriteLine("[]");return 0;}
+              File.WriteAllText(path("tty-"+Process.GetCurrentProcess().Id),"started");
+              check(Environment.GetEnvironmentVariable("TERM_PROGRAM")=="OMP Desktop");
+              stdin=GetStdHandle(-10);var stdout=GetStdHandle(-11);
+              uint mode;check(GetConsoleMode(stdin,out mode)&&SetConsoleMode(stdin,mode&~7u));
+              check(GetConsoleMode(stdout,out mode)&&SetConsoleMode(stdout,mode|7u));
+              check(GetConsoleMode(GetStdHandle(-12),out mode));poll(10);
+              const string clear="\x1b[H\x1b[2J\x1b[3J";
+              note("ready");gate("warm");note("start");burst("A",1,100,7);note("warm");
+              gate("go");note("stream-start");burst("A",101,180,25);note("stream-end");
+              gate("clear");emit(clear);note("cleared");
+              gate("replay");note("replay-start");burst("B",1,90,8);note("replay-end");
+              gate("append");burst("B",91,110,8);note("append");
+              gate("joined");burst("B",111,130,8);note("joined");
+              // A single Win32 write is not necessarily a single app callback.
+              gate("short");string five=clear;for(int i=1;i<=5;i++)five+=row("C",i);
+              n=5;emit(five);note("short");
+              gate("expand");burst("C",6,90,8);note("expand");
+              gate("tail");burst("C",91,110,8);note("tail");
+              gate("finish");poll(200);note("finish");while(true)poll(100);
+            }
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $source
+          $csc = (Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
+          & $csc /nologo /target:exe /r:System.Drawing.dll ("/out:" + (Join-Path $env:RUNNER_TEMP 'omp-proof.exe')) $source
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture did not compile' }
+      - name: Observe fixed-grid WebView2 history repaint
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'terminal-ED3.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { join } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-native-app");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(root, "omp-proof.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          for (const path of [cfg, local, romp]) {
+            const {stat} = await import("node:fs/promises");
+            await assert.rejects(stat(path), {code:"ENOENT"});
+          }
+          for (const key of ["PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE"]) assert(!process.env[key], key);
+          const agent = join(romp, "agent");
+          const project = join(root, "Synthetic-Alpha");
+          const sessions=join(agent,"sessions");
+          for (const path of [sessions,cfg,project])await mkdir(path,{recursive:true});
+          await writeFile(join(cfg,"settings.json"),JSON.stringify({
+            language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project]
+          }),{flag:"wx"});
+          const env={...process.env};
+          for(const key of Object.keys(env))if(/(?:TOKEN|PASSWORD|SECRET|API_KEY|AUTHORIZATION|^ACTIONS_|^GITHUB_(?!ACTIONS$))/.test(key))delete env[key];
+          assert.equal(execFileSync(omp,["--version"],{env,encoding:"utf8",timeout:10000}).trim(),"19.6.0");
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          const flag=name=>join(root,"probeED3-"+name);
+          const trigger=name=>writeFile(flag(name),"",{flag:"wx"});
+          const log=async name=>(await readFile(flag(name),"utf8")).trim().split(/\r?\n/).map(x=>x.split(" "));
+          const control=(cmd,x,y)=>["--nativeED3",String(child.pid),cmd,String(x),String(y)];
+          const act=(...args)=>execFileSync(omp,control(...args),{env,windowsHide:true,timeout:6000});
+          const meta={appSha:process.env.PROOF_HEAD,appTree:process.env.PROOF_APP_TREE,proofSha:process.env.GITHUB_SHA};
+          let child, socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},6000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true});
+            assert(!obj.exceptionDetails,obj.exceptionDetails?.exception?.description ?? "Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await pause(ms<=5000?8:60);
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(){
+            const server = createServer();
+            const port=23053;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:"ignore"});
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+") {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            await wait("owned WebView2 listener",()=>ps(ownerScript)==="owned",90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+
+          function observe(){
+            const elem=document.querySelector(".xterm");
+            const fiber=e=>e&&e[Object.keys(e).find(k=>k.startsWith("__reactFiber$"))];
+            let term,snapshot;
+            for(let f=fiber(elem?.parentElement);f;f=f.return){
+              if(typeof f.type!=="function")continue;
+              for(let h=f.memoizedState;h;h=h.next){
+                const o=h.memoizedState?.current;
+                if(o?.element===elem&&o?.buffer?.active&&typeof o?.onRender==="function")term=o;
+              }
+            }
+            for(let f=fiber(document.querySelector(".terminal-trace-save"));f;f=f.return){
+              if(typeof f.memoizedProps?.snapshot==="function"){snapshot=f.memoizedProps.snapshot;break}
+            }
+            if(!term||!snapshot)throw Error("Missing xterm or trace");
+            const cols=term.cols,rows=term.rows,domRows=elem.querySelector(".xterm-rows");
+            if(!domRows)throw Error("Expected WebView2 DOM renderer");
+            const marker=s=>s?.match(/R\d{6}\.[ABC]/)?.[0]??"";
+            const at=i=>marker(term.buffer.active.getLine(i)?.translateToString(true));
+            const read=()=>{
+              const b=term.buffer.active,btn=document.querySelector(".terminal-scroll-bottom");
+              let end="";
+              for(let i=b.baseY+b.cursorY;i>=Math.max(0,b.baseY+b.cursorY-6)&&!end;i--)end=at(i);
+              return {t:Date.now(),cols:term.cols,rows:term.rows,type:b.type,y:b.viewportY,base:b.baseY,
+                top:at(b.viewportY),first:at(0),end,dom:marker(domRows.firstElementChild?.textContent),
+                button:!!btn,count:Number(btn?.querySelector("span")?.textContent?.replace(/[+]/g,"")||0)};
+            };
+            const events=[],clears=[],pending=[],marks=[],clicks=[];
+            let seq=0,done=0,errors=0,resizes=0,sent=0,watch=false,firstB;
+            const sample=()=>{
+              const trace=snapshot(),sum=k=>trace.reduce((n,r)=>n+r[k],0);
+              return {...read(),following:trace.at(-1)?.following,jumps:sum("jumps"),up:sum("wheelUp"),down:sum("wheelDown"),
+                animation:term.options.smoothScrollDuration,seq,done,pending:pending.length,errors,resizes,sent};
+            };
+            function record(why){
+              if(!watch)return;
+              const b=term.buffer.active;
+              if(marks.length>=5000){errors++;return}
+              marks.push({why,t:Date.now(),y:b.viewportY,base:b.baseY,top:at(b.viewportY),dom:marker(domRows.firstElementChild?.textContent)});
+            }
+            term.onRender(()=>record("render"));term.onScroll(()=>record("scroll"));term.onResize(()=>resizes++);
+            new MutationObserver(()=>record("dom")).observe(domRows,{subtree:true,childList:true,characterData:true});
+            term.onData(s=>sent+=s.length);term.onBinary(s=>sent+=s.length);
+            elem.addEventListener("wheel",e=>events.push({...read(),trusted:e.isTrusted,delta:e.deltaY,alt:e.altKey,shift:e.shiftKey}),{passive:true,capture:true});
+            document.addEventListener("click",e=>{if(e.target.closest(".terminal-scroll-bottom"))clicks.push(e.isTrusted)},true);
+            // Pass through every real CSI and write; never inject, delay, replace or replay an app callback.
+            term.parser.registerCsiHandler({final:"J"},params=>{
+              if(params.length===1&&params[0]===3)clears.push({id:pending[0]?.id,pre:sample()});
+              return false;
+            });
+            const original=term.write;
+            term.write=function(bytes,cb){
+              if(typeof cb!=="function"){errors++;return original.call(this,bytes,cb)}
+              const item={id:++seq,at:Date.now()};pending.push(item);
+              return original.call(this,bytes,function(...args){
+                const clear=clears.find(c=>c.id===item.id);
+                if(clear)clear.enter=read();
+                try{return cb.apply(this,args)}
+                finally{
+                  if(pending.shift()!==item)errors++;
+                  done++;
+                  if(clear){clear.post=sample();if(clears.length===1)watch=true;}
+                  if(!firstB&&clears.length===1&&at(0)==="R000001.B")firstB={...item,parsed:Date.now()};
+                  record("callback");
+                }
+              });
+            };
+            window.ed3={sample,read,events,clears,clicks,marks,stop:()=>{watch=false},
+              summary:()=>({clears,firstB,events,clicks,state:sample()})};
+            return {cols,rows,scrollback:term.options.scrollback,mode:term.modes.mouseTrackingMode,animation:term.options.smoothScrollDuration};
+          }
+          const snap=()=>run(()=>ed3.sample());
+          const show=async name=>{const s=await snap();console.log(name,JSON.stringify(s));return s};
+          const geom=()=>run(()=>{
+            const r=document.querySelector(".xterm-screen").getBoundingClientRect();
+            return {x:r.x,y:r.y,w:r.width,h:r.height,ratio:devicePixelRatio};
+          });
+          async function click(css){
+            const pos=await run(sel=>{
+              const el=document.querySelector(sel);
+              if(!el||el.disabled||!el.getClientRects().length)return null;
+              const r=el.getBoundingClientRect();
+              return {x:r.x+r.width/2,y:r.y+r.height/2};
+            },css);
+            assert(pos,css);
+            for(const type of ["mousePressed","mouseReleased"])await send("Input.dispatchMouseEvent",{type,...pos,button:"left",clickCount:1});
+          }
+          const phase=label=>wait(label,async()=>{
+            try{return (await log("pty")).some(a=>a[0]===label)}catch{return false}
+          },18000);
+          const until=key=>wait("reading "+key,()=>run(k=>ed3.read().end===k,key),10000);
+          async function settle(label,key,which=label){
+            await phase(which);await until(key);await pause(360);
+            const a=await show(label);assert.equal(a.end,key);assert.equal(a.pending,0);
+            assert.equal(a.errors+a.resizes+a.sent,0);assert.equal(a.animation,90);assert.equal(a.type,"normal");
+            return a;
+          }
+          const tail=a=>a.base>0&&a.y===a.base&&a.dom===a.top&&!!a.top&&!a.button&&!a.count&&a.following;
+          const reading=a=>a.y<a.base&&!!a.top&&a.dom===a.top&&a.button&&!a.following;
+          try{
+            await launch();
+            assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+            await wait("available project",()=>run(()=>document.querySelector(".topbar-context")?.textContent.includes("Synthetic-Alpha")
+              &&document.querySelector(".new-session-button:not(:disabled)")!==null));
+            act("size",1480,930);await pause(450);
+            const reduced=()=>run(()=>matchMedia("(prefers-reduced-motion: reduce)").matches);
+            const hostReduced=await reduced();
+            if(hostReduced)await send("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
+            assert.equal(await reduced(),false,"Default motion preference not active");
+            await click(".new-session-button");
+            await phase("ready");
+            await wait("terminal",()=>run(()=>!!document.querySelector(".xterm-screen")));
+            await pause(500);
+            const observed=await run(observe);console.log("XTERM",{...observed,hostReduced});
+            assert.equal(observed.scrollback,12000);assert.equal(observed.mode,"none");
+            assert.equal(observed.animation,90);assert(observed.cols>20&&observed.rows>7&&observed.rows<80);
+            const g=await geom();
+            const px=x=>Math.round(g.ratio*x);
+            const x=px(g.x+Math.min(190,g.w*0.4)),y=px(g.y+100);
+            await trigger("warm");const warm=await settle("warm","R000100.A");assert(tail(warm));
+            await trigger("go");await phase("stream-start");
+            await wait("live output",()=>run(()=>Number(ed3.read().end.slice(1,7))>=106),5000);
+            stage="manual wheel during ordinary output";act("up",x,y);await pause(320);
+            const anchor=await show("anchor");
+            const ordinary=await settle("ordinary","R000180.A","stream-end");
+            assert(reading(anchor)&&reading(ordinary)&&anchor.y>0&&anchor.top===ordinary.top&&anchor.y===ordinary.y);
+            assert(ordinary.base>anchor.base&&ordinary.count>anchor.count&&ordinary.jumps===0);
+            assert.equal(ordinary.up,await run(()=>ed3.events.length));
+            await trigger("clear");
+            const clear=await wait("real callback for CSI 3 J",()=>run(()=>ed3.clears[0]?.post&&ed3.clears[0]),4500);
+            await pause(Math.max(0,clear.post.t+88-Date.now()));
+            const blank=await snap();await trigger("replay");
+            console.log("ED3_CALLBACK",JSON.stringify({clear,blank}));
+            assert(clear.pre.y<clear.pre.base&&!clear.pre.following&&clear.pre.type==="normal");
+            assert([clear.enter,clear.post,blank].every(s=>s.base===0&&s.y===0));
+            assert(!clear.post.following&&!blank.following&&!blank.button&&!blank.top&&!blank.end&&!blank.pending&&blank.done===blank.seq);
+            const replay=await settle("replay","R000090.B","replay-end");
+            await trigger("append");const append=await settle("append","R000110.B");
+            const scan=await run(()=>{
+              ed3.stop();
+              const wrong=ed3.marks.filter(m=>m.y!==0||[m.top,m.dom].some(k=>k.endsWith(".B")&&k!=="R000001.B"));
+              return {...ed3.summary(),n:ed3.marks.length,wrong:wrong.length,example:wrong[0],
+                renders:ed3.marks.filter(m=>m.why==="render"&&m.dom==="R000001.B"&&m.base>0).length};
+            });
+            const gap=scan.firstB?.at-clear.post.t;
+            console.log("ED3_SPLIT",JSON.stringify({gap,firstB:scan.firstB,marks:scan.n,renders:scan.renders,wrong:scan.wrong,example:scan.example}));
+            assert(scan.clears.length===1&&scan.firstB?.id>clear.id&&gap>=65&&gap<=200,"Split callback-to-replay timing not established");
+            assert(scan.renders>0&&scan.wrong===0&&[replay,append].every(s=>reading(s)&&s.y===0&&s.top==="R000001.B"&&s.jumps===0));
+            assert(append.base>replay.base&&append.count>replay.count);
+            stage="deliberate return to live output";await click(".terminal-scroll-bottom");await pause(400);
+            const jump=await show("jump");await trigger("joined");const joined=await settle("joined","R000130.B");
+            assert([jump,joined].every(s=>tail(s)&&s.jumps===1)&&joined.base>jump.base);
+            assert.deepEqual(await run(()=>ed3.clicks),[true]);
+            console.log("ED3_BUTTON_REJOIN",JSON.stringify({jump,joined}));
+            stage="short single-write repaint and explicit wheel down";
+            act("up",x,y);await pause(360);const again=await show("reading-again");assert(reading(again));
+            await trigger("short");const short=await settle("short","R000005.C");
+            const shortED=await run(()=>ed3.clears[1]);
+            console.log("ED3_SHORT",JSON.stringify({shortED,combinedAtCallback:shortED?.post?.end==="R000005.C"}));
+            assert(shortED?.pre.y<shortED?.pre.base&&!shortED.pre.following&&!shortED.post.following);
+            assert(short.base===0&&short.y===0&&short.top==="R000001.C"&&short.dom===short.top&&!short.following&&!short.button);
+            act("down",x,y);await pause(320);const down=await show("down");
+            assert(down.down===1&&down.base===0&&down.y===0&&down.following);
+            await trigger("expand");const expanded=await settle("expand","R000090.C");
+            await trigger("tail");const more=await settle("tail","R000110.C");
+            assert([expanded,more].every(s=>tail(s)&&s.jumps===1)&&more.base>expanded.base);
+            await trigger("finish");await phase("finish");
+            const records=await log("pty");
+            const at=name=>Number(records.find(a=>a[0]===name)[1]);
+            const ptys=(await readdir(root)).filter(k=>k.startsWith("probeED3-tty-")).length;
+            const {events,clears,clicks,state}=await run(()=>ed3.summary());
+            const active=events.slice(0,ordinary.up);
+            assert(active.length&&active.every(e=>e.t>=at("stream-start")&&e.t<=at("stream-end")&&e.delta<0));
+            assert(events.every(e=>e.trusted&&!e.alt&&!e.shift)&&events.at(-1).delta>0&&events.at(-1).base===0);
+            assert(state.down===1&&state.up>ordinary.up&&state.up+state.down===events.length&&clicks.length===1&&clears.length===2);
+            assert.equal(ptys,1);assert.equal(state.errors+state.resizes+state.pending+state.sent,0);assert.equal(state.seq,state.done);
+            const begin=records.findIndex(row=>row[0]==="start");
+            assert(begin>=0&&records.slice(begin).every(([name,t,n,w,h,input])=>name!=="size"&&+w===observed.cols&&+h===observed.rows&&+input===0));
+            assert.deepEqual(await geom(),g);
+            console.log("NATIVE_WINDOWS_ED3_PASS",JSON.stringify({...meta,source:"ConPTY fixture reporting 19.6.0",ptys,
+              hostReduced,observed,input:state.sent,overlap:active.length,callbacks:state.done,gap,wrong:scan.wrong,
+              replayTop:replay.top,appendTop:append.top,buttonRejoined:tail(joined),wheelRejoined:tail(more),
+              shortCombinedAtCallback:shortED.post.end==="R000005.C"}));
+          }catch(error){
+            console.error("Stage:",stage);
+            try{console.error("PTY",JSON.stringify((await log("pty")).slice(-20)))}catch{}
+            if(socket?.readyState===WebSocket.OPEN){
+              try{console.error("State",await run(()=>window.ed3?.summary()))}catch{}
+            }
+            throw error;
+          }finally{
+            socket?.close();child?.kill();
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node $harness
+          if ($LASTEXITCODE -ne 0) { throw 'Native assertions failed' }
