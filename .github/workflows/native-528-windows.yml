@@ -11,9 +11,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     env:
-      PROOF_HEAD: 'ffd34828f1486962229e6bf86b0d309bb727aeb8'
-      PROOF_APP_TREE: '616a3bce84309a282053960fd8526c26d78cee66'
-      PROOF_PARENT: '4372fd850968267b491d2248c69fcb6946583358'
+      PROOF_HEAD: '76a11096614912e03cdc9d95619255bd5487ae5a'
+      PROOF_APP_TREE: 'fa28aa496f7f2ca6120ddeaa36329814a7b8fbcf'
+      PROOF_PREVIOUS_HEAD: 'ffd34828f1486962229e6bf86b0d309bb727aeb8'
+      PROOF_PARENT: '355eb345b44ae8b6529505a7e04830c4c5a1e4d6'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -28,10 +29,11 @@ jobs:
         run: |
           if ((git rev-parse HEAD).Trim() -ne $env:PROOF_HEAD) { throw 'Wrong source revision' }
           if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Wrong application tree' }
-          if ((git show -s --format=%P HEAD).Trim() -ne $env:PROOF_PARENT) { throw 'Unexpected parent' }
-          if ((git rev-parse 'HEAD:src-tauri/Cargo.lock').Trim() -ne '9c61861fe52049eeef682f849406f3d44361de08') { throw 'Wrong candidate blob' }
-          if ((@(git diff --name-only HEAD~1 HEAD) -join ',') -cne 'src-tauri/Cargo.lock') { throw 'Wrong changed files' }
+          if ((git show -s --format=%P HEAD).Trim() -ne "$env:PROOF_PREVIOUS_HEAD $env:PROOF_PARENT") { throw 'Unexpected parents' }
+          if ((git rev-parse 'HEAD:src-tauri/Cargo.lock').Trim() -ne 'b646de857d63916338137fafd0fcf761daaeb80c') { throw 'Wrong candidate blob' }
+          if ((@(git diff --name-only $env:PROOF_PARENT HEAD) -join ',') -cne 'src-tauri/Cargo.lock') { throw 'Wrong changed files' }
           if ((Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).identifier -cne 'com.ompdesk.desktop') { throw 'Wrong identifier' }
+          if ((Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version -cne '0.11.5') { throw 'Wrong application version' }
           if ((Get-Content -Raw src-tauri/Cargo.lock) -notmatch '(?m)^name = "serde_json"\r?\nversion = "1\.0\.157"\r?$') { throw 'Wrong JSON version' }
           Write-Host "APP_CHECKOUT $env:PROOF_HEAD $env:PROOF_APP_TREE parent=$env:PROOF_PARENT harness=$env:GITHUB_SHA"
           npm ci
