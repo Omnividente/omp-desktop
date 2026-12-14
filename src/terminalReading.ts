@@ -18,6 +18,7 @@ export function scrollImmediately(terminal: Terminal, line: number) {
 export function terminalReadingPosition(terminal: Terminal, onRestored: () => void) {
   let anchor: { marker: IMarker; offset: number } | undefined
   let frame: number | undefined
+  let fitting = false
   function cancel() {
     if (frame !== undefined) window.cancelAnimationFrame(frame)
     frame = undefined
@@ -33,6 +34,9 @@ export function terminalReadingPosition(terminal: Terminal, onRestored: () => vo
       const target = Math.min(line, buffer.baseY)
       if (buffer.viewportY !== target) scrollImmediately(terminal, target)
     }
+  }
+  function beforeRendererResize() {
+    if (fitting) applyAnchor()
   }
   function restore() {
     frame = undefined
@@ -50,7 +54,12 @@ export function terminalReadingPosition(terminal: Terminal, onRestored: () => vo
     }
     const { cols, rows } = terminal
     try {
-      resize()
+      fitting = true
+      try {
+        resize()
+      } finally {
+        fitting = false
+      }
       if (anchor && (cols !== terminal.cols || rows !== terminal.rows)) {
         // xterm draws before it syncs the scrollbar range. Restore the logical
         // line now, then recheck after sync in case the old range clamped it.
@@ -62,5 +71,5 @@ export function terminalReadingPosition(terminal: Terminal, onRestored: () => vo
       if (frame === undefined) cancel()
     }
   }
-  return { fit, cancel, pending: () => !!anchor }
+  return { fit, cancel, beforeRendererResize, pending: () => !!anchor }
 }

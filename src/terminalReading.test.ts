@@ -152,3 +152,47 @@ it("does not scroll a viewport that reflow has already positioned correctly", ()
   expect(active.viewportY).toBe(19)
   expect(position.pending()).toBe(false)
 })
+
+it("restores the reading anchor before the synchronous DOM renderer can draw reflowed rows", () => {
+  const { terminal, position, active, resize, flush } = reader()
+  let painted: number | undefined
+  position.fit(() => {
+    resize()
+    position.beforeRendererResize()
+    painted = active.viewportY
+  })
+  expect(painted).toBe(19)
+  expect(position.pending()).toBe(true)
+  expect(terminal.scrollToLine).toHaveBeenCalledOnce()
+  flush()
+  expect(terminal.scrollToLine).toHaveBeenCalledOnce()
+})
+
+it("ignores an early render callback outside the active fit", () => {
+  const { terminal, position, active, resize, flush } = reader()
+  position.fit(resize)
+  terminal.scrollToLine.mockClear()
+  active.viewportY = 7
+  position.beforeRendererResize()
+  expect(terminal.scrollToLine).not.toHaveBeenCalled()
+  expect(active.viewportY).toBe(7)
+  flush()
+  expect(active.viewportY).toBe(19)
+})
+
+it("tries the old range early and reconciles once the new range is available", () => {
+  const { terminal, position, active, resize, flush } = reader()
+  const clamp = () => {
+    active.viewportY = 16
+  }
+  for (let i = 0; i < 4; i++) terminal.scrollToLine.mockImplementationOnce(clamp)
+  position.fit(() => {
+    resize()
+    position.beforeRendererResize()
+    expect(active.viewportY).toBe(16)
+  })
+  expect(active.viewportY).toBe(16)
+  flush()
+  expect(active.viewportY).toBe(19)
+  expect(terminal.scrollToLine).toHaveBeenCalledTimes(5)
+})
