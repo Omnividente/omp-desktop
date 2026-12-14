@@ -1138,7 +1138,9 @@ it.each(["none", "x10"])(
       terminalState.outputListener?.({
         payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next\r\n") },
       })
-      wheelSurface.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }))
+      wheelSurface.dispatchEvent(
+        new WheelEvent("wheel", { bubbles: true, deltaX: 10, deltaY: -120 }),
+      )
       buffer.baseY = 31
       buffer.viewportY = 11
       terminalState.scrollChanged?.()
@@ -1152,6 +1154,8 @@ it.each(["none", "x10"])(
 
 it.each([
   ["a horizontal wheel event", { deltaX: 120 }, "none"],
+  ["a predominantly horizontal wheel event", { deltaX: 120, deltaY: 1 }, "none"],
+  ["a Shift-wheel event", { deltaY: -120, shiftKey: true }, "none"],
   ["a wheel event reported to the PTY", { deltaY: -120 }, "any"],
 ] as const)("does not stop following output for %s", (_label, delta, mouseTrackingMode) => {
   const terminal = terminalState.instance!
@@ -2037,6 +2041,63 @@ it("does not restore a reading anchor over a pending smooth jump to the bottom",
     terminalState.delaySmoothBottom = false
   }
 })
+
+it.each([
+  ["following output", false, 30],
+  ["reading after a wheel scroll", true, 8],
+] as const)(
+  "preserves intent across a fit between writes while %s",
+  async (_label, reading, finalY) => {
+    mockMotion(false)
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800)
+    const frames = new Map<number, FrameRequestCallback>()
+    let next = 0
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+      frames.set(++next, frame)
+      return next
+    })
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id))
+    const flush = () => {
+      for (const [id, frame] of [...frames]) {
+        frames.delete(id)
+        frame(performance.now())
+      }
+    }
+    await renderMotionTerminal()
+    act(flush)
+    const terminal = terminalState.instance!
+    const buffer = terminal.buffer.active
+    Object.assign(buffer, { viewportY: 30, baseY: 30, cursorY: 12, length: 64 })
+    act(() => terminalState.scrollChanged?.())
+    act(() => {
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("first") },
+      })
+      // Hit the batch limit to queue a second terminal.write without waiting on timers.
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq: 2, data: btoa("x".repeat(256 * 1024)) },
+      })
+    })
+    expect(terminalState.writeCallbacks).toHaveLength(2)
+    act(() => {
+      if (reading) {
+        container
+          .querySelector(".terminal-host")!
+          .dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }))
+      }
+      buffer.viewportY = 8
+      terminalState.scrollChanged?.()
+      terminalState.writeCallbacks.shift()?.()
+    })
+    await renderMotionTerminal("windows", 16)
+    act(flush)
+    expect(terminal.cols).toBe(70)
+    act(() => terminalState.writeCallbacks.shift()?.())
+    act(flush)
+    expect(buffer.viewportY).toBe(finalY)
+    expect(terminalState.registerMarker).toHaveBeenCalledTimes(reading ? 1 : 0)
+  },
+)
 
 it("counts live line feeds while a queued write follows the attachment replay", async () => {
   const baseline = await vi.mocked(attachTerminal).mock.results[0].value

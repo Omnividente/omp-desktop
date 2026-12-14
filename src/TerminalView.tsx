@@ -779,7 +779,8 @@ export function TerminalView({
         markUserScroll()
     }
     const wheel = (event: WheelEvent) => {
-      if (!event.deltaY) return
+      // xterm treats the dominant axis as the scroll direction and Shift-wheel as horizontal.
+      if (!event.deltaY || event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
       const mode = terminal.modes.mouseTrackingMode
       // X10 reports button presses, but leaves wheel scrolling in the viewport.
       if (terminal.buffer.active.type === "normal" && (mode === "none" || mode === "x10")) {
@@ -977,7 +978,9 @@ export function TerminalView({
             return
         }
         const followAfterFit =
-          monitoringRef.current || (followingOutput && (atBottom() || restoringBottom))
+          monitoringRef.current ||
+          // A write can temporarily move the viewport away from the live tail.
+          (followingOutput && (atBottom() || restoringBottom || pendingWrites > 0))
         const previousCols = terminal.cols
         const previousRows = terminal.rows
         const previousWebglFit = lastWebglFit
