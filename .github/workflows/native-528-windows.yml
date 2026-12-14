@@ -1,0 +1,303 @@
+name: Windows native JSON history and saved settings (528)
+on:
+  push:
+    branches: [dot/proof-528-windows]
+    paths: ['.github/workflows/native-528-windows.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'Omnividente/omp-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PROOF_HEAD: 'ffd34828f1486962229e6bf86b0d309bb727aeb8'
+      PROOF_APP_TREE: '616a3bce84309a282053960fd8526c26d78cee66'
+      PROOF_PARENT: '4372fd850968267b491d2248c69fcb6946583358'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PROOF_HEAD }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify source and build
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:PROOF_HEAD) { throw 'Wrong source revision' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Wrong application tree' }
+          if ((git show -s --format=%P HEAD).Trim() -ne $env:PROOF_PARENT) { throw 'Unexpected parent' }
+          if ((git rev-parse 'HEAD:src-tauri/Cargo.lock').Trim() -ne '9c61861fe52049eeef682f849406f3d44361de08') { throw 'Wrong candidate blob' }
+          if ((@(git diff --name-only HEAD~1 HEAD) -join ',') -cne 'src-tauri/Cargo.lock') { throw 'Wrong changed files' }
+          if ((Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).identifier -cne 'com.ompdesk.desktop') { throw 'Wrong identifier' }
+          if ((Get-Content -Raw src-tauri/Cargo.lock) -notmatch '(?m)^name = "serde_json"\r?\nversion = "1\.0\.157"\r?$') { throw 'Wrong JSON version' }
+          Write-Host "APP_CHECKOUT $env:PROOF_HEAD $env:PROOF_APP_TREE parent=$env:PROOF_PARENT harness=$env:GITHUB_SHA"
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code HEAD --; if ($LASTEXITCODE -ne 0) { throw 'Tracked files changed during build' }
+      - name: Compile synthetic runtime fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-native-app'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          Copy-Item src-tauri/target/debug/omp-desktop.exe (Join-Path $owned 'omp-desktop.exe')
+          $source = Join-Path $env:RUNNER_TEMP 'fixture.cs'
+          @'
+          using System;
+          using System.IO;
+          class Fixture {
+            static int Main(string[] args) {
+              var root=AppDomain.CurrentDomain.BaseDirectory;
+              if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+                 Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")return 42;
+              if(Array.IndexOf(args,"--resume")>=0 || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TERM_SESSION_ID"))) {
+                File.WriteAllText(Path.Combine(root,"unexpected-terminal"),"attempted"); return 41;
+              }
+              if(args.Length==1 && (args[0]=="--version"||args[0]=="-v")) {Console.WriteLine("19.6.0");return 0;}
+              Console.WriteLine("[]");return 0;
+            }
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $source
+          $csc = (Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
+          & $csc /nologo /target:exe ("/out:" + (Join-Path $env:RUNNER_TEMP 'omp-proof.exe')) $source
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture did not compile' }
+      - name: Read history in WebView2, save the compact sidebar, restart and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'native-528.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, readFile, writeFile, readdir, lstat } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { createHash } from "node:crypto";
+          import { join, normalize } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-native-app");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(root, "omp-proof.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          const same=(a,b)=>normalize(a).toLowerCase()===normalize(b).toLowerCase();
+          assert(same(process.env.APPDATA, folders.roaming) && same(process.env.LOCALAPPDATA, folders.local) && same(process.env.USERPROFILE, folders.home));
+          const sandbox=join(root,"json-proof-528");
+          for(const p of [cfg,local,romp,join(folders.home,".codex"),sandbox])await assert.rejects(lstat(p),{code:"ENOENT"});
+          for(const key of ["PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE","OMP_EXECUTABLE","CODEX_HOME"])assert(!process.env[key],key);
+          const agent=join(romp,"agent"), sessions=join(agent,"sessions"), codex=join(sandbox,"codex");
+          const project=join(sandbox,"Synthetic-Alpha");
+          for(const p of [cfg,romp,sandbox,agent,sessions,codex,join(codex,"sessions"),project])await mkdir(p);
+          const env={};
+          for(const key of ["GITHUB_ACTIONS","RUNNER_ENVIRONMENT","SYSTEMROOT","WINDIR","COMSPEC","PATH","APPDATA","LOCALAPPDATA","USERPROFILE","HOMEDRIVE","HOMEPATH","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","TEMP","TMP","OS","USERNAME","COMPUTERNAME"]) {
+            if(process.env[key])env[key]=process.env[key];
+          }
+          Object.assign(env,{CODEX_HOME:codex,PI_CODING_AGENT_DIR:agent});
+          assert.equal(execFileSync(omp,["--version"],{env,encoding:"utf8",timeout:10000}).trim(),"19.6.0");
+          const settings=join(cfg,"settings.json");
+          await writeFile(settings,JSON.stringify({
+            language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project]
+          }),{flag:"wx"});
+          const title="Synthetic history", query="native json marker", messageText=query+" / \u0422\u0435\u0441\u0442 528";
+          const id="01a25586-908f-71a0-8cb5-c48c542d1201", timestamp="2026-12-01T12:00:00.000Z";
+          const row=(n,text)=>({type:"message",id:"usr"+n,parentId:n===1?null:"usr"+(n-1),timestamp,
+            message:{role:"user",content:[{type:"text",text}],timestamp:Date.parse(timestamp)}});
+          const raw=[{type:"session",version:3,id,timestamp,cwd:project},row(1,title),row(2,messageText)]
+            .map(item=>JSON.stringify(item)).join("\n")+"\n";
+          const name="history-fixture.jsonl", file=join(sessions,name);
+          await writeFile(file,raw,{flag:"wx"});
+          const digest=data=>createHash("sha256").update(data).digest("hex");
+          const initial=(await lstat(file,{bigint:true})).mtimeNs;
+          async function checkDisk(mode) {
+            const saved=JSON.parse(await readFile(settings,"utf8"));
+            assert.equal(saved.railMode,mode);
+            assert.equal(saved.language,"en");
+            assert(same(saved.ompExecutable,omp) && same(saved.sessionRoot,sessions));
+            assert.deepEqual((await readdir(sessions,{recursive:true})).filter(p=>p.endsWith(".jsonl")),[name]);
+            const stat=await lstat(file,{bigint:true});
+            assert(stat.isFile() && stat.mtimeNs===initial);
+            assert.equal(digest(await readFile(file)),digest(raw));
+            await assert.rejects(lstat(join(root,"unexpected-terminal")),{code:"ENOENT"});
+          }
+          await checkDisk("expanded");
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          const meta={appSha:process.env.PROOF_HEAD,appTree:process.env.PROOF_APP_TREE,proofSha:process.env.GITHUB_SHA};
+          let verifyOwner;
+          let child, socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},6000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true});
+            assert(!obj.exceptionDetails,obj.exceptionDetails?.exception?.description ?? "Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await pause(150);
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(pass){
+            const server = createServer();
+            const port=23528+pass;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(sandbox,"wv2-"+pass),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:"ignore"});
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+") {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            verifyOwner=()=>ps(ownerScript)==="owned";
+            await wait("owned WebView2 listener",verifyOwner,90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+
+          async function key(key,code,vk,{modifiers=0,text=""}={}) {
+            const spec={key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk,modifiers};
+            await send("Input.dispatchKeyEvent",{type:text?"keyDown":"rawKeyDown",...spec,...(text?{text,unmodifiedText:text}:{})});
+            await send("Input.dispatchKeyEvent",{type:"keyUp",...spec});
+          }
+          const enter=()=>key("Enter","Enter",13,{text:"\r"});
+          const focusNavigation=()=>wait("enabled navigation",()=>run(()=>{
+            const el=document.querySelector(".desktop-navigation-trigger");
+            if(!el||el.disabled||!el.getClientRects().length)return false;
+            el.focus();
+            return document.activeElement===el;
+          }));
+          const inventory=mode=>wait("one session; "+mode+" sidebar",()=>run(mode=>
+            !!document.querySelector(".workbench.rail-"+mode)
+            && document.querySelector(".project-item.is-active")?.getAttribute("aria-label")?.startsWith("Synthetic-Alpha, 1 ")
+            && !document.querySelector(".terminal-tab"),mode));
+          async function searchAndRead() {
+            await focusNavigation();
+            await key("P","KeyP",80,{modifiers:10});
+            await wait("Ctrl+Shift+P",()=>run(()=>document.activeElement?.matches(".desktop-navigation input")));
+            await send("Input.insertText",{text:"conversation"});
+            await wait("message search command",()=>run(()=>{
+              const opts=document.querySelectorAll(".desktop-navigation [role=option]");
+              return opts.length===1 && opts[0].id.endsWith("-dialogue");
+            }));
+            await enter();
+            await wait("empty search",()=>run(()=>document.activeElement?.matches(".project-dialogue input") && !document.activeElement.value));
+            await send("Input.insertText",{text:query});
+            await enter();
+            await wait("one complete result",()=>run(([title,query])=>{
+              const dlg=document.querySelector(".project-dialogue"),hits=dlg?.querySelectorAll(".project-dialogue-hit");
+              return hits?.length===1 && hits[0].querySelector("strong")?.textContent===title && hits[0].textContent.includes(query)
+                && dlg.querySelector("[role=status]")?.textContent==="Searched: 1. Partial: 0. Skipped: 0.";
+            },[title,query]));
+            await key("ArrowDown","ArrowDown",40);
+            await wait("focused result",()=>run(()=>document.activeElement?.matches(".project-dialogue-hit")));
+            await enter();
+            await wait("visible highlighted message",()=>run(([title,query,messageText])=>{
+              const mark=document.querySelector('.transcript-entry mark.is-current[data-match-index="0"]');
+              if(!mark||mark.textContent!==query||getComputedStyle(mark).visibility!=="visible")return false;
+              const r=mark.getBoundingClientRect(),article=mark.closest("article");
+              return r.width>0 && r.height>0 && article?.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))
+                && article.textContent.includes(messageText) && document.querySelector("#transcript-title")?.textContent===title
+                && document.querySelector(".transcript-search-field input")?.value===query
+                && !document.querySelector(".project-dialogue,.terminal-tab");
+            },[title,query,messageText]));
+            assert(await run(()=>{const b=document.querySelector('.transcript-header-actions button[title="Close"]');if(!b)return false;b.click();return true;}));
+            await wait("reader closed",()=>run(()=>!document.querySelector("#transcript-title,[aria-modal=true]")));
+          }
+          async function normalExit(){
+            stage="close owned Desktop";
+            assert(verifyOwner(),"lost owned loopback listener");
+            socket.close();
+            assert.equal(ps("$p=Get-Process -Id "+child.pid+" -ErrorAction Stop; "+
+              "if($p.Path -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-native-app','omp-desktop.exe')){throw 'Wrong executable'}; "+
+              "if(!$p.CloseMainWindow() -or !$p.WaitForExit(10000)){throw 'Desktop did not close'}; 'closed'"),"closed");
+            for(let n=0;n<50 && child.exitCode===null;n++)await pause(50);
+            assert.equal(child.exitCode,0,"Desktop exit status");
+          }
+          try {
+            for(const [pass,mode] of ["expanded","collapsed"].entries()){
+              stage="launch "+(pass+1);
+              // Keep the Desktop profile and JSONL, not browser storage or a running WebView.
+              await launch(pass);
+              assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+              await inventory(mode);
+              await checkDisk(mode);
+              await searchAndRead();
+              await checkDisk(mode);
+              if(pass===0){
+                await focusNavigation();
+                await key("b","KeyB",66,{modifiers:2});
+                await inventory("collapsed");
+                await checkDisk("collapsed");
+              }
+              await normalExit();
+              await checkDisk("collapsed");
+              console.log("NATIVE_528_LAUNCH",JSON.stringify({pass:pass+1,pid:child.pid,initialRail:mode,readMarker:true,exitCode:child.exitCode}));
+            }
+            console.log("NATIVE_WINDOWS_528_PASS",JSON.stringify({...meta,serde_json:"1.0.157",launches:2,
+              rail:"expanded -> Ctrl+B -> collapsed -> restart -> collapsed",searchAndRead:2,
+              historySha256:digest(raw),unchangedMtime:true,app:"debug custom-protocol; synthetic CLI reporting 19.6.0"}));
+          } catch(e) {
+            console.error("Stage:",stage);
+            if(socket?.readyState===WebSocket.OPEN){
+              try{console.error("UI",await run(()=>({rail:document.querySelector(".workbench")?.className,
+                focused:document.activeElement?.className,hits:document.querySelectorAll(".project-dialogue-hit").length,
+                reader:!!document.querySelector("#transcript-title"),marks:document.querySelectorAll("mark.is-current").length})))}catch{}
+            }
+            throw e;
+          } finally {
+            socket?.close();
+            if(child?.exitCode===null)child.kill();
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node $harness
+          if ($LASTEXITCODE -ne 0) { throw 'Native assertions failed' }
