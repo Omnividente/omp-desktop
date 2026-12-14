@@ -342,6 +342,10 @@ export function TerminalView({
     const disposeMotion = motion.subscribe((duration) => {
       terminal.options.smoothScrollDuration = duration
     })
+    let beforeRendererResize: (() => void) | undefined
+    // Subscribe before open installs the Windows DOM renderer's resize listener.
+    const earlyResizeSubscription =
+      platform === "windows" ? terminal.onResize(() => beforeRendererResize?.()) : undefined
     terminal.open(container)
     terminal.textarea?.setAttribute("aria-describedby", focusEscapeHelpId)
     if (isLinuxRuntime) terminal.element?.setAttribute(WEBGL_SIMPLE_COLOR_ATTRIBUTE, "")
@@ -680,6 +684,7 @@ export function TerminalView({
       return buffer.viewportY >= buffer.baseY
     }
     const position = terminalReadingPosition(terminal, () => syncScrollPosition())
+    beforeRendererResize = position.beforeRendererResize
     const syncScrollPosition = () => {
       if (position.pending()) return
       const bottom = atBottom()
@@ -778,12 +783,29 @@ export function TerminalView({
       )
         markUserScroll()
     }
-    const wheel = (event: WheelEvent) => {
-      markUserScroll()
-      if (!event.deltaY) return
-      trace.record(event.deltaY > 0 ? "wheelDown" : "wheelUp", followingOutput)
+    const wheel = (
+      event: WheelEvent & { wheelDeltaX?: number; wheelDeltaY?: number; wheelDelta?: number },
+    ) => {
+      if (event.shiftKey || event.defaultPrevented) return
+      let { deltaX, deltaY } = event
+      // xterm 6 prefers the paired legacy axes exposed by the embedded browser.
+      // WebView2 can give a diagonal event different dominant axes in the two pairs.
+      const { wheelDeltaX, wheelDeltaY, wheelDelta } = event
+      if (typeof wheelDeltaX === "number" && typeof wheelDeltaY === "number") {
+        deltaX = -wheelDeltaX
+        deltaY = -wheelDeltaY
+        if (!deltaX && !deltaY && wheelDelta) deltaY = -wheelDelta
+      }
+      if (!deltaY || Math.abs(deltaX) > Math.abs(deltaY)) return
+      const mode = terminal.modes.mouseTrackingMode
+      // X10 reports button presses, but leaves wheel scrolling in the viewport.
+      if (terminal.buffer.active.type === "normal" && (mode === "none" || mode === "x10")) {
+        markUserScroll()
+      }
+      trace.record(deltaY > 0 ? "wheelDown" : "wheelUp", followingOutput)
     }
-    container.addEventListener("wheel", wheel, { passive: true })
+    // xterm stops propagation after consuming a wheel event in its viewport.
+    container.addEventListener("wheel", wheel, { capture: true, passive: true })
     container.addEventListener("pointerdown", markUserScroll)
     container.addEventListener("keydown", handleScrollKey, true)
     const scrollSubscription = terminal.onScroll(() => {
@@ -972,7 +994,9 @@ export function TerminalView({
             return
         }
         const followAfterFit =
-          monitoringRef.current || (followingOutput && (atBottom() || restoringBottom))
+          monitoringRef.current ||
+          // A write can temporarily move the viewport away from the live tail.
+          (followingOutput && (atBottom() || restoringBottom || pendingWrites > 0))
         const previousCols = terminal.cols
         const previousRows = terminal.rows
         const previousWebglFit = lastWebglFit
@@ -1164,6 +1188,7 @@ export function TerminalView({
       bufferSubscription.dispose()
       parsedFindSubscription.dispose()
       resizeFindSubscription.dispose()
+      earlyResizeSubscription?.dispose()
       void detachTerminal(tab.id, attachmentId).catch(() => undefined)
       outputBatcher.dispose()
       deferredOutput = []
@@ -1178,7 +1203,7 @@ export function TerminalView({
       container.removeEventListener("focusout", handleFocusOut)
       container.removeEventListener("mousedown", preserveContextSelection, true)
       container.removeEventListener("contextmenu", handleContextMenu)
-      container.removeEventListener("wheel", wheel)
+      container.removeEventListener("wheel", wheel, true)
       drag.dispose()
       abortDragRef.current = null
       traceSnapshot.current = null

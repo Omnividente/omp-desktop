@@ -62,6 +62,7 @@ const terminalState = vi.hoisted(() => ({
     cols: number
     rows: number
     options: Record<string, unknown>
+    modes: { mouseTrackingMode: string }
     buffer: { active: MockBuffer }
   } | null,
 }))
@@ -1124,23 +1125,69 @@ it("recovers an output-induced viewport jump when following live output", () => 
   expect(terminalState.scrollToBottom).toHaveBeenCalledOnce()
 })
 
-it("does not override a user's scroll while PTY output is pending", () => {
-  const buffer = terminalState.instance!.buffer.active
+it.each([
+  ["none", { deltaX: 10, deltaY: -120 }, {}],
+  ["x10", { deltaX: 10, deltaY: -120 }, {}],
+  ["none", { deltaX: 120, deltaY: -1 }, { wheelDeltaX: -120, wheelDeltaY: 120 }],
+  ["none", {}, { wheelDeltaX: 0, wheelDeltaY: 0, wheelDelta: 120 }],
+] as const)(
+  "keeps a wheel scroll consumed by xterm while output is pending (%s, %j, %j)",
+  (mode, delta, legacy) => {
+    terminalState.instance!.modes.mouseTrackingMode = mode
+    const buffer = terminalState.instance!.buffer.active
+    const wheelSurface = document.createElement("div")
+    container.querySelector(".terminal-host")!.append(wheelSurface)
+    // xterm consumes wheel events after scrolling its viewport.
+    wheelSurface.addEventListener("wheel", (event) => event.stopPropagation())
+    act(() => {
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next\r\n") },
+      })
+      const event = new WheelEvent("wheel", { bubbles: true, ...delta })
+      for (const [key, value] of Object.entries(legacy)) {
+        Object.defineProperty(event, key, { value })
+      }
+      wheelSurface.dispatchEvent(event)
+      buffer.baseY = 31
+      buffer.viewportY = 11
+      terminalState.scrollChanged?.()
+      terminalState.writeCallbacks.shift()?.()
+    })
+    expect(buffer.viewportY).toBe(11)
+    expect(terminalState.scrollToBottom).not.toHaveBeenCalled()
+    expect(container.querySelector(".terminal-scroll-bottom")).not.toBeNull()
+  },
+)
+
+it.each([
+  ["a horizontal wheel event", { deltaX: 120 }, "none", undefined],
+  ["a predominantly horizontal wheel event", { deltaX: 120, deltaY: 1 }, "none", undefined],
+  ["a Shift-wheel event", { deltaY: -120, shiftKey: true }, "none", undefined],
+  ["a wheel event reported to the PTY", { deltaY: -120 }, "any", undefined],
+  [
+    "a wheel event with an explicitly horizontal legacy axis",
+    { deltaX: 1, deltaY: -120 },
+    "none",
+    { wheelDeltaX: { value: -120 }, wheelDeltaY: { value: 0 } },
+  ],
+] as const)("does not stop following output for %s", (_label, delta, mouseTrackingMode, legacy) => {
+  const terminal = terminalState.instance!
+  terminal.modes.mouseTrackingMode = mouseTrackingMode
+  const buffer = terminal.buffer.active
   act(() => {
     terminalState.outputListener?.({
       payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next\r\n") },
     })
-    container
-      .querySelector(".terminal-host")!
-      .dispatchEvent(new WheelEvent("wheel", { bubbles: true }))
+    const event = new WheelEvent("wheel", { bubbles: true, ...delta })
+    if (legacy) Object.defineProperties(event, legacy)
+    container.querySelector(".terminal-host")!.dispatchEvent(event)
     buffer.baseY = 31
     buffer.viewportY = 11
     terminalState.scrollChanged?.()
     terminalState.writeCallbacks.shift()?.()
   })
-  expect(buffer.viewportY).toBe(11)
-  expect(terminalState.scrollToBottom).not.toHaveBeenCalled()
-  expect(container.querySelector(".terminal-scroll-bottom")).not.toBeNull()
+  expect(buffer.viewportY).toBe(31)
+  expect(terminalState.scrollToBottom).toHaveBeenCalledOnce()
 })
 
 it("replays a new display and de-duplicates live events received while attachment is pending", async () => {
@@ -2007,6 +2054,63 @@ it("does not restore a reading anchor over a pending smooth jump to the bottom",
     terminalState.delaySmoothBottom = false
   }
 })
+
+it.each([
+  ["following output", false, 30],
+  ["reading after a wheel scroll", true, 8],
+] as const)(
+  "preserves intent across a fit between writes while %s",
+  async (_label, reading, finalY) => {
+    mockMotion(false)
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800)
+    const frames = new Map<number, FrameRequestCallback>()
+    let next = 0
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+      frames.set(++next, frame)
+      return next
+    })
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id))
+    const flush = () => {
+      for (const [id, frame] of [...frames]) {
+        frames.delete(id)
+        frame(performance.now())
+      }
+    }
+    await renderMotionTerminal()
+    act(flush)
+    const terminal = terminalState.instance!
+    const buffer = terminal.buffer.active
+    Object.assign(buffer, { viewportY: 30, baseY: 30, cursorY: 12, length: 64 })
+    act(() => terminalState.scrollChanged?.())
+    act(() => {
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("first") },
+      })
+      // Hit the batch limit to queue a second terminal.write without waiting on timers.
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq: 2, data: btoa("x".repeat(256 * 1024)) },
+      })
+    })
+    expect(terminalState.writeCallbacks).toHaveLength(2)
+    act(() => {
+      if (reading) {
+        container
+          .querySelector(".terminal-host")!
+          .dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }))
+      }
+      buffer.viewportY = 8
+      terminalState.scrollChanged?.()
+      terminalState.writeCallbacks.shift()?.()
+    })
+    await renderMotionTerminal("windows", 16)
+    act(flush)
+    expect(terminal.cols).toBe(70)
+    act(() => terminalState.writeCallbacks.shift()?.())
+    act(flush)
+    expect(buffer.viewportY).toBe(finalY)
+    expect(terminalState.registerMarker).toHaveBeenCalledTimes(reading ? 1 : 0)
+  },
+)
 
 it("counts live line feeds while a queued write follows the attachment replay", async () => {
   const baseline = await vi.mocked(attachTerminal).mock.results[0].value
