@@ -195,3 +195,67 @@ it("lets the user search two projects explicitly and opens the match in its own 
     container.remove()
   }
 })
+
+it("keeps a completed hit when newer histories move it below the next search limit", async () => {
+  vi.mocked(searchProjectDialogue).mockReset()
+  const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+  vi.mocked(searchProjectDialogue).mockResolvedValueOnce({
+    hits: [{ path: session.filePath, role: "user", excerpt: "fixture result", anchor }],
+    scannedSessions: 1,
+    partialSessions: 0,
+    skippedSessions: 0,
+  })
+  const container = document.createElement("div")
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const onRead = vi.fn()
+  const onClose = vi.fn()
+  const view = (sessions: SessionSummary[]) => (
+    <ProjectDialogueSearchDialog
+      language="en"
+      workspace={workspace}
+      workspaces={[workspace]}
+      sessions={sessions}
+      onClose={onClose}
+      onRead={onRead}
+    />
+  )
+  const newer = Array.from({ length: 20 }, (_, index) => ({
+    ...session,
+    id: "newer-" + index,
+    filePath: "/state/newer-" + index + ".jsonl",
+    updatedAt: index + 2,
+  }))
+  const hit = () => container.querySelector<HTMLButtonElement>(".project-dialogue-hit")
+  try {
+    act(() => root.render(view([session])))
+    const input = container.querySelector("input")!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "fixture",
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>("button[type=submit]")!.click(),
+    )
+    expect(hit()).not.toBeNull()
+    expect(hit()!.textContent).toContain("fixture result")
+
+    act(() => root.render(view([session, ...newer])))
+    expect(hit()).not.toBeNull()
+    expect(hit()!.textContent).toContain("fixture result")
+    expect(container.textContent).not.toContain("The session changed")
+    act(() => hit()!.click())
+    expect(onRead).toHaveBeenCalledExactlyOnceWith(workspace, session, "fixture", anchor)
+    expect(searchProjectDialogue).toHaveBeenCalledTimes(1)
+
+    act(() => root.render(view(newer)))
+    expect(hit()).toBeNull()
+    expect(container.textContent).toContain("The session changed")
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+  }
+})

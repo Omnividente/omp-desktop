@@ -111,10 +111,13 @@ export function ProjectDialogueSearchDialog({
       if (!current || !sameWorkspace(current, group.workspace)) return []
       return (group.result?.hits ?? []).flatMap((hit) => {
         const expected = group.sessions.find((session) => session.filePath === hit.path)
+        // The limit selects which sessions to scan at submission, not which
+        // completed hits survive a refresh of the recent list.
         const session =
           expected &&
-          candidates.find(
+          sessions.find(
             (item) =>
+              item.hasMessages &&
               item.projectKey === current.key &&
               item.filePath === hit.path &&
               item.id === expected.id &&
