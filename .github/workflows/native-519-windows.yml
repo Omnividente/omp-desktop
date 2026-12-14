@@ -15,15 +15,10 @@ jobs:
       matrix:
         include:
           - kind: head
-            sha: 204aea68cf4c0eedefee71233061f8c718fc753c
-            tree: 3af37748625709bd508ce4979e09fe3970520ee1
-            parent: 4adf4b9f38f17d484cba71d1bfd38a0d7b87f694
-            baseDepth: 2
-          - kind: head
-            sha: b0860380eea339603130dd232acb9ffab5cfeb6c
-            tree: 7a5f590bd5446ea170d8c47e486b7165b0ed9231
-            parent: 204aea68cf4c0eedefee71233061f8c718fc753c
-            baseDepth: 3
+            sha: f6206d0708630cd85ed82ff96eb082f156682248
+            tree: ce43a22c4adb2c74dcd18f9ec2415006107f68c0
+            parent: 3729b2e9cb73aacced820c1c80d7fc371cb467c7
+            baseDepth: 4
     env:
       PROOF_KIND: ${{ matrix.kind }}
       PROOF_BASE: ${{ matrix.sha }}
@@ -34,7 +29,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ env.PROOF_BASE }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -218,6 +213,8 @@ jobs:
               gate("go");note("stream-start");burst(542,15);note("stream-end");
               gate("check");burst(589,32);note("check");
               gate("append");burst(626,15);note("append");
+              gate("queued");burst(637,10);note("queued");
+              gate("more");burst(645,15);note("more");
               gate("finish");poll(200);note("finish");while(true)poll(100);
             }
           }
@@ -225,7 +222,7 @@ jobs:
           $csc = (Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
           & $csc /nologo /target:exe /r:System.Drawing.dll ("/out:" + (Join-Path $env:RUNNER_TEMP 'omp-proof.exe')) $source
           if ($LASTEXITCODE -ne 0) { throw 'Fixture did not compile' }
-      - name: Stage read-only CDP observer
+      - name: Stage CDP observer and one-shot parser backpressure probe
         shell: pwsh
         run: |
           $harness = Join-Path $env:RUNNER_TEMP 'terminal-519.mjs'
@@ -408,15 +405,38 @@ jobs:
               stamp("end");watching=false;domObserver.disconnect();cancelAnimationFrame(raf);internal?.dispose();
               return {frames,internal:!!internal,timeline};
             };
+            // After the ordinary wheel/reflow tests only, hold the first real ConPTY
+            // SGR in xterm's public async parser API. Returning false passes it on
+            // unchanged. No writes, callbacks, wheel data or app state are injected.
+            let hook,release,used=false,expired=false,parsed=0;
+            term.onWriteParsed(()=>parsed++);
+            const queue=()=>{
+              const w=term._core?._writeBuffer;
+              const callbacks=Array.isArray(w?._callbacks)&&Number.isInteger(w._bufferOffset)
+                ? w._callbacks.slice(w._bufferOffset).filter(fn=>typeof fn==="function").length : null;
+              return {queued:w?._pendingData??null,callbacks,held:!!release,expired,parsed};
+            };
+            const arm=()=>{
+              if(hook)throw Error("Parser probe already armed");
+              hook=term.parser.registerCsiHandler({final:"m"},()=>{
+                if(used)return false;
+                used=true;
+                return new Promise(resolve=>{
+                  const timer=setTimeout(()=>{expired=true;release()},8000);
+                  release=()=>{clearTimeout(timer);release=undefined;resolve(false)};
+                });
+              });
+            };
             elem.addEventListener("wheel",e=>{
               const a={t:Date.now(),trusted:e.isTrusted,delta:e.deltaY,dx:e.deltaX,shift:e.shiftKey,mode:e.deltaMode,
-                wd:e.wheelDelta??null,wx:e.wheelDeltaX??null,wy:e.wheelDeltaY??null,queued:term._core?._writeBuffer?._pendingData??null,
+                wd:e.wheelDelta??null,wx:e.wheelDeltaX??null,wy:e.wheelDeltaY??null,...queue(),
                 y:term.buffer.active.viewportY,base:term.buffer.active.baseY};
               events.push(a);
               setTimeout(()=>{a.prevented=e.defaultPrevented;a.after=term.buffer.active.viewportY},0);
             },{passive:true,capture:true});
             elem.parentElement.addEventListener("wheel",()=>bubbled++,{passive:true});
-            window.proof519={read,marks,events,watch,stop,trace:()=>snapshot(),sample:()=>{
+            window.proof519={read,marks,events,watch,stop,queue,arm,resume:()=>release(),unhook:()=>hook.dispose(),
+              trace:()=>snapshot(),sample:()=>{
               const trace=snapshot();
               return {...read(),following:trace.at(-1).following,wheelUp:trace.reduce((n,x)=>n+x.wheelUp,0),bubbled};
             }};
@@ -536,6 +556,42 @@ jobs:
               ? moved&&mixed.button&&!mixed.following&&diagonal.prevented
               : !moved&&mixed.y===mixed.base&&mixed.following&&!mixed.button);
             console.log("NATIVE_519_AXES",JSON.stringify({vertical:data.events[0],nativeX,extra,normalizedUp,moved,mixedValid}));
+            stage="controlled ConPTY write / trusted WebView2 mixed wheel";
+            assert(normalizedUp&&mixedValid,"No Chromium mixed-axis vertical normalization");
+            await click(".terminal-scroll-bottom");await pause(450);
+            const state=()=>run(()=>({...proof519.sample(),...proof519.queue(),ne:proof519.events.length,nr:proof519.marks.length}));
+            const live=await state();
+            assert(live.end===626&&live.following&&!live.button&&live.y===live.base&&live.queued===0&&live.callbacks===0);
+            await run(()=>proof519.arm());
+            await trigger("queued");await phase("queued");
+            const blocked=await wait("real parser backpressure",async()=>{
+              const s=await state();return s.held&&s.queued>0&&s.callbacks>0&&s;
+            },4500);
+            assert(blocked.following&&blocked.y===blocked.base&&!blocked.button);
+            await send("Input.dispatchMouseEvent",{type:"mouseWheel",x:x/g.ratio,y:y/g.ratio,deltaX:120,deltaY:-1});
+            await pause(380);
+            const reading=await state();
+            const hits=await run(n=>proof519.events.slice(n),live.ne);
+            const event=hits[0];
+            assert(reading.held&&!reading.expired,"Parser hold expired before wheel settled");
+            await run(()=>proof519.resume());
+            await until(637);await pause(400);
+            const drained=await state();
+            await run(()=>proof519.unhook());
+            await trigger("more");await phase("more");await until(645);await pause(400);
+            const later=await state();
+            const paints=await run(n=>proof519.marks.slice(n),reading.nr);
+            const different=paints.filter(m=>m.y!==reading.y||m.root!==reading.root);
+            console.log("NATIVE_519_QUEUED",JSON.stringify({controlled:"xterm async SGR",live,blocked,hits,reading,drained,later,
+              paints:paints.length,other:different.length,firstOther:different[0]}));
+            assert(hits.length===1&&event.trusted&&!event.shift&&event.prevented&&event.held&&event.queued>0&&event.callbacks>0);
+            assert(event.dx>0&&event.delta<0&&Math.abs(event.dx)>Math.abs(event.delta)&&event.wx<0&&event.wy>0&&-event.wx===event.wy);
+            assert(event.y===event.base&&reading.y<event.y&&reading.root>0);
+            assert([reading,drained,later].every(s=>s.ne===live.ne+1&&s.wheelUp===live.wheelUp+1&&s.button&&!s.following&&
+              s.y===reading.y&&s.root===reading.root&&s.dom===reading.root&&s.y<s.base&&!s.expired));
+            assert([drained,later].every(s=>!s.held&&s.queued===0&&s.callbacks===0&&s.parsed>reading.parsed));
+            assert(drained.base>reading.base&&later.base>drained.base&&later.end===645&&later.parsed>drained.parsed);
+            assert.equal(different.length,0,"Reading row changed while draining or appending output");
             await trigger("finish");await phase("finish");
             const records=await log("pty");
             const get=label=>Number(records.find(row=>row[0]===label)[1]);
@@ -581,7 +637,7 @@ jobs:
             const otherDom=browser.timeline.filter(s=>s.dom&&s.dom!==start.root);
             console.log("NATIVE_519_SUSPECT",JSON.stringify({wrong:wrong.slice(0,5),otherDom:otherDom.slice(0,10)}));
             // A live burst is required. The private xterm queue snapshot is best-effort, not proof of an unparsed write.
-            const proof={...meta,ptys,inputRecords,resize,source:"offline-cli-19.6.0",events:events.length,
+            const proof={...meta,ptys,inputRecords,resize,source:"ConPTY-fixture-reporting-19.6.0",events:events.length,
               trusted:events.every(e=>e.trusted&&e.delta<0&&!e.shift),overlap:[...events,narrow,wide].every(e=>active(e.t)),
               pending:events.filter(e=>e.queued>0).length,pendingAvailable:events.some(e=>e.queued!==null),
               traceWheelUp:check.wheelUp,bubbled:check.bubbled,roots:readings.map(s=>s.root),counts:readings.map(s=>s.count),
@@ -605,7 +661,7 @@ jobs:
             assert(start.root>0&&readings.every(s=>s.root===start.root&&s.button&&!s.following&&s.y<s.base));
             assert.equal(check.wheelUp,events.length);
             assert.equal(horizontal.wheelUp,check.wheelUp);
-            assert.equal(mixed.wheelUp,check.wheelUp);
+            assert.equal(mixed.wheelUp,horizontal.wheelUp+Number(normalizedUp));
             assert.equal(proof.counter,proof.hardFeeds);
             assert.equal(proof.counter,47);
             assert(proof.buttonJump&&proof.follow&&proof.shiftPreserved&&proof.horizontalPreserved);
