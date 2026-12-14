@@ -324,7 +324,7 @@ if($env:SMOKE_SCREENSHOT){
 }
 async function cdpOwner(app, port) {
   return ps(
-    `$connections=@(Get-NetTCPConnection -State Listen -LocalPort ([int]$env:SMOKE_PORT) -ErrorAction SilentlyContinue); if($connections.Count -eq 0){ ConvertTo-Json -InputObject $null; exit }; $owners=@(); foreach($c in $connections){ if($c.LocalAddress -ne '127.0.0.1' -and $c.LocalAddress -ne '::1'){ throw 'CDP not loopback' }; $owner=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.OwningProcess); if($owner.Name -ine 'msedgewebview2.exe'){throw 'Not WebView2'}; $p=$owner; $found=$false; for($n=0;$n -lt 20 -and $p;$n++){ if($p.ProcessId -eq [int]$env:SMOKE_PID){$found=$true;break}; $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) }; if(-not $found){throw 'Foreign CDP listener'}; $owners+= [pscustomobject]@{pid=$owner.ProcessId;parentPid=$owner.ParentProcessId;path=$owner.ExecutablePath;address=$c.LocalAddress;port=$c.LocalPort} }; ConvertTo-Json -InputObject $owners -Compress`,
+    `$connections=@(Get-NetTCPConnection -State Listen -LocalPort ([int]$env:SMOKE_PORT) -ErrorAction SilentlyContinue); if($connections.Count -eq 0){ return 'null' }; $owners=@(); foreach($c in $connections){ if($c.LocalAddress -ne '127.0.0.1' -and $c.LocalAddress -ne '::1'){ throw 'CDP not loopback' }; $owner=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.OwningProcess); if($owner.Name -ine 'msedgewebview2.exe'){throw 'Not WebView2'}; $p=$owner; $found=$false; for($n=0;$n -lt 20 -and $p;$n++){ if($p.ProcessId -eq [int]$env:SMOKE_PID){$found=$true;break}; $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) }; if(-not $found){throw 'Foreign CDP listener'}; $owners+= [pscustomobject]@{pid=$owner.ProcessId;parentPid=$owner.ParentProcessId;path=$owner.ExecutablePath;address=$c.LocalAddress;port=$c.LocalPort} }; ConvertTo-Json -InputObject $owners -Compress`,
     { SMOKE_PID: String(app.child.pid), SMOKE_PORT: String(port) },
   )
 }
@@ -505,6 +505,8 @@ async function start(binary, label) {
     ),
     "Native restart reused a previous process",
   )
+  const webview2 = await cdpOwner(app, port)
+  requireThat(Array.isArray(webview2) && webview2.length > 0, "Missing owned WebView2 listener at identity capture")
   const identity = {
     label,
     ...window,
@@ -514,7 +516,7 @@ async function start(binary, label) {
     identifier,
     name,
     target: { id: targets.id, url: targets.url, title: targets.title },
-    webview2: await cdpOwner(app, port),
+    webview2,
   }
   await jsonProof(`${label}-identity.json`, identity)
   result.launches.push(identity)
