@@ -56,6 +56,7 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80
     rows = 24
     modes = { bracketedPasteMode: false, mouseTrackingMode: "none" }
+    parser = { registerCsiHandler: () => ({ dispose() {} }) }
     onLineFeed() {
       return { dispose() {} }
     }
