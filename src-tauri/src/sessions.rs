@@ -22,7 +22,7 @@ use std::{
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::AppHandle;
@@ -33,6 +33,8 @@ pub(crate) const TITLE_SLOT_BYTES: usize = 256;
 const CODEX_DISCOVERY_MAX_LINES: usize = 80;
 const CODEX_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
 const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;
+// An oversized parent still participates in exact lookups, but is never kept in the cache.
+const MAX_CACHED_CODEX_PARENT_BYTES: usize = 1024;
 const TRANSCRIPT_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 const TRANSCRIPT_TAIL_BYTES: usize = 12 * 1024 * 1024;
 const PROJECT_DIALOGUE_MAX_SESSIONS: usize = 20;
@@ -54,10 +56,51 @@ struct SessionFileStamp {
 }
 
 #[derive(Clone)]
+struct ParsedSessionSummary {
+    // Contains the local title or the original fallback, never an index overlay.
+    summary: SessionSummary,
+    codex_parent_id: Option<String>,
+}
+
+impl ParsedSessionSummary {
+    fn with_names(mut self, names: &HashMap<String, String>) -> SessionSummary {
+        if let Some(title) = self.codex_parent_id.as_ref().and_then(|id| names.get(id)) {
+            self.summary.title.clone_from(title);
+        }
+        self.summary
+    }
+}
+
+#[derive(Clone)]
 struct CachedSessionSummary {
     stamp: SessionFileStamp,
-    summary: SessionSummary,
+    parsed: Arc<ParsedSessionSummary>,
     thread_names_stamp: u64,
+}
+
+impl CachedSessionSummary {
+    fn for_path(&self, path: &Path, names_stamp: u64) -> ParsedSessionSummary {
+        let mut parsed = self.parsed.as_ref().clone();
+        if self.thread_names_stamp != names_stamp {
+            // Index changes used to reparse the file, including resolving cwd aliases.
+            // Keep that identity refresh outside the cache lock without reading JSONL.
+            parsed.summary.project_key = path_key(&parsed.summary.cwd);
+            parsed.summary.file_path = path.to_string_lossy().into_owned();
+            let refreshed = Arc::new(parsed.clone());
+            let mut cache = session_summary_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // A concurrent scan may have evicted or replaced this exact snapshot.
+            if let Some(current) = cache
+                .get_mut(path)
+                .filter(|entry| Arc::ptr_eq(&entry.parsed, &self.parsed))
+            {
+                current.parsed = refreshed;
+                current.thread_names_stamp = names_stamp;
+            }
+        }
+        parsed
+    }
 }
 
 static SESSION_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedSessionSummary>>> =
@@ -103,40 +146,49 @@ fn parse_session_cached(
     names_stamp: u64,
 ) -> Result<Option<SessionSummary>, String> {
     let stamp = session_file_stamp(path)?;
-    if let Some(summary) = session_summary_cache()
+    let cached = session_summary_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(path)
-        .filter(|cached| cached.stamp == stamp && cached.thread_names_stamp == names_stamp)
-        .map(|cached| cached.summary.clone())
-    {
+        .filter(|cached| cached.stamp == stamp)
+        .cloned();
+    if let Some(cached) = cached {
         // Metadata remains readable under some sharing locks or permission changes.
         fs::File::open(path)
             .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
-        return Ok(Some(summary));
+        return Ok(Some(
+            cached.for_path(path, names_stamp).with_names(thread_names),
+        ));
     }
 
-    let mut summary = parse_session_with_names(path, thread_names)?;
-    if let Some(summary) = summary.as_mut() {
+    let mut parsed = read_session_summary(path)?;
+    if let Some(parsed) = parsed.as_mut() {
         // Reuse the discovery stamp; no extra file reads or directory traversal.
-        summary.file_size_bytes = Some(stamp.size);
+        parsed.summary.file_size_bytes = Some(stamp.size);
     }
+    let cacheable = parsed.as_ref().filter(|parsed| {
+        parsed
+            .codex_parent_id
+            .as_ref()
+            .is_none_or(|id| id.len() <= MAX_CACHED_CODEX_PARENT_BYTES)
+    });
     let mut cache = session_summary_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(summary) = summary.as_ref() {
+    if let Some(parsed) = cacheable {
         cache.insert(
             path.to_path_buf(),
             CachedSessionSummary {
                 stamp,
-                summary: summary.clone(),
+                parsed: Arc::new(parsed.clone()),
                 thread_names_stamp: names_stamp,
             },
         );
     } else {
         cache.remove(path);
     }
-    Ok(summary)
+    drop(cache);
+    Ok(parsed.map(|parsed| parsed.with_names(thread_names)))
 }
 
 pub fn build_bootstrap(
@@ -1734,7 +1786,9 @@ pub(crate) fn read_scoped_project_dialogue(
     }
     // Both metadata and dialogue come from the same captured bytes. Never attach
     // a matching summary read from a previous file to a replacement's messages.
-    let session = parse_session_regions(&path, &load_codex_thread_names(), &regions)?
+    let names = load_codex_thread_names();
+    let session = parse_session_regions(&path, &regions)?
+        .map(|parsed| parsed.with_names(&names))
         .filter(|session| {
             session.id == scope.session_id
                 && session.cwd == scope.cwd
@@ -2025,7 +2079,9 @@ pub(crate) fn read_verified_session_transcript(
     {
         return Err(unverified());
     }
-    let session = parse_session_regions(&path, &load_codex_thread_names(), &regions)?
+    let names = load_codex_thread_names();
+    let session = parse_session_regions(&path, &regions)?
+        .map(|parsed| parsed.with_names(&names))
         .filter(|session| {
             session.id == expected.id
                 && session.cwd == expected.cwd
@@ -2801,6 +2857,8 @@ fn read_transcript_regions_from_file(
     tail_limit: usize,
     observe_whole_stamp: bool,
 ) -> Result<TranscriptRegions, String> {
+    #[cfg(test)]
+    TEST_TRANSCRIPT_REGION_READS.set(TEST_TRANSCRIPT_REGION_READS.get() + 1);
     if prefix_limit == 0 || tail_limit == 0 {
         return Err("Лимиты чтения транскрипта должны быть больше нуля".to_owned());
     }
@@ -5239,17 +5297,22 @@ fn restorable_session_model(
     }
 }
 
+#[cfg(test)]
 fn parse_session_with_names(
     path: &Path,
     thread_names: &HashMap<String, String>,
 ) -> Result<Option<SessionSummary>, String> {
+    Ok(read_session_summary(path)?.map(|parsed| parsed.with_names(thread_names)))
+}
+
+fn read_session_summary(path: &Path) -> Result<Option<ParsedSessionSummary>, String> {
     let regions = read_transcript_regions(
         path,
         SESSION_SUMMARY_REGION_BYTES,
         SESSION_SUMMARY_REGION_BYTES,
         true,
     )?;
-    parse_session_regions(path, thread_names, &regions)
+    parse_session_regions(path, &regions)
 }
 
 fn transcript_snapshot_end(regions: &TranscriptRegions) -> u64 {
@@ -5265,9 +5328,8 @@ fn transcript_snapshot_end(regions: &TranscriptRegions) -> u64 {
 
 fn parse_session_regions(
     path: &Path,
-    thread_names: &HashMap<String, String>,
     regions: &TranscriptRegions,
-) -> Result<Option<SessionSummary>, String> {
+) -> Result<Option<ParsedSessionSummary>, String> {
     #[derive(serde::Deserialize)]
     struct RecordType<'a> {
         #[serde(rename = "type", borrow)]
@@ -5438,12 +5500,11 @@ fn parse_session_regions(
         .or(session_title)
         .filter(|value| !value.trim().is_empty())
         .filter(|value| !is_synthetic_codex_text(value));
-    let indexed_title = codex_parent_id.and_then(|id| thread_names.get(&id).cloned());
+    let codex_parent_id = codex_parent_id.filter(|_| local_title.is_none());
 
     let mut summary = SessionSummary {
         id,
         title: local_title
-            .or(indexed_title)
             .or(fallback_title)
             .unwrap_or_else(|| "Новая сессия".to_owned()),
         pinned_title: None,
@@ -5476,7 +5537,10 @@ fn parse_session_regions(
     {
         summary.saved_schedule = saved_schedule;
     }
-    Ok(Some(summary))
+    Ok(Some(ParsedSessionSummary {
+        summary,
+        codex_parent_id,
+    }))
 }
 
 fn read_codex_discovery_prefix(path: &Path) -> Result<String, String> {
@@ -6059,6 +6123,7 @@ static CODEX_INDEX_CACHE: LazyLock<Mutex<Option<CachedCodexIndex>>> =
 
 #[cfg(test)]
 thread_local! {
+    static TEST_TRANSCRIPT_REGION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // A per-test-thread seam avoids consulting the real user profile or sharing
     // a process-wide environment override with concurrently running tests.
     static TEST_CODEX_THREAD_NAMES: std::cell::RefCell<Option<HashMap<String, String>>> =
@@ -7916,6 +7981,179 @@ mod tests {
             .iter()
             .any(|entry| entry.text.contains("later words")));
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn session_summary_cache_projects_current_codex_titles_without_region_reads() {
+        // Scans evict entries outside their own root. Keep this direct cache series together.
+        let _guard = IMPORT_TRANSACTION_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let mut names = HashMap::from([("other".to_owned(), "Alpha".to_owned())]);
+        let mut paths = Vec::new();
+        for (index, (parent, header, slot)) in [
+            ("codex:linked", " ", ""),
+            ("codex:linked", "Local", " "),
+            ("codex:linked", "Ignored", "# AGENTS.md instructions"),
+            ("codex:linked ", "", ""),
+            ("", "", ""),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let path = root.path().join(format!("{index}.jsonl"));
+            let session = serde_json::json!({"type":"session","id":"fixture","cwd":root.path(),"parentSession":parent,"title":header});
+            let title = serde_json::json!({"type":"title","title":slot});
+            fs::write(&path, format!("{title}\n{session}\n{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"Fallback\"}}}}\n")).unwrap();
+            paths.push(path);
+        }
+        let check = |names: &HashMap<String, String>, linked: &str| {
+            let stamp = super::thread_names_stamp(names);
+            for (path, expected) in paths
+                .iter()
+                .zip([linked, "Local", linked, "Fallback", "Fallback"])
+            {
+                let session = super::parse_session_cached(path, names, stamp)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(session.title, expected, "{}", path.display());
+            }
+        };
+        let before = super::TEST_TRANSCRIPT_REGION_READS.get();
+        check(&names, "Fallback");
+        let warm = super::TEST_TRANSCRIPT_REGION_READS.get();
+        assert_eq!(warm - before, paths.len());
+        names.insert("other".into(), "Beta".into());
+        check(&names, "Fallback");
+        assert_eq!(
+            super::TEST_TRANSCRIPT_REGION_READS.get(),
+            warm,
+            "unrelated rename"
+        );
+        names.insert("linked".into(), "One".into());
+        check(&names, "One");
+        names.insert("linked".into(), "Two".into());
+        check(&names, "Two");
+        names.remove("linked");
+        check(&names, "Fallback");
+        assert_eq!(super::TEST_TRANSCRIPT_REGION_READS.get(), warm);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_summary_cache_refreshes_path_identity_on_index_change() {
+        use std::os::unix::fs::symlink;
+
+        let _guard = IMPORT_TRANSACTION_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let alias = root.path().join("alias");
+        let target = root.path().join("project");
+        fs::create_dir(&target).unwrap();
+        symlink(root.path(), &alias).unwrap();
+        let path = root.path().join("session.jsonl");
+        let header = serde_json::json!({"type":"session","id":"fixture","cwd":alias});
+        fs::write(&path, format!("{header}\n")).unwrap();
+        let read = |path: &Path, names: &HashMap<String, String>| {
+            super::parse_session_cached(path, names, super::thread_names_stamp(names))
+                .unwrap()
+                .unwrap()
+        };
+        let first = read(&path, &HashMap::new());
+        assert_eq!(first.project_key, path_key(root.path().to_str().unwrap()));
+        let warm = super::TEST_TRANSCRIPT_REGION_READS.get();
+        fs::remove_file(alias.as_path()).unwrap();
+        symlink(&target, &alias).unwrap();
+        let names = HashMap::from([("other".into(), "New".into())]);
+        let spelling = root.path().join(".").join("session.jsonl");
+        for _ in 0..2 {
+            let hit = read(&spelling, &names);
+            assert_eq!(hit.project_key, path_key(target.to_str().unwrap()));
+            assert_eq!(hit.file_path, spelling.to_str().unwrap());
+        }
+        assert_eq!(super::TEST_TRANSCRIPT_REGION_READS.get(), warm);
+    }
+
+    #[test]
+    fn session_summary_cache_does_not_retain_oversized_codex_keys() {
+        let _guard = IMPORT_TRANSACTION_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let id = "k".repeat(1025);
+        let names = HashMap::from([
+            (id.clone(), "Exact".into()),
+            (id[..1024].to_owned(), "Wrong".into()),
+        ]);
+        let stamp = super::thread_names_stamp(&names);
+        for (title, expected, reads) in [("", "Exact", 2), ("Local", "Local", 1)] {
+            let path = root.path().join(format!("{expected}.jsonl"));
+            let header = serde_json::json!({"type":"session","id":"fixture","cwd":root.path(),"title":title,"parentSession":format!("codex:{id}")});
+            fs::write(&path, format!("{header}\n")).unwrap();
+            let before = super::TEST_TRANSCRIPT_REGION_READS.get();
+            for _ in 0..2 {
+                let summary = super::parse_session_cached(&path, &names, stamp)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(summary.title, expected);
+            }
+            assert_eq!(super::TEST_TRANSCRIPT_REGION_READS.get() - before, reads);
+        }
+    }
+
+    #[test]
+    fn session_summary_cache_late_path_refresh_cannot_overwrite_a_replacement() {
+        let _guard = IMPORT_TRANSACTION_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.jsonl");
+        let names = HashMap::new();
+        let stamp = super::thread_names_stamp(&names);
+        let write = |id: &str| {
+            let header = serde_json::json!({"type":"session","id":id,"cwd":root.path()});
+            fs::write(&path, format!("{header}\n")).unwrap();
+            let session = super::parse_session_cached(&path, &names, stamp)
+                .unwrap()
+                .unwrap();
+            assert_eq!(session.id, id);
+        };
+        write("old");
+        let pending = super::session_summary_cache().lock().unwrap()[&path].clone();
+        write("replacement");
+        // Finish a delayed hit after another caller has replaced the cache entry.
+        pending.for_path(&path, stamp.wrapping_add(1));
+        let cache = super::session_summary_cache().lock().unwrap();
+        assert_eq!(cache[&path].parsed.summary.id, "replacement");
+        assert_eq!(cache[&path].thread_names_stamp, stamp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn session_summary_cache_still_opens_the_file_after_an_index_change() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let _guard = IMPORT_TRANSACTION_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.jsonl");
+        let header = serde_json::json!({"type":"session","id":"fixture","cwd":root.path()});
+        fs::write(&path, format!("{header}\n")).unwrap();
+        let read =
+            |names| super::parse_session_cached(&path, &names, super::thread_names_stamp(&names));
+        read(HashMap::new()).unwrap().unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let names = HashMap::from([("other".into(), "New".into())]);
+        assert!(read(names.clone()).is_err());
+        drop(locked);
+        assert_eq!(read(names).unwrap().unwrap().id, "fixture");
     }
 
     #[test]
