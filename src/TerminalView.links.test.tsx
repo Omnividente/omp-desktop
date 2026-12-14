@@ -248,6 +248,152 @@ function scrollIntoHistory() {
   })
 }
 
+const clearTerminalHistory = "\x1b[H\x1b[2J\x1b[3J"
+
+function indexedOutput(first: number, last: number) {
+  return Array.from(
+    { length: last - first + 1 },
+    (_, index) => "row " + (first + index) + "\r\n",
+  ).join("")
+}
+
+it.each(["single", "split"] as const)(
+  "does not resume live follow after a %s history repaint while reading",
+  async (kind) => {
+    await output(indexedOutput(1, 90), 1)
+    scrollIntoHistory()
+    expect(container.querySelector(".terminal-scroll-bottom")).not.toBeNull()
+    if (kind === "split") {
+      await output(clearTerminalHistory, 2)
+      expect(terminal.buffer.active.baseY).toBe(0)
+      expect(container.querySelector(".terminal-scroll-bottom")).toBeNull()
+      await output(indexedOutput(1, 90), 3)
+    } else {
+      await output(clearTerminalHistory + indexedOutput(1, 90), 2)
+    }
+    const buffer = terminal.buffer.active
+    expect(buffer.baseY).toBeGreaterThan(0)
+    expect(buffer.viewportY).toBe(0)
+    expect(buffer.getLine(0)?.translateToString(true)).toBe("row 1")
+    const jump = container.querySelector<HTMLButtonElement>(".terminal-scroll-bottom")!
+    expect(jump).not.toBeNull()
+    await output(indexedOutput(91, 110), kind === "split" ? 4 : 3)
+    expect(buffer.viewportY).toBe(0)
+    act(() => jump.click())
+    await output(indexedOutput(111, 130), kind === "split" ? 5 : 4)
+    expect(buffer.viewportY).toBe(buffer.baseY)
+    expect(container.querySelector(".terminal-scroll-bottom")).toBeNull()
+  },
+)
+
+it("still follows a repaint after the reader deliberately wheels down on the cleared screen", async () => {
+  await output(indexedOutput(1, 90), 1)
+  scrollIntoHistory()
+  await output(clearTerminalHistory, 2)
+  act(() => {
+    container
+      .querySelector(".terminal-host")!
+      .dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 }))
+  })
+  await output(indexedOutput(1, 90), 3)
+  expect(terminal.buffer.active.baseY).toBeGreaterThan(0)
+  expect(terminal.buffer.active.viewportY).toBe(terminal.buffer.active.baseY)
+})
+
+it("keeps reading through split CSI bytes and a short repaint before scrollback exists", async () => {
+  await output(indexedOutput(1, 90), 1)
+  scrollIntoHistory()
+  await output("\x1b[H\x1b[2J\x1b[", 2)
+  await output("3J" + indexedOutput(1, 5), 3)
+  expect(terminal.buffer.active.baseY).toBe(0)
+  await output(indexedOutput(6, 90), 4)
+  expect(terminal.buffer.active.baseY).toBeGreaterThan(0)
+  expect(terminal.buffer.active.viewportY).toBe(0)
+  expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("row 1")
+})
+
+it("keeps live follow through separated history clearing and output", async () => {
+  await output(indexedOutput(1, 90), 1)
+  await output(clearTerminalHistory, 2)
+  await output(indexedOutput(1, 90), 3)
+  expect(terminal.buffer.active.baseY).toBeGreaterThan(0)
+  expect(terminal.buffer.active.viewportY).toBe(terminal.buffer.active.baseY)
+})
+
+it("does not mistake a temporary alternate screen during a repaint for a return to the bottom", async () => {
+  await output(indexedOutput(1, 90), 1)
+  scrollIntoHistory()
+  await output(clearTerminalHistory, 2)
+  await output("\x1b[?1049hfullscreen", 3)
+  expect(terminal.buffer.active.type).toBe("alternate")
+  await output("\x1b[?1049l", 4)
+  await output(indexedOutput(1, 90), 5)
+  expect(terminal.buffer.active.baseY).toBeGreaterThan(0)
+  expect(terminal.buffer.active.viewportY).toBe(0)
+})
+
+it.each(["End", "PageDown", "Enter", "a"])(
+  "resumes follow after deliberately using %s on a cleared terminal",
+  async (key) => {
+    await output(indexedOutput(1, 90), 1)
+    scrollIntoHistory()
+    await output(clearTerminalHistory, 2)
+    act(() => {
+      container
+        .querySelector(".xterm-helper-textarea")!
+        .dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }))
+    })
+    await output(indexedOutput(1, 90), 3)
+    expect(terminal.buffer.active.baseY).toBeGreaterThan(0)
+    expect(terminal.buffer.active.viewportY).toBe(terminal.buffer.active.baseY)
+  },
+)
+
+it.each([
+  [{ key: "v", code: "KeyV", ctrlKey: true }, "\x16"],
+  [{ key: "Insert", code: "Insert", shiftKey: true }, "\x16"],
+  [{ key: "д", code: "KeyL", ctrlKey: true }, "\x0c"],
+] as const)(
+  "follows after an explicit agent shortcut %j without inserting twice",
+  async (key, data) => {
+    await output(indexedOutput(1, 90), 1)
+    scrollIntoHistory()
+    await output(clearTerminalHistory, 2)
+    vi.mocked(writeTerminal).mockClear()
+    act(() => {
+      container
+        .querySelector(".xterm-helper-textarea")!
+        .dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...key }))
+    })
+    expect(writeTerminal).toHaveBeenCalledExactlyOnceWith(tab.id, data)
+    await output(indexedOutput(1, 90), 3)
+    expect(terminal.buffer.active.viewportY).toBe(terminal.buffer.active.baseY)
+  },
+)
+
+it.each(["IME", "cancelled"])(
+  "does not resume follow from a %s key with no committed input",
+  async (kind) => {
+    await output(indexedOutput(1, 90), 1)
+    scrollIntoHistory()
+    await output(clearTerminalHistory, 2)
+    act(() => {
+      const field = container.querySelector(".xterm-helper-textarea")!
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: kind === "IME" ? "Enter" : "End",
+        keyCode: kind === "IME" ? 229 : 35,
+      })
+      if (kind === "cancelled") event.preventDefault()
+      field.dispatchEvent(event)
+    })
+    await output(indexedOutput(1, 90), 3)
+    expect(terminal.buffer.active.baseY).toBeGreaterThan(0)
+    expect(terminal.buffer.active.viewportY).toBe(0)
+  },
+)
+
 it.each([47, 1047, 1049])(
   "preserves normal history after alternate-screen mode %i",
   async (mode) => {
