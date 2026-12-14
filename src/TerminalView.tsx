@@ -427,7 +427,8 @@ export function TerminalView({
       setInputSelectionArmed(false)
     }
     let connectionFailed = false
-    const sendInput = (data: string) => {
+    let onExplicitTerminalInput: (() => void) | undefined
+    const sendInput = (data: string, explicit = false) => {
       if (
         connectionFailed ||
         exitHandled ||
@@ -436,6 +437,7 @@ export function TerminalView({
         monitoringRef.current
       )
         return
+      if (explicit) onExplicitTerminalInput?.()
       void writeTerminal(tab.id, data).catch((error) => {
         onErrorRef.current(errorMessage(error, languageRef.current))
       })
@@ -493,7 +495,7 @@ export function TerminalView({
         // paste event so it cannot also insert a second copy of the same text.
         clearArmedSelection()
         terminal.clearSelection()
-        sendInput(event.shiftKey && modifier ? "\x1b[118;6u" : "\x16")
+        sendInput(event.shiftKey && modifier ? "\x1b[118;6u" : "\x16", true)
         return consume()
       }
 
@@ -532,7 +534,7 @@ export function TerminalView({
       if (selectAllArmedRef.current) clearArmedSelection()
       const shortcut = terminalShortcutInput(event, tab.kind === "agent")
       if (shortcut !== null) {
-        sendInput(shortcut)
+        sendInput(shortcut, true)
         return consume()
       }
       return true
@@ -685,8 +687,44 @@ export function TerminalView({
     }
     const position = terminalReadingPosition(terminal, () => syncScrollPosition())
     beforeRendererResize = position.beforeRendererResize
+    let historyRepaintPending = false
+    const repaintHasNoHistory = () =>
+      historyRepaintPending &&
+      terminal.buffer.active.type === "normal" &&
+      terminal.buffer.active.baseY === 0
+    const historyClearSubscription = terminal.parser.registerCsiHandler(
+      { final: "J" },
+      (params) => {
+        const buffer = terminal.buffer.active
+        if (
+          params.length === 1 &&
+          params[0] === 3 &&
+          tab.kind === "agent" &&
+          replayParsed &&
+          buffer.type === "normal" &&
+          buffer.viewportY < buffer.baseY &&
+          !monitoringRef.current &&
+          !followingOutput &&
+          !restoringBottom
+        ) {
+          historyRepaintPending = true
+        }
+        return false
+      },
+    )
     const syncScrollPosition = () => {
+      if (
+        monitoringRef.current ||
+        (terminal.buffer.active.type === "normal" && terminal.buffer.active.baseY > 0)
+      ) {
+        historyRepaintPending = false
+      }
       if (position.pending()) return
+      if (repaintHasNoHistory()) {
+        // A cleared buffer has no scrolling range. It is not a request to follow.
+        setScrolledUp(false)
+        return
+      }
       const bottom = atBottom()
       const nextReading = !bottom
       if (terminal.buffer.active.type === "normal" && reading !== nextReading) {
@@ -773,8 +811,41 @@ export function TerminalView({
       discardOutputMark()
       setOutputMarkState(buffer.type === "alternate" ? "fullscreen" : "ready")
     })
+    const resumeAfterHistoryClear = () => {
+      historyRepaintPending = false
+      followingOutput = true
+      userScrolledDuringWrite = false
+    }
+    onExplicitTerminalInput = () => {
+      if (repaintHasNoHistory()) {
+        resumeAfterHistoryClear()
+      }
+    }
+    const handleCompositionEnd = (event: CompositionEvent) => {
+      if (
+        event.target === terminal.textarea &&
+        event.data &&
+        !event.defaultPrevented &&
+        !inputBlockedRef.current
+      )
+        onExplicitTerminalInput?.()
+    }
     const handleScrollKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       position.cancel()
+      if (
+        repaintHasNoHistory() &&
+        event.target === terminal.textarea &&
+        !inputBlockedRef.current &&
+        (event.key === "End" ||
+          event.key === "PageDown" ||
+          event.key === "Enter" ||
+          (!event.ctrlKey && !event.altKey && !event.metaKey && event.key.length === 1) ||
+          (event.ctrlKey && event.key.toLowerCase() === "l"))
+      ) {
+        resumeAfterHistoryClear()
+        return
+      }
       if (
         event.key === "PageUp" ||
         event.key === "PageDown" ||
@@ -800,7 +871,8 @@ export function TerminalView({
       const mode = terminal.modes.mouseTrackingMode
       // X10 reports button presses, but leaves wheel scrolling in the viewport.
       if (terminal.buffer.active.type === "normal" && (mode === "none" || mode === "x10")) {
-        markUserScroll()
+        if (repaintHasNoHistory() && deltaY > 0) resumeAfterHistoryClear()
+        else markUserScroll()
       }
       trace.record(deltaY > 0 ? "wheelDown" : "wheelUp", followingOutput)
     }
@@ -808,6 +880,7 @@ export function TerminalView({
     container.addEventListener("wheel", wheel, { capture: true, passive: true })
     container.addEventListener("pointerdown", markUserScroll)
     container.addEventListener("keydown", handleScrollKey, true)
+    container.addEventListener("compositionend", handleCompositionEnd, true)
     const scrollSubscription = terminal.onScroll(() => {
       syncScrollPosition()
       trace.record("scrolls", followingOutput)
@@ -906,8 +979,7 @@ export function TerminalView({
     }
     jumpToBottomRef.current = (focus) => {
       position.cancel()
-      followingOutput = true
-      userScrolledDuringWrite = false
+      resumeAfterHistoryClear()
       restoringBottom = true
       trace.record("jumps", followingOutput)
       terminal.scrollToBottom()
@@ -1067,7 +1139,7 @@ export function TerminalView({
     }
     if (isLinuxRuntime) document.addEventListener("visibilitychange", handleVisibilityChange)
 
-    const dataSubscription = terminal.onData(sendInput)
+    const dataSubscription = terminal.onData((data) => sendInput(data))
     const binarySubscription = terminal.onBinary((data) => {
       if (
         connectionFailed ||
@@ -1189,6 +1261,7 @@ export function TerminalView({
       parsedFindSubscription.dispose()
       resizeFindSubscription.dispose()
       earlyResizeSubscription?.dispose()
+      historyClearSubscription.dispose()
       void detachTerminal(tab.id, attachmentId).catch(() => undefined)
       outputBatcher.dispose()
       deferredOutput = []
@@ -1211,6 +1284,7 @@ export function TerminalView({
       window.clearTimeout(lineTimer)
       container.removeEventListener("pointerdown", markUserScroll)
       container.removeEventListener("keydown", handleScrollKey, true)
+      container.removeEventListener("compositionend", handleCompositionEnd, true)
       selectAllArmedRef.current = false
       dataSubscription.dispose()
       binarySubscription.dispose()
