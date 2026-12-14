@@ -783,15 +783,26 @@ export function TerminalView({
       )
         markUserScroll()
     }
-    const wheel = (event: WheelEvent) => {
-      // xterm treats the dominant axis as the scroll direction and Shift-wheel as horizontal.
-      if (!event.deltaY || event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+    const wheel = (
+      event: WheelEvent & { wheelDeltaX?: number; wheelDeltaY?: number; wheelDelta?: number },
+    ) => {
+      if (event.shiftKey || event.defaultPrevented) return
+      let { deltaX, deltaY } = event
+      // xterm 6 prefers the paired legacy axes exposed by the embedded browser.
+      // WebView2 can give a diagonal event different dominant axes in the two pairs.
+      const { wheelDeltaX, wheelDeltaY, wheelDelta } = event
+      if (typeof wheelDeltaX === "number" && typeof wheelDeltaY === "number") {
+        deltaX = -wheelDeltaX
+        deltaY = -wheelDeltaY
+        if (!deltaX && !deltaY && wheelDelta) deltaY = -wheelDelta
+      }
+      if (!deltaY || Math.abs(deltaX) > Math.abs(deltaY)) return
       const mode = terminal.modes.mouseTrackingMode
       // X10 reports button presses, but leaves wheel scrolling in the viewport.
       if (terminal.buffer.active.type === "normal" && (mode === "none" || mode === "x10")) {
         markUserScroll()
       }
-      trace.record(event.deltaY > 0 ? "wheelDown" : "wheelUp", followingOutput)
+      trace.record(deltaY > 0 ? "wheelDown" : "wheelUp", followingOutput)
     }
     // xterm stops propagation after consuming a wheel event in its viewport.
     container.addEventListener("wheel", wheel, { capture: true, passive: true })

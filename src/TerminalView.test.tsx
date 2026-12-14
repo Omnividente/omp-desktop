@@ -1125,9 +1125,14 @@ it("recovers an output-induced viewport jump when following live output", () => 
   expect(terminalState.scrollToBottom).toHaveBeenCalledOnce()
 })
 
-it.each(["none", "x10"])(
-  "keeps a wheel scroll consumed by xterm while output is pending (%s)",
-  (mode) => {
+it.each([
+  ["none", { deltaX: 10, deltaY: -120 }, {}],
+  ["x10", { deltaX: 10, deltaY: -120 }, {}],
+  ["none", { deltaX: 120, deltaY: -1 }, { wheelDeltaX: -120, wheelDeltaY: 120 }],
+  ["none", {}, { wheelDeltaX: 0, wheelDeltaY: 0, wheelDelta: 120 }],
+] as const)(
+  "keeps a wheel scroll consumed by xterm while output is pending (%s, %j, %j)",
+  (mode, delta, legacy) => {
     terminalState.instance!.modes.mouseTrackingMode = mode
     const buffer = terminalState.instance!.buffer.active
     const wheelSurface = document.createElement("div")
@@ -1138,9 +1143,11 @@ it.each(["none", "x10"])(
       terminalState.outputListener?.({
         payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next\r\n") },
       })
-      wheelSurface.dispatchEvent(
-        new WheelEvent("wheel", { bubbles: true, deltaX: 10, deltaY: -120 }),
-      )
+      const event = new WheelEvent("wheel", { bubbles: true, ...delta })
+      for (const [key, value] of Object.entries(legacy)) {
+        Object.defineProperty(event, key, { value })
+      }
+      wheelSurface.dispatchEvent(event)
       buffer.baseY = 31
       buffer.viewportY = 11
       terminalState.scrollChanged?.()
@@ -1153,11 +1160,17 @@ it.each(["none", "x10"])(
 )
 
 it.each([
-  ["a horizontal wheel event", { deltaX: 120 }, "none"],
-  ["a predominantly horizontal wheel event", { deltaX: 120, deltaY: 1 }, "none"],
-  ["a Shift-wheel event", { deltaY: -120, shiftKey: true }, "none"],
-  ["a wheel event reported to the PTY", { deltaY: -120 }, "any"],
-] as const)("does not stop following output for %s", (_label, delta, mouseTrackingMode) => {
+  ["a horizontal wheel event", { deltaX: 120 }, "none", undefined],
+  ["a predominantly horizontal wheel event", { deltaX: 120, deltaY: 1 }, "none", undefined],
+  ["a Shift-wheel event", { deltaY: -120, shiftKey: true }, "none", undefined],
+  ["a wheel event reported to the PTY", { deltaY: -120 }, "any", undefined],
+  [
+    "a wheel event with an explicitly horizontal legacy axis",
+    { deltaX: 1, deltaY: -120 },
+    "none",
+    { wheelDeltaX: { value: -120 }, wheelDeltaY: { value: 0 } },
+  ],
+] as const)("does not stop following output for %s", (_label, delta, mouseTrackingMode, legacy) => {
   const terminal = terminalState.instance!
   terminal.modes.mouseTrackingMode = mouseTrackingMode
   const buffer = terminal.buffer.active
@@ -1165,9 +1178,9 @@ it.each([
     terminalState.outputListener?.({
       payload: { terminalId: tab.id, generation: 1, seq: 1, data: btoa("next\r\n") },
     })
-    container
-      .querySelector(".terminal-host")!
-      .dispatchEvent(new WheelEvent("wheel", { bubbles: true, ...delta }))
+    const event = new WheelEvent("wheel", { bubbles: true, ...delta })
+    if (legacy) Object.defineProperties(event, legacy)
+    container.querySelector(".terminal-host")!.dispatchEvent(event)
     buffer.baseY = 31
     buffer.viewportY = 11
     terminalState.scrollChanged?.()
