@@ -180,3 +180,185 @@ fn empty_pin_benchmark() {
         }
     }
 }
+
+#[test]
+fn bootstrap_resolves_title_and_provider_separately_after_delete() {
+    let (_guard, mut sessions) = fixture(1);
+    let canonical = path_key(&sessions[0].file_path);
+    let lexical = lexical_path_key(&sessions[0].file_path);
+    assert_ne!(canonical, lexical);
+    let mut settings = AppSettings::default();
+    settings
+        .session_title_pins
+        .insert(canonical.clone(), "Pinned".into());
+    settings.primary_provider_pins.insert(canonical);
+    let mut key = bootstrap_pin_key();
+    let mut calls = 0;
+    apply_bootstrap_pins(&mut sessions, &settings, |path| {
+        calls += 1;
+        let result = key(path);
+        if calls == 1 {
+            fs::remove_file(path).unwrap();
+        }
+        result
+    });
+    assert_eq!(calls, 2);
+    assert_eq!(sessions[0].pinned_title.as_deref(), Some("Pinned"));
+    assert!(!sessions[0].primary_provider_pinned);
+    settings.primary_provider_pins.insert(lexical);
+    apply_bootstrap_pins(&mut sessions, &settings, bootstrap_pin_key());
+    assert!(sessions[0].primary_provider_pinned);
+    assert_eq!(sessions[0].pinned_title, None);
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod linux_bootstrap {
+    use super::*;
+    use std::{cell::Cell, os::unix::fs::symlink};
+
+    #[test]
+    fn only_explicit_unfiltered_threads_can_try_openat2() {
+        assert!(seccomp_disabled(
+            "Name:\tworker\nSeccomp:\t0\nSeccomp_filters:\t0\n"
+        ));
+        for status in [
+            "",
+            "Seccomp_filters:\t0",
+            "Seccomp:\t1",
+            "Seccomp:\t2",
+            "Seccomp:\t0\nSeccomp:\t2",
+            "Seccomp:\t?",
+        ] {
+            assert!(!seccomp_disabled(status));
+        }
+    }
+
+    #[test]
+    fn no_status_read_or_probe_for_empty_pins_or_nonordinary_paths() {
+        let (_guard, mut sessions) = fixture(1);
+        sessions[0].file_path = path_key(&sessions[0].file_path);
+        sessions[0].pinned_title = Some("stale".into());
+        sessions[0].primary_provider_pinned = true;
+        let mut key = linux_pin_key(
+            || panic!("unexpected status read"),
+            |_| panic!("unexpected probe"),
+        );
+        apply_bootstrap_pins(&mut sessions, &AppSettings::default(), &mut key);
+        assert!(sessions[0].pinned_title.is_none());
+        assert!(!sessions[0].primary_provider_pinned);
+        for path in [
+            "",
+            "/",
+            "a/b",
+            "/a/",
+            "//a",
+            "/a//b",
+            "/a/.",
+            "/a/../b",
+            "/./b",
+            "/a/..",
+            "/a\0b",
+            "/a\\b",
+            "/a\u{fffd}b",
+        ] {
+            assert_eq!(key(path), path_key(path));
+        }
+    }
+
+    #[test]
+    fn ordinary_paths_get_a_fresh_probe_for_each_nonempty_collection() {
+        let (_guard, mut sessions) = fixture(1);
+        let path = path_key(&sessions[0].file_path);
+        sessions[0].file_path = path.clone();
+        let mut settings = AppSettings::default();
+        settings.primary_provider_pins.insert(path.clone());
+        settings
+            .session_title_pins
+            .insert(path.clone(), "Pinned".into());
+        let checks = Cell::new(0);
+        let probes = Cell::new(0);
+        let mut key = linux_pin_key(
+            || {
+                checks.set(checks.get() + 1);
+                true
+            },
+            |p| {
+                assert_eq!(p, path);
+                probes.set(probes.get() + 1);
+                true
+            },
+        );
+        apply_bootstrap_pins(&mut sessions, &settings, &mut key);
+        assert_eq!((checks.get(), probes.get()), (1, 2));
+        assert_eq!(sessions[0].title, "Pinned");
+        assert!(sessions[0].primary_provider_pinned);
+        settings.session_title_pins.clear();
+        apply_bootstrap_pins(&mut sessions, &settings, &mut key);
+        assert_eq!((checks.get(), probes.get()), (1, 3));
+        assert_eq!(sessions[0].pinned_title, None);
+        assert!(sessions[0].primary_provider_pinned);
+    }
+
+    #[test]
+    fn replaced_parent_canonical_title_and_lexical_provider_still_win() {
+        let (guard, mut sessions) = fixture(1);
+        let old = PathBuf::from(path_key(&sessions[0].file_path));
+        let root = guard.0.canonicalize().unwrap();
+        let parent = root.join("active");
+        let target = root.join("target");
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&target).unwrap();
+        let file = parent.join("session.jsonl");
+        let other = target.join("session.jsonl");
+        fs::rename(old, &file).unwrap();
+        fs::copy(&file, &other).unwrap();
+        let lexical = file.to_str().unwrap().to_owned();
+        let canonical = path_key(other.to_str().unwrap());
+        sessions[0].file_path = lexical.clone();
+        let mut settings = AppSettings::default();
+        settings
+            .session_title_pins
+            .insert(lexical.clone(), "Original".into());
+        settings
+            .session_title_pins
+            .insert(canonical.clone(), "Target".into());
+        settings.primary_provider_pins.insert(canonical.clone());
+        let mut key = bootstrap_pin_key();
+        let mut first = true;
+        apply_bootstrap_pins(&mut sessions, &settings, |path| {
+            let result = key(path);
+            if first {
+                first = false;
+                fs::rename(&parent, root.join("previous")).unwrap();
+                symlink(&target, &parent).unwrap();
+            }
+            result
+        });
+        assert_eq!(sessions[0].title, "Original");
+        assert!(sessions[0].primary_provider_pinned);
+
+        settings.primary_provider_pins = BTreeSet::from([lexical.clone()]);
+        apply_bootstrap_pins(&mut sessions, &settings, bootstrap_pin_key());
+        assert_eq!(sessions[0].title, "Target");
+        assert!(sessions[0].primary_provider_pinned);
+
+        // A disabled or unsupported syscall still has to resolve the symlink each time.
+        for allowed in [false, true] {
+            let attempts = Cell::new(0);
+            let mut fallback = linux_pin_key(
+                || allowed,
+                |_| {
+                    attempts.set(attempts.get() + 1);
+                    false
+                },
+            );
+            assert_eq!(fallback(&lexical), canonical);
+            assert_eq!(fallback(&lexical), canonical);
+            assert_eq!(attempts.get(), usize::from(allowed));
+        }
+        fs::rename(target, root.join("unreachable")).unwrap();
+        apply_bootstrap_pins(&mut sessions, &settings, bootstrap_pin_key());
+        assert_eq!(sessions[0].title, "Original");
+        assert!(sessions[0].primary_provider_pinned);
+    }
+}
