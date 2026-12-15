@@ -1,4 +1,4 @@
-name: Windows native OMP 19.6.1 observed startup selection (Build06)
+name: Windows native OMP 19.6.1 explicit launch and deep handoff (Build06 residual)
 on:
   push:
     branches: ['dot/proof-1961-windows-build06']
@@ -61,7 +61,7 @@ jobs:
           $cli = Join-Path $owned 'omp-windows-x64.exe'
           curl.exe -fsSL --retry 2 --max-time 180 --proto '=https' --proto-redir '=https' 'https://github.com/can1357/oh-my-pi/releases/download/v19.6.1/omp-windows-x64.exe' -o $cli
           if ($LASTEXITCODE -or (Get-Item -LiteralPath $cli).Length -ne 331378944 -or (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash -ne $env:PROOF_CLI_SHA) { throw 'Runtime pin failed' }
-      - name: Exercise cold default, absolute launch preset and deep handoff on real ConPTY
+      - name: Exercise remaining explicit launcher and deep handoff on real ConPTY
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -69,7 +69,7 @@ jobs:
           @'
           import assert from "node:assert/strict";
           import { spawn, execFileSync } from "node:child_process";
-          import { mkdir, rename, readFile, writeFile, readdir, lstat } from "node:fs/promises";
+          import { mkdir, rename, readFile, writeFile, readdir, lstat, realpath } from "node:fs/promises";
           import { createServer as httpServer } from "node:http";
           import { createServer } from "node:net";
           import { createHash } from "node:crypto";
@@ -89,6 +89,13 @@ jobs:
           const local = join(folders.local, "com.ompdesk.desktop");
           const romp = join(folders.home, ".omp");
           const same=(a,b)=>normalize(a).toLowerCase()===normalize(b).toLowerCase();
+          async function windowsFixtureWorkspaceKey(project){
+            // sessions::path_key canonicalizes, strips the Win32 verbatim prefix,
+            // maps separators to '/', drops trailing '/', and folds Windows case.
+            const resolved=(await realpath(project)).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/,"");
+            assert.match(resolved,/^[A-Za-z]:[\\/]/,"Disposable runner must use a local drive path");
+            return resolved.replaceAll("\\","/").replace(/\/+$/,"").toLowerCase();
+          }
           assert(same(process.env.APPDATA, folders.roaming) && same(process.env.LOCALAPPDATA, folders.local) && same(process.env.USERPROFILE, folders.home));
           const sandbox=join(root,"selection-1961");
           for(const p of [cfg,local,romp,join(folders.home,".codex"),sandbox])await assert.rejects(lstat(p),{code:"ENOENT"});
@@ -273,6 +280,28 @@ jobs:
           }
 
 
+          async function readBackLauncherKey(project,workspaceKey){
+            await wait("Desktop bootstrapped before preset read-back",()=>run(()=>
+              !!window.__TAURI_INTERNALS__?.invoke && !!document.querySelector(".new-session-button:not(:disabled)")));
+            stage="read back canonical workspace key and saved preset";
+            return run(async ([path,key])=>{
+              const payload=await window.__TAURI_INTERNALS__.invoke("bootstrap",{});
+              const loose=p=>p?.replaceAll("\\","/").replace(/\/+$/,"").toLowerCase();
+              const matches=payload.workspaces.filter(w=>loose(w.path)===loose(path));
+              const actual=matches.length===1?matches[0]:null;
+              const map=payload.settings.workspaceLaunchPresets??{};
+              const rows=actual ? map[actual.key] : null;
+              const preset=rows?.length===1?rows[0]:null;
+              return {
+                oneFixtureWorkspace:matches.length===1,
+                keyMatches:actual?.key===key,
+                presetMatches:preset?.name==="Proof High" && preset?.model?.selector==="fixture-local/base" &&
+                  preset?.model?.thinkingLevel==="high",
+                noRawFilesystemKey:key!==path && !Object.hasOwn(map,path),
+                lastWorkspaceMatches:loose(payload.settings.lastWorkspace)===loose(path)
+              };
+            },[project,workspaceKey]);
+          }
           async function observeStart(explicit){
             await wait("new session button",()=>run(()=>!!document.querySelector(".new-session-button:not(:disabled)") &&
               !!window.__TAURI_INTERNALS__?.transformCallback));
@@ -412,9 +441,10 @@ jobs:
             const project=join(sandbox,"Workspace-"+pass),agent=join(romp,"agent");
             const sessions=join(agent,"sessions"),codex=join(sandbox,"codex-"+pass);
             for(const p of [cfg,romp,project,agent,sessions,codex,join(codex,"sessions")])await mkdir(p);
+            const workspaceKey=await windowsFixtureWorkspaceKey(project);
             await write(join(cfg,"settings.json"),JSON.stringify({ompExecutable:omp,sessionRoot:sessions,
               language:"en",railMode:"expanded",lastWorkspace:project,recentWorkspaces:[project],
-              ...(pass===1 ? {workspaceLaunchPresets:{[project]:[{name:"Proof High",
+              ...(pass===1 ? {workspaceLaunchPresets:{[workspaceKey]:[{name:"Proof High",
                 model:{selector:"fixture-local/base",thinkingLevel:"high"}}]}} : {})}));
             await write(join(agent,"config.yml"),globalConfig);
             await write(join(agent,"models.yml"),modelConfig.replace(":PORT/",":"+port+"/"));
@@ -430,7 +460,7 @@ jobs:
               HTTPS_PROXY:"http://127.0.0.1:1",HTTP_PROXY:"http://127.0.0.1:1",NO_PROXY:"localhost,127.0.0.1,::1"};
             const version=execFileSync(omp,["--version"],{env,cwd:project,timeout:20000,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
             assert.match(version,/(^|[^\d.])19\.6\.1($|[^\d.])/);
-            return {project,agent,sessions,env};
+            return {project,workspaceKey,agent,sessions,env};
           }
           async function archiveOwned(pass){
             // These directories were absent before the hosted proof. Move any owned test data aside.
@@ -459,8 +489,13 @@ jobs:
               s.model===selector && s.label===firstLabel && s.effort===level;
             try{
               stage="prepare synthetic profile";
-              const {project,sessions,env}=await prepare(pass,server.address().port);
+              const {project,workspaceKey,sessions,env}=await prepare(pass,server.address().port);
               await launch(pass,env,project);
+              if(explicit){
+                result.launcherKeyProof=await readBackLauncherKey(project,workspaceKey);
+                assert.deepEqual(result.launcherKeyProof,{oneFixtureWorkspace:true,keyMatches:true,presetMatches:true,
+                  noRawFilesystemKey:true,lastWorkspaceMatches:true});
+              }
               await observeStart(explicit);
               await wait("one visible running terminal, CLI footer and controls",async()=>{
                 const s=await snap();return s.one && s.controls && s.footer;
@@ -600,7 +635,14 @@ jobs:
               let ui={};
               if(socket?.readyState===WebSocket.OPEN){
                 try{
-                  ui=await run(()=>{const s=window.observeSelection?.();return {
+                  ui=await run(()=>{const s=window.observeSelection?.();
+                    const buttons=[...document.querySelectorAll(".project-preset-actions button")];
+                    const saved=buttons.filter(b=>b.textContent?.includes("Proof High"));
+                    return {
+                    launcher:{actions:buttons.length,matching:saved.length,
+                      enabled:saved.filter(b=>!b.disabled).length,
+                      visible:saved.filter(b=>b.getClientRects().length>0).length,
+                      unavailable:!!document.querySelector(".project-preset-actions [role=status]")},
                     one:s?.one,controls:s?.controls,footer:s?.footer,locked:s?.locked,blocked:s?.blocked,
                     model:["fixture-local/base","fixture-local/selected",""].includes(s?.model)?s.model:"other",
                     level:["medium","high",""].includes(s?.effort)?s.effort:"other",
@@ -627,12 +669,15 @@ jobs:
           meta.binary=await digest(exe);meta.build="debug custom-protocol";
           assert.match(process.env.PROOF_DESKTOP_SHA,/^[0-9a-f]{64}$/);
           assert.equal(meta.binary,process.env.PROOF_DESKTOP_SHA);
-          for(const pass of [0,1,2]){
+          // The exact app already passed project-null in run 49498704222, job 152383325107.
+          meta.priorProjectNullRun=49498704222;
+          meta.cases=["explicit-high-with-deep","deep"];
+          for(const pass of [1,2]){
             await exercise(pass);
             if(process.exitCode)break;
             if(pass<2)await archiveOwned(pass);
           }
-          if(!process.exitCode)console.log("NATIVE_WINDOWS_1961_BUILD06_PASS",JSON.stringify(meta));
+          if(!process.exitCode)console.log("NATIVE_WINDOWS_1961_BUILD06_REMAINING_PASS",JSON.stringify(meta));
           '@ | Set-Content -Encoding utf8 -LiteralPath $harness
           node --check $harness
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
