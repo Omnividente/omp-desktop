@@ -76,7 +76,7 @@ it("moves focus through search results without reopening search or handling modi
         />,
       ),
     )
-    const query = container.querySelector("input")!
+    const query = container.querySelector<HTMLInputElement>("input[type=search]")!
     expect(key("ArrowDown")).toBe(false)
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(

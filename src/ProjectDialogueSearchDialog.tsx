@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react"
 import { errorMessage, searchProjectDialogue } from "./api"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
+import { sessionDateCutoff } from "./sessionDateFilter"
 import type {
   ProjectDialogueAnchor,
   ProjectDialogueSearch,
@@ -18,6 +19,10 @@ type SearchGroup = { workspace: WorkspaceSummary; sessions: SessionSummary[] }
 
 function sameWorkspace(a: WorkspaceSummary, b: WorkspaceSummary) {
   return a.key === b.key && a.path === b.path
+}
+
+function readDateCutoff(field: HTMLInputElement) {
+  return field.validity.badInput ? null : sessionDateCutoff(field.value)
 }
 
 interface Props {
@@ -44,12 +49,15 @@ export function ProjectDialogueSearchDialog({
 }: Props) {
   const titleId = useId()
   const scopeId = useId()
+  const dateHelpId = useId()
   const keyboardHelpId = useId()
   const panel = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const dateInput = useRef<HTMLInputElement>(null)
   const request = useRef(0)
   const pending = useRef(false)
   const [query, setQuery] = useState("")
+  const [cutoff, setCutoff] = useState<number | null>()
   const [scope, setScope] = useState<WorkspaceSummary | typeof ALL_VISIBLE | null>(null)
   const allVisible = scope === ALL_VISIBLE
   const workspace =
@@ -77,13 +85,15 @@ export function ProjectDialogueSearchDialog({
         .filter(
           (session) =>
             session.hasMessages &&
+            (cutoff === undefined ||
+              (cutoff !== null && session.updatedAt > 0 && session.updatedAt < cutoff)) &&
             (allVisible
               ? visibleProjects.has(session.projectKey)
               : session.projectKey === workspace.key),
         )
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, SESSION_LIMIT),
-    [allVisible, sessions, visibleProjects, workspace.key],
+    [allVisible, cutoff, sessions, visibleProjects, workspace.key],
   )
   const modalKey = useModalFocus(panel, onClose)
   useLayoutEffect(() => input.current?.focus({ preventScroll: true }), [])
@@ -140,8 +150,21 @@ export function ProjectDialogueSearchDialog({
   const normalized = query.trim()
   const queryLength = Array.from(normalized).length
   const ready = !busy && queryLength >= 2 && queryLength <= 100 && candidates.length > 0
+  const changeCutoff = (next: ReturnType<typeof sessionDateCutoff>) => {
+    setCutoff(next)
+    setCompleted(null)
+    setFailure(null)
+  }
   const submit = async () => {
-    if (!ready || pending.current) return
+    const field = dateInput.current
+    if (!field || pending.current) return
+    // A partially edited OS date can keep an empty DOM value without an input event.
+    const liveCutoff = readDateCutoff(field)
+    if (liveCutoff !== cutoff) {
+      changeCutoff(liveCutoff)
+      return
+    }
+    if (!ready) return
     pending.current = true
     const operation = ++request.current
     const groups = new Map<string, SearchGroup>()
@@ -285,6 +308,38 @@ export function ProjectDialogueSearchDialog({
             String(SESSION_LIMIT),
           )}
         </p>
+        <div className="project-dialogue-date">
+          <label>
+            <span>{t(language, "projectDialogueUpdatedBy")}</span>
+            <input
+              aria-describedby={dateHelpId}
+              aria-invalid={cutoff === null}
+              disabled={busy}
+              onInput={(event) => changeCutoff(readDateCutoff(event.currentTarget))}
+              ref={dateInput}
+              type="date"
+            />
+          </label>
+          {cutoff !== undefined && (
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={() => {
+                const field = dateInput.current
+                if (!field) return
+                field.value = ""
+                changeCutoff(undefined)
+                field.focus()
+              }}
+              type="button"
+            >
+              {t(language, "projectDialogueClearDate")}
+            </button>
+          )}
+        </div>
+        <p className="field-help" id={dateHelpId} role={cutoff === null ? "alert" : undefined}>
+          {t(language, cutoff === null ? "projectDialogueInvalidDate" : "projectDialogueDateHelp")}
+        </p>
         <form
           className="project-dialogue-form"
           onSubmit={(event) => {
@@ -330,8 +385,15 @@ export function ProjectDialogueSearchDialog({
               {error}
             </p>
           )}
-          {!busy && candidates.length === 0 && (
-            <p role="status">{t(language, "projectDialogueNoSessions")}</p>
+          {!busy && cutoff !== null && candidates.length === 0 && (
+            <p role="status">
+              {t(
+                language,
+                cutoff === undefined
+                  ? "projectDialogueNoSessions"
+                  : "projectDialogueNoSessionsByDate",
+              )}
+            </p>
           )}
           {result && (
             <>
