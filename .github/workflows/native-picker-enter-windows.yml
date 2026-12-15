@@ -1,0 +1,654 @@
+name: Windows native WebView2 terminal picker Enter release and ConPTY isolation
+on:
+  push:
+    branches: ['dot/proof-picker-enter-windows']
+    paths: ['.github/workflows/native-picker-enter-windows.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-picker-enter-windows' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      PROOF_HEAD: 'd9e2de2f2f7914b4cf5cc1bd0078a61c7aab1453'
+      PROOF_APP_TREE: '38ebf84551be6d324e0b338cb13777b173403e74'
+      PROOF_PARENT: '28c0ae00ba6efe1a4b8e9ba1aa317b7a1a914d81'
+    steps:
+      - name: Require interactive disposable Windows runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) { throw 'Interactive hosted runner required' }
+          if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP)).DriveFormat -ine 'NTFS') { throw 'Requires NTFS' }
+          if ($env:PROOF_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $env:PROOF_HEAD -eq $env:GITHUB_SHA) { throw 'Expected independent app commit' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PROOF_HEAD }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify the exact app commit and build debug custom-protocol
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:PROOF_HEAD -or (git rev-parse 'HEAD^{tree}').Trim() -cne $env:PROOF_APP_TREE) { throw 'Source identity mismatch' }
+          if ((git show -s --format=%P HEAD).Trim() -cne $env:PROOF_PARENT) { throw 'Unexpected app parent' }
+          if ((git rev-parse 'HEAD~1^{tree}').Trim() -cne '2acacb054ab426ff096f6204b70eec452e68f42a') { throw 'Unexpected base tree' }
+          if ((@(git diff --name-only HEAD~1 HEAD) -join ',') -cne 'docs/FEATURES.md,docs/FEATURES.ru.md,src/TerminalTabPicker.tsx,src/TerminalWorkspace.picker-focus.test.tsx,src/TerminalWorkspace.picker.test.tsx,src/TerminalWorkspace.tsx') { throw 'Unexpected files' }
+          if ((git rev-parse 'HEAD:docs/FEATURES.md').Trim() -cne '4ba1f950194cda69466011c1fc26781f2f8b7e08') { throw 'Unexpected docs/FEATURES.md blob' }
+          if ((git rev-parse 'HEAD:docs/FEATURES.ru.md').Trim() -cne 'd4a5db92b5ea9f78a076c944786920098d3a6171') { throw 'Unexpected docs/FEATURES.ru.md blob' }
+          if ((git rev-parse 'HEAD:src/TerminalTabPicker.tsx').Trim() -cne 'ee0057c03163755e395786126d93690b303925ad') { throw 'Unexpected src/TerminalTabPicker.tsx blob' }
+          if ((git rev-parse 'HEAD:src/TerminalWorkspace.picker-focus.test.tsx').Trim() -cne 'b80b606c250c516a8be59c5254032ae55fb9221a') { throw 'Unexpected src/TerminalWorkspace.picker-focus.test.tsx blob' }
+          if ((git rev-parse 'HEAD:src/TerminalWorkspace.picker.test.tsx').Trim() -cne '93d6b79061a851485b0b5bfaa6e4511d79eab7c9') { throw 'Unexpected src/TerminalWorkspace.picker.test.tsx blob' }
+          if ((git rev-parse 'HEAD:src/TerminalWorkspace.tsx').Trim() -cne 'cb224e3f3e8c854dcc50ec018d4242a75b77bcd4') { throw 'Unexpected src/TerminalWorkspace.tsx blob' }
+          $app = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
+          if ($app.identifier -cne 'com.ompdesk.desktop' -or $app.version -cne '0.11.5') { throw 'Unexpected app metadata' }
+          Write-Host "APP_CHECKOUT $env:PROOF_HEAD tree=$env:PROOF_APP_TREE parent=$env:PROOF_PARENT harness=$env:GITHUB_SHA"
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --exit-code --quiet HEAD --
+          if ($LASTEXITCODE) { throw 'Tracked files changed during build' }
+      - name: Pin copied Desktop and compile isolated local ConPTY byte receiver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-picker-proof'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          $exe = 'src-tauri/target/debug/omp-desktop.exe'
+          $exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          $copy = Join-Path $owned 'omp-desktop.exe'
+          Copy-Item -LiteralPath $exe -Destination $copy
+          if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -cne $exeSha) { throw 'Copied binary digest mismatch' }
+          "PROOF_DESKTOP_SHA=$($exeSha.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $source = Join-Path $owned 'receiver.cs'
+          @'
+          using System;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          using System.Diagnostics;
+          using System.Threading;
+          class Receiver {
+            static readonly string root = AppDomain.CurrentDomain.BaseDirectory;
+            static string file(string name) { return Path.Combine(root,name); }
+            static void need(bool ready) { if(!ready) throw new InvalidOperationException("fixture precondition"); }
+            [DllImport("kernel32")] static extern IntPtr GetStdHandle(int id);
+            [DllImport("kernel32")] static extern bool GetConsoleMode(IntPtr h,out uint mode);
+            [DllImport("kernel32")] static extern bool SetConsoleMode(IntPtr h,uint mode);
+            [DllImport("kernel32",SetLastError=true)] static extern bool ReadFile(IntPtr h,[Out] byte[] buf,uint size,out uint read,IntPtr overlap);
+            [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+            [DllImport("user32")] static extern bool ShowWindowAsync(IntPtr hwnd,int flag);
+            [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr hwnd);
+            [DllImport("user32")] static extern bool IsIconic(IntPtr hwnd);
+
+            // The only focus target is this run's copied Desktop. No global input or synthetic DOM events.
+            static int window(string action,int id) {
+              var p=Process.GetProcessById(id);
+              need(String.Equals(p.MainModule.FileName,file("omp-desktop.exe"),StringComparison.OrdinalIgnoreCase));
+              var h=p.MainWindowHandle; need(h!=IntPtr.Zero && p.SessionId==Process.GetCurrentProcess().SessionId);
+              if(action=="minimize") {
+                need(GetForegroundWindow()==h && !IsIconic(h));
+                ShowWindowAsync(h,6);
+                need(SpinWait.SpinUntil(delegate {return IsIconic(h) && GetForegroundWindow()!=h;},3500));
+              } else {
+                need(action=="activate");
+                if(IsIconic(h)) ShowWindowAsync(h,9);
+                need(SpinWait.SpinUntil(delegate {return !IsIconic(h);},3500));
+                if(GetForegroundWindow()!=h) SetForegroundWindow(h);
+                need(SpinWait.SpinUntil(delegate {return GetForegroundWindow()==h;},3500));
+              }
+              return 0;
+            }
+            static int Main(string[] args) {
+              need(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true" &&
+                   Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted");
+              var sid=Environment.GetEnvironmentVariable("TERM_SESSION_ID");
+              if(String.IsNullOrEmpty(sid)) {
+                if(args.Length==3 && args[0]=="--owned-window") return window(args[1],int.Parse(args[2]));
+                if(args.Length==1 && args[0]=="--version") {Console.WriteLine("19.6.1");return 0;}
+                return 95; // No other CLI functionality, no model, provider or shell.
+              }
+              string k="pty-"+Process.GetCurrentProcess().Id;
+              File.WriteAllText(file(k+".start"),sid);
+              need(Environment.GetEnvironmentVariable("TERM_PROGRAM")=="OMP Desktop");
+              need(Path.GetFileName(Directory.GetCurrentDirectory())=="PickerProject");
+              need(Array.IndexOf(args,"--cwd")>=0 && Array.IndexOf(args,"--session-dir")>=0);
+              IntPtr input=GetStdHandle(-10);
+              uint mode;
+              need(GetConsoleMode(input,out mode) && SetConsoleMode(input,mode & ~7u));
+              need(GetConsoleMode(input,out mode) && (mode & 7u)==0);
+              need(GetConsoleMode(GetStdHandle(-11),out mode) && GetConsoleMode(GetStdHandle(-12),out mode));
+              using(var bytes=new FileStream(file(k+".bin"),FileMode.CreateNew,FileAccess.Write,FileShare.ReadWrite)) {
+                var stop=new Thread(delegate() {
+                  var clock=Stopwatch.StartNew();
+                  while(!File.Exists(file("finish"))) {
+                    if(clock.ElapsedMilliseconds>180000) Environment.Exit(98);
+                    Thread.Sleep(35);
+                  }
+                  Environment.Exit(0);
+                });
+                stop.IsBackground=true;stop.Start();
+                Console.WriteLine("Ready local receiver "+Process.GetCurrentProcess().Id);
+                File.WriteAllText(file(k+".ready"),sid);
+                // Blocking raw byte reads: no ReadLine, newline expansion, echo, or input injection.
+                byte[] b=new byte[1];
+                while(true) {
+                  uint count;
+                  need(ReadFile(input,b,1,out count,IntPtr.Zero) && count==1);
+                  bytes.WriteByte(b[0]);bytes.Flush(true);
+                }
+              }
+            }
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $source
+          $receiver = Join-Path $owned 'local-receiver.exe'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          & $csc /nologo /target:exe ("/out:" + $receiver) $source
+          if ($LASTEXITCODE) { throw 'Fixture did not compile' }
+          $receiverSha = (Get-FileHash -LiteralPath $receiver -Algorithm SHA256).Hash
+          "PROOF_RECEIVER_SHA=$($receiverSha.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Stage owned WebView2 listener and passive observation code
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'native-picker-enter.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, readFile, writeFile, readdir, lstat } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { createHash } from "node:crypto";
+          import { join, normalize } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-picker-proof");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(ownedRoot,"local-receiver.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000, windowsHide:true}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          const same=(a,b)=>normalize(a).toLowerCase()===normalize(b).toLowerCase();
+          assert(same(process.env.APPDATA, folders.roaming) && same(process.env.LOCALAPPDATA, folders.local) && same(process.env.USERPROFILE, folders.home));
+          const sandbox=join(root,"picker-project-profile");
+          for(const p of [cfg,local,romp,join(folders.home,".codex"),sandbox])await assert.rejects(lstat(p),{code:"ENOENT"});
+          for(const key of ["PI_CONFIG_DIR","PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE","OMP_EXECUTABLE","CODEX_HOME"])assert(!process.env[key],key);
+
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          const meta={appSha:process.env.PROOF_HEAD,appTree:process.env.PROOF_APP_TREE,parent:process.env.PROOF_PARENT,proofSha:process.env.GITHUB_SHA};
+          let verifyOwner;
+          let child, socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},13000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true,awaitPromise:true});
+            assert(!obj.exceptionDetails,"Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await pause(55);
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(env,project){
+            const server = createServer();
+            const port=23148;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(sandbox,"wv2"),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--disable-background-networking --disable-component-update --remote-debugging-port="+port},cwd:project,stdio:"ignore"});
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+" -or $p.ExecutablePath -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-picker-proof','omp-desktop.exe')) {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            verifyOwner=()=>ps(ownerScript)==="owned";
+            await wait("owned WebView2 listener",verifyOwner,90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{redirect:"error",signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+
+          async function normalExit(){
+            stage="close owned Desktop";
+            assert(verifyOwner(),"lost owned loopback listener");
+            socket.close();
+            assert.equal(ps("$p=Get-Process -Id "+child.pid+" -ErrorAction Stop; "+
+              "if($p.Path -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-picker-proof','omp-desktop.exe')){throw 'Wrong executable'}; "+
+              "if(!$p.CloseMainWindow() -or !$p.WaitForExit(10000)){throw 'Desktop did not close'}; 'closed'"),"closed");
+            for(let n=0;n<50 && child.exitCode===null;n++)await pause(50);
+            assert.equal(child.exitCode,0,"Desktop exit status");
+          }
+
+          assert.equal(process.versions.node.split(".")[0],"22");
+          const digest=p=>readFile(p).then(buf=>createHash("sha256").update(buf).digest("hex"));
+          const exeSha=await digest(exe);
+          assert.match(process.env.PROOF_DESKTOP_SHA,/^[0-9a-f]{64}$/);
+          assert.equal(exeSha,process.env.PROOF_DESKTOP_SHA);
+          await mkdir(sandbox);
+          const settingsFile=join(cfg,"settings.json");
+          const baseEnv={};
+          for(const key of ["GITHUB_ACTIONS","RUNNER_ENVIRONMENT","SYSTEMROOT","WINDIR","COMSPEC","PATH","APPDATA","LOCALAPPDATA","USERPROFILE","HOMEDRIVE","HOMEPATH","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","TEMP","TMP","OS","USERNAME","COMPUTERNAME"]){
+            if(process.env[key])baseEnv[key]=process.env[key];
+          }
+          Object.assign(baseEnv,{OMP_OFFLINE:"1",NO_UPDATE_NOTIFIER:"1",OMP_EXECUTABLE:omp,
+            HTTP_PROXY:"http://127.0.0.1:1",HTTPS_PROXY:"http://127.0.0.1:1",ALL_PROXY:"http://127.0.0.1:1",PI_PROXY:"http://127.0.0.1:1",
+            NO_PROXY:"localhost,127.0.0.1,::1"});
+          const receiverSha=await digest(omp);
+          assert.match(process.env.PROOF_RECEIVER_SHA,/^[0-9a-f]{64}$/);
+          assert.equal(receiverSha,process.env.PROOF_RECEIVER_SHA);
+          const project=join(sandbox,"PickerProject"), agent=join(sandbox,"agent"), sessions=join(agent,"sessions");
+          const codex=join(sandbox,"codex"), home=join(sandbox,"home");
+          for(const dir of [project,agent,sessions,home,codex,join(codex,"sessions"),cfg])await mkdir(dir);
+          Object.assign(baseEnv,{HOME:home,PI_CODING_AGENT_DIR:agent,CODEX_HOME:codex});
+          await writeFile(settingsFile,JSON.stringify({language:"en",railMode:"expanded",
+            ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project]}),{flag:"wx"});
+          assert.equal(execFileSync(omp,["--version"],{env:baseEnv,windowsHide:true,encoding:"utf8",timeout:6000}).trim(),"19.6.1");
+          const names=["alpha","beta","gamma"], ptys=[], expected=[0,0,0];
+          const ledger=(pid,suffix)=>join(ownedRoot,"pty-"+pid+"."+suffix);
+          const receivers=async suffix=>(await readdir(ownedRoot))
+            .filter(e=>/^pty-\d+\./.test(e) && e.endsWith("."+suffix)).map(e=>Number(e.slice(4,e.indexOf(".")))).sort((a,b)=>a-b);
+          async function input(){
+            return Promise.all(ptys.map(async p=>(await readFile(ledger(p.pid,"bin"))).toString("hex")));
+          }
+          async function intact(checkLive=true){
+            const ids=ptys.map(p=>p.pid).sort((a,b)=>a-b);
+            assert.deepEqual(await receivers("start"),ids);
+            assert.deepEqual(await receivers("ready"),ids);
+            assert.deepEqual(await receivers("bin"),ids);
+            if(checkLive) for(const pid of ids)process.kill(pid,0);
+            assert.deepEqual(await input(),expected.slice(0,ids.length).map(n=>"0d".repeat(n)),"unexpected PTY input");
+          }
+          async function register(name){
+            const pid=await wait("waiting for real ConPTY "+name,async()=>{
+              const p=(await receivers("ready")).filter(pid=>!ptys.some(known=>known.pid===pid));
+              assert(p.length<=1,"unexpected receiver count");return p[0];
+            },20000);
+            const sid=await readFile(ledger(pid,"ready"),"utf8");
+            assert.match(sid,new RegExp("^terminal-"+child.pid+"-[0-9]+$"));
+            assert.equal(await readFile(ledger(pid,"start"),"utf8"),sid);
+            assert(!ptys.some(p=>p.sid===sid || p.pid===pid));
+            ptys.push({name,pid,sid});
+            await intact();
+          }
+          function verifyReceivers(){
+            assert.equal(ptys.length,3);
+            const script="$exe=[IO.Path]::Combine($env:RUNNER_TEMP,'owned-picker-proof','local-receiver.exe'); "+
+              "foreach($id in @("+ptys.map(p=>p.pid).join(",")+")){"+
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$id); "+
+              "if(!$p -or $p.ExecutablePath -ine $exe -or $p.ParentProcessId -ne "+child.pid+"){throw 'Wrong ConPTY process'}}; 'owned'";
+            assert.equal(ps(script),"owned");
+          }
+          function ownedWindow(action){
+            assert(["activate","minimize"].includes(action) && child.exitCode===null);
+            execFileSync(omp,["--owned-window",action,String(child.pid)],{env:baseEnv,windowsHide:true,timeout:10000,stdio:"ignore"});
+          }
+
+          // No IPC hooks, event dispatch, focus(), click(), state changes or terminal writes.
+          // Inspect the UI and record capture-phase browser events, including actual repeat counts.
+          function observe(){
+            const all=s=>[...document.querySelectorAll(s)], one=s=>document.querySelector(s);
+            function role(el){
+              const c=s=>el?.closest?.(s);
+              if(c(".terminal-pane.is-active .xterm-helper-textarea"))return "terminal";
+              if(c(".terminal-tab-picker input[type=search]"))return "field";
+              if(c(".terminal-tab-picker-result"))return "row";
+              if(c(".terminal-tab-picker .settings-header button"))return "close";
+              if(c(".terminal-monitor-trigger"))return "monitor";
+              if(c(".terminal-tab-picker-trigger"))return "trigger";
+              if(c(".new-session-button,.new-tab-button"))return "start";
+              return "other";
+            }
+            const picker=".terminal-tab-picker:not(.terminal-tab-label-dialog)";
+            const snap=()=>({
+              picker:!!one(picker),focus:role(document.activeElement),hasFocus:document.hasFocus(),
+              active:one(".terminal-tab.is-active .terminal-tab-label")?.textContent,
+              labels:all(".terminal-tab-label").map(x=>x.textContent),
+              results:all(picker+" .terminal-tab-picker-result strong").map(x=>x.textContent),
+              terminals:all(".xterm").length
+            });
+            const point=({selector,name})=>{
+              const el=all(selector).find(x=>(!name || x.querySelector("strong")?.textContent===name) && !x.disabled);
+              if(!el)return null;
+              const r=el.getBoundingClientRect(),x=Math.round(r.left+r.width/2),y=Math.round(r.top+r.height/2);
+              return r.width>0 && r.height>0 && el.contains(document.elementFromPoint(x,y)) ? {x,y}:null;
+            };
+            const log=[], launches=[];
+            const note=(type,data={})=>log.push({type,t:Math.round(performance.now()),...data});
+            for(const type of ["focusin","click","keydown","keyup"]){
+              document.addEventListener(type,e=>{
+                const target=role(e.target);
+                if(type==="click" && target==="start")launches.push(e.isTrusted);
+                note(type,{trusted:e.isTrusted,target,code:e.code,repeat:e.repeat,picker:!!one(picker),
+                  active:one(".terminal-tab.is-active .terminal-tab-label")?.textContent});
+              },{capture:true,passive:true});
+            }
+            for(const type of ["blur","focus"])window.addEventListener(type,e=>{
+              if(e.target===window)note(type,{trusted:e.isTrusted,hasFocus:document.hasFocus()});
+            },{passive:true});
+            const containsPicker=el=>el.nodeType===1 && (el.matches(picker)||el.querySelector(picker));
+            new MutationObserver(changes=>{
+              for(const c of changes){
+                if([...c.removedNodes].some(containsPicker))note("unmount");
+                if([...c.addedNodes].some(containsPicker))note("mount");
+              }
+            }).observe(document.body,{childList:true,subtree:true});
+            window.pickerProbe={log,launches,snap,point};
+            return snap();
+          }
+          const state=()=>run(()=>pickerProbe.snap());
+          const events=()=>run(()=>pickerProbe.log);
+          const reset=()=>run(()=>{pickerProbe.log.length=0;return true});
+          async function until(label,fn,ms=7000){
+            return wait(label,async()=>{const s=await state();return fn(s)&&s;},ms);
+          }
+          async function click(selector,name){
+            const point=await wait("hit-test "+selector,()=>run(a=>pickerProbe.point(a),{selector,name}),6500);
+            await send("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+            for(const type of ["mousePressed","mouseReleased"])
+              await send("Input.dispatchMouseEvent",{type,button:"left",buttons:type==="mousePressed"?1:0,clickCount:1,...point});
+          }
+          const enter={key:"Enter",code:"Enter",windowsVirtualKeyCode:13,nativeVirtualKeyCode:13};
+          async function down(repeat=false){
+            // Include text (not just rawKeyDown) so the browser's native Enter activation can actually fire.
+            await send("Input.dispatchKeyEvent",{type:"keyDown",...enter,text:"\r",unmodifiedText:"\r",autoRepeat:repeat});
+          }
+          const up=()=>send("Input.dispatchKeyEvent",{type:"keyUp",...enter});
+          async function burst(n){for(let i=0;i<n;i++){await down(true);await pause(24)}}
+          async function tap(code){
+            const vk={Tab:9,Escape:27,Space:32}[code];assert(vk);
+            const common={key:code==="Space"?" ":code,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk};
+            await send("Input.dispatchKeyEvent",code==="Space"
+              ?{type:"keyDown",...common,text:" ",unmodifiedText:" "}:{type:"rawKeyDown",...common});
+            await send("Input.dispatchKeyEvent",{type:"keyUp",...common});
+          }
+          const trigger=".terminal-tab-picker-trigger:not(.terminal-monitor-trigger)",monitor=".terminal-monitor-trigger";
+          const row=".terminal-tab-picker-result", close=".terminal-tab-picker .settings-header button";
+          async function open(name,origin="field",button=trigger){
+            await click(button);
+            await until("search focused",s=>s.picker && s.focus==="field");
+            await send("Input.insertText",{text:name});
+            await until("single result "+name,s=>s.results.length===1 && s.results[0]===name);
+            if(origin==="row"){
+              for(let i=0;i<6 && (await state()).focus!=="row";i++)await tap("Tab");
+            }
+            const s=await until("picker "+origin,s=>s.focus===origin && s.hasFocus && s.picker);
+            assert.notEqual(s.active,name);assert.deepEqual(s.results,[name]);
+            assert.equal(s.terminals,3);assert.deepEqual([...s.labels].sort(),names);
+            await intact();await reset();
+            return s.active;
+          }
+          async function unchanged(old,picker=true){
+            const s=await state();
+            assert.equal(s.active,old);assert.equal(s.picker,picker);
+            assert.equal(s.terminals,3);assert.deepEqual([...s.labels].sort(),names);
+            await intact();
+          }
+          async function selected(name){
+            await until("selected "+name,s=>!s.picker && s.focus==="terminal" && s.active===name && s.hasFocus);
+            await pause(160);await unchanged(name,false);
+          }
+          async function roundtrip(){
+            ownedWindow("minimize");
+            await wait("trusted window blur",()=>run(()=>!document.hasFocus() && pickerProbe.log.some(e=>e.type==="blur" && e.trusted)),5500);
+            ownedWindow("activate");
+            await wait("trusted window focus",()=>run(()=>document.hasFocus() && pickerProbe.log.some(e=>e.type==="focus" && e.trusted)),5500);
+            const log=await events(), b=log.findIndex(e=>e.type==="blur" && e.trusted), f=log.findIndex(e=>e.type==="focus" && e.trusted);
+            assert(b>=0 && f>b,"missing owned blur/focus");
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+      - name: Verify picker Enter delivery on three live ConPTYs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'native-picker-enter.mjs'
+          @'
+          let activeCase="setup";
+          const reports=[];
+          function checkKeys(log,origin,count,old,repeatTarget,upTarget){
+            assert(log.every(e=>e.trusted!==false),"untrusted browser event");
+            const keys=log.filter(e=>e.code==="Enter");
+            assert.equal(keys.length,count+2);
+            assert.deepEqual(keys.map(e=>e.type),[...Array(count+1).fill("keydown"),"keyup"]);
+            assert.deepEqual(keys.map(e=>e.repeat),[false,...Array(count).fill(true),false]);
+            assert.equal(keys[0].target,origin);assert(keys[0].picker);
+            assert(keys.every(e=>e.trusted && e.active===old),"premature switch");
+            if(repeatTarget)assert(keys.slice(1,-1).every(e=>e.target===repeatTarget));
+            if(upTarget)assert.equal(keys.at(-1).target,upTarget);
+            return keys;
+          }
+          function deliberateFocus(log,release){
+            const first=log.findIndex(e=>e.type==="focusin" && e.target==="terminal");
+            assert(first>log.indexOf(release) && log.indexOf(release)>=0,"terminal focus before release");
+          }
+          function describe(log,extra={}){
+            const clicks=log.filter(e=>e.type==="click"),repeat=log.filter(e=>e.type==="keydown" && e.repeat);
+            const rec={name:activeCase,repeats:repeat.length,clicks:clicks.map(c=>c.target),
+              blur:log.some(e=>e.type==="blur" && e.trusted),beforeReleaseBytes:0,unintendedBytes:0,...extra};
+            reports.push(rec);
+            console.log("NATIVE_WINDOWS_PICKER_CASE",JSON.stringify(rec));
+          }
+          async function explicitEnter(name){
+            const i=names.indexOf(name);assert(i>=0);
+            assert.equal((await state()).focus,"terminal");
+            await intact();await reset();
+            await down();await up();
+            expected[i]++;
+            await wait("one deliberate 0d to "+name,async()=>(await input())[i].length>=(2*expected[i]),5000);
+            await pause(300);
+            const log=(await events()).filter(e=>e.code==="Enter");
+            assert.deepEqual(log.map(e=>e.type),["keydown","keyup"]);
+            assert(log.every(e=>e.trusted && !e.repeat && e.target==="terminal" && e.active===name && !e.picker));
+            await unchanged(name,false);
+            return {deliberatePid:ptys[i].pid,deliberateInput:"0d",allInputs:await input()};
+          }
+          async function choose(label,name,origin,n){
+            activeCase=label;
+            const old=await open(name,origin);
+            await down();await burst(n);
+            await unchanged(old);
+            assert.equal((await state()).focus,origin);
+            await up();await selected(name);
+            const a=await events(), keys=checkKeys(a,origin,n,old,origin,origin);
+            assert(keys.every(e=>e.picker));
+            assert.equal(a.filter(e=>e.type==="click").length,0,"unexpected native button activation");
+            deliberateFocus(a,keys.at(-1));
+            describe(a,{selected:name,...await explicitEnter(name)});
+          }
+          async function guarded(label,name,origin,kind,n=20){
+            activeCase=label;
+            const old=await open(name,origin);
+            await down();
+            if(kind==="blur" || kind==="blurClick")await roundtrip();
+            if(kind==="reopen"){
+              // Precisely preserve the race: close, reopen and click BEFORE sending the first repeat.
+              await click(close);await click(trigger);
+              await until("reopened picker",s=>s.picker && s.focus==="field");
+            }
+            const pointer=kind!=="blur";
+            if(pointer)await click(row,name);
+            await burst(n);await unchanged(old);
+            await up();await pause(180);await unchanged(old);
+            const a=await events(), keys=checkKeys(a,origin,n,old,pointer?"row":null);
+            assert(keys.every(e=>e.picker),"held Enter escaped picker");
+            assert(!a.some(e=>e.type==="focusin" && e.target==="terminal"),"spurious terminal focus");
+            const clicks=a.filter(e=>e.type==="click");
+            assert.deepEqual(clicks.map(e=>e.target),kind==="reopen"?["close","trigger","row"]:pointer?["row"]:[]);
+            if(pointer){
+              assert(a.indexOf(clicks[0])>a.indexOf(keys[0]));
+              assert(a.indexOf(clicks.at(-1))<a.indexOf(keys[1]),"click must precede first repeat");
+              if(kind==="blurClick")assert(a.findIndex(e=>e.type==="focus")<a.indexOf(clicks[0]));
+            }
+            await click(row,name);await selected(name);
+            const recovery=await events();
+            assert.equal(recovery.filter(e=>e.type==="click").length,clicks.length+1);
+            assert(recovery.some((e,i)=>e.type==="click" && e.target==="row" && e.trusted && i>a.indexOf(keys.at(-1))));
+            const extra=kind==="reopen"?await explicitEnter(name):{};
+            describe(a,{selectedAfterFreshClick:name,...(pointer?{clickAfterDownMs:clicks.at(-1).t-keys[0].t}:{}),...extra});
+          }
+          async function dismiss(button,name){
+            const normal=button===trigger, focus=normal?"trigger":"monitor";
+            activeCase=normal?"closeNoReopen":"monitorCloseNoReopen";
+            const old=await open(name,"field",button);
+            await down();await click(close);
+            await until("focus back to "+focus,s=>!s.picker && s.focus===focus);
+            await burst(12);await unchanged(old,false);
+            await up();await pause(160);await unchanged(old,false);
+            const a=await events(), keys=checkKeys(a,"field",12,old,focus,focus);
+            assert(keys.slice(1).every(e=>!e.picker));
+            assert.deepEqual(a.filter(e=>e.type==="click").map(e=>e.target),["close"]);
+            assert(!a.some(e=>e.type==="mount"),"picker reopened");
+            // Browser's native Enter and Space activations must still work, even after keyup outside the picker.
+            for(const key of ["Enter","Space"]){
+              await reset();
+              if(key==="Enter"){await down();await up()}else await tap("Space");
+              await until("fresh trigger "+key,s=>s.picker && s.focus==="field");
+              assert((await events()).some(e=>e.type==="click" && e.trusted && e.target===focus));
+              await tap("Escape");
+              await until("fresh trigger restored",s=>!s.picker && s.focus===focus);
+              await unchanged(old,false);
+            }
+            describe(a,{active:old,freshTrigger:["Enter","Space"]});
+          }
+          async function ordinaryBlur(name){
+            activeCase="ordinaryBlurThenClick";
+            const old=await open(name);
+            await roundtrip();await unchanged(old);
+            await click(row,name);await selected(name);
+            const a=await events();
+            assert.deepEqual(a.filter(e=>e.type==="click").map(e=>[e.target,e.trusted]),[["row",true]]);
+            describe(a,{selected:name,held:false});
+          }
+          async function lostRelease(name){
+            activeCase="missingUpAndFreshPress";
+            const old=await open(name);
+            // CDP deliberately omits one keyup. This models loss, not an OS-level physical release.
+            await down();await roundtrip();await click(close);await click(trigger);
+            await until("picker reopened after lost up",s=>s.picker && s.focus==="field");
+            await click(row,name);await pause(160);await unchanged(old);
+            const a=await events();
+            assert.deepEqual(a.filter(e=>e.type==="click").map(e=>[e.target,e.trusted]),[["close",true],["trigger",true],["row",true]]);
+            assert.deepEqual(a.filter(e=>e.code==="Enter").map(e=>[e.type,e.trusted,e.repeat]),[["keydown",true,false]]);
+            assert.equal((await state()).focus,"row");
+            await reset();await down();await unchanged(old);await up();await selected(name);
+            const b=await events(), keys=checkKeys(b,"row",0,old,null,"row");
+            deliberateFocus(b,keys.at(-1));
+            describe(a,{omittedKeyup:"CDP model",recovery:"fresh Enter",selected:name});
+          }
+          async function launchTabs(){
+            for(const [i,name] of names.entries()){
+              await click(i?".new-tab-button":".new-session-button");
+              await register(name);
+              await until("real xterm "+name,s=>s.terminals===i+1,15000);
+              await click(".terminal-tab-label-trigger");
+              await wait("label input",()=>run(()=>document.activeElement?.matches(".terminal-tab-label-dialog input")),6500);
+              await send("Input.insertText",{text:name});
+              await click(".terminal-tab-label-dialog button[type=submit]");
+              await until("named tab "+name,s=>s.active===name && s.labels.length===i+1);
+            }
+            assert.deepEqual(await run(()=>pickerProbe.launches),[true,true,true]);
+            await intact();verifyReceivers();
+          }
+          try{
+            await launch(baseEnv,project);
+            assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+            const browser=await send("Browser.getVersion");
+            await wait("initialized workbench",()=>run(()=>
+              document.querySelector(".topbar-context")?.textContent.includes("PickerProject") &&
+              document.querySelector(".new-session-button")?.disabled===false));
+            ownedWindow("activate");
+            await wait("foreground Desktop",()=>run(()=>document.hasFocus()),7000);
+            assert.equal((await run(observe)).terminals,0);
+            assert.deepEqual(await receivers("start"),[]);
+            await launchTabs();
+            console.log("NATIVE_WINDOWS_PICKER_RECEIVERS",JSON.stringify({...meta,binarySha:exeSha,receiverSha,ptys,webview:browser.product}));
+            await choose("heldField","beta","field",22);
+            await choose("heldRow","alpha","row",22);
+            await choose("shortField","gamma","field",0);
+            await choose("shortRow","beta","row",0);
+            await guarded("mixedField","alpha","field","pointer");
+            await guarded("mixedRow","gamma","row","pointer");
+            await guarded("quickCloseReopenClick","beta","field","reopen");
+            await dismiss(trigger,"alpha");
+            await dismiss(monitor,"gamma");
+            await guarded("blurClickBeforeRepeat","alpha","field","blurClick",22);
+            await guarded("blurCancelsIntent","gamma","field","blur",12);
+            await ordinaryBlur("beta");
+            await lostRelease("alpha");
+            assert.equal(reports.length,13);
+            assert.deepEqual(expected,[1,3,1]);
+            assert.deepEqual(await run(()=>pickerProbe.launches),[true,true,true]);
+            stage="final PTY and source checks";
+            await pause(450);verifyReceivers();await intact();
+            assert.equal(await digest(exe),exeSha);assert.equal(await digest(omp),receiverSha);
+            for(const folder of [sessions,join(codex,"sessions")])
+              assert(!(await readdir(folder,{recursive:true})).some(path=>path.endsWith(".jsonl")));
+            await writeFile(join(ownedRoot,"finish"),"",{flag:"wx"});
+            await wait("all three receivers exited",async()=>ptys.every(p=>{
+              try{process.kill(p.pid,0);return false}catch(e){if(e.code==="ESRCH")return true;throw e}
+            }),7000);
+            await pause(600);await intact(false);await normalExit();
+            console.log("NATIVE_WINDOWS_PICKER_PASS",JSON.stringify({...meta,binarySha:exeSha,receiverSha,webview:browser.product,
+              cases:reports.length,trustedRepeats:reports.reduce((n,r)=>n+r.repeats,0),ptys,inputsHex:await input(),
+              unexpectedBytes:0,scope:"debug custom-protocol; hosted WebView2 CDP + local ConPTY byte receiver; not official CLI, physical keyboard, installer or updater"}));
+          }catch(e){
+            let ui,recent,byteCounts;
+            if(socket?.readyState===WebSocket.OPEN){
+              try{ui=await state();recent=(await events()).slice(-8)}catch{}
+            }
+            try{byteCounts=(await input()).map(h=>h.length/2)}catch{}
+            console.error("NATIVE_WINDOWS_PICKER_FAIL",JSON.stringify({...meta,stage,activeCase,ui,recent,byteCounts,
+              type:e.name,code:e.code,line:e.stack?.match(/native-picker-enter\.mjs:(\d+)/)?.[1]}));
+            process.exitCode=1;
+          }finally{socket?.close();if(child?.exitCode===null&&child?.pid)child.kill()}
+          '@ | Add-Content -Encoding utf8 -LiteralPath $harness
+          node --check $harness
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node $harness
+          if ($LASTEXITCODE) { throw 'Windows picker Enter verification failed' }
