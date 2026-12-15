@@ -1867,7 +1867,7 @@ function App() {
         if (discovered) discovered.changing = true
         runtimeModels.delete(terminalId)
         earlyRuntime.delete(terminalId)
-      } else if (discovered) return
+      } else return
       if (unpublishedPresetForEvent(terminalId)) {
         if (!earlySelections.has(terminalId) && earlySelections.size >= 64)
           earlySelections.delete(earlySelections.keys().next().value!)
@@ -2874,7 +2874,7 @@ function App() {
             : binding
               ? { phase: binding === "fresh" ? "fresh" : "bound" }
               : startupModel
-                ? { phase: "configured", configured: startupModel }
+                ? { phase: "requested", requested: startupModel }
                 : { phase: "waiting" },
           requestedStartupModel: binding === "handoff" ? undefined : startupModel,
           resumeModelUnconfirmed:
@@ -3404,15 +3404,7 @@ function App() {
         candidate.selection?.phase !== "changing"
       setTabs((current) =>
         current.map((candidate) =>
-          candidate.id === terminalId
-            ? {
-                ...candidate,
-                switching: true,
-                ...(candidate.selection?.phase === "waiting"
-                  ? { selection: { phase: "bound" as const } }
-                  : {}),
-              }
-            : candidate,
+          candidate.id === terminalId ? { ...candidate, switching: true } : candidate,
         ),
       )
       try {
@@ -3506,8 +3498,8 @@ function App() {
                 requestedStartupModel: undefined,
                 startupPresetAutoSeen: undefined,
                 selection: {
-                  phase: "configured" as const,
-                  configured: { selector: runtime.model, thinkingLevel: thinking },
+                  phase: "requested" as const,
+                  requested: { selector: runtime.model, thinkingLevel: null },
                 },
               }
             return {

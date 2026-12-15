@@ -25,7 +25,6 @@ export function sessionModelSelection(models: OmpModelInfo[], selector: string) 
 /** Display and relative PTY input must resolve from the same model and level. */
 export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSnapshot) {
   const scoped = tab.selection
-  const tentative = scoped?.configured
   const requested = tab.requestedStartupModel
   const chatModels = ompConfig.models.filter((model) => (model.kind ?? "chat") === "chat")
   const defaultSelector = ompConfig.roles.find((role) => role.role === "default")?.selector ?? ""
@@ -33,24 +32,17 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
     scoped?.phase === "temporary"
       ? ""
       : (tab.currentModel ??
-        tentative?.selector ??
+        scoped?.requested?.selector ??
         (scoped ? "" : (requested?.selector ?? defaultSelector)))
   const { model: selectedModel, base, thinking } = sessionModelSelection(chatModels, selector)
   const exact = !!selectedModel?.available && selectedModel.selector === selector
-  const ambiguousSuffix =
-    tentative &&
-    chatModels.some(
-      (candidate) =>
-        candidate.selector.toLowerCase() ===
-        (selector + ":" + tentative.thinkingLevel).toLowerCase(),
-    )
-  const baseModel = tentative && (!exact || ambiguousSuffix) ? "" : base
+  const baseModel = base
   const thinkingOptions = thinkingOptionsForModel(selectedModel)
   const reported = tab.currentThinkingConfigured ?? tab.currentThinking
   const preferredThinking =
     reported ??
     (scoped
-      ? tentative?.thinkingLevel
+      ? null
       : ((!tab.currentModel ? requested?.thinkingLevel : null) ??
         thinking ??
         ompConfig.defaultThinkingLevel))
@@ -72,13 +64,18 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
     resumeUnconfirmed ||
     (!scoped && requested && reported == null && !requested.thinkingLevel) ||
     (scoped &&
-      (!baseModel ||
+      (!tab.sessionPath ||
+        !tab.currentModel ||
+        !baseModel ||
         !exact ||
         !currentThinking ||
         selectedModel.reasoning === false ||
         !thinkingOptions.includes(currentThinking)))
   )
-  const currentModel = resumeUnconfirmed ? null : baseModel || null
+  const currentModel =
+    resumeUnconfirmed || (scoped && (!tab.sessionPath || !tab.currentModel))
+      ? null
+      : baseModel || null
   return {
     chatModels,
     baseModel,
@@ -126,22 +123,7 @@ export function applySessionSelection(tab: TerminalTab, event: PtySelectionEvent
   )
     return tab
   if (event.kind === "invalidated") return clearSessionSelection(tab, "changing")
-  if (event.kind === "configured") {
-    if (
-      tab.selection?.phase !== "waiting" ||
-      tab.sessionPath !== null ||
-      tab.switching ||
-      tab.requestedStartupModel
-    )
-      return tab
-    return {
-      ...tab,
-      selection: {
-        phase: "configured",
-        configured: { selector: event.model, thinkingLevel: event.thinking },
-      },
-    }
-  }
+  if (event.kind !== "snapshot") return tab
   if (
     (tab.selection?.phase !== "fresh" &&
       !(tab.selection?.phase === "bound" && tab.firstVerifiedSwitch?.path === event.sessionPath)) ||

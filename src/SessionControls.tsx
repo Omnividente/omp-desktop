@@ -102,23 +102,14 @@ export function SessionControls({
     resumeUnconfirmed,
   } = sessionControlSelection(tab, ompConfig)
   const modelUnconfirmed =
-    resumeUnconfirmed || unconfirmedStartupPersistent || (requested && !tab.currentModel)
-  const configuredOnly = !!tab.selection?.configured && !requested
+    resumeUnconfirmed ||
+    unconfirmedStartupPersistent ||
+    ((requested || tab.selection?.requested) && !tab.currentModel)
   const modelLabel = (name: string) =>
-    modelUnconfirmed || configuredOnly
-      ? t(lang, configuredOnly ? "configuredSessionModel" : "requestedSessionModel").replace(
-          "{model}",
-          () => name,
-        )
-      : name
-  const modelTitle = t(
-    lang,
-    configuredOnly
-      ? "configuredSessionHint"
-      : modelUnconfirmed
-        ? "requestedSessionModelHint"
-        : "sessionModel",
-  )
+    modelUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
+  const modelTitle = t(lang, modelUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
+  const requestedLevel = tab.selection?.requested?.thinkingLevel
+  const scopedUnconfirmed = !!tab.selection && thinkingUnconfirmed
 
   const normalizedQuery = modelQuery.trim().normalize("NFC").toLocaleLowerCase()
   const matchingModels = normalizedQuery
@@ -165,7 +156,6 @@ export function SessionControls({
     const nextOptions = thinkingOptionsForModel(nextModel)
     // An unsupported opt-in must not turn into a different explicit effort.
     if (
-      !!tab.selection?.configured ||
       thinkingUnconfirmed ||
       (preferredThinking === "persistent" && !nextOptions.includes("persistent"))
     ) {
@@ -358,16 +348,22 @@ export function SessionControls({
           onChange={handleThinkingChange}
           title={t(
             lang,
-            thinkingUnconfirmed && thinkingOptions.length > 0
-              ? "thinkingUnconfirmedHint"
-              : configuredOnly
-                ? "configuredSessionHint"
+            scopedUnconfirmed
+              ? "startupThinkingUnconfirmedHint"
+              : thinkingUnconfirmed && thinkingOptions.length > 0
+                ? "thinkingUnconfirmedHint"
                 : "sessionThinking",
           )}
           value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
         >
-          {tab.selection && thinkingUnconfirmed ? (
-            <option value="">{t(lang, "thinkingUnconfirmed")}</option>
+          {scopedUnconfirmed ? (
+            <option value="">
+              {requestedLevel
+                ? t(lang, "requestedSessionThinking").replace("{level}", () =>
+                    thinkingLevelLabel(lang, requestedLevel),
+                  )
+                : t(lang, "thinkingUnconfirmed")}
+            </option>
           ) : thinkingOptions.length === 0 ? (
             <option value="">{t(lang, "thinkingUnavailable")}</option>
           ) : thinkingUnconfirmed ? (

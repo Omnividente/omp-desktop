@@ -38,7 +38,6 @@ fn apply_omp_environment(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OmpOperation {
     Probe,
-    StartupPreset,
     Config,
     Models,
     Usage,
@@ -49,7 +48,6 @@ impl OmpOperation {
     pub fn label(self) -> &'static str {
         match self {
             Self::Probe => "probe",
-            Self::StartupPreset => "startup_preset",
             Self::Config => "config",
             Self::Models => "models",
             Self::Usage => "usage",
@@ -60,7 +58,6 @@ impl OmpOperation {
     fn limits(self) -> CommandLimits {
         match self {
             Self::Probe => CommandLimits::new(Duration::from_secs(5), 16 * 1024),
-            Self::StartupPreset => CommandLimits::new(Duration::from_secs(5), 256 * 1024),
             Self::Config => CommandLimits::new(Duration::from_secs(15), 512 * 1024),
             Self::Models => CommandLimits::new(Duration::from_secs(30), 4 * 1024 * 1024),
             Self::Usage => CommandLimits::new(Duration::from_secs(45), 4 * 1024 * 1024),
@@ -227,21 +224,8 @@ pub fn run_omp_command(
     env_map: &HashMap<String, String>,
     operation: OmpOperation,
 ) -> Result<OmpCommandOutput, OmpCommandError> {
-    run_omp_command_at(executable, args, env_map, operation, None)
-}
-
-pub(crate) fn run_omp_command_at(
-    executable: &str,
-    args: &[&str],
-    env_map: &HashMap<String, String>,
-    operation: OmpOperation,
-    cwd: Option<&std::path::Path>,
-) -> Result<OmpCommandOutput, OmpCommandError> {
     let mut command = Command::new(executable);
     command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
     apply_omp_environment(&mut command, env_map, operation);
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);

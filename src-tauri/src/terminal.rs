@@ -2,7 +2,7 @@
 use crate::sessions::normalize_windows_verbatim_path;
 use crate::{
     diagnostics,
-    omp_command::{run_omp_command_at, OmpOperation, GITHUB_AUTH_ENV_KEYS},
+    omp_command::GITHUB_AUTH_ENV_KEYS,
     runtime_approval::RuntimeApprovals,
     session_lease::{SessionLease, SessionLeasePurpose},
     sessions::{
@@ -1709,13 +1709,15 @@ fn start_terminal_blocking(
     } else {
         request.args.unwrap_or_default()
     };
-    let scoped_selection =
-        restartable && omp.version.as_deref().is_some_and(supports_startup_preset);
-    let probe_launch_preset = scoped_selection && resume_path.is_none() && startup_model.is_none();
+    let scoped_selection = restartable
+        && omp
+            .version
+            .as_deref()
+            .is_some_and(supports_scoped_selection);
     if let Some(startup_model) = startup_model {
         startup_model.append_args(&mut args);
     }
-    let started = spawn_terminal_process(
+    spawn_terminal_process(
         &app,
         &terminals,
         &omp.executable,
@@ -1733,114 +1735,12 @@ fn start_terminal_blocking(
         scoped_selection,
         request.force_session_lease,
         request.resume_identity.as_ref(),
-    )?;
-    drop(_session_file_guard);
-    if probe_launch_preset {
-        let app = app.clone();
-        let terminal_id = started.terminal_id.clone();
-        let scope = started.tool_approval_scope;
-        let cwd = started.cwd.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            // A config-only query must not add its duration to PTY launch.
-            // Report only a definite absence, if this original binding still exists.
-            let Some((model, thinking)) = read_launch_defaults(
-                &omp.executable,
-                &settings.provider_env,
-                &cwd,
-                config_paths.first().map(PathBuf::as_path),
-            ) else {
-                return;
-            };
-            let state = app.state::<TerminalState>();
-            let processes = lock_processes(&state);
-            if processes.get(&terminal_id).is_some_and(|process| {
-                !process.exited
-                    && !process.exit_pending
-                    && process.resume_path.is_none()
-                    && process.tool_approval_scope == scope
-                    && !process.selection_invalidated
-                    && process.switch_generation == 0
-            }) {
-                let _ = app.emit(
-                    "pty-selection",
-                    serde_json::json!({
-                        "kind": "configured", "terminalId": terminal_id, "scope": scope,
-                        "model": model, "thinking": thinking
-                    }),
-                );
-            }
-        });
-    }
-    Ok(started)
+    )
 }
 
-fn supports_startup_preset(version: &str) -> bool {
+fn supports_scoped_selection(version: &str) -> bool {
     crate::update::parse_version(version)
         .is_some_and(|release| release >= semver::Version::new(19, 6, 1))
-}
-
-fn read_launch_defaults(
-    executable: &str,
-    env_map: &HashMap<String, String>,
-    cwd: &str,
-    proxy_overlay: Option<&Path>,
-) -> Option<(String, String)> {
-    let overlay = proxy_overlay.map(|path| cli_path_arg(&path.to_string_lossy()));
-    let mut args = Vec::new();
-    if let Some(overlay) = &overlay {
-        args.extend(["--config", overlay.as_str()]);
-    }
-    args.extend(["config", "list", "--json"]);
-    let output = run_omp_command_at(
-        executable,
-        &args,
-        env_map,
-        OmpOperation::StartupPreset,
-        Some(Path::new(cwd)),
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_launch_defaults(&output.stdout)
-}
-
-fn parse_launch_defaults(stdout: &[u8]) -> Option<(String, String)> {
-    let report: Value = serde_json::from_slice(stdout).ok()?;
-    let preset = report.get("modelPreset")?;
-    // OMP 19.6.1 omits value when explicitly unset. A missing setting entry
-    // or an active preset is not evidence that default roles apply.
-    if preset.get("type").and_then(Value::as_str) != Some("string")
-        || preset.get("value").is_some_and(|value| !value.is_null())
-        || report.pointer("/autoResume/value").and_then(Value::as_bool) != Some(false)
-    {
-        return None;
-    }
-    let raw = report.pointer("/modelRoles/value/default")?.as_str()?;
-    let (selector, suffix) = match raw.rsplit_once(':') {
-        Some((base, suffix)) if THINKING_LEVELS.contains(&suffix) => (base, Some(suffix)),
-        Some(_) => return None,
-        None => (raw, None),
-    };
-    let thinking = suffix.or_else(|| {
-        report
-            .pointer("/defaultThinkingLevel/value")
-            .and_then(Value::as_str)
-    })?;
-    if !THINKING_LEVELS.contains(&thinking)
-        || selector.contains(':')
-        || selector
-            .chars()
-            .any(|character| matches!(character, '@' | ',' | '~'))
-    {
-        return None;
-    }
-    let selection = StartupModelSelection {
-        selector: selector.to_owned(),
-        thinking_level: Some(thinking.to_owned()),
-    };
-    selection.validate().ok()?;
-    Some((selection.selector, selection.thinking_level?))
 }
 
 #[tauri::command]
@@ -1957,7 +1857,9 @@ fn set_terminal_primary_provider_pin_blocking(
                 pixel_height: 0,
             },
             true,
-            omp.version.as_deref().is_some_and(supports_startup_preset),
+            omp.version
+                .as_deref()
+                .is_some_and(supports_scoped_selection),
             false,
             None,
         )
@@ -2195,6 +2097,15 @@ fn begin_terminal_switch(
         return Err(TerminalSwitchError::new(
             "terminal_switch_binding_changed",
             SWITCH_BINDING_CHANGED,
+        ));
+    }
+    // A pre-file model-only selection is absolute. Relative level keys require
+    // an already bound session, not a launch request or another config process.
+    if process.scoped_selection && process.resume_path.is_none() && request.thinking_level.is_some()
+    {
+        return Err(TerminalSwitchError::new(
+            "terminal_switch_thinking_unconfirmed",
+            SWITCH_THINKING_UNCONFIRMED,
         ));
     }
     let next_generation = process.switch_generation.checked_add(1).ok_or_else(|| {
@@ -7140,8 +7051,21 @@ mod tests {
         let mut process = terminal_process(None, None);
         process.terminal_sessions_dir = root.clone();
         lock_processes(&state).insert("terminal-1".to_owned(), process);
-        // Supported switching before the lazy JSONL exists only records a pending path.
-        begin_terminal_switch(&switch_request(), &path_string, &state).unwrap();
+        // No relative input on a scoped launch before the watcher binds a transcript.
+        let mut absolute = switch_request();
+        assert_eq!(
+            begin_terminal_switch(&absolute, &path_string, &state)
+                .unwrap_err()
+                .code,
+            "terminal_switch_thinking_unconfirmed",
+        );
+        assert!(!lock_processes(&state)["terminal-1"].switch_pending);
+        absolute.thinking_level = None;
+        absolute.current_model = None;
+        absolute.current_thinking = None;
+        absolute.current_thinking_configured = None;
+        // An absolute model switch only records a pending path.
+        begin_terminal_switch(&absolute, &path_string, &state).unwrap();
         assert!(lock_processes(&state)["terminal-1"].resume_path.is_none());
         finalize_switch_result("terminal-1", &state, Ok((path_string.as_str(), ()))).unwrap();
         assert_eq!(
@@ -7155,7 +7079,8 @@ mod tests {
             "{\"type\":\"session\",\"id\":\"fresh-id\",\"cwd\":\"/tmp/project\"}\n",
         )
         .unwrap();
-        begin_terminal_switch(&switch_request(), &path_string, &state).unwrap();
+        assert!(begin_terminal_switch(&switch_request(), &path_string, &state).is_err());
+        begin_terminal_switch(&absolute, &path_string, &state).unwrap();
         let poll = {
             let _guard = lock_session_files(&state);
             poll_resume_path_locked("terminal-1", &state)
@@ -9607,51 +9532,10 @@ mod tests {
     }
 
     #[test]
-    fn scoped_startup_defaults_require_unambiguous_launch_config() {
-        assert!(!super::supports_startup_preset("omp/19.6.0"));
-        assert!(super::supports_startup_preset("omp/19.6.1"));
-        assert!(super::supports_startup_preset("20.0.0"));
-        let report = serde_json::json!({
-            "modelPreset":{"type":"string"},
-            "autoResume":{"value":false},
-            "modelRoles":{"value":{"default":"provider/base"}},
-            "defaultThinkingLevel":{"value":"medium"}
-        });
-        let parse =
-            |value: &serde_json::Value| super::parse_launch_defaults(value.to_string().as_bytes());
-        assert_eq!(
-            parse(&report),
-            Some(("provider/base".into(), "medium".into()))
-        );
-        let mut explicit_null = report.clone();
-        explicit_null["modelPreset"]["value"] = serde_json::Value::Null;
-        assert_eq!(parse(&explicit_null), parse(&report));
-        let mut suffix = report.clone();
-        suffix["modelRoles"]["value"]["default"] = "provider/base:high".into();
-        assert_eq!(
-            parse(&suffix),
-            Some(("provider/base".into(), "high".into()))
-        );
-        for (field, replacement) in [
-            (
-                "modelPreset",
-                serde_json::json!({"type":"string","value":"deep"}),
-            ),
-            ("autoResume", serde_json::json!({"value":true})),
-            (
-                "modelRoles",
-                serde_json::json!({"value":{"default":"@slow"}}),
-            ),
-            (
-                "modelRoles",
-                serde_json::json!({"value":{"default":"provider/base:unknown"}}),
-            ),
-            ("defaultThinkingLevel", serde_json::json!({"value":null})),
-        ] {
-            let mut invalid = report.clone();
-            invalid[field] = replacement;
-            assert_eq!(parse(&invalid), None);
-        }
+    fn scoped_startup_selection_requires_supported_cli() {
+        assert!(!super::supports_scoped_selection("omp/19.6.0"));
+        assert!(super::supports_scoped_selection("omp/19.6.1"));
+        assert!(super::supports_scoped_selection("20.0.0"));
     }
 
     #[test]

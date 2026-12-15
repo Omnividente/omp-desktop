@@ -643,7 +643,6 @@ export interface TerminalCapture {
 }
 
 export type PtySelectionEvent = { terminalId: string; scope: number } & (
-  | { kind: "configured"; model: string; thinking: string }
   | { kind: "invalidated" }
   | {
       kind: "snapshot"
@@ -741,8 +740,8 @@ export interface TerminalTab {
   switching: boolean
   switchRecovery: SwitchInputRecoveryMetadata | null
   selection?: {
-    phase: "waiting" | "configured" | "fresh" | "bound" | "changing" | "temporary"
-    configured?: StartupModelSelection
+    phase: "waiting" | "requested" | "fresh" | "bound" | "changing" | "temporary"
+    requested?: StartupModelSelection
     through?: number
     generation?: number
   }

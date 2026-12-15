@@ -1244,13 +1244,7 @@ describe("App lifecycle serialization", () => {
 
   describe("scoped startup selectors", () => {
     const launch = { ...started, toolApprovalScope: 1, scopedSelection: true }
-    const defaults = {
-      kind: "configured",
-      terminalId: started.terminalId,
-      scope: 1,
-      model: "provider/Initial",
-      thinking: "medium",
-    } as const
+    const initialModel = "provider/Initial"
     const session = { ...bootstrap.sessions[0], model: "provider/Initial", thinkingLevel: "medium" }
     const binding = {
       terminalId: started.terminalId,
@@ -1314,40 +1308,61 @@ describe("App lifecycle serialization", () => {
       await act(async () => element(".new-session-button").click())
     }
     it.each(["before", "after"])(
-      "uses a single scoped pair when config arrives %s launch ACK",
+      "waits for OMP evidence when the catalogue arrives %s launch ACK",
       async (order) => {
         const pending = deferred<TerminalStarted>(),
           loading = deferred<OmpConfigSnapshot>()
         vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
         vi.mocked(api.loadOmpConfig).mockReturnValue(loading.promise)
         await start()
-        if (order === "before") await emit("pty-selection", defaults)
+        if (order === "before") await act(async () => loading.resolve(catalog()))
         await act(async () => pending.resolve(launch))
-        if (order === "after") await emit("pty-selection", defaults)
-        await act(async () => loading.resolve(catalog()))
-        expect(pair()).toEqual([defaults.model, "medium"])
-        expect(model().selectedOptions[0].textContent).toMatch(/Настроена/)
+        if (order === "after") await act(async () => loading.resolve(catalog()))
+        expect(pair()).toEqual(["", ""])
+        expect(model().disabled).toBe(false)
+        expect(effort().disabled).toBe(true)
+        await choose(effort(), "high")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        expect(
+          invokeMock.mock.calls.some(
+            ([cmd]) => cmd === "write_terminal" || cmd === "write_terminal_binary",
+          ),
+        ).toBe(false)
+        await emit("pty-session", binding)
+        expect(effort().disabled).toBe(true)
+        await emit("pty-selection", {
+          ...observation,
+          state: {
+            ...selected,
+            model: initialModel,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+          },
+        })
+        expect(pair()).toEqual([initialModel, "medium"])
         expect(effort().disabled).toBe(false)
         vi.mocked(api.switchTerminal).mockResolvedValueOnce({
           ...selected,
           terminalId: started.terminalId,
-          model: defaults.model,
+          model: initialModel,
+          sessionPath: session.filePath,
+          verifiedThrough: 200,
         })
         await choose(effort(), "high")
         expect(api.switchTerminal).toHaveBeenCalledExactlyOnceWith(
           started.terminalId,
-          defaults.model,
+          initialModel,
           "high",
           expect.arrayContaining(["medium", "high"]),
-          defaults.model,
+          initialModel,
           "medium",
           "medium",
           false,
-          1,
+          2,
           0,
         )
-        await emit("pty-selection", defaults)
-        expect(pair()).toEqual([defaults.model, "high"])
+        expect(pair()).toEqual([initialModel, "high"])
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
       },
     )
     it.each(["before", "after"])(
@@ -1358,7 +1373,7 @@ describe("App lifecycle serialization", () => {
         await start()
         if (order === "after") {
           await act(async () => pending.resolve(launch))
-          await emit("pty-selection", { ...defaults, scope: 55 })
+          await emit("pty-selection", { ...observation, scope: 55 })
           expect(pair()).toEqual(["", ""])
           expect(effort().disabled).toBe(true)
         }
@@ -1371,58 +1386,69 @@ describe("App lifecycle serialization", () => {
         expect(api.startTerminal).toHaveBeenCalledTimes(1)
       },
     )
-    it.each(["medium", null])("respects explicit --model with effort %s", async (thinkingLevel) => {
-      const request = { selector: defaults.model, thinkingLevel }
-      vi.mocked(api.bootstrap).mockResolvedValue({
-        ...bootstrap,
-        settings: {
-          ...bootstrap.settings,
-          workspaceLaunchPresets: { project: [{ name: "Explicit", model: request }] },
-        },
-      })
-      await act(async () => root.render(<App />))
-      await act(async () => element(".project-preset-actions button").click())
-      expect(vi.mocked(api.startTerminal).mock.calls[0][6]).toEqual(request)
-      await emit("pty-selection", { ...defaults, model: selected.model })
-      expect(pair()).toEqual([request.selector, thinkingLevel ?? ""])
-      expect(effort().disabled).toBe(!thinkingLevel)
-      vi.mocked(api.switchTerminal).mockResolvedValueOnce({
-        ...selected,
-        terminalId: started.terminalId,
-      })
-      if (thinkingLevel) await choose(effort(), "high")
-      else await choose(model(), selected.model)
-      expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(1, 7)).toEqual([
-        thinkingLevel ? request.selector : selected.model,
-        thinkingLevel ? "high" : null,
-        expect.any(Array),
-        request.selector,
-        thinkingLevel,
-        thinkingLevel,
-      ])
-    })
+    it.each(["high", null])(
+      "shows the explicit launch request with effort %s, not an actual setting",
+      async (thinkingLevel) => {
+        const request = { selector: initialModel, thinkingLevel }
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          settings: {
+            ...bootstrap.settings,
+            workspaceLaunchPresets: { project: [{ name: "Explicit", model: request }] },
+          },
+        })
+        await act(async () => root.render(<App />))
+        await act(async () => element(".project-preset-actions button").click())
+        expect(vi.mocked(api.startTerminal).mock.calls[0][6]).toEqual(request)
+        expect(pair()).toEqual([request.selector, ""])
+        expect(model().selectedOptions[0].textContent).toMatch(/Запрошена/)
+        expect(effort().selectedOptions[0].textContent).toMatch(
+          thinkingLevel ? /Запрошен/ : /Не подтверждён/,
+        )
+        expect(effort().disabled).toBe(true)
+        await choose(effort(), "medium")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+          ...selected,
+          terminalId: started.terminalId,
+        })
+        await choose(model(), selected.model)
+        expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(1, 7)).toEqual([
+          selected.model,
+          null,
+          expect.any(Array),
+          null,
+          null,
+          null,
+        ])
+        expect(effort().value).toBe("")
+        expect(effort().disabled).toBe(true)
+      },
+    )
 
     it.each(["newer snapshot", "older snapshot", "older ACK", "newer ACK"])(
       "honours the first binding watermark: %s",
       async (order) => {
         await start()
-        await emit("pty-selection", defaults)
         const pending = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
         vi.mocked(api.switchTerminal).mockReturnValueOnce(pending.promise)
-        await choose(effort(), "high")
+        await choose(model(), selected.model)
         const snapshotWins = order === "newer snapshot" || order === "older ACK"
         const ack = () =>
           act(async () =>
             pending.resolve({
               ...selected,
               terminalId: started.terminalId,
-              model: defaults.model,
               sessionPath: session.filePath,
               verifiedThrough: 200,
             }),
           )
         const observe = () =>
-          emit("pty-selection", { ...observation, through: snapshotWins ? 301 : 110 })
+          emit("pty-selection", {
+            ...observation,
+            through: snapshotWins ? 301 : 110,
+            state: { ...selected, model: initialModel },
+          })
         if (order.endsWith("ACK")) {
           await emit("pty-session", binding)
           await observe()
@@ -1432,7 +1458,7 @@ describe("App lifecycle serialization", () => {
           await emit("pty-session", binding)
           await observe()
         }
-        expect(pair()).toEqual([snapshotWins ? selected.model : defaults.model, "high"])
+        expect(pair()).toEqual([snapshotWins ? initialModel : selected.model, "high"])
       },
     )
     it("orders live changes around a held switch ACK and permits a rewritten transcript", async () => {
@@ -1473,7 +1499,7 @@ describe("App lifecycle serialization", () => {
       expect(pair()).toEqual([selected.model, "high"])
     })
     it.each(["unavailable", "duplicate", "unsupported"])(
-      "rejects unsafe configured effort: %s",
+      "rejects an observed effort without a usable exact catalogue model: %s",
       async (reason) => {
         const c = catalog()
         if (reason === "unavailable") c.models[0].available = false
@@ -1481,7 +1507,16 @@ describe("App lifecycle serialization", () => {
         if (reason === "unsupported") c.models[0].thinking = ["low", "high"]
         vi.mocked(api.loadOmpConfig).mockResolvedValue(c)
         await start()
-        await emit("pty-selection", defaults)
+        await emit("pty-session", binding)
+        await emit("pty-selection", {
+          ...observation,
+          state: {
+            ...selected,
+            model: initialModel,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+          },
+        })
         expect(effort().disabled).toBe(true)
         await choose(effort(), "high")
         expect(api.switchTerminal).not.toHaveBeenCalled()
@@ -1508,10 +1543,9 @@ describe("App lifecycle serialization", () => {
     })
     it("rejects a first path ACK after A → B → the same A, even with an older history watermark", async () => {
       await start()
-      await emit("pty-selection", defaults)
       const pending = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
       vi.mocked(api.switchTerminal).mockReturnValueOnce(pending.promise)
-      await choose(effort(), "high")
+      await choose(model(), selected.model)
       await emit("pty-session", binding)
       await emit("pty-session", {
         ...binding,
@@ -1581,7 +1615,7 @@ describe("App lifecycle serialization", () => {
           ...observation,
           state: {
             ...selected,
-            model: defaults.model,
+            model: initialModel,
             thinkingLevel: "medium",
             configuredThinkingLevel: "medium",
           },
@@ -1612,9 +1646,9 @@ describe("App lifecycle serialization", () => {
           sessionPath: session.filePath,
           verifiedThrough: 210,
         })
-        await choose(model(), defaults.model)
+        await choose(model(), initialModel)
         expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(1, 7)).toEqual([
-          defaults.model,
+          initialModel,
           null,
           expect.any(Array),
           null,
@@ -1625,7 +1659,6 @@ describe("App lifecycle serialization", () => {
     )
     it("does not resurrect A after /new, a late switch ACK, or a stale watcher", async () => {
       await start()
-      await emit("pty-selection", defaults)
       await emit("pty-session", binding)
       await emit("pty-selection", observation)
       const pending = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
@@ -1676,7 +1709,7 @@ describe("App lifecycle serialization", () => {
           await emit("pty-session", { ...binding, selectorBinding: "restored" })
         }
         await emit("pty-selection", { ...observation, scope: mode === "explicit" ? 1 : 2 })
-        expect(pair()).toEqual([defaults.model, "medium"])
+        expect(pair()).toEqual([initialModel, "medium"])
         expect(api.switchTerminal).not.toHaveBeenCalled()
       },
     )
