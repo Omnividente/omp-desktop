@@ -2651,7 +2651,7 @@ describe("App lifecycle serialization", () => {
     await act(async () => root.render(<App />))
     const trigger = element(".project-dialogue-trigger")
     await act(async () => trigger.click())
-    const input = element<HTMLInputElement>(".project-dialogue input")
+    const input = element<HTMLInputElement>(".project-dialogue input[type=search]")
     expect(document.activeElement).toBe(input)
     expect(api.searchProjectDialogue).not.toHaveBeenCalled()
     await act(async () => {
@@ -2671,6 +2671,183 @@ describe("App lifecycle serialization", () => {
     await act(async () => element(".project-dialogue-hit").click())
     expect(container.querySelector(".project-dialogue")).toBeNull()
     expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("checksum")
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("finds an older message by the session's last local update without lifting the scan limit", async () => {
+    const fixture = workspacePayload("Fixture", "Other", "Hidden")
+    const [current, other, hidden] = fixture.workspaces
+    const end = new Date(2026, 2, 9).getTime()
+    const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
+    const now = fixture.sessions[0]
+    const summary = (index: number, project: typeof current, updatedAt: number) => ({
+      ...now,
+      id: "history-" + index,
+      filePath: "/synthetic/history-" + index + ".jsonl",
+      title: "History " + index,
+      projectKey: project.key,
+      cwd: project.path,
+      updatedAt,
+    })
+    const desired = summary(237, other, end - 1)
+    const nextDay = summary(238, current, end)
+    const hiddenSession = summary(239, hidden, end - 1)
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: [current, other],
+      sessions: [
+        ...Array.from({ length: 237 }, (_, index) =>
+          summary(index, index % 2 ? current : other, end + (index < 197 ? index + 1 : -index)),
+        ),
+        desired,
+        nextDay,
+        hiddenSession,
+      ],
+      settings: { ...fixture.settings, language: "en" },
+    })
+    const phrase = "Recovered an older checksum"
+    const olderMessageInNewSession = "Ancient note in a recently updated session"
+    const messages = new Map([
+      [desired.filePath, { text: phrase, timestamp: "2025-01-02T03:04:05Z" }],
+      [
+        "/synthetic/history-196.jsonl",
+        { text: olderMessageInNewSession, timestamp: "2024-01-02T03:04:05Z" },
+      ],
+    ])
+    vi.mocked(api.searchProjectDialogue).mockImplementation(async (_project, targets, query) => ({
+      hits: targets.flatMap(({ path }) => {
+        const message = messages.get(path)
+        return message?.text.includes(query)
+          ? [{ path, role: "assistant", excerpt: message.text, anchor }]
+          : []
+      }),
+      scannedSessions: targets.length,
+      partialSessions: 0,
+      skippedSessions: 0,
+    }))
+    invokeMock.mockImplementation(async (command: string) =>
+      command === "read_session_transcript"
+        ? ({
+            session: desired,
+            entries: [
+              {
+                id: "fixture-entry",
+                timestamp: messages.get(desired.filePath)!.timestamp,
+                role: "assistant",
+                text: phrase,
+                dialogueText: phrase,
+                category: "dialogue",
+              },
+            ],
+            updatedAt: desired.updatedAt,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+            matchedEntryIndex: 0,
+          } as SessionTranscript)
+        : undefined,
+    )
+    const fieldValue = (field: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+    const scanned = () =>
+      vi.mocked(api.searchProjectDialogue).mock.calls.flatMap(([, targets]) => targets)
+    const search = () => element<HTMLButtonElement>(".project-dialogue button[type=submit]")
+    await act(async () => root.render(<App />))
+    await act(async () => element(".project-dialogue-trigger").click())
+    const query = element<HTMLInputElement>(".project-dialogue input[type=search]")
+    const date = element<HTMLInputElement>(".project-dialogue input[type=date]")
+    expect(document.activeElement).toBe(query)
+    expect(date.labels?.[0]?.textContent).toBe("Updated on or before")
+    expect(date.value).toBe("")
+    await act(async () => {
+      const scope = element<HTMLSelectElement>(".project-dialogue select")
+      scope.value = "__all-visible-projects__"
+      scope.dispatchEvent(new Event("change", { bubbles: true }))
+      fieldValue(query, "older checksum")
+    })
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    await act(async () => search().click())
+    expect(
+      scanned()
+        .map(({ sessionId }) => sessionId)
+        .sort(),
+    ).toEqual(Array.from({ length: 20 }, (_, index) => "history-" + (196 - index)).sort())
+    expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+
+    vi.mocked(api.searchProjectDialogue).mockClear()
+    await act(async () => fieldValue(date, "2026-03-08"))
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    expect(element(".project-dialogue-results").textContent).not.toContain("No matches")
+    await act(async () => search().click())
+    const paths = scanned().map(({ path }) => path)
+    expect(paths).toHaveLength(20)
+    expect(paths).toContain(desired.filePath)
+    expect(paths).not.toContain(nextDay.filePath)
+    expect(paths).not.toContain(hiddenSession.filePath)
+    expect(element(".project-dialogue-hit").textContent).toContain(other.name)
+
+    vi.mocked(api.searchProjectDialogue).mockClear()
+    // A native segmented date can be incomplete while its value is still empty.
+    const validity = vi.spyOn(date, "validity", "get").mockReturnValue({
+      ...date.validity,
+      badInput: true,
+    })
+    try {
+      date.value = ""
+      expect(date.getAttribute("aria-invalid")).toBe("false")
+      expect(search().disabled).toBe(false)
+      await act(async () => search().click())
+      expect(date.getAttribute("aria-invalid")).toBe("true")
+      expect(search().disabled).toBe(true)
+      expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+      await act(async () => search().click())
+      expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    } finally {
+      validity.mockRestore()
+    }
+
+    const clear = [
+      ...container.querySelectorAll<HTMLButtonElement>(".project-dialogue button"),
+    ].find((button) => button.textContent === "Clear date")!
+    await act(async () => clear.click())
+    expect(date.value).toBe("")
+    expect(date.getAttribute("aria-invalid")).toBe("false")
+    expect(document.activeElement).toBe(date)
+    expect(search().disabled).toBe(false)
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    await act(async () => fieldValue(query, olderMessageInNewSession))
+    date.value = "2026-03-08"
+    await act(async () => search().click())
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    await act(async () => search().click())
+    expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+    await act(async () => fieldValue(query, "older checksum"))
+    await act(async () => search().click())
+    act(() => {
+      query.focus()
+      query.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    })
+    expect(document.activeElement).toBe(element(".project-dialogue-hit"))
+    // jsdom does not implement the default action of Enter on a focused button.
+    await act(async () => (document.activeElement as HTMLButtonElement).click())
+    expect(invokeMock).toHaveBeenCalledWith(
+      "read_session_transcript",
+      expect.objectContaining({
+        path: desired.filePath,
+        dialogueAnchor: anchor,
+        projectDialogueScope: {
+          workspacePath: other.path,
+          sessionId: desired.id,
+          cwd: other.path,
+          createdAt: desired.createdAt,
+        },
+      }),
+      undefined,
+    )
+    expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("older checksum")
+    expect(element(".topbar-context").textContent).toContain(current.name)
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
@@ -2739,7 +2916,7 @@ describe("App lifecycle serialization", () => {
       await act(async () => root.render(<App />))
       const trigger = element(".project-dialogue-trigger")
       await act(async () => trigger.click())
-      const input = element<HTMLInputElement>(".project-dialogue input")
+      const input = element<HTMLInputElement>(".project-dialogue input[type=search]")
       expect(document.activeElement).toBe(input)
       expect(element(".desktop-navigation-trigger").getAttribute("aria-disabled")).toBe("true")
       const select = element<HTMLSelectElement>(".project-dialogue select")
@@ -2794,7 +2971,7 @@ describe("App lifecycle serialization", () => {
     await act(async () => root.render(<App />))
     const trigger = element(".project-dialogue-trigger")
     await act(async () => trigger.click())
-    const input = element<HTMLInputElement>(".project-dialogue input")
+    const input = element<HTMLInputElement>(".project-dialogue input[type=search]")
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
         input,
@@ -2825,7 +3002,7 @@ describe("App lifecycle serialization", () => {
       }),
     )
     await act(async () => trigger.click())
-    expect(element<HTMLInputElement>(".project-dialogue input").value).toBe("")
+    expect(element<HTMLInputElement>(".project-dialogue input[type=search]").value).toBe("")
     expect(container.querySelector(".project-dialogue-hit")).toBeNull()
   })
 
@@ -3902,7 +4079,7 @@ describe("App lifecycle serialization", () => {
       ),
     )
     expect(container.querySelector(".desktop-navigation")).toBeNull()
-    const query = element<HTMLInputElement>(".project-dialogue input")
+    const query = element<HTMLInputElement>(".project-dialogue input[type=search]")
     expect(document.activeElement).toBe(query)
     expect(query.value).toBe("")
     const held = new KeyboardEvent("keydown", {

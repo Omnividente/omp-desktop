@@ -63,7 +63,7 @@ it("does not display a hit under a session that replaced the submitted identity"
   )
   try {
     act(() => root.render(view(session)))
-    const input = container.querySelector("input")!
+    const input = container.querySelector<HTMLInputElement>("input[type=search]")!
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
         input,
@@ -165,7 +165,7 @@ it("lets the user search two projects explicitly and opens the match in its own 
     act(() => {
       select.value = all!.value
       select.dispatchEvent(new Event("change", { bubbles: true }))
-      const input = container.querySelector("input")!
+      const input = container.querySelector<HTMLInputElement>("input[type=search]")!
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
         input,
         "fixture",
@@ -229,7 +229,7 @@ it("keeps a completed hit when newer histories move it below the next search lim
   const hit = () => container.querySelector<HTMLButtonElement>(".project-dialogue-hit")
   try {
     act(() => root.render(view([session])))
-    const input = container.querySelector("input")!
+    const input = container.querySelector<HTMLInputElement>("input[type=search]")!
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
         input,

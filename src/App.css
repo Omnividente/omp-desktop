@@ -4091,6 +4091,19 @@ label.project-dialogue-workspace {
   min-width: 0;
 }
 
+.project-dialogue-date,
+.project-dialogue-date label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.project-dialogue-date input[type="date"] {
+  width: auto;
+  max-width: 100%;
+}
+
 .project-dialogue-hit > svg {
   flex: none;
 }

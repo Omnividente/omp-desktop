@@ -356,11 +356,17 @@ export const UI_TEXT = {
     projectDialogueAllScope:
       "До {count} недавних сессий на все видимые проекты. Длинные истории проверяются частично.",
     projectDialogueQuery: "Фраза из сообщения",
+    projectDialogueUpdatedBy: "Обновлены не позже",
+    projectDialogueClearDate: "Сбросить дату",
+    projectDialogueInvalidDate: "Введите корректную дату или оставьте поле пустым.",
+    projectDialogueDateHelp:
+      "Необязательно. Это дата последнего обновления сессии, а не отправки сообщения.",
     projectDialogueKeyboardResults:
       "Из поля поиска нажмите ↓, чтобы перейти к результатам. Стрелки выбирают результат, Enter открывает его.",
     projectDialogueSubmit: "Найти",
     projectDialogueBusy: "Поиск…",
     projectDialogueNoSessions: "Нет сессий с сообщениями.",
+    projectDialogueNoSessionsByDate: "Нет сессий с сообщениями, обновлённых к этой дате.",
     projectDialogueNoResults: "В проверенной части истории ничего не найдено.",
     projectDialogueScope:
       "Локальный поиск по последним {count} сессиям: сообщения пользователя и ответы. У длинных файлов проверяются начало и конец. Введите от 2 до 100 символов.",
@@ -1801,11 +1807,18 @@ export const UI_TEXT = {
     projectDialogueAllScope:
       "Up to {count} recent sessions across all visible projects. Long histories are searched in part.",
     projectDialogueQuery: "Text from a message",
+    projectDialogueUpdatedBy: "Updated on or before",
+    projectDialogueClearDate: "Clear date",
+    projectDialogueInvalidDate: "Enter a valid date or leave the field blank.",
+    projectDialogueDateHelp:
+      "Optional. This is when the session was last updated, not when the message was sent.",
     projectDialogueKeyboardResults:
       "From the search field, press ↓ to reach results. Use the arrow keys to move and Enter to open.",
     projectDialogueSubmit: "Search",
     projectDialogueBusy: "Searching…",
     projectDialogueNoSessions: "No sessions with messages.",
+    projectDialogueNoSessionsByDate:
+      "No sessions with messages were updated on or before that date.",
     projectDialogueNoResults: "No matches in the part of history searched.",
     projectDialogueScope:
       "Local search of the last {count} sessions: user and assistant messages. For long histories only the beginning and end are searched. Enter 2 to 100 characters.",
@@ -3255,10 +3268,15 @@ export const UI_TEXT = {
     projectDialogueAllScope:
       "在所有可见项目中共搜索最近 {count} 个会话。较长的历史记录仅搜索部分内容。",
     projectDialogueQuery: "消息中的文字",
+    projectDialogueUpdatedBy: "更新日期不晚于",
+    projectDialogueClearDate: "清除日期",
+    projectDialogueInvalidDate: "请输入有效日期或留空。",
+    projectDialogueDateHelp: "选填。按会话的最后更新时间筛选，而不是按消息发送时间。",
     projectDialogueKeyboardResults: "在搜索框中按 ↓ 跳到结果。用方向键切换结果，按 Enter 打开。",
     projectDialogueSubmit: "搜索",
     projectDialogueBusy: "搜索中…",
     projectDialogueNoSessions: "没有包含消息的会话。",
+    projectDialogueNoSessionsByDate: "在该日期当天或之前没有更新过包含消息的会话。",
     projectDialogueNoResults: "在已搜索的历史记录中没有找到匹配项。",
     projectDialogueScope:
       "仅在本地搜索最近 {count} 个会话的用户和助手消息。较长的记录只搜索开头和结尾。输入 2 到 100 个字符。",
