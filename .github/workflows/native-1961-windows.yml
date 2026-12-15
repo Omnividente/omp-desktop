@@ -63,8 +63,8 @@ jobs:
           $harness = Join-Path $env:RUNNER_TEMP 'native-1961.mjs'
           @'
           import assert from "node:assert/strict";
-          import { spawn, execFileSync } from "node:child_process";
-          import { mkdir, rename, readFile, writeFile, readdir, lstat } from "node:fs/promises";
+          import { spawn, spawnSync, execFileSync } from "node:child_process";
+          import { mkdir, rename, readFile, writeFile, readdir, lstat, realpath } from "node:fs/promises";
           import { createServer as httpServer } from "node:http";
           import { createServer } from "node:net";
           import { createHash } from "node:crypto";
@@ -274,8 +274,8 @@ jobs:
               const api=window.__TAURI_INTERNALS__, trace=window.proof={keys:[],events:[],samples:0,badNode:false,guessed:false};
               for(const event of ["pty-session","pty-selection"]){
                 const handler=api.transformCallback(({payload:p})=>{
-                  trace.events.push({id:p.terminalId,kind:p.kind,binding:p.selectorBinding,
-                    session:p.session?.id,model:p.state?.model,level:p.state?.thinkingLevel});
+                  trace.events.push({id:p.terminalId,kind:p.kind,binding:p.selectorBinding,at:Date.now(),
+                    session:p.session?.id,model:p.state?.model??p.model,level:p.state?.thinkingLevel??p.thinking});
                 });
                 await api.invoke("plugin:event|listen",{event,target:{kind:"Any"},handler});
               }
@@ -290,7 +290,10 @@ jobs:
                   controls:!!(m?.getClientRects().length && t?.getClientRects().length),
                   model:m?.value,label:m?.selectedOptions?.[0]?.textContent,
                   effort:t?.value,level:t?.selectedOptions?.[0]?.textContent,locked:t?.disabled,blocked:m?.disabled,
-                  footer:/fixture[ -]?(base|selected)|fixture-local\/(base|selected)/i.test(rows)};
+                  footer:/fixture[ -]?(base|selected)|fixture-local\/(base|selected)/i.test(rows),
+                  footerModels:[...(rows.match(/fixture(?:[ -]|-local\/)(?:base|selected)/gi)??[])]
+                    .map(x=>x.toLowerCase().endsWith("selected")?"selected":"base"),
+                  baseEnabled:[...(m?.options??[])].some(o=>o.value==="fixture-local/base" && !o.disabled)};
               };
               const sample=()=>{
                 node??=document.querySelector(".xterm");
@@ -305,7 +308,7 @@ jobs:
               sample();
               const b=document.querySelector(".new-session-button:not(:disabled)");
               if(!b)return false;
-              b.click();return true;
+              trace.clicked=Date.now();b.click();return true;
             }));
           }
           const snap=()=>run(()=>window.observeSelection());
@@ -413,31 +416,62 @@ jobs:
           }
 
 
+          // Failure-only, separate process using the same pinned CLI/fixture context; not Desktop's probe.
+          async function diagnoseScopedConfig({project,env}){
+            const cwd=await realpath(project);
+            const fixtureIntact=(await readFile(join(cwd,".omp","config.yml"),"utf8"))==="modelPreset: null\n";
+            const start=performance.now();
+            const p=spawnSync(omp,["config","list","--json"],{cwd,env,windowsHide:true,
+              stdio:["ignore","pipe","pipe"],timeout:12000,maxBuffer:512*1024});
+            const measure={ms:Math.round(performance.now()-start),fixtureIntact,exit:p.status,
+              stdoutBytes:p.stdout?.length??0,stderrBytes:p.stderr?.length??0,
+              transport:["ETIMEDOUT","ENOBUFS","ENOENT","EACCES","EPERM"].includes(p.error?.code)
+                ?p.error.code:(p.error?"other-error":"ok")};
+            measure.overProductBudget=measure.ms>5000 || Math.max(measure.stdoutBytes,measure.stderrBytes)>256*1024;
+            if(p.error || p.status!==0)return measure;
+            let data;
+            try{data=JSON.parse(p.stdout.toString("utf8"));}
+            catch{return {...measure,json:"invalid",bom:p.stdout.subarray(0,3).equals(Buffer.from([0xef,0xbb,0xbf]))};}
+            const preset=data?.modelPreset, auto=data?.autoResume?.value;
+            const selector=data?.modelRoles?.value?.default, level=data?.defaultThinkingLevel?.value;
+            return {...measure,json:"valid",presetType:preset?.type==="string"?"string":"missing-or-other",
+              preset:!preset?"missing":!Object.hasOwn(preset,"value")?"omitted":preset.value===null?"null":preset.value==="deep"?"deep":"other",
+              autoResume:typeof auto==="boolean"?auto:"missing-or-other",
+              selector:selector==="fixture-local/base"?"base":selector==="fixture-local/selected"?"selected":"missing-or-other",
+              level:["medium","high"].includes(level)?level:"missing-or-other"};
+          }
+
           async function exercise(pass){
             const active=pass===1,expected=active?"selected":"base",selector="fixture-local/"+expected;
             const {server,log}=fixture(expected);
             await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,host,ok);});
             const result={mode:active?"deep":"project-null",status:"FAIL"};
+            let setup;
             try{
               stage="prepare synthetic profile";
-              const {project,sessions,env}=await prepare(pass,server.address().port);
+              setup=await prepare(pass,server.address().port);
+              const {project,sessions,env}=setup;
               await launch(pass,env,project);
               await observeStart();
               await wait("one visible running terminal, CLI footer and controls",async()=>{
                 const s=await snap();return s.one && s.controls && s.footer;
               },75000);
-              await pause(1500);
+              if(active)await pause(1500);
               const original=await identity(project,sessions);
               const unchanged=async()=>assert.deepEqual(await identity(project,sessions),original);
               result.pid=original.pid;result.creationTicks=original.created;
-              const before=await snap();
+              const configured=s=>s.one && s.controls && s.footer && !s.blocked &&
+                s.model===selector && s.label==="Configured: Fixture Base" && s.effort==="medium" && !s.locked;
+              const before=active?await snap():await wait("exact scoped configured selection before input",async()=>{
+                assert.equal(log.posts+log.bad,0);
+                const s=await snap();
+                return configured(s) && (await trace()).events.some(e=>e.id===original.id &&
+                  e.kind==="configured" && e.model===selector && e.level==="medium") && s;
+              },12000);
               assert(before.one && before.controls && before.footer && !before.blocked);
-              if(active){
-                assert(unknown(before) && !(await trace()).guessed);
-              }else{
-                assert(before.model===selector && before.label==="Configured: Fixture Base" &&
-                  before.effort==="medium" && !before.locked);
-              }
+              if(active)assert(unknown(before) && !(await trace()).guessed);
+              else assert(configured(before));
+              result.sinceLaunchClickMs=Date.now()-(await trace()).clicked;
               assert.deepEqual(await histories(sessions),[]);
               assert.equal(log.posts+log.bad,0);
               result.initial=active?"unconfirmed; reasoning disabled":"configured base / medium";
@@ -537,10 +571,19 @@ jobs:
                     one:s?.one,controls:s?.controls,footer:s?.footer,locked:s?.locked,blocked:s?.blocked,
                     model:["fixture-local/base","fixture-local/selected",""].includes(s?.model)?s.model:"other",
                     level:["medium","high",""].includes(s?.effort)?s.effort:"other",
+                    footerModels:[...new Set(s?.footerModels??[])],baseEnabled:s?.baseEnabled,
+                    elapsedFromClickMs:window.proof?.clicked?Date.now()-window.proof.clicked:null,
+                    configuredAtMs:window.proof?.events.filter(e=>e.kind==="configured")
+                      .map(e=>e.at-window.proof.clicked),
                     samples:window.proof?.samples,events:window.proof?.events.length,keys:window.proof?.keys.length};});
                 }catch{}
               }
-              console.error("NATIVE_1961_FAIL",JSON.stringify({...result,stage,ui,stats:log,
+              let scopedConfigAfterFailure;
+              if(!active && setup && stage==="exact scoped configured selection before input"){
+                try{scopedConfigAfterFailure=await diagnoseScopedConfig(setup);}
+                catch{scopedConfigAfterFailure={transport:"fixture-read-or-spawn-failed"};}
+              }
+              console.error("NATIVE_1961_FAIL",JSON.stringify({...result,stage,ui,stats:log,scopedConfigAfterFailure,
                 line:e.stack?.match(/native-1961\.mjs:(\d+)/)?.[1],type:e.name}));
               process.exitCode=1;
             }finally{
