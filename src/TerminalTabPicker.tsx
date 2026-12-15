@@ -1,5 +1,11 @@
 import { isWaitingForToolApproval } from "./runtimeEvents"
-import { useId, useLayoutEffect, useRef, useState } from "react"
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
@@ -14,6 +20,22 @@ import {
   TERMINAL_OUTPUT_TAB_LIMIT,
   type TerminalOutputMatch,
 } from "./terminalOutputSearch"
+
+// A picker can close and reopen before the first repeat. Only the physical key
+// survives that boundary, never the chosen tab or the old picker DOM.
+const heldPickerEnter = new WeakMap<Window, string>()
+
+function observePickerEnter(view: Window, code: string) {
+  if (!heldPickerEnter.has(view)) {
+    const release = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" || event.code !== heldPickerEnter.get(view)) return
+      heldPickerEnter.delete(view)
+      view.removeEventListener("keyup", release, true)
+    }
+    view.addEventListener("keyup", release, { capture: true, passive: true })
+  }
+  heldPickerEnter.set(view, code)
+}
 
 interface TerminalTabPickerProps {
   tabs: TerminalTab[]
@@ -49,7 +71,7 @@ export function TerminalTabPicker({
     (ReturnType<typeof searchOpenTerminalOutput> & { scope: string }) | null
   >(null)
   const [outputChanged, setOutputChanged] = useState(false)
-  const resultEnterRef = useRef<string | null>(null)
+  const resultEnterRef = useRef<{ id: string; code: string; target: HTMLElement } | null>(null)
   const [onlyNewAnswers, setOnlyNewAnswers] = useState(false)
   const [processState, setProcessState] = useState<"all" | TerminalTab["status"]>("all")
   const onKeyDown = useModalFocus(panelRef, onClose)
@@ -72,6 +94,21 @@ export function TerminalTabPicker({
           value.normalize("NFC").toLocaleLowerCase(language).includes(normalizedQuery),
         ),
       )
+
+  const singleTabId = !outputMode && results.length === 1 ? results[0].id : null
+  useLayoutEffect(() => {
+    // A changed scope or even a temporary loss of uniqueness cancels the pending choice.
+    resultEnterRef.current = null
+  }, [singleTabId, outputScope])
+
+  useLayoutEffect(() => {
+    // Blur cancels the choice, but is not evidence that the physical key is up.
+    const cancelChoice = () => {
+      resultEnterRef.current = null
+    }
+    window.addEventListener("blur", cancelChoice)
+    return () => window.removeEventListener("blur", cancelChoice)
+  }, [])
 
   const clearOutput = () => {
     setOutputResult(null)
@@ -102,6 +139,25 @@ export function TerminalTabPicker({
     }
     onSelect(id)
   }
+  const handleResultEnter = (event: ReactKeyboardEvent<HTMLElement>, id: string | null) => {
+    if (event.key !== "Enter") return
+    const pending = resultEnterRef.current
+    if (event.type === "keyup") resultEnterRef.current = null
+    if (id === null || event.nativeEvent.isComposing || event.keyCode === 229) return
+    // Suppress the button's native click and keep repeats out of the destination PTY.
+    event.preventDefault()
+    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (event.type === "keydown") {
+      resultEnterRef.current = { id, code: event.code, target: event.currentTarget }
+    } else if (
+      pending?.id === id &&
+      pending.code === event.code &&
+      pending.target === event.currentTarget &&
+      !heldPickerEnter.has(window)
+    ) {
+      chooseResult(id)
+    }
+  }
 
   return (
     <div
@@ -113,6 +169,21 @@ export function TerminalTabPicker({
         aria-labelledby={titleId}
         aria-modal="true"
         className="settings-panel terminal-tab-picker"
+        onBlur={() => {
+          resultEnterRef.current = null
+        }}
+        onKeyDownCapture={(event) => {
+          if (
+            event.key !== "Enter" ||
+            event.target instanceof HTMLSelectElement ||
+            event.nativeEvent.isComposing ||
+            event.keyCode === 229
+          )
+            return
+          if (!event.repeat || heldPickerEnter.get(window) !== event.code)
+            resultEnterRef.current = null
+          observePickerEnter(window, event.code)
+        }}
         onKeyDown={(event) => {
           onKeyDown(event)
           // A local picker must not invoke the application's new/close-tab shortcuts.
@@ -165,33 +236,20 @@ export function TerminalTabPicker({
             clearOutput()
           }}
           onKeyDown={(event) => {
+            if (!outputMode) return handleResultEnter(event, singleTabId)
             if (event.nativeEvent.isComposing || event.keyCode === 229) return
-            if (outputMode) {
-              if (
-                event.key === "Enter" &&
-                !event.altKey &&
-                !event.ctrlKey &&
-                !event.metaKey &&
-                !event.shiftKey
-              ) {
-                event.preventDefault()
-                if (!event.repeat) checkOutput()
-              }
-              return
-            }
-            // Enter is unambiguous only after the search has narrowed to one tab.
             if (
               event.key === "Enter" &&
               !event.altKey &&
               !event.ctrlKey &&
               !event.metaKey &&
-              !event.shiftKey &&
-              results.length === 1
+              !event.shiftKey
             ) {
               event.preventDefault()
-              onSelect(results[0].id)
+              if (!event.repeat) checkOutput()
             }
           }}
+          onKeyUp={(event) => handleResultEnter(event, singleTabId)}
           placeholder={t(
             language,
             outputMode ? "terminalTabPickerOutputQuery" : "terminalTabPickerSearch",
@@ -304,36 +362,16 @@ export function TerminalTabPicker({
                 aria-current={tab.id === activeTabId ? "true" : undefined}
                 className="terminal-tab-picker-result"
                 key={tab.id}
-                onClick={() => chooseResult(tab.id)}
-                onBlur={() => {
-                  if (resultEnterRef.current === tab.id) resultEnterRef.current = null
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    !outputMode ||
-                    event.key !== "Enter" ||
-                    event.nativeEvent.isComposing ||
-                    event.keyCode === 229
-                  )
+                onClick={() => {
+                  // A pointer press may already have blurred the search field, not released Enter.
+                  if (heldPickerEnter.has(window)) {
+                    resultEnterRef.current = null
                     return
-                  // Hand focus to the terminal only after release; held Enter must not reach it.
-                  event.preventDefault()
-                  if (
-                    !event.repeat &&
-                    !event.altKey &&
-                    !event.ctrlKey &&
-                    !event.metaKey &&
-                    !event.shiftKey
-                  ) {
-                    resultEnterRef.current = tab.id
                   }
-                }}
-                onKeyUp={(event) => {
-                  if (!outputMode || event.key !== "Enter" || resultEnterRef.current !== tab.id)
-                    return
-                  event.preventDefault()
                   chooseResult(tab.id)
                 }}
+                onKeyDown={(event) => handleResultEnter(event, tab.id)}
+                onKeyUp={(event) => handleResultEnter(event, tab.id)}
                 type="button"
               >
                 <Icon name={tab.id === activeTabId ? "check" : "terminal"} size={16} />

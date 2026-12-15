@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
 } from "react"
 import type { AddWorktree } from "./ProjectWorktrees"
@@ -35,6 +36,11 @@ import {
   latestSessionInTree,
   terminalTabLabel,
 } from "./uiUtils"
+
+// Dismissal restores focus to the trigger before a held Enter necessarily stops repeating.
+function preventPickerReopen(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key === "Enter" && event.repeat) event.preventDefault()
+}
 
 interface TerminalWorkspaceProps {
   activeTabId: string | null
@@ -802,6 +808,7 @@ export function TerminalWorkspace({
               }
               className={`terminal-tab-picker-trigger${tabsWithNewAnswers.size ? " has-new-answers" : ""}`}
               onClick={() => setTabPicker("focus")}
+              onKeyDown={preventPickerReopen}
               title={t(language, "terminalTabPickerTitle")}
               type="button"
             >
@@ -834,6 +841,7 @@ export function TerminalWorkspace({
             )}
             <button
               aria-expanded={monitoredTab ? undefined : tabPicker === "monitor"}
+              onKeyDown={preventPickerReopen}
               aria-haspopup={monitoredTab ? undefined : "dialog"}
               aria-label={t(
                 language,

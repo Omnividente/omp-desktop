@@ -184,6 +184,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Multiple concurrent terminal tabs.
 
 - Alt+Shift+Left/Right on a header reorders its tab. Open-tab search matches title/path and explicitly focuses the selected terminal. Close successfully exited tabs selects only exit-success tabs without a model switch or input recovery. Running/failed/unknown tabs remain. Closed terminal output is discarded, including utility output not stored in JSONL; saved session history is retained.
+- In title/path search, release Enter to select the only match or the focused result. Holding Enter keeps the focus in the picker so key repeats do not reach the terminal. If you released Enter outside Desktop and a click does not switch tabs, press and release Enter in the picker. If the picker stays open, click the result again.
 - Open-tab search also offers a terminal-text mode. Check up to 256 recent display rows in the current xterm buffer of up to 12 filtered tabs (current first, then from the end of the strip), without visiting each tab. In a fullscreen alternate buffer it cannot find scrollback outside that buffer. A match is within one display row. The picker shows only the matching tabs, not terminal snippets, and rechecks the match before focusing the tab. It does not read saved transcripts, store output, or send or launch anything.
 
 - Open-tab search can also filter observed process state: all, running or exited. The filter intersects title/path search without stopping, restarting or automatically selecting terminals.

@@ -168,6 +168,17 @@ describe("open terminal tab search", () => {
     return event
   }
 
+  function releaseEnter(target: Element, extra: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent("keyup", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...extra,
+    })
+    act(() => target.dispatchEvent(event))
+    return event
+  }
+
   function filterProcessState(value: "all" | "running" | "exited") {
     const select = container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")
     expect(select).not.toBeNull()
@@ -216,6 +227,7 @@ describe("open terminal tab search", () => {
     expect(readBuffer).not.toHaveBeenCalled()
     expect(results()).toHaveLength(0)
     key(input(), "Enter")
+    releaseEnter(input())
     expect(readBuffer).toHaveBeenCalledTimes(12)
     expect(readBuffer.mock.calls[0]).toEqual(["terminal-0", "ошибка", "en"])
     expect(results()).toHaveLength(1)
@@ -229,11 +241,7 @@ describe("open terminal tab search", () => {
     expect(key(result, "Enter").defaultPrevented).toBe(true)
     expect(key(result, "Enter", { repeat: true }).defaultPrevented).toBe(true)
     expect(focus).not.toHaveBeenCalled()
-    act(() =>
-      result.dispatchEvent(
-        new KeyboardEvent("keyup", { key: "Enter", bubbles: true, cancelable: true }),
-      ),
-    )
+    releaseEnter(result)
     expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
     expect(dialog()).toBeNull()
     expect(mounted).toHaveBeenCalledTimes(30)
@@ -247,6 +255,7 @@ describe("open terminal tab search", () => {
     search("example")
     const check = dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!
     expect(key(check, "Enter", { repeat: true }).defaultPrevented).toBe(true)
+    releaseEnter(check)
     expect(readBuffer).not.toHaveBeenCalled()
     act(() => check.click())
     expect(results()).toHaveLength(1)
@@ -298,6 +307,7 @@ describe("open terminal tab search", () => {
     ).toBe(false)
     search("project-29")
     key(input(), "Enter")
+    releaseEnter(input())
     expect(dialog()).toBeNull()
     expect(document.activeElement).toBe(monitorButton)
     expect(focus).not.toHaveBeenCalled()
@@ -382,6 +392,199 @@ describe("open terminal tab search", () => {
     expect(focus).not.toHaveBeenCalled()
   })
 
+  it.each(["search", "row"])("keeps held Enter in the %s until release", (source) => {
+    open()
+    search("Task 29")
+    const target = source === "search" ? input() : results()[0]
+    target.focus()
+    const press = { code: "Enter" }
+    expect(key(target, "Enter", press).defaultPrevented).toBe(true)
+    act(() => root.render(<Harness runtimeStatusByTerminal={{ "terminal-29": "error" }} />))
+    expect(key(target, "Enter", { ...press, repeat: true }).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(target)
+    expect(focus).not.toHaveBeenCalled()
+    expect(releaseEnter(target, press).defaultPrevented).toBe(true)
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+    expect(dialog()).toBeNull()
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it("does not retarget a held search Enter or rearm it when uniqueness returns", () => {
+    const render = (...tabs: TerminalTab[]) => act(() => root.render(<Harness tabs={tabs} />))
+    const beta = tab(1, "Beta")
+    render(beta, tab(2))
+    open()
+    search("Beta")
+    key(input(), "Enter")
+    render(tab(1), tab(2, "Beta"))
+    key(input(), "Enter", { repeat: true })
+    releaseEnter(input())
+    expect(focus).not.toHaveBeenCalled()
+    key(input(), "Enter")
+    render(beta, tab(2, "Beta"))
+    render(tab(1), tab(2, "Beta"))
+    releaseEnter(input())
+    expect(focus).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(input())
+  })
+
+  it.each(["search", "row"])(
+    "disarms %s Enter on blur and ignores unmatched releases",
+    (source) => {
+      open()
+      search("project-29")
+      const target = source === "search" ? input() : results()[0]
+      target.focus()
+      key(target, "Enter", { code: "Enter" })
+      releaseEnter(target, { code: "NumpadEnter" })
+      expect(focus).not.toHaveBeenCalled()
+      key(target, "Enter")
+      target.blur()
+      target.focus()
+      key(target, "Enter", { repeat: true })
+      releaseEnter(target)
+      expect(focus).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(target)
+    },
+  )
+
+  it("does not commit a pending Enter after editing the query or reopening the picker", () => {
+    open()
+    search("Task 29")
+    key(input(), "Enter")
+    search("project-29")
+    releaseEnter(input())
+    expect(focus).not.toHaveBeenCalled()
+    key(input(), "Enter")
+    key(input(), "Escape")
+    expect(dialog()).toBeNull()
+    open()
+    search("project-29")
+    key(input(), "Enter", { repeat: true })
+    releaseEnter(input())
+    expect(focus).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(input())
+  })
+
+  it.each(["search", "row"])("does not hand off a held %s Enter on a result click", (source) => {
+    open()
+    search("Task 29")
+    const row = results()[0]
+    const target = source === "search" ? input() : row
+    target.focus()
+    key(target, "Enter", { code: "Enter" })
+    // Mouse down can blur the field before the click reaches the button.
+    row.focus()
+    act(() => row.click())
+    expect(focus).not.toHaveBeenCalled()
+    key(row, "Enter", { code: "Enter", repeat: true })
+    releaseEnter(row, { code: "Enter" })
+    expect(focus).not.toHaveBeenCalled()
+    act(() => row.click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+  })
+
+  it("disarms on window blur even without element focusout", () => {
+    open()
+    search("Task 29")
+    key(input(), "Enter")
+    window.dispatchEvent(new FocusEvent("blur"))
+    key(input(), "Enter", { repeat: true })
+    releaseEnter(input())
+    expect(focus).not.toHaveBeenCalled()
+    act(() => results()[0].click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+  })
+
+  it("blocks a click before the first repeat after blur, but accepts fresh Enter after a lost release", () => {
+    open()
+    search("Task 29")
+    key(input(), "Enter", { code: "Enter" })
+    window.dispatchEvent(new FocusEvent("blur"))
+    window.dispatchEvent(new FocusEvent("focus"))
+    const row = results()[0]
+    row.focus()
+    act(() => row.click())
+    expect(focus).not.toHaveBeenCalled()
+    key(row, "Enter", { code: "NumpadEnter" })
+    releaseEnter(row, { code: "NumpadEnter" })
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+  })
+
+  it.each(["keyup elsewhere", "ordinary blur"])("accepts a click after %s", (source) => {
+    open()
+    search("Task 29")
+    if (source === "keyup elsewhere") {
+      key(input(), "Enter")
+      input().blur()
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter" }))
+    } else {
+      window.dispatchEvent(new FocusEvent("blur"))
+      window.dispatchEvent(new FocusEvent("focus"))
+    }
+    act(() => results()[0].click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
+  })
+
+  it.each([".terminal-tab-picker-trigger", ".terminal-monitor-trigger"])(
+    "does not reopen %s on a repeat after closing the picker",
+    (selector) => {
+      const button = container.querySelector<HTMLButtonElement>(selector)!
+      button.focus()
+      act(() => button.click())
+      key(input(), "Enter")
+      act(() => dialog()!.querySelector<HTMLButtonElement>(".icon-button")!.click())
+      expect(document.activeElement).toBe(button)
+      expect(key(button, "Enter", { repeat: true }).defaultPrevented).toBe(true)
+      releaseEnter(button)
+      expect(key(button, "Enter").defaultPrevented).toBe(false)
+      expect(key(button, " ").defaultPrevented).toBe(false)
+      expect(dialog()).toBeNull()
+    },
+  )
+
+  it.each(["close", "backdrop", "Escape"])(
+    "keeps a held Enter out of a picker reopened by mouse after %s",
+    (method) => {
+      open()
+      search("Task 29")
+      key(input(), "Enter", { code: "Enter" })
+      if (method === "Escape") key(input(), "Escape")
+      else if (method === "close")
+        act(() => dialog()!.querySelector<HTMLButtonElement>(".icon-button")!.click())
+      else
+        act(() =>
+          container
+            .querySelector(".terminal-tab-picker-backdrop")!
+            .dispatchEvent(new MouseEvent("mousedown", { bubbles: true })),
+        )
+      expect(dialog()).toBeNull()
+      open()
+      const row = results()[1]
+      row.focus()
+      act(() => row.click())
+      expect(focus).not.toHaveBeenCalled()
+      key(row, "Enter", { code: "Enter", repeat: true })
+      releaseEnter(row, { code: "Enter" })
+      expect(focus).not.toHaveBeenCalled()
+      act(() => row.click())
+      expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+    },
+  )
+
+  it.each([false, true])(
+    "allows an ordinary click after reopening (Enter released while closed: %s)",
+    (held) => {
+      open()
+      if (held) key(input(), "Enter")
+      act(() => dialog()!.querySelector<HTMLButtonElement>(".icon-button")!.click())
+      if (held) releaseEnter(trigger())
+      open()
+      act(() => results()[1].click())
+      expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+    },
+  )
+
   it("finds and activates an off-strip tab without filtering or remounting terminals", () => {
     expect(document.activeElement).toBe(outside)
     expect(dialog()).toBeNull()
@@ -395,6 +598,7 @@ describe("open terminal tab search", () => {
     expect(dialog()?.textContent).toContain("Tabs: 1 of 30")
     expect(container.querySelectorAll(".terminal-pane")).toHaveLength(30)
     key(input(), "Enter")
+    releaseEnter(input())
     expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-29")
     expect(dialog()).toBeNull()
     expect(
@@ -415,6 +619,7 @@ describe("open terminal tab search", () => {
     search("same")
     expect(results()).toHaveLength(2)
     key(input(), "Enter")
+    releaseEnter(input())
     expect(focus).not.toHaveBeenCalled()
     expect(results()[1].textContent).toContain("/synthetic/project-2")
     act(() => results()[1].click())
@@ -481,6 +686,7 @@ describe("open terminal tab search", () => {
     ).toBe("running")
     expect(dialog()?.textContent).toContain("Tabs: 0 of 3")
     key(input(), "Enter")
+    releaseEnter(input())
     expect(focus).not.toHaveBeenCalled()
     filterProcessState("exited")
     expect(results()).toHaveLength(2)
@@ -510,9 +716,11 @@ describe("open terminal tab search", () => {
       { shiftKey: true },
     ]) {
       key(input(), "Enter", extra)
+      releaseEnter(input())
     }
     expect(focus).not.toHaveBeenCalled()
     key(input(), "Enter")
+    releaseEnter(input())
     expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-2")
     expect(effect).not.toHaveBeenCalled()
   })
@@ -681,6 +889,7 @@ describe("open terminal tab search", () => {
     expect(results()).toHaveLength(0)
     expect(dialog()?.textContent).toContain("No matching open tabs")
     key(input(), "Enter")
+    releaseEnter(input())
     expect(focus).not.toHaveBeenCalled()
     search("")
     expect(results()).toHaveLength(3)
@@ -715,8 +924,10 @@ describe("open terminal tab search", () => {
     key(input(), "Escape", { isComposing: true })
     key(input(), "Enter", { keyCode: 229 })
     key(input(), "Escape", { keyCode: 229 })
-    for (const modifier of ["ctrlKey", "metaKey", "altKey", "shiftKey"])
+    for (const modifier of ["ctrlKey", "metaKey", "altKey", "shiftKey"]) {
       key(input(), "Enter", { [modifier]: true })
+      releaseEnter(input())
+    }
     expect(dialog()).not.toBeNull()
     expect(input().value).toBe("project-29")
     expect(focus).not.toHaveBeenCalled()
@@ -756,6 +967,7 @@ describe("open terminal tab search", () => {
     act(() => root.render(<Harness tabs={[tab(2), tab(1)]} />))
     expect(results()).toHaveLength(0)
     key(input(), "Enter")
+    releaseEnter(input())
     expect(focus).not.toHaveBeenCalled()
     search("project-1")
     act(() => results()[0].click())
