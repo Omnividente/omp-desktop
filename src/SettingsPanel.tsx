@@ -460,6 +460,21 @@ function accountReasonLabel(language: Lang, reason: string): string {
   return reason
 }
 
+function catalogProfileName(snapshot: OmpConfigSnapshot | null): string | null | undefined {
+  const name = snapshot?.resumeProfileScope?.catalogProfile
+  if (name === null) return null // Explicit default profile; an absent scope is unknown.
+  if (
+    typeof name !== "string" ||
+    !name.trim() ||
+    name === "." ||
+    name === ".." ||
+    /[/\\]/.test(name) ||
+    /^[a-z]:/i.test(name)
+  )
+    return undefined
+  return name
+}
+
 export function SettingsPanel({
   appVersion,
   settings,
@@ -674,6 +689,7 @@ export function SettingsPanel({
             accounts: snapshot.accounts,
             usageObservedAt: snapshot.usageObservedAt,
             credentials: snapshot.credentials,
+            resumeProfileScope: snapshot.resumeProfileScope,
             warnings: snapshot.warnings,
           }
         : snapshot,
@@ -854,6 +870,18 @@ export function SettingsPanel({
         ...change,
       },
     }))
+  const visibleCatalogProfile =
+    runtime.ompAvailable &&
+    !loadingConfig &&
+    !configError &&
+    !saving &&
+    !recheckingRuntime &&
+    !runtimeRefreshPending &&
+    !ompConfig?.warnings.some(
+      ({ code }) => code === "omp_models_failed" || code === "omp_models_refresh_failed",
+    )
+      ? catalogProfileName(ompConfig)
+      : undefined
   const credentials = useMemo(() => ompConfig?.credentials ?? [], [ompConfig?.credentials])
   const providerFileReadOnly = ompConfig?.warnings.some(
     ({ code }) =>
@@ -2917,6 +2945,17 @@ export function SettingsPanel({
                       <div>
                         <h3>{t(language, "connectedProviders")}</h3>
                         <p>{t(language, "connectedProvidersHelp")}</p>
+                        <p className="provider-catalog-profile" role="status">
+                          {t(language, "providerCatalogProfile")}{" "}
+                          <strong>
+                            <bdi>
+                              {visibleCatalogProfile === undefined
+                                ? t(language, "providerCatalogProfileUnknown")
+                                : (visibleCatalogProfile ??
+                                  t(language, "providerCatalogProfileDefault"))}
+                            </bdi>
+                          </strong>
+                        </p>
                       </div>
                     </div>
                     {loadingConfig && !ompConfig && (

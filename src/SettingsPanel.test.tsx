@@ -8,20 +8,31 @@ import { roleLabel, t } from "./i18n"
 import type { AppSettings, OmpConfigSnapshot, RuntimeInfo, SettingsSavePayload } from "./types"
 import type * as Api from "./api"
 
-const { confirmMock, openMock, loadOmpConfigMock, refreshOmpConfigMock, saveSettingsBundleMock } =
-  vi.hoisted(() => ({
-    confirmMock: vi.fn(),
-    openMock: vi.fn(),
-    loadOmpConfigMock: vi.fn(),
-    refreshOmpConfigMock: vi.fn(),
-    saveSettingsBundleMock: vi.fn(),
-  }))
+const {
+  confirmMock,
+  openMock,
+  loadOmpConfigMock,
+  refreshOmpConfigMock,
+  saveSettingsBundleMock,
+  previewModelContextMock,
+  applyModelContextMock,
+} = vi.hoisted(() => ({
+  confirmMock: vi.fn(),
+  openMock: vi.fn(),
+  loadOmpConfigMock: vi.fn(),
+  refreshOmpConfigMock: vi.fn(),
+  saveSettingsBundleMock: vi.fn(),
+  previewModelContextMock: vi.fn(),
+  applyModelContextMock: vi.fn(),
+}))
 
 vi.mock("./api", async (importOriginal) => ({
   ...(await importOriginal<typeof Api>()),
   loadOmpConfig: loadOmpConfigMock,
   refreshOmpConfig: refreshOmpConfigMock,
   saveSettingsBundle: saveSettingsBundleMock,
+  previewModelContext: previewModelContextMock,
+  applyModelContext: applyModelContextMock,
   bootstrap: vi.fn().mockRejectedValue(new Error("Synthetic snapshot unavailable")),
   desktopUpdateReconcileSettings: vi
     .fn()
@@ -993,11 +1004,13 @@ describe("SettingsPanel configuration generations", () => {
     nextSettings = settings,
     strict = false,
     initialSnapshot: OmpConfigSnapshot | null = null,
+    onConfigLoaded?: (snapshot: OmpConfigSnapshot) => void,
   ) {
     await act(async () => {
       const panel = (
         <SettingsPanel
           initialOmpConfig={initialSnapshot}
+          onConfigLoaded={onConfigLoaded}
           onClose={() => root.render(null)}
           onError={onError}
           onSaved={onSaved}
@@ -2893,18 +2906,241 @@ describe("SettingsPanel configuration generations", () => {
     },
   )
 
+  function profileSnapshot(catalogProfile: string | null): OmpConfigSnapshot {
+    return {
+      ...ompConfig,
+      resumeProfileScope: { profilesRoot: "/private/fixture/profiles", catalogProfile },
+    }
+  }
+
+  function showProviders() {
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
+  }
+
+  function readCatalogProfile() {
+    return container.querySelector(".provider-catalog-profile bdi")?.textContent
+  }
+
+  it.each([
+    {
+      language: "ru",
+      theme: "dark",
+      scope: profileSnapshot("Рабочий").resumeProfileScope,
+      label: "Профиль последнего загруженного каталога OMP:",
+      expected: "Рабочий",
+    },
+    {
+      language: "en",
+      theme: "light",
+      scope: profileSnapshot("Team <img onerror=alert(1)> & QA").resumeProfileScope,
+      label: "Profile of the last loaded OMP catalog:",
+      expected: "Team <img onerror=alert(1)> & QA",
+    },
+    {
+      language: "zh",
+      theme: "system",
+      scope: profileSnapshot(null).resumeProfileScope,
+      label: "上次加载的 OMP 目录使用的配置档案：",
+      expected: "默认",
+    },
+    { language: "en", theme: "dark", scope: undefined, expected: "Not determined" },
+    { language: "en", theme: "dark", scope: null, expected: "Not determined" },
+    {
+      language: "en",
+      theme: "dark",
+      scope: profileSnapshot("C:\\Private\\Fixture").resumeProfileScope,
+      expected: "Not determined",
+    },
+    {
+      language: "en",
+      theme: "dark",
+      scope: profileSnapshot("/external/provider").resumeProfileScope,
+      expected: "Not determined",
+    },
+  ] as const)(
+    "reports only the confirmed profile of the loaded provider list: $expected ($language)",
+    async ({ language, theme, scope, expected, ...fixture }) => {
+      const current = { ...runtime, language, ompVersion: "omp/19.6.1" }
+      await renderPanel(current, { ...settings, language, desktopTheme: theme }, false, {
+        ...ompConfig,
+        resumeProfileScope: scope,
+      })
+      expect(container.querySelector(".provider-catalog-profile")).toBeNull()
+      showProviders()
+      const profile = container.querySelector(".provider-catalog-profile")!
+      expect(profile.getAttribute("role")).toBe("status")
+      expect(profile.querySelector("img")).toBeNull()
+      expect(profile.textContent).not.toContain("/private/fixture")
+      expect(profile.textContent).not.toContain("C:\\Private\\Fixture")
+      expect(profile.textContent).not.toContain("/external/provider")
+      if ("label" in fixture) expect(profile.textContent).toContain(fixture.label)
+      expect(readCatalogProfile()).toBe(expected)
+      expect(loadOmpConfigMock).not.toHaveBeenCalled()
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it("waits for the initial provider profile and hides the name if OMP becomes unavailable", async () => {
+    const initial = deferred<OmpConfigSnapshot>()
+    loadOmpConfigMock.mockReturnValueOnce(initial.promise)
+    const current = { ...runtime, ompVersion: "omp/19.6.1" }
+    const en: AppSettings = { ...settings, language: "en" }
+    await renderPanel(current, en)
+    showProviders()
+    expect(readCatalogProfile()).toBe("Not determined")
+    await act(async () => initial.resolve(profileSnapshot("Initial profile")))
+    expect(readCatalogProfile()).toBe("Initial profile")
+    await renderPanel({ ...current, ompAvailable: false }, en)
+    expect(readCatalogProfile()).toBe("Not determined")
+    expect(loadOmpConfigMock).toHaveBeenCalledTimes(1)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it.each(["fresh", "cached", "error", "obsolete"] as const)(
+    "keeps the provider profile aligned with the accepted catalog during a %s refresh",
+    async (result) => {
+      const refresh = deferred<OmpConfigSnapshot>()
+      refreshOmpConfigMock.mockReturnValueOnce(refresh.promise)
+      const current = { ...runtime, ompVersion: "omp/19.6.1" }
+      const en: AppSettings = { ...settings, language: "en" }
+      await renderPanel(current, en, false, profileSnapshot("First catalog"))
+      showProviders()
+      expect(readCatalogProfile()).toBe("First catalog")
+      const account = container.querySelector<HTMLDetailsElement>(".provider-account")!
+      act(() => account.querySelector<HTMLElement>("summary")!.click())
+      expect(account.open).toBe(true)
+      act(() => container.querySelector<HTMLButtonElement>(".runtime-card button")!.click())
+      expect(readCatalogProfile()).toBe("Not determined")
+      expect(container.querySelector(".provider-credential-list")?.textContent).toContain(
+        "codex-lb",
+      )
+      if (result === "obsolete") {
+        const newer = deferred<OmpConfigSnapshot>()
+        loadOmpConfigMock.mockReturnValueOnce(newer.promise)
+        await renderPanel({ ...current, ompExecutable: "replacement-omp.exe" }, en)
+        expect(readCatalogProfile()).toBe("Not determined")
+        await act(async () => newer.resolve(profileSnapshot("New runtime catalog")))
+        await act(async () => refresh.resolve(profileSnapshot("Obsolete catalog")))
+        expect(readCatalogProfile()).toBe("New runtime catalog")
+      } else {
+        const snapshot = profileSnapshot("Fresh catalog")
+        if (result === "error") await act(async () => refresh.reject(new Error("Fixture failed")))
+        else {
+          await act(async () =>
+            refresh.resolve({
+              ...snapshot,
+              credentials: [{ ...snapshot.credentials[0], provider: "fresh-fixture-provider" }],
+              warnings:
+                result === "cached"
+                  ? [{ source: "models", code: "omp_models_refresh_failed", message: "Cached" }]
+                  : [],
+            }),
+          )
+        }
+        expect(readCatalogProfile()).toBe(result === "fresh" ? "Fresh catalog" : "Not determined")
+        expect(container.querySelector(".provider-credential-list")?.textContent).toContain(
+          result === "error" ? "codex-lb" : "fresh-fixture-provider",
+        )
+        expect(container.querySelector(".provider-account")).toBe(account)
+        expect(account.open).toBe(true)
+      }
+      expect(refreshOmpConfigMock).toHaveBeenCalledTimes(1)
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it("reopens the accepted provider profile after verified model metadata is published", async () => {
+    const model: OmpConfigSnapshot["models"][number] = {
+      provider: "fixture-b",
+      id: "context",
+      selector: "fixture-b/context",
+      name: "Synthetic context model",
+      kind: "chat",
+      available: true,
+      status: "ok",
+      detail: null,
+      thinking: [],
+      contextWindow: 600_000,
+      maxTokens: 16_000,
+    }
+    const acceptedCatalog = {
+      ...profileSnapshot("Catalog B"),
+      credentials: [{ ...ompConfig.credentials[0], provider: "fixture-b" }],
+      models: [model],
+    }
+    const previousCatalog = profileSnapshot("Catalog A")
+    const current: RuntimeInfo = { ...runtime, platform: "linux", ompVersion: "omp/19.6.1" }
+    const en: AppSettings = { ...settings, language: "en" }
+    const onConfigLoaded = vi.fn<(snapshot: OmpConfigSnapshot) => void>()
+    refreshOmpConfigMock.mockResolvedValueOnce(acceptedCatalog)
+    previewModelContextMock.mockResolvedValueOnce({
+      ticket: "synthetic-ticket",
+      selector: model.selector,
+      currentWindow: 600_000,
+      nextWindow: 500_000,
+    })
+    applyModelContextMock.mockResolvedValueOnce(500_000)
+    await renderPanel(current, en, false, previousCatalog, onConfigLoaded)
+    showProviders()
+    expect(readCatalogProfile()).toBe("Catalog A")
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".runtime-card button")!.click(),
+    )
+    expect(onConfigLoaded).toHaveBeenLastCalledWith(acceptedCatalog)
+    expect(readCatalogProfile()).toBe("Catalog B")
+    expect(container.querySelector(".provider-credential-list")?.textContent).toContain("fixture-b")
+
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-models")!.click())
+    const editorButton = (text: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>(".model-context-editor button")].find(
+        (button) => button.textContent === text,
+      )!
+    act(() => editorButton("Context window for one model").click())
+    changeField('.model-context-editor input[type="search"]', "context")
+    act(() => {
+      const field = container.querySelector<HTMLSelectElement>(".model-context-editor select")!
+      field.value = model.selector
+      field.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    changeField('.model-context-editor input[inputmode="numeric"]', "500000")
+    await act(async () => editorButton("Preview reduction").click())
+    await act(async () => editorButton("Apply to model").click())
+    expect(applyModelContextMock).toHaveBeenCalledExactlyOnceWith("synthetic-ticket")
+    expect(onConfigLoaded).toHaveBeenCalledTimes(2)
+    const cached = onConfigLoaded.mock.lastCall![0]
+    expect(cached.models[0].contextWindow).toBe(500_000)
+    expect(cached.credentials).toEqual(acceptedCatalog.credentials)
+    expect(cached.resumeProfileScope).toEqual(acceptedCatalog.resumeProfileScope)
+
+    act(() => container.querySelector<HTMLButtonElement>(".settings-header button")!.click())
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    await renderPanel(current, en, false, cached, onConfigLoaded)
+    showProviders()
+    expect(readCatalogProfile()).toBe("Catalog B")
+    expect(container.querySelector(".provider-credential-list")?.textContent).toContain("fixture-b")
+    expect(loadOmpConfigMock).not.toHaveBeenCalled()
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
   it.each(["omp_custom_provider_profile_read_only", "omp_agent_directory_failed"])(
     "displays provider information but disables file edits for %s",
     async (code) => {
       confirmMock.mockClear()
       loadOmpConfigMock.mockResolvedValue({
         ...ompConfig,
+        resumeProfileScope:
+          code === "omp_custom_provider_profile_read_only"
+            ? profileSnapshot("Read-only profile").resumeProfileScope
+            : null,
         warnings: [{ source: "providers", code, message: "Synthetic read-only profile" }],
       })
       await renderPanel()
       act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
       expect(container.querySelector(".provider-credential-list")?.textContent).toContain(
         "codex-lb",
+      )
+      expect(readCatalogProfile()).toBe(
+        code === "omp_custom_provider_profile_read_only" ? "Read-only profile" : "не определён",
       )
       const remove = container.querySelector<HTMLButtonElement>(".provider-remove-button")!
       expect(remove.disabled).toBe(true)
