@@ -1,0 +1,439 @@
+name: Windows native WebView2 session pins and history parity
+on:
+  push:
+    branches: ['dot/proof-pin02-windows']
+    paths: ['.github/workflows/native-pin02-windows.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-pin02-windows' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      PROOF_HEAD: '673418defa27969f92a76cd19c5c74bec9cb7a35'
+      PROOF_APP_TREE: '2acacb054ab426ff096f6204b70eec452e68f42a'
+      PROOF_PARENT: '89304562cba933f7e2972e47739e7f16fc02820f'
+    steps:
+      - name: Require interactive disposable Windows runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) { throw 'Interactive hosted runner required' }
+          if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP)).DriveFormat -ine 'NTFS') { throw 'Requires NTFS' }
+          if ($env:PROOF_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $env:PROOF_HEAD -eq $env:GITHUB_SHA) { throw 'Expected independent app commit' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PROOF_HEAD }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - name: Verify the exact app commit and build debug custom-protocol
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:PROOF_HEAD -or (git rev-parse 'HEAD^{tree}').Trim() -cne $env:PROOF_APP_TREE) { throw 'Source identity mismatch' }
+          if ((git show -s --format=%P HEAD).Trim() -cne $env:PROOF_PARENT) { throw 'Unexpected app parent' }
+          if ((git rev-parse 'HEAD~1^{tree}').Trim() -cne '667b2a056f56a118161b0943c0ba33e30448be59') { throw 'Unexpected base tree' }
+          if ((@(git diff --name-only HEAD~1 HEAD) -join ',') -cne 'src-tauri/src/empty_pin_tests.rs,src-tauri/src/sessions.rs') { throw 'Unexpected files' }
+          if ((git rev-parse 'HEAD:src-tauri/src/sessions.rs').Trim() -cne 'e779e179237922591f82324c5f29d0b6b855f568') { throw 'Unexpected sessions blob' }
+          if ((git rev-parse 'HEAD:src-tauri/src/empty_pin_tests.rs').Trim() -cne '2c0147862ee1bdeebb8da03a84bb1cce4b3e841e') { throw 'Unexpected tests blob' }
+          $app = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
+          if ($app.identifier -cne 'com.ompdesk.desktop' -or $app.version -cne '0.11.5') { throw 'Unexpected app metadata' }
+          Write-Host "APP_CHECKOUT $env:PROOF_HEAD tree=$env:PROOF_APP_TREE parent=$env:PROOF_PARENT harness=$env:GITHUB_SHA"
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --exit-code --quiet HEAD --
+          if ($LASTEXITCODE) { throw 'Tracked files changed during build' }
+      - name: Pin copied Desktop digest (no CLI or installer)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-pins-proof'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          $exe = 'src-tauri/target/debug/omp-desktop.exe'
+          $exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          $copy = Join-Path $owned 'omp-desktop.exe'
+          Copy-Item -LiteralPath $exe -Destination $copy
+          if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -cne $exeSha) { throw 'Copied binary digest mismatch' }
+          "PROOF_DESKTOP_SHA=$($exeSha.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Check real Refresh responses and history in isolated WebView2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'native-pin02.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, readFile, writeFile, readdir, rename, lstat, utimes, realpath, symlink } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { createHash } from "node:crypto";
+          import { join, normalize } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-pins-proof");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(ownedRoot,"intentionally-absent.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          const same=(a,b)=>normalize(a).toLowerCase()===normalize(b).toLowerCase();
+          assert(same(process.env.APPDATA, folders.roaming) && same(process.env.LOCALAPPDATA, folders.local) && same(process.env.USERPROFILE, folders.home));
+          const sandbox=join(root,"session-pins-proof");
+          for(const p of [cfg,local,romp,join(folders.home,".codex"),sandbox,omp])await assert.rejects(lstat(p),{code:"ENOENT"});
+          for(const key of ["PI_CONFIG_DIR","PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE","OMP_EXECUTABLE","CODEX_HOME"])assert(!process.env[key],key);
+
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          const meta={appSha:process.env.PROOF_HEAD,appTree:process.env.PROOF_APP_TREE,proofSha:process.env.GITHUB_SHA};
+          let verifyOwner;
+          let child, socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},13000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true,awaitPromise:true});
+            assert(!obj.exceptionDetails,"Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await pause(150);
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(pass,env,project){
+            const server = createServer();
+            const port=23633+pass;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(sandbox,"wv2-"+pass),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},cwd:project,stdio:"ignore"});
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+" -or $p.ExecutablePath -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-pins-proof','omp-desktop.exe')) {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            verifyOwner=()=>ps(ownerScript)==="owned";
+            await wait("owned WebView2 listener",verifyOwner,90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{redirect:"error",signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+
+          async function normalExit(){
+            stage="close owned Desktop";
+            assert(verifyOwner(),"lost owned loopback listener");
+            socket.close();
+            assert.equal(ps("$p=Get-Process -Id "+child.pid+" -ErrorAction Stop; "+
+              "if($p.Path -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-pins-proof','omp-desktop.exe')){throw 'Wrong executable'}; "+
+              "if(!$p.CloseMainWindow() -or !$p.WaitForExit(10000)){throw 'Desktop did not close'}; 'closed'"),"closed");
+            for(let n=0;n<50 && child.exitCode===null;n++)await pause(50);
+            assert.equal(child.exitCode,0,"Desktop exit status");
+          }
+
+          assert.equal(process.versions.node.split(".")[0],"22");
+          const digest=p=>readFile(p).then(buf=>createHash("sha256").update(buf).digest("hex"));
+          const exeSha=await digest(exe);
+          assert.match(process.env.PROOF_DESKTOP_SHA,/^[0-9a-f]{64}$/);
+          assert.equal(exeSha,process.env.PROOF_DESKTOP_SHA);
+          await mkdir(sandbox);
+          const settingsFile=join(cfg,"settings.json");
+          const baseEnv={};
+          for(const key of ["GITHUB_ACTIONS","RUNNER_ENVIRONMENT","SYSTEMROOT","WINDIR","COMSPEC","PATH","APPDATA","LOCALAPPDATA","USERPROFILE","HOMEDRIVE","HOMEPATH","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","TEMP","TMP","OS","USERNAME","COMPUTERNAME"]){
+            if(process.env[key])baseEnv[key]=process.env[key];
+          }
+          Object.assign(baseEnv,{OMP_OFFLINE:"1",NO_UPDATE_NOTIFIER:"1",OMP_EXECUTABLE:omp,
+            HTTP_PROXY:"http://127.0.0.1:1",HTTPS_PROXY:"http://127.0.0.1:1",ALL_PROXY:"http://127.0.0.1:1",PI_PROXY:"http://127.0.0.1:1",
+            NO_PROXY:"localhost,127.0.0.1,::1"});
+
+          // Same deterministic dimensions and ordering as the Linux probe, but NTFS paths.
+          // The only way into the inventory from the configured root is a fresh junction.
+          const pad=(i,n=2)=>String(i).padStart(n,"0");
+          const key=p=>p.replaceAll("\\","/").toLowerCase();
+          const sha=data=>createHash("sha256").update(data).digest("hex");
+          const line=value=>JSON.stringify(value)+"\n";
+          const rootDir=join(sandbox,"history"), source=join(rootDir,"sessions");
+          const projects=Array.from({length:20},(_,i)=>join(sandbox,"Project"+pad(i)));
+          for(const p of [rootDir,source,...projects])await mkdir(p);
+          const files=[], extras=[], inventory=[];
+          async function put(rel,data,sec=1797200000){
+            const path=join(source,rel);
+            await writeFile(path,data,{flag:"wx"});
+            await utimes(path,sec,sec);
+            const rec={path,rel,hash:sha(data),size:Buffer.byteLength(data),ms:sec*1000};
+            inventory.push(rec);
+            return rec;
+          }
+          const bins=[...Array(8).fill(12),...Array(4).fill(64),256,256,768,5120];
+          for(let i=0;i<160;i++){
+            const group=Math.floor(i/8), dir="group"+pad(group), cwd=projects[group];
+            if(i%8===0)await mkdir(join(source,dir));
+            const size=1024*bins[i%16], sec=1797213000-i*2;
+            const id="018b01de-ca15-7990-834f-44f13679"+i.toString(16).padStart(4,"0");
+            const title="Recent "+pad(i,3), timestamp=new Date(sec*1000).toISOString();
+            const rel=join(dir,timestamp.replace(/[:.]/g,"-")+"_"+id+".jsonl");
+            const msg=(n,text)=>line({type:"message",id:pad(n,8),parentId:n===1?null:pad(n-1,8),timestamp,
+              message:{role:n%2?"user":"assistant",timestamp:sec*1000,content:n%2?text:[{type:"text",text}]}});
+            const chunks=[line({type:"session",version:3,id,cwd,timestamp,title})+msg(1,"Question "+pad(i,3))];
+            let left=size-Buffer.byteLength(chunks[0]), n=2;
+            while(left>16400){
+              chunks.push(msg(n,"A".repeat(8192-msg(n,"").length)));n++;left-=8192;
+            }
+            chunks.push(msg(n,"B".repeat(left-msg(n,"").length)));
+            const f=await put(rel,chunks.join(""),sec);
+            assert.equal(f.size,size);
+            files.push({...f,cwd,title,id});
+          }
+          const total=files.reduce((n,f)=>n+f.size,0);
+          assert.equal(total,67520*1024);
+          for(const i of [0,10])extras.push(await put(join("group"+pad(i),"broken"+pad(i)+".jsonl"),"BROKEN_RECORD_NOT_FOR_WARNING\n"));
+          const decoy=await readFile(files[8].path), artifact=files[0].rel.slice(0,-6);
+          await mkdir(join(source,artifact));
+          await put(join("group01","__auxiliary.jsonl"),decoy);
+          await put(join(artifact,"TaskWorker.jsonl"),decoy);
+          const manifestSha=sha(JSON.stringify(inventory.map(f=>[f.rel,f.hash,f.ms,f.size])));
+          async function checkDisk(){
+            const actual=(await readdir(source,{recursive:true})).filter(s=>s.endsWith(".jsonl")).map(s=>join(source,s));
+            assert.deepEqual(actual.sort(),inventory.map(f=>f.path).sort());
+            for(const f of inventory){
+              const s=await lstat(f.path,{bigint:true});
+              assert(s.isFile() && !s.isSymbolicLink() && s.mtimeNs===BigInt(f.ms)*1000000n && s.size===BigInt(f.size));
+              assert.equal(await digest(f.path),f.hash,"history changed");
+            }
+            await assert.rejects(lstat(omp),{code:"ENOENT"});
+          }
+          await checkDisk();
+
+          const cases=["both","title","provider","empty"];
+          function settingsFor(mode,sessions){
+            const hasT=mode==="both"||mode==="title",hasP=mode==="both"||mode==="provider";
+            const alias=i=>key(join(sessions,files[i].rel)), real=i=>key(files[i].path);
+            // Before the junction exists, settings retain lexical aliases. At scan time
+            // both keys exist for #0 (canonical wins); #3 and #9 require the fallback.
+            const sessionTitlePins=hasT?{[real(0)]:"Pinned 000",[alias(0)]:"Wrong alias",[alias(3)]:"Pinned 003"}:{};
+            const primaryProviderPins=hasP?[real(0),alias(9)].sort():[];
+            return {hasT,hasP,sessions,sessionTitlePins,primaryProviderPins};
+          }
+          async function prepare(pass,mode){
+            const profile=join(sandbox,"pass"+pass), agent=join(profile,"agent"), codex=join(profile,"codex");
+            const home=join(profile,"home"),alias=join(profile,"alias"),sessions=join(alias,"sessions");
+            for(const p of [profile,home,agent,codex,join(codex,"sessions"),cfg])await mkdir(p);
+            const c=settingsFor(mode,sessions);
+            const settings={language:"en",railMode:"expanded",lastWorkspace:projects[0],recentWorkspaces:[projects[0]],
+              ompExecutable:omp,sessionRoot:sessions,sessionTitlePins:c.sessionTitlePins,primaryProviderPins:c.primaryProviderPins};
+            await writeFile(settingsFile,JSON.stringify(settings),{flag:"wx"});
+            const env={...baseEnv,HOME:home,PI_CODING_AGENT_DIR:agent,CODEX_HOME:codex};
+            return {...c,alias,env};
+          }
+          async function archiveProfile(pass){
+            // Absent before the first launch, these belong only to this hosted proof.
+            for(const dir of [cfg,local]){
+              const s=await lstat(dir).catch(e=>{if(e.code==="ENOENT")return null;throw e;});
+              if(!s)continue;
+              assert(s.isDirectory()&&!s.isSymbolicLink());
+              const next=dir+"-synthetic-pins-"+pass;
+              await assert.rejects(lstat(next),{code:"ENOENT"});
+              for(let i=0;;i++){
+                try{await rename(dir,next);break}
+                catch(e){if(i>=20 || !["EPERM","EBUSY","EACCES"].includes(e.code))throw e;await pause(250)}
+              }
+            }
+          }
+
+          function observe(){
+            const button=()=>document.querySelector('.topbar-actions button[title="Refresh list"]');
+            const q=window.pinProof={requests:0,clicks:0,pty:0,provider:0,external:0,errors:[],active:null};
+            const point=el=>{
+              if(!el||getComputedStyle(el).visibility!=="visible")return null;
+              const r=el.getBoundingClientRect(),x=Math.round(r.left+r.width/2),y=Math.round(r.top+r.height/2);
+              return r.width>0&&r.height>0&&el.contains(document.elementFromPoint(x,y))?{x,y}:null;
+            };
+            q.state=()=>{
+              const rows=[...document.querySelectorAll(".session-list .session-select strong")].slice(0,3);
+              return {titles:rows.map(e=>e.textContent),enabled:!!button()&&!button().disabled&&!!point(button()),
+                visible:!!point(rows[0]),pressed:rows[0]?.closest(".session-item").querySelector(".session-pin")?.getAttribute("aria-pressed")??null,
+                warnings:document.querySelectorAll(".app-session-warnings li").length,
+                terminal:!!document.querySelector(".terminal-tab,.xterm")};
+            };
+            q.arm=()=>{
+              if(q.active||!q.state().enabled)return null;
+              q.active={busy:false,requests:0};
+              return point(button());
+            };
+            document.addEventListener("click",ev=>{
+              if(!button()?.contains(ev.target))return;
+              const a=q.active;q.clicks++;
+              if(!a){q.errors.push("unarmed click");return}
+              a.trusted=ev.isTrusted;a.enabled=!button().disabled;
+            },true);
+            new MutationObserver(()=>{
+              if(q.active && button()?.disabled)q.active.busy=true;
+            }).observe(document.body,{subtree:true,attributes:true,attributeFilter:["disabled"]});
+            // Tee the native response for inspection. Pass through the original response unmodified.
+            const real=window.fetch,route=cmd=>window.__TAURI_INTERNALS__.convertFileSrc(cmd,"ipc");
+            const boot=route("bootstrap"),pty=["start_terminal","switch_terminal","attach_terminal"].map(route);
+            const providers=["load_omp_config","refresh_omp_config","preview_model_context","apply_model_context"].map(route);
+            window.fetch=function(...args){
+              const url=typeof args[0]==="string"?args[0]:args[0].url;
+              const a=q.active,result=real.apply(this,args);
+              if(pty.includes(url))q.pty++;
+              if(providers.includes(url))q.provider++;
+              if(/^https?:/.test(url) && ![location.origin,new URL(boot).origin].includes(new URL(url).origin))q.external++;
+              if(url===boot){
+                q.requests++;
+                if(!a||!a.trusted){q.errors.push("unexpected bootstrap");return result}
+                a.requests++;
+                result.then(r=>{
+                  if(!r.ok||r.headers.get("Tauri-Response")!=="ok")throw Error("bootstrap failed");
+                  return r.clone().json();
+                }).then(d=>{
+                  a.rows=d.sessions.map(s=>[s.id,s.filePath,s.cwd,s.fileSizeBytes,s.updatedAt,s.title,s.pinnedTitle,
+                    s.primaryProviderPinned,s.projectKey,s.hasMessages]);
+                  a.runtime=[d.runtime.platform,d.runtime.ompAvailable,d.runtime.ompVersion,d.runtime.ompExecutable,d.runtime.sessionRoot];
+                  a.pins=[d.settings.sessionTitlePins,d.settings.primaryProviderPins];
+                  a.groups=d.workspaces.map(w=>[w.key,w.path,w.sessionCount]);
+                  a.warnings=d.sessionWarnings;a.startup=d.startupWorkspaceWarning??null;
+                }).catch(()=>q.errors.push("real bootstrap payload unavailable"));
+              }
+              return result;
+            };
+            q.stats=()=>({clicks:q.clicks,requests:q.requests,pty:q.pty,provider:q.provider,external:q.external,errors:q.errors});
+            return q.state();
+          }
+
+          function verify(a,c){
+            const {hasT,hasP,sessions,sessionTitlePins,primaryProviderPins}=c;
+            assert(a.trusted&&a.enabled&&a.busy&&a.requests===1,"real single Refresh");
+            assert.deepEqual(a.after,{titles:[hasT?"Pinned 000":"Recent 000","Recent 001","Recent 002"],enabled:true,
+              visible:true,pressed:String(hasT),warnings:2,terminal:false});
+            assert.deepEqual(a.runtime,["windows",false,null,omp,sessions]);
+            assert.deepEqual(a.pins,[sessionTitlePins,primaryProviderPins]);
+            assert.equal(a.startup,null);
+            assert.deepEqual(a.groups,projects.map(p=>[key(p),p,8]));
+            assert.equal(a.rows.length,files.length);
+            for(const [i,f] of files.entries()){
+              const pin=hasT&&(i===0||i===3)?"Pinned "+pad(i,3):null;
+              const provider=hasP&&(i===0||i===9);
+              const expected=[f.id,join(sessions,f.rel),f.cwd,f.size,f.ms,pin??f.title,pin,provider,key(f.cwd),true];
+              assert.deepEqual(a.rows[i],expected,"wrong session "+i);
+            }
+            assert.deepEqual(a.warnings.map(w=>w.path).sort(),extras.map(f=>join(sessions,f.rel)).sort());
+            assert(a.warnings.every(w=>w.message && !w.message.includes("BROKEN_RECORD_NOT_FOR_WARNING")));
+            return {orderedIdsSha:sha(JSON.stringify(a.rows.map(r=>r[0]))),rowsSha:sha(JSON.stringify(a.rows)),
+              warningsSha:sha(JSON.stringify(a.warnings.map(w=>[w.path,w.message]).sort())),
+              titles:a.rows.filter(r=>r[6]!==null).length,providers:a.rows.filter(r=>r[7]).length};
+          }
+          const stats=n=>({clicks:n,requests:n,pty:0,provider:0,external:0,errors:[]});
+          async function refresh(c,n){
+            stage="trusted Refresh "+n;
+            const pt=await run(()=>pinProof.arm());
+            assert(pt,"expected visible enabled Refresh");
+            await send("Input.dispatchMouseEvent",{type:"mouseMoved",...pt});
+            for(const type of ["mousePressed","mouseReleased"])
+              await send("Input.dispatchMouseEvent",{type,button:"left",buttons:type==="mousePressed"?1:0,clickCount:1,...pt});
+            await wait("native payload and refreshed list "+n,()=>run(()=>{
+              const q=pinProof,s=q.state();
+              return !!(q.errors.length||(q.active?.rows && s.enabled && s.visible && s.warnings===2));
+            }));
+            assert.deepEqual(await run(()=>pinProof.stats()),stats(n));
+            const result=await run(async()=>{
+              await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+              const q=pinProof,a=q.active;q.active=null;a.after=q.state();return a;
+            });
+            return verify(result,c);
+          }
+
+          let mode, count=0;
+          try{
+            for(const [pass,current] of cases.entries()){
+              mode=current;stage="prepare isolated settings";
+              const c=await prepare(pass,mode);
+              await launch(pass,c.env,projects[0]);
+              assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+              await wait("initialized workbench",()=>run(()=>
+                document.querySelector(".topbar-context")?.textContent.includes("Project00") &&
+                document.querySelector('.topbar-actions button[title="Refresh list"]')?.disabled===false));
+              const saved=await digest(settingsFile);
+              assert.deepEqual(await run(observe),{titles:[],enabled:true,visible:false,pressed:null,warnings:0,terminal:false});
+              stage="reveal synthetic NTFS history";
+              await assert.rejects(lstat(c.alias),{code:"ENOENT"});
+              await symlink(rootDir,c.alias,"junction");
+              assert(same(await realpath(c.sessions),await realpath(source))&&!same(c.sessions,source));
+              const cold=await refresh(c,1),warm=await refresh(c,2);
+              assert.deepEqual(cold,warm);
+              stage="check no runtime or side effects";
+              assert.deepEqual(await run(async()=>{
+                const s=await window.__TAURI_INTERNALS__.invoke("sample_resource_health",{workspacePath:null});
+                return s.processes.filter(p=>p.source==="omp").map(p=>p.processId);
+              }),[]);
+              assert.deepEqual(await run(()=>pinProof.stats()),stats(2));
+              assert.equal(await digest(settingsFile),saved);
+              await normalExit();
+              await checkDisk();
+              count++;
+              console.log("NATIVE_WINDOWS_PIN_CASE",JSON.stringify({mode,...warm,clicks:2,rows:files.length,
+                groups:projects.length,warnings:2,excluded:2,historyUnchanged:true,settingsUnchangedOnRefresh:true,pty:0,providerFetches:0}));
+              if(pass+1<cases.length)await archiveProfile(pass);
+            }
+            assert.equal(count,4);
+            console.log("NATIVE_WINDOWS_PIN_PASS",JSON.stringify({...meta,binarySha:exeSha,cases,manifestSha,total,
+              trustedRefreshes:count*2,filesVerified:inventory.length,fixture:"NTFS junction, canonical and lexical pins",
+              build:"debug custom-protocol; no CLI, installer, updater or speed measurement"}));
+          }catch(e){
+            let ui,signals,fields;
+            if(socket?.readyState===WebSocket.OPEN){
+              try{[ui,signals,fields]=await run(()=>[window.pinProof?.state(),window.pinProof?.stats(),Object.keys(window.pinProof?.active??{})])}catch{}
+            }
+            console.error("NATIVE_WINDOWS_PIN_FAIL",JSON.stringify({...meta,mode,stage,ui,signals,fields,
+              type:e.name,code:e.code,line:e.stack?.match(/native-pin02\.mjs:(\d+)/)?.[1]}));
+            process.exitCode=1;
+          }finally{socket?.close();if(child?.exitCode===null&&child?.pid)child.kill()}
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node --check $harness
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node $harness
+          if ($LASTEXITCODE) { throw 'Windows session pin parity assertion failed' }
