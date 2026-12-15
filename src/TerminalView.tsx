@@ -1,5 +1,5 @@
 import { terminalReadingPosition, scrollImmediately } from "./terminalReading"
-import { guardTerminalSelection } from "./terminalSelection"
+import { guardTerminalSelection, trackTerminalReadingDrag } from "./terminalSelection"
 import { terminalTrace, type ScrollSample } from "./terminalTrace"
 import { TerminalTraceButton } from "./TerminalTraceButton"
 import { terminalMotion } from "./terminalMotion"
@@ -155,6 +155,7 @@ export function TerminalView({
   const selectAllArmedRef = useRef(false)
   const terminalRef = useRef<Terminal | null>(null)
   const fitRef = useRef<(() => void) | null>(null)
+  const cancelReadingRecoveryRef = useRef<(() => void) | null>(null)
   const jumpToBottomRef = useRef<((focus: boolean) => void) | null>(null)
   const activeRef = useRef(active)
   const monitoringRef = useRef(monitoring)
@@ -233,6 +234,7 @@ export function TerminalView({
       terminal.modes.bracketedPasteMode,
     )
     if (!input) return
+    cancelReadingRecoveryRef.current?.()
     terminal.paste(input)
     terminal.clearSelection()
     setSelectionReply(null)
@@ -686,7 +688,29 @@ export function TerminalView({
       return buffer.viewportY >= buffer.baseY
     }
     const position = terminalReadingPosition(terminal, () => syncScrollPosition())
+    cancelReadingRecoveryRef.current = position.cancelRecovery
     beforeRendererResize = position.beforeRendererResize
+    const recoverReading = isLinuxRuntime && tab.kind === "agent"
+    const readingDrag = recoverReading
+      ? trackTerminalReadingDrag(container, position.cancel)
+      : undefined
+    const readingWrites = () =>
+      !disposed &&
+      !document.hidden &&
+      activeRef.current &&
+      !monitoringRef.current &&
+      !connectionFailed
+        ? pendingWrites
+        : null
+    const readingRenderSubscription = recoverReading
+      ? terminal.onRender(() => position.afterRender(readingWrites))
+      : undefined
+    const readingResetSubscription = recoverReading
+      ? terminal.parser.registerEscHandler({ final: "c" }, () => {
+          position.cancelRecovery()
+          return false
+        })
+      : undefined
     let historyRepaintPending = false
     const repaintHasNoHistory = () =>
       historyRepaintPending &&
@@ -696,6 +720,7 @@ export function TerminalView({
       { final: "J" },
       (params) => {
         const buffer = terminal.buffer.active
+        if (params.length === 1 && params[0] === 3) position.cancelRecovery()
         if (
           params.length === 1 &&
           params[0] === 3 &&
@@ -719,7 +744,7 @@ export function TerminalView({
       ) {
         historyRepaintPending = false
       }
-      if (position.pending()) return
+      if (position.pending() && terminal.buffer.active.type === "normal") return
       if (repaintHasNoHistory()) {
         // A cleared buffer has no scrolling range. It is not a request to follow.
         setScrolledUp(false)
@@ -807,7 +832,7 @@ export function TerminalView({
     }
     setOutputMarkState(terminal.buffer.active.type === "alternate" ? "fullscreen" : "ready")
     const markBufferSubscription = terminal.buffer.onBufferChange((buffer) => {
-      position.cancel()
+      position.bufferChanged()
       discardOutputMark()
       setOutputMarkState(buffer.type === "alternate" ? "fullscreen" : "ready")
     })
@@ -817,6 +842,7 @@ export function TerminalView({
       userScrolledDuringWrite = false
     }
     onExplicitTerminalInput = () => {
+      position.cancelRecovery()
       if (repaintHasNoHistory()) {
         resumeAfterHistoryClear()
       }
@@ -831,6 +857,7 @@ export function TerminalView({
         onExplicitTerminalInput?.()
     }
     const handleScrollKey = (event: KeyboardEvent) => {
+      if (event.isTrusted) position.cancelRecovery()
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       position.cancel()
       if (
@@ -857,6 +884,7 @@ export function TerminalView({
     const wheel = (
       event: WheelEvent & { wheelDeltaX?: number; wheelDeltaY?: number; wheelDelta?: number },
     ) => {
+      if (event.isTrusted) position.cancelRecovery()
       if (event.shiftKey || event.defaultPrevented) return
       let { deltaX, deltaY } = event
       // xterm 6 prefers the paired legacy axes exposed by the embedded browser.
@@ -879,6 +907,10 @@ export function TerminalView({
     // xterm stops propagation after consuming a wheel event in its viewport.
     container.addEventListener("wheel", wheel, { capture: true, passive: true })
     container.addEventListener("pointerdown", markUserScroll)
+    const cancelReadingOnPointer = (event: PointerEvent) => {
+      if (event.isTrusted) position.cancelRecovery()
+    }
+    if (recoverReading) container.addEventListener("pointerdown", cancelReadingOnPointer, true)
     container.addEventListener("keydown", handleScrollKey, true)
     container.addEventListener("compositionend", handleCompositionEnd, true)
     const scrollSubscription = terminal.onScroll(() => {
@@ -953,6 +985,7 @@ export function TerminalView({
       `${tab.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
     const afterWrite = () => {
       pendingWrites -= 1
+      position.writeFinished(readingWrites)
       if (disposed || pendingWrites !== 0) return
       finishOutputMarkSeed()
       const userScrolled = userScrolledDuringWrite
@@ -1014,9 +1047,11 @@ export function TerminalView({
     const handleOutputEvent = (event: PtyOutputEvent) => {
       const decision = applyTerminalOutputEvent(event)
       if (decision.generationChanged) {
+        position.cancelRecovery()
         loseOutputMark()
         onErrorRef.current(t(languageRef.current, "terminalOutputGenerationChanged"))
       } else if (decision.gap) {
+        position.cancelRecovery()
         loseOutputMark()
         reportOutputGap(decision.expectedSeq, decision.receivedSeq)
       }
@@ -1032,6 +1067,7 @@ export function TerminalView({
         return
       }
       exitHandled = true
+      position.cancelRecovery()
       outputBatcher.flush()
       writeOutput(formatTerminalExitLine(event, languageRef.current))
       onExitRef.current(event)
@@ -1047,6 +1083,8 @@ export function TerminalView({
         (isLinuxRuntime &&
           (height === 0 || document.hidden || container.getClientRects().length === 0))
       ) {
+        position.cancelRecovery()
+        readingDrag?.reset()
         if (isLinuxRuntime) {
           lastWebglFit = null
           releaseWebgl()
@@ -1078,10 +1116,10 @@ export function TerminalView({
           lastWebglFit = null
           releaseWebgl()
         } else activateWebgl(width, height)
-        if (followAfterFit) {
+        if (followAfterFit || readingDrag?.active()) {
           position.cancel()
           fitAddon.fit()
-        } else position.fit(() => fitAddon.fit())
+        } else position.fit(() => fitAddon.fit(), recoverReading && activeRef.current)
         // A reflow can merge/split physical rows, so do not promise the old position.
         if (terminal.cols !== previousCols) loseOutputMark()
         if (
@@ -1241,6 +1279,7 @@ export function TerminalView({
 
     void connect().catch((error) => {
       connectionFailed = true
+      position.cancelRecovery()
       if (!outputReady) {
         deferredOutput = []
         deferredExit = null
@@ -1255,6 +1294,7 @@ export function TerminalView({
       disposed = true
       registerOutputReader?.(tab.id, null)
       fitRef.current = null
+      cancelReadingRecoveryRef.current = null
       jumpToBottomRef.current = null
       finderRef.current = null
       bufferSubscription.dispose()
@@ -1262,6 +1302,9 @@ export function TerminalView({
       resizeFindSubscription.dispose()
       earlyResizeSubscription?.dispose()
       historyClearSubscription.dispose()
+      readingRenderSubscription?.dispose()
+      readingResetSubscription?.dispose()
+      readingDrag?.dispose()
       void detachTerminal(tab.id, attachmentId).catch(() => undefined)
       outputBatcher.dispose()
       deferredOutput = []
@@ -1283,6 +1326,7 @@ export function TerminalView({
       lineSubscription.dispose()
       window.clearTimeout(lineTimer)
       container.removeEventListener("pointerdown", markUserScroll)
+      if (recoverReading) container.removeEventListener("pointerdown", cancelReadingOnPointer, true)
       container.removeEventListener("keydown", handleScrollKey, true)
       container.removeEventListener("compositionend", handleCompositionEnd, true)
       selectAllArmedRef.current = false
