@@ -1,0 +1,549 @@
+name: Windows native WebView2 message-search date cutoff
+on:
+  push:
+    branches: ['dot/proof-dialogue-date-win']
+    paths: ['.github/workflows/native-dialogue-date-windows.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-dialogue-date-win' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      PROOF_HEAD: '86f00114de3bf178073ac37fda78a098ff9547bc'
+      PROOF_APP_TREE: '26278bd803b24d505ec2aeb4dac57e9ec9871da8'
+      PROOF_PARENT: '9c87cf31f6bf3806efef2448707100eaf4ed0777'
+    steps:
+      - name: Require interactive disposable Windows runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) { throw 'Interactive hosted runner required' }
+          if ($env:PROOF_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $env:PROOF_HEAD -eq $env:GITHUB_SHA) { throw 'Expected independent app commit' }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PROOF_HEAD }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify the exact app commit and build debug custom-protocol
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:PROOF_HEAD -or (git rev-parse 'HEAD^{tree}').Trim() -cne $env:PROOF_APP_TREE) { throw 'Source identity mismatch' }
+          if ((git show -s --format=%P HEAD).Trim() -cne $env:PROOF_PARENT) { throw 'Unexpected app parent' }
+          $app = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
+          if ($app.identifier -cne 'com.ompdesk.desktop' -or $app.version -cne '0.11.5') { throw 'Unexpected app metadata' }
+          Write-Host "APP_CHECKOUT $env:PROOF_HEAD tree=$env:PROOF_APP_TREE parent=$env:PROOF_PARENT harness=$env:GITHUB_SHA"
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --exit-code --quiet HEAD --
+          if ($LASTEXITCODE) { throw 'Tracked files changed during build' }
+      - name: Compile local version stub and pin copied Desktop digest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-date-proof'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          $exe = 'src-tauri/target/debug/omp-desktop.exe'
+          $exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          $copy = Join-Path $owned 'omp-desktop.exe'
+          Copy-Item -LiteralPath $exe -Destination $copy
+          if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -cne $exeSha) { throw 'Copied binary digest mismatch' }
+          "PROOF_DESKTOP_SHA=$($exeSha.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $source = Join-Path $env:RUNNER_TEMP 'date-fixture.cs'
+          @'
+          using System;
+          using System.IO;
+          class DateFixture {
+            static int Main(string[] args) {
+              if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+                  Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted") return 42;
+              if (Array.IndexOf(args, "--resume") >= 0 || Array.IndexOf(args, "--session-dir") >= 0 ||
+                  !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TERM_SESSION_ID"))) {
+                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "unexpected-date-pty"), "attempted");
+                return 41;
+              }
+              Console.WriteLine(args.Length == 1 && (args[0] == "--version" || args[0] == "-v") ? "19.6.1" : "[]");
+              return 0;
+            }
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $source
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          & $csc /nologo /target:exe ("/out:" + (Join-Path $env:RUNNER_TEMP 'omp-date-proof.exe')) $source
+          if ($LASTEXITCODE) { throw 'Fixture did not compile' }
+      - name: Exercise trusted UI date and history navigation on real WebView2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'native-dialogue-date.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, readFile, writeFile, readdir, lstat, utimes } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { createHash } from "node:crypto";
+          import { join, normalize } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-date-proof");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(root, "omp-date-proof.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          const same=(a,b)=>normalize(a).toLowerCase()===normalize(b).toLowerCase();
+          assert(same(process.env.APPDATA, folders.roaming) && same(process.env.LOCALAPPDATA, folders.local) && same(process.env.USERPROFILE, folders.home));
+          const sandbox=join(root,"dialogue-date-proof");
+          for(const p of [cfg,local,romp,join(folders.home,".codex"),sandbox])await assert.rejects(lstat(p),{code:"ENOENT"});
+          for(const key of ["PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE","OMP_EXECUTABLE","CODEX_HOME"])assert(!process.env[key],key);
+
+
+          const agent=join(romp,"agent"), sessions=join(agent,"sessions"), codex=join(sandbox,"codex");
+          const alpha=join(sandbox,"AlphaDate"),beta=join(sandbox,"BetaDate"),hidden=join(sandbox,"HiddenDate");
+          for(const p of [cfg,romp,sandbox,agent,sessions,codex,join(codex,"sessions"),alpha,beta,hidden])await mkdir(p);
+          const env={};
+          for(const key of ["GITHUB_ACTIONS","RUNNER_ENVIRONMENT","SYSTEMROOT","WINDIR","COMSPEC","PATH","APPDATA","LOCALAPPDATA","USERPROFILE","HOMEDRIVE","HOMEPATH","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","TEMP","TMP","OS","USERNAME","COMPUTERNAME"]){
+            if(process.env[key])env[key]=process.env[key];
+          }
+          Object.assign(env,{CODEX_HOME:codex,PI_CODING_AGENT_DIR:agent,
+            HTTPS_PROXY:"http://127.0.0.1:1",HTTP_PROXY:"http://127.0.0.1:1",NO_PROXY:"localhost,127.0.0.1,::1"});
+          assert.equal(execFileSync(omp,["--version"],{env,encoding:"utf8",timeout:10000}).trim(),"19.6.1");
+          const digest=data=>createHash("sha256").update(data).digest("hex");
+          const binarySha=digest(await readFile(exe));
+          assert.match(process.env.PROOF_DESKTOP_SHA,/^[0-9a-f]{64}$/);
+          assert.equal(binarySha,process.env.PROOF_DESKTOP_SHA);
+          const savedSettings=join(cfg,"settings.json");
+          await writeFile(savedSettings,JSON.stringify({language:"en",railMode:"expanded",ompExecutable:omp,sessionRoot:sessions,
+            lastWorkspace:alpha,recentWorkspaces:[alpha,beta,hidden],hiddenWorkspaces:[hidden]}),{flag:"wx"});
+          // The target is updated one second before today's local midnight; a same-phrase decoy
+          // sits exactly at midnight. All message times are the same in 2025, so cannot implement the filter.
+          const today=new Date(),boundary=new Date(today.getFullYear(),today.getMonth(),today.getDate()).getTime();
+          const yesterday=new Date(boundary-1000),year=yesterday.getFullYear(),month=yesterday.getMonth()+1,day=yesterday.getDate();
+          const pad=n=>String(n).padStart(2,"0");
+          const targetDay=String(year)+"-"+pad(month)+"-"+pad(day);
+          const query="archived-checksum-532",message=query+" exact Beta history";
+          const timestamp="2025-01-02T03:04:05.000Z";
+          const fixture=new Map();
+          async function session(i,project,title,body,mtime){
+            const id="018b01de-ca15-7990-834f-"+String(100000+i).padStart(12,"0");
+            const file=join(sessions,"s-"+String(i).padStart(3,"0")+".jsonl");
+            const user=(n,text)=>({type:"message",id:"usr"+n,parentId:n===1?null:"usr1",timestamp,
+              message:{role:"user",timestamp:Date.parse(timestamp),content:[{type:"text",text}]}});
+            const data=[{type:"session",version:3,id,cwd:project,timestamp},user(1,title),user(2,body)]
+              .map(x=>JSON.stringify(x)).join("\n")+"\n";
+            await writeFile(file,data,{flag:"wx"});
+            await utimes(file,new Date(mtime),new Date(mtime));
+            const stat=await lstat(file,{bigint:true});
+            assert.equal(Number(stat.mtimeNs/1000000n),mtime);
+            fixture.set(file,{id,project,mtime:stat.mtimeNs,sha:digest(data)});
+            return {file,id};
+          }
+          const recent=[],older=[];
+          for(let i=0;i<20;i++){
+            const p=i%2?alpha:beta;
+            recent.push((await session(i,p,"Recent "+i,"Unrelated recent text "+i,boundary+(i+1)*60000)).file);
+            older.push((await session(20+i,p,"Earlier "+i,"Unrelated earlier text "+i,boundary-(i+1)*60000)).file);
+          }
+          const target=await session(40,beta,"Synthetic cutoff target",message,boundary-1000);
+          const decoy=await session(41,alpha,"New local day decoy",query+" exactly at next midnight",boundary);
+          const hiddenDecoy=await session(42,hidden,"Hidden project decoy",query+" hidden history",boundary-1000);
+          async function checkDisk(){
+            assert.equal((await readdir(sessions,{recursive:true})).filter(p=>p.endsWith(".jsonl")).length,fixture.size);
+            for(const [path,f] of fixture){
+              const stat=await lstat(path,{bigint:true});
+              assert(stat.isFile() && stat.mtimeNs===f.mtime);
+              assert.equal(digest(await readFile(path)),f.sha);
+            }
+            await assert.rejects(lstat(join(root,"unexpected-date-pty")),{code:"ENOENT"});
+          }
+
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          const meta={appSha:process.env.PROOF_HEAD,appTree:process.env.PROOF_APP_TREE,proofSha:process.env.GITHUB_SHA};
+          let verifyOwner;
+          let child, socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},10000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true,awaitPromise:true});
+            assert(!obj.exceptionDetails,"Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await pause(150);
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(pass){
+            const server = createServer();
+            const port=23532+pass;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(sandbox,"wv2-"+pass),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},cwd:alpha,stdio:"ignore"});
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+" -or $p.ExecutablePath -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-date-proof','omp-desktop.exe')) {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            verifyOwner=()=>ps(ownerScript)==="owned";
+            await wait("owned WebView2 listener",verifyOwner,90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{redirect:"error",signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+
+          async function key(key,code,vk,{modifiers=0,text=""}={}) {
+            const spec={key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk,modifiers};
+            await send("Input.dispatchKeyEvent",{type:text?"keyDown":"rawKeyDown",...spec,...(text?{text,unmodifiedText:text}:{})});
+            await send("Input.dispatchKeyEvent",{type:"keyUp",...spec});
+          }
+          const enter=()=>key("Enter","Enter",13,{text:"\r"});
+
+          async function normalExit(){
+            stage="close owned Desktop";
+            assert(verifyOwner(),"lost owned loopback listener");
+            socket.close();
+            assert.equal(ps("$p=Get-Process -Id "+child.pid+" -ErrorAction Stop; "+
+              "if($p.Path -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-date-proof','omp-desktop.exe')){throw 'Wrong executable'}; "+
+              "if(!$p.CloseMainWindow() -or !$p.WaitForExit(10000)){throw 'Desktop did not close'}; 'closed'"),"closed");
+            for(let n=0;n<50 && child.exitCode===null;n++)await pause(50);
+            assert.equal(child.exitCode,0,"Desktop exit status");
+          }
+
+
+          const dialog=".project-dialogue", search=dialog+" input[type=search]", date=dialog+" input[type=date]";
+          const submit=dialog+" button[type=submit]";
+          async function focus(selector){
+            assert(await run(s=>{
+              const e=document.querySelector(s);
+              if(!e || e.disabled || !e.getClientRects().length)return false;
+              e.focus({preventScroll:true});return document.activeElement===e;
+            },selector));
+          }
+          async function point(selector,position=.5){
+            const pt=await run(([s,p])=>{
+              const e=document.querySelector(s);
+              if(!e || e.disabled || !e.getClientRects().length)return null;
+              const r=e.getBoundingClientRect(),x=r.left+p*r.width,y=r.top+r.height/2;
+              return document.elementFromPoint(x,y)?.closest(s) ? {x,y}:null;
+            },[selector,position]);
+            assert(pt,"click target is not visible");
+            return pt;
+          }
+          async function mouse({x,y}){
+            await send("Input.dispatchMouseEvent",{type:"mouseMoved",x,y});
+            await send("Input.dispatchMouseEvent",{type:"mousePressed",x,y,button:"left",clickCount:1});
+            await send("Input.dispatchMouseEvent",{type:"mouseReleased",x,y,button:"left",clickCount:1});
+          }
+          const click=async selector=>mouse(await point(selector));
+          async function startInstrumentation(){
+            assert(await run(()=>{
+              const api=window.__TAURI_INTERNALS__,original=window.fetch;
+              const names=["search_project_dialogue","read_session_transcript","start_terminal"];
+              const routes=new Map(names.map(name=>[api.convertFileSrc(name,"ipc"),name]));
+              const trace=window.proofDate={searches:[],opens:[],keys:[],changes:[],pty:0,unreadable:0};
+              window.fetch=function(...args){
+                const command=routes.get(typeof args[0]==="string"?args[0]:args[0]?.url);
+                if(command==="start_terminal")trace.pty++;
+                if(command==="search_project_dialogue" || command==="read_session_transcript"){
+                  let data;
+                  try{
+                    const body=args[1]?.body;
+                    data=typeof body==="string"?JSON.parse(body):null;
+                  }catch{}
+                  if(!data)trace.unreadable++;
+                  else if(command==="search_project_dialogue")trace.searches.push(data);
+                  else if(data.dialogueAnchor)trace.opens.push(data);
+                }
+                return original.apply(this,args);
+              };
+              document.addEventListener("keydown",ev=>{
+                if(!ev.target?.closest(".project-dialogue"))return;
+                if(["ArrowDown","Enter"].includes(ev.key))trace.keys.push({
+                  key:ev.key,
+                  trusted:ev.isTrusted,
+                  from:ev.target.classList.contains("project-dialogue-hit")?"hit":ev.target.type??null
+                });
+              },true);
+              document.addEventListener("input",ev=>{
+                if(ev.target?.matches(".project-dialogue input[type=date]"))
+                  trace.changes.push({value:ev.target.value,trusted:ev.isTrusted});
+              },true);
+              return window.fetch!==original;
+            }));
+          }
+          const trace=()=>run(()=>window.proofDate);
+          const dateState=()=>run(()=>{
+            const e=document.querySelector(".project-dialogue input[type=date]");
+            const b=document.querySelector(".project-dialogue button[type=submit]");
+            return e?{value:e.value,bad:e.validity.badInput,aria:e.getAttribute("aria-invalid"),enabled:!b?.disabled}:null;
+          });
+          async function datePart(part){
+            // Read the browser's own date-input UA shadow layout, never mutate its value or attributes.
+            try{
+              await send("DOM.enable");
+              const {root}=await send("DOM.getDocument",{depth:0,pierce:true});
+              const {nodeId}=await send("DOM.querySelector",{nodeId:root.nodeId,selector:date});
+              const {node}=await send("DOM.describeNode",{nodeId,depth:-1,pierce:true});
+              const visit=n=>{
+                const attrs=n.attributes??[];
+                const get=k=>{const i=attrs.indexOf(k);return i<0?undefined:attrs[i+1];};
+                if(get("pseudo")==="-webkit-datetime-edit-"+part+"-field" ||
+                   get("aria-label")?.toLowerCase()===part)return n;
+                return [...(n.children??[]),...(n.shadowRoots??[])].map(visit).find(Boolean);
+              };
+              const field=visit(node);
+              if(!field)return null;
+              const {model}=await send("DOM.getBoxModel",{backendNodeId:field.backendNodeId});
+              const q=model.content;
+              return {x:(q[0]+q[4])/2,y:(q[1]+q[5])/2};
+            }catch{return null;}
+          }
+          async function digits(value){
+            for(const d of value)await key(d,"Digit"+d,d.charCodeAt(0),{text:d});
+          }
+          async function enterValidDate(){
+            const parts=[["month",pad(month)],["day",pad(day)],["year",String(year)]];
+            const positions=await Promise.all(parts.map(([p])=>datePart(p)));
+            if(positions.every(Boolean)){
+              for(let i=0;i<parts.length;i++){
+                await mouse(positions[i]);await digits(parts[i][1]);
+              }
+              if((await dateState()).value===targetDay)return "trusted CDP key events on native date segments";
+            }else{
+              // On the hosted en-US image Blink orders month, day, year and moves focus after each filled segment.
+              const us=await run(()=>new Intl.DateTimeFormat().formatToParts(new Date(2026,1,3))
+                .filter(p=>["year","month","day"].includes(p.type)).map(p=>p.type).join(",")==="month,day,year");
+              if(us){
+                await mouse(await point(date,.12));await digits(pad(month)+pad(day)+String(year));
+                if((await dateState()).value===targetDay)return "trusted CDP key events on en-US date segments";
+              }
+            }
+            // Alternate a real calendar interaction, not a value setter. When blank, today's cell is the
+            // default focus; one Left selects yesterday. Failure stays failure if the native widget differs.
+            const cleared=await run(()=>[...document.querySelectorAll(".project-dialogue-date button")]
+              .some(b=>b.textContent.trim()==="Clear date" && !b.disabled));
+            if(cleared)await click(".project-dialogue-date button");
+            const blank=await dateState();
+            assert(blank?.value==="" && !blank.bad,"could not reset date before native calendar");
+            await mouse(await point(date,.95));
+            await key("ArrowLeft","ArrowLeft",37);
+            await enter();
+            assert.equal((await dateState()).value,targetDay,"native calendar did not select yesterday");
+            return "native calendar via trusted pointer and key events";
+          }
+          const selectedScope=()=>run(()=>document.querySelector(".project-dialogue select")?.selectedOptions[0]?.textContent);
+          const coverage=()=>run(()=>[...document.querySelectorAll(".project-dialogue [role=status]")]
+            .some(e=>e.textContent==="Searched: 20. Partial: 0. Skipped: 0."));
+          function checkSearches(records,expected,description){
+            assert.equal(records.length,2,description+": one request per visible project");
+            const byKey=new Map([...fixture.entries()].map(([path,data])=>[normalize(path).toLowerCase(),data]));
+            const found=[];
+            for(const r of records){
+              assert.equal(r.query,query);
+              assert([alpha,beta].some(p=>same(p,r.workspacePath)));
+              assert(Array.isArray(r.candidates));
+              for(const c of r.candidates){
+                const path=normalize(c.path).toLowerCase(), f=byKey.get(path);
+                assert(f && c.sessionId===f.id && same(r.workspacePath,f.project));
+                found.push(path);
+              }
+            }
+            assert.equal(new Set(records.map(r=>normalize(r.workspacePath).toLowerCase())).size,2);
+            assert.equal(found.length,20);
+            assert.deepEqual(found.sort(),expected.map(p=>normalize(p).toLowerCase()).sort());
+            return found.length;
+          }
+
+
+          let evidence={};
+          try{
+            await checkDisk();
+            await launch(0);
+            assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+            await wait("initialized project history view",()=>run(()=>!!document.querySelector(".project-dialogue-trigger:not(:disabled)") &&
+              document.querySelector(".topbar-context")?.textContent.includes("AlphaDate")),65000);
+            assert(verifyOwner());
+            assert.equal(await run(([y,m,d])=>new Date(y,m-1,d+1).getTime(),[year,month,day]),boundary);
+            await startInstrumentation();
+            await click(".project-dialogue-trigger");
+            await wait("visible date, search and project scope",()=>run(()=>!!document.querySelector(".project-dialogue input[type=date]") &&
+              !!document.querySelector(".project-dialogue input[type=search]") &&
+              !!document.querySelector(".project-dialogue select")));
+            const scopeReady=await run(()=>[...document.querySelector(".project-dialogue select").options].map(o=>o.textContent));
+            assert.equal(scopeReady.length,3);
+            assert(!scopeReady.some(s=>s.includes("HiddenDate")));
+            assert(scopeReady.at(-1)==="All visible projects");
+            await focus(".project-dialogue select");
+            await key("End","End",35);
+            if(await selectedScope()!=="All visible projects"){
+              await key("ArrowDown","ArrowDown",40,{modifiers:1});
+              await key("End","End",35);
+              await enter();
+            }
+            await wait("all visible projects selected",async()=>await selectedScope()==="All visible projects");
+            await focus(search);
+            await send("Input.insertText",{text:query});
+            const blank=await dateState();
+            assert(blank.value==="" && !blank.bad && blank.aria==="false" && blank.enabled);
+            const initial=await trace();
+            assert(!initial.searches.length && !initial.pty && !initial.unreadable);
+            await enter();
+            await wait("blank date checks latest twenty",async()=>await coverage() &&
+              await run(()=>document.querySelector(".project-dialogue-results").textContent.includes("No matches in the part of history searched.") &&
+              !document.querySelector(".project-dialogue-hit")));
+            const base=await trace();
+            evidence.blankCandidates=checkSearches(base.searches,recent,"blank");
+            assert(!base.opens.length && !base.pty && !base.unreadable);
+            const cursor=base.searches.length,changes=base.changes.length;
+            stage="native partial date with unchanged serialized value";
+            await mouse(await datePart("month")??await point(date,.12));
+            await key("ArrowDown","ArrowDown",40);
+            if(!(await dateState()).bad)await digits("1");
+            await focus(search);
+            const partial=await dateState(), beforeInvalid=await trace();
+            evidence.partial={badInput:partial.bad,emptySerializedValue:partial.value==="",
+              unchangedReactState:partial.aria==="false" && partial.enabled,
+              inputEvents:beforeInvalid.changes.length-changes};
+            assert(partial.bad && partial.value==="" && evidence.partial.unchangedReactState);
+            assert.equal(evidence.partial.inputEvents,0);
+            assert.equal(beforeInvalid.searches.length,cursor);
+            stage="explicit submit must re-read the invalid native date";
+            await enter();
+            await wait("invalid date shown and submit locked",async()=>{
+              const s=await dateState();
+              return s?.bad && s.aria==="true" && !s.enabled &&
+                await run(()=>[...document.querySelectorAll(".project-dialogue [role=alert]")]
+                  .some(e=>e.textContent==="Enter a valid date or leave the field blank."));
+            });
+            await pause(500);
+            assert.equal((await trace()).searches.length,cursor);
+            evidence.invalidAddedSearchRequests=0;
+            stage="clear through UI and choose a real cutoff";
+            await click(".project-dialogue-date button");
+            await wait("Clear date reset the native control",async()=>{
+              const s=await dateState();return s.value==="" && !s.bad && s.aria==="false" && s.enabled;
+            });
+            const dateChanges=(await trace()).changes.length;
+            evidence.dateEntry=await enterValidDate();
+            const valid=await wait("valid trusted date visible without automatic search",async()=>{
+              const s=await dateState();
+              return s.value===targetDay && !s.bad && s.aria==="false" && s.enabled &&
+                (await trace()).changes.slice(dateChanges).some(e=>e.trusted && e.value===targetDay) && s;
+            },10000);
+            const settled=await trace();
+            assert.equal(settled.searches.length,cursor);
+            assert(!settled.pty && !settled.unreadable);
+            evidence.cutoffValue=valid.value;
+            await focus(search);
+            await enter();
+            await wait("inclusive local cutoff reaches one older match",async()=>await coverage() &&
+              await run(query=>{
+                const hits=document.querySelectorAll(".project-dialogue-hit");
+                return hits.length===1 && hits[0].textContent.includes("Synthetic cutoff target") &&
+                  hits[0].textContent.includes("BetaDate") && hits[0].textContent.includes(query);
+              },query));
+            const result=await trace();
+            evidence.filteredCandidates=checkSearches(result.searches.slice(cursor),[target.file,...older.slice(0,19)],"cutoff");
+            assert(!result.opens.length && !result.pty && !result.unreadable);
+            assert(![...result.searches].flatMap(x=>x.candidates).some(c=>same(c.path,decoy.file)||same(c.path,hiddenDecoy.file)));
+            stage="trusted result navigation opens exact read-only history";
+            await focus(search);
+            await key("ArrowDown","ArrowDown",40);
+            await wait("result has keyboard focus",()=>run(()=>document.activeElement?.matches(".project-dialogue-hit")));
+            await enter();
+            await wait("exact message highlighted in transcript",()=>run(([query,message])=>{
+              const mark=document.querySelector('.transcript-entry mark.is-current[data-match-index="0"]');
+              const r=mark?.getBoundingClientRect();
+              return !!mark && mark.textContent===query && !!r?.width && !!r?.height &&
+                mark.closest("article")?.textContent.includes(message) &&
+                document.querySelector(".transcript-search-field input")?.value===query &&
+                document.querySelector("#transcript-title")?.textContent==="Synthetic cutoff target" &&
+                document.querySelector(".topbar-context")?.textContent.includes("AlphaDate") &&
+                !document.querySelector(".project-dialogue,.terminal-tab,.xterm");
+            },[query,message]));
+            const done=await trace();
+            assert.equal(done.opens.length,1);
+            const open=done.opens[0];
+            assert(same(open.path,target.file) && same(open.projectDialogueScope.workspacePath,beta));
+            assert.equal(open.projectDialogueScope.sessionId,target.id);
+            assert.equal(open.projectDialogueScope.createdAt,timestamp);
+            assert.match(open.dialogueAnchor.rowSha256,/^[0-9a-f]{64}$/i);
+            assert.equal(done.searches.length,result.searches.length);
+            assert.deepEqual(done.keys.slice(-2),[{key:"ArrowDown",trusted:true,from:"search"},
+              {key:"Enter",trusted:true,from:"hit"}]);
+            assert(!done.pty && !done.unreadable && verifyOwner());
+            await checkDisk();
+            await normalExit();
+            assert.equal(child.exitCode,0);
+            console.log("NATIVE_WINDOWS_DIALOGUE_DATE_PASS",JSON.stringify({...meta,...evidence,binarySha,
+              files:fixture.size,nativePtyStarts:0,openedExactAnchor:true,workspaceUnchanged:true,
+              mtimeAndContentsPreserved:true,build:"debug custom-protocol; no real OMP provider"}));
+          }catch(e){
+            let ui;
+            if(socket?.readyState===WebSocket.OPEN){
+              try{ui={date:await dateState(),...(await run(()=>({
+                reqs:window.proofDate?.searches.length,inputEvents:window.proofDate?.changes.length,
+                unreadable:window.proofDate?.unreadable,hits:document.querySelectorAll(".project-dialogue-hit").length,
+                activeElementType:document.activeElement?.type,terminal:!!document.querySelector(".terminal-tab,.xterm")
+              })))};}catch{}
+            }
+            console.error("NATIVE_WINDOWS_DIALOGUE_DATE_FAIL",JSON.stringify({...meta,...evidence,stage,ui,
+              type:e.name,line:e.stack?.match(/native-dialogue-date\.mjs:(\d+)/)?.[1]}));
+            process.exitCode=1;
+          }finally{
+            socket?.close();if(child?.exitCode===null && child?.pid)child.kill();
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node --check $harness
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node $harness
+          if ($LASTEXITCODE) { throw 'Windows dialogue-date native assertion failed' }
