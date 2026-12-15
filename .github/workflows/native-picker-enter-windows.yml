@@ -120,6 +120,45 @@ jobs:
                 (known && g.focus!=app && contains(app,g.focus))+" ownFocus="+(known && contains(app,g.focus))+
                 " visible="+IsWindowVisible(app)+" iconic="+IsIconic(app));
             }
+            [DllImport("user32")] static extern bool GetClientRect(IntPtr h,out Rect r);
+            [DllImport("user32")] static extern bool ClientToScreen(IntPtr h,ref Pt p);
+            [DllImport("user32")] static extern IntPtr WindowFromPoint(Pt p);
+            [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32")] static extern bool GetCursorPos(out Pt p);
+            [StructLayout(LayoutKind.Sequential)] struct Pt {public int x,y;}
+            static bool shownOwner(IntPtr h){
+              uint pid;
+              return h!=IntPtr.Zero && IsWindowVisible(h)&&!IsIconic(h) &&
+                GetWindowThreadProcessId(h,out pid)>0 && pid==Process.GetCurrentProcess().Id;
+            }
+            static void pointerToBlankAux(IntPtr main,IntPtr aux){
+              if(GetForegroundWindow()==aux)return;
+              need(shownOwner(aux) && GetForegroundWindow()==main && held(),"aux-pointer-owner");
+              Rect r;need(GetClientRect(aux,out r) && r.r-r.l>=86 && r.b-r.t>=42,"aux-client-rect");
+              var p=new Pt{x=28,y=18};
+              need(ClientToScreen(aux,ref p) && WindowFromPoint(p)==aux,"aux-blank-hit-test");
+              var g=gui();
+              need(GetGUIThreadInfo(0,ref g) && g.capture==IntPtr.Zero && (GetAsyncKeyState(1)&0x8000)==0 &&
+                (GetAsyncKeyState(2)&0x8000)==0,"aux-pointer-capture-or-button");
+              need(SetCursorPos(p.x,p.y),"aux-cursor-position");
+              Pt now;
+              need(GetCursorPos(out now)&&now.x==p.x&&now.y==p.y&&WindowFromPoint(now)==aux,"aux-final-hit-test");
+              if(GetForegroundWindow()==aux)return;
+              need(shownOwner(aux)&&GetForegroundWindow()==main&&held(),"aux-pointer-final-foreground");
+              var down=new Input{type=0,data=new Payload{alignment=new MouseLayout{flags=2}}};
+              var up=new Input{type=0,data=new Payload{alignment=new MouseLayout{flags=4}}};
+              int size=Marshal.SizeOf(typeof(Input));
+              uint sent=SendInput(2,new[]{down,up},size);int err=Marshal.GetLastWin32Error();
+              if(sent==1)SendInput(1,new[]{up},size);
+              need(sent==2,"aux-pointer-send count="+sent+" win32="+err);
+              Console.WriteLine("AUX_POINTER_SENT blankClient=28,18 ownedHit=true returnHeld=true");
+            }
+            static void cleanupOwned(IntPtr app,IntPtr aux){
+              if(!held())return;
+              if(shownOwner(aux)&&GetForegroundWindow()==aux)enter(aux,true,false);
+              else if(GetForegroundWindow()==app)enter(app,true,true);
+              else Console.Error.WriteLine("NATIVE_CLEANUP refuse-non-owned-foreground");
+            }
             static void gate(string p){
               using(var stream=new FileStream(p,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){}
             }
@@ -176,8 +215,14 @@ jobs:
                 form.TopMost=true;form.ShowInTaskbar=false;form.ControlBox=false;
                 form.StartPosition=FormStartPosition.Manual;
                 form.Bounds=new Rectangle(work.Right-260,work.Top+75,220,110);
-                form.Controls.Add(new Label{Text="Temporary foreground control",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});
+                if(lostKeyup){
+                  // Keep (28,18) in this form's blank client area, outside every control.
+                  form.Controls.Add(new Label{Text="Temporary foreground control",Bounds=new Rectangle(15,34,170,28)});
+                }else{
+                  form.Controls.Add(new Label{Text="Temporary foreground control",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});
+                }
                 int phase=0,rc=0;var clock=Stopwatch.StartNew();
+                long shownAt=0;bool pointerAttempted=false;
                 var keyFilter=new LocalKeyFilter();
                 if(lostKeyup)Application.AddMessageFilter(keyFilter);
                 try{
@@ -186,9 +231,16 @@ jobs:
                       try{
                         need(clock.ElapsedMilliseconds<18000,"aux-timeout-phase-"+phase);
                         var h=form.Handle;
+                        if(lostKeyup && File.Exists(path("aux-abort"))){
+                          cleanupOwned(app,h);timer.Stop();form.Close();return;
+                        }
                         if(phase==0 && GetForegroundWindow()==h){
-                          need(ownedApp(appId)==app,"app-hwnd-before-handoff");
+                          need(ownedApp(appId)==app && (!lostKeyup || held()),"app-hwnd-or-return-before-handoff");
                           status("parked",app);gate(path("aux-active"));phase=1;
+                        }else if(phase==0 && lostKeyup && !pointerAttempted && clock.ElapsedMilliseconds-shownAt>=180){
+                          pointerAttempted=true;
+                          need(ownedApp(appId)==app,"app-hwnd-before-pointer");
+                          pointerToBlankAux(app,h);
                         }else if(phase==1 && File.Exists(path("aux-release")) && keyFilter.Releases==0 && !keyFilter.Armed){
                           need(lostKeyup && GetForegroundWindow()==h && ownedApp(appId)==app,"lost-release-owner");
                           keyFilter.Root=h;keyFilter.Armed=true;
@@ -213,13 +265,25 @@ jobs:
                       }catch(Exception e){
                         Console.Error.WriteLine("NATIVE_GUARD "+e.Message+" phase="+phase);
                         rc=4;timer.Stop();
-                        if(lostKeyup && held() && GetForegroundWindow()==form.Handle){
-                          try{enter(form.Handle,true,false);}catch(Exception ex){Console.Error.WriteLine("NATIVE_CLEANUP "+ex.Message);}
+                        if(lostKeyup && held()){
+                          try{cleanupOwned(app,form.Handle);}catch(Exception ex){Console.Error.WriteLine("NATIVE_CLEANUP "+ex.Message);}
                         }
                         form.Close();
                       }
                     };
-                    form.Shown+=delegate{timer.Start();};
+                    form.Shown+=delegate{
+                      if(!lostKeyup){timer.Start();return;}
+                      try{
+                        need(shownOwner(form.Handle),"aux-shown-owner");
+                        shownAt=clock.ElapsedMilliseconds;
+                        Console.WriteLine("AUX_SHOWN owned=true initialForeground="+(GetForegroundWindow()==form.Handle));
+                        gate(path("aux-shown"));timer.Start();
+                      }catch(Exception e){
+                        Console.Error.WriteLine("NATIVE_GUARD "+e.Message);rc=4;
+                        try{cleanupOwned(app,form.Handle);}catch(Exception ex){Console.Error.WriteLine("NATIVE_CLEANUP "+ex.Message);}
+                        form.Close();
+                      }
+                    };
                     Application.Run(form);
                   }
                 }finally{if(lostKeyup)Application.RemoveMessageFilter(keyFilter);}
@@ -604,6 +668,7 @@ jobs:
               {env:baseEnv,windowsHide:false,stdio:["ignore","pipe","pipe"]});
             assert(aux.pid);
             aux.stdout.on("data",b=>auxText+=String(b));aux.stderr.on("data",b=>auxError+=String(b));
+            if(lostKeyup)await wait("owned auxiliary shown while native Return is held",()=>auxSeen("aux-shown"),4000);
             await wait("auxiliary is actual OS foreground",()=>auxSeen("aux-active"),4000);
             await wait("trusted WebView2 blur",()=>run(()=>!document.hasFocus() &&
               pickerProbe.log.some(e=>e.type==="blur"&&e.trusted&&!e.hasFocus)),4200);
@@ -637,7 +702,10 @@ jobs:
             assert.match(auxText,/OS parked foreground=False childFocus=False ownFocus=False visible=True iconic=False/);
             assert.match(auxText,/OS returned foreground=True childFocus=True ownFocus=True visible=True iconic=False/);
             assert.equal((auxText.match(/AUX_RECEIVED_KEYUP VK_RETURN scan=0x001c extended=false/g)||[]).length,lostKeyup?1:0);
-            return {...focusEvidence,sequence:[a[b],a[f]],native:auxText.trim()};
+            const pointer=(auxText.match(/AUX_POINTER_SENT /g)||[]).length;
+            assert(pointer===0 || lostKeyup&&pointer===1,"fallback pointer is only for the held native Return route");
+            if(lostKeyup)assert.match(auxText,/AUX_SHOWN owned=true/);
+            return {...focusEvidence,sequence:[a[b],a[f]],pointer,native:auxText.trim()};
           }
           '@ | Set-Content -Encoding utf8 -LiteralPath $harness
       - name: Verify picker Enter delivery on three live ConPTYs
@@ -877,11 +945,8 @@ jobs:
             process.exitCode=1;
           }finally{
             if(physicalEnter && aux?.exitCode===null && auxDir){
-              try{await auxMark("aux-release")}catch{}
-              for(const end=Date.now()+650;Date.now()<end && aux.exitCode===null;){
-                try{if(await auxSeen("aux-released")){physicalEnter=false;break}}catch{break}
-                await pause(40);
-              }
+              try{await auxMark("aux-abort")}catch{}
+              for(const end=Date.now()+850;Date.now()<end && aux.exitCode===null;)await pause(35);
             }
             if(physicalEnter && child?.exitCode===null){try{ownedWindow("cleanup-enter")}catch{}}
             socket?.close();if(aux?.exitCode===null&&aux?.pid)aux.kill();
