@@ -1,0 +1,374 @@
+name: Windows native WebView2 Providers catalog profile label
+on:
+  push:
+    branches: ['dot/proof-provider-catalog-win']
+    paths: ['.github/workflows/native-provider-catalog-windows.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-provider-catalog-win' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      PROOF_HEAD: 'c76f44ac61545b3997e4b133535fabaa43816d44'
+      PROOF_APP_TREE: '667b2a056f56a118161b0943c0ba33e30448be59'
+      PROOF_PARENT: 'f6ae210d3c6ea4d7694836904d5923ddc7e07c10'
+      PROOF_CLI_SHA: '1404178962e67a778da5cbb4d83a4cae92e1e5cd56214caac8cd853fc1435107'
+    steps:
+      - name: Require interactive disposable Windows runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) { throw 'Interactive hosted runner required' }
+          if ($env:PROOF_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $env:PROOF_HEAD -eq $env:GITHUB_SHA) { throw 'Expected independent app commit' }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PROOF_HEAD }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify the exact app commit and build debug custom-protocol
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:PROOF_HEAD -or (git rev-parse 'HEAD^{tree}').Trim() -cne $env:PROOF_APP_TREE) { throw 'Source identity mismatch' }
+          if ((git show -s --format=%P HEAD).Trim() -cne $env:PROOF_PARENT) { throw 'Unexpected app parent' }
+          $app = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
+          if ($app.identifier -cne 'com.ompdesk.desktop' -or $app.version -cne '0.11.5') { throw 'Unexpected app metadata' }
+          Write-Host "APP_CHECKOUT $env:PROOF_HEAD tree=$env:PROOF_APP_TREE parent=$env:PROOF_PARENT harness=$env:GITHUB_SHA"
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --exit-code --quiet HEAD --
+          if ($LASTEXITCODE) { throw 'Tracked files changed during build' }
+      - name: Pin copied Desktop and official Oh My Pi asset 878345813
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-catalog-proof'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          $exe = 'src-tauri/target/debug/omp-desktop.exe'
+          $exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          $copy = Join-Path $owned 'omp-desktop.exe'
+          Copy-Item -LiteralPath $exe -Destination $copy
+          if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -cne $exeSha) { throw 'Copied binary digest mismatch' }
+          "PROOF_DESKTOP_SHA=$($exeSha.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $cli = Join-Path $owned 'omp-windows-x64.exe'
+          curl.exe -fsSL --retry 2 --max-time 180 --proto '=https' --proto-redir '=https' 'https://github.com/can1357/oh-my-pi/releases/download/v19.6.1/omp-windows-x64.exe' -o $cli
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $cli).Length -ne 331378944 -or (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash -ne $env:PROOF_CLI_SHA) { throw 'Runtime pin failed' }
+      - name: Observe actual named, default and redirected catalogs in WebView2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'native-provider-catalog.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, readFile, writeFile, readdir, rename, lstat } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { createServer as httpServer } from "node:http";
+          import { createHash } from "node:crypto";
+          import { join, normalize } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-catalog-proof");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(ownedRoot,"omp-windows-x64.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          const same=(a,b)=>normalize(a).toLowerCase()===normalize(b).toLowerCase();
+          assert(same(process.env.APPDATA, folders.roaming) && same(process.env.LOCALAPPDATA, folders.local) && same(process.env.USERPROFILE, folders.home));
+          const sandbox=join(root,"provider-catalog-proof");
+          for(const p of [cfg,local,romp,join(folders.home,".codex"),sandbox])await assert.rejects(lstat(p),{code:"ENOENT"});
+          for(const key of ["PI_CONFIG_DIR","PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE","OMP_EXECUTABLE","CODEX_HOME"])assert(!process.env[key],key);
+
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          const meta={appSha:process.env.PROOF_HEAD,appTree:process.env.PROOF_APP_TREE,proofSha:process.env.GITHUB_SHA};
+          let verifyOwner;
+          let child, socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},13000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true,awaitPromise:true});
+            assert(!obj.exceptionDetails,"Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await pause(150);
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(pass,env,project){
+            const server = createServer();
+            const port=23533+pass;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(sandbox,"wv2-"+pass),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},cwd:project,stdio:"ignore"});
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+" -or $p.ExecutablePath -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-catalog-proof','omp-desktop.exe')) {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            verifyOwner=()=>ps(ownerScript)==="owned";
+            await wait("owned WebView2 listener",verifyOwner,90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{redirect:"error",signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+
+
+          async function normalExit(){
+            stage="close owned Desktop";
+            assert(verifyOwner(),"lost owned loopback listener");
+            socket.close();
+            assert.equal(ps("$p=Get-Process -Id "+child.pid+" -ErrorAction Stop; "+
+              "if($p.Path -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-catalog-proof','omp-desktop.exe')){throw 'Wrong executable'}; "+
+              "if(!$p.CloseMainWindow() -or !$p.WaitForExit(10000)){throw 'Desktop did not close'}; 'closed'"),"closed");
+            for(let n=0;n<50 && child.exitCode===null;n++)await pause(50);
+            assert.equal(child.exitCode,0,"Desktop exit status");
+          }
+
+
+          assert.equal(process.versions.node.split(".")[0],"22");
+          const digest=p=>readFile(p).then(buf=>createHash("sha256").update(buf).digest("hex"));
+          const cliSha=await digest(omp), exeSha=await digest(exe);
+          assert.equal(cliSha,process.env.PROOF_CLI_SHA);
+          assert.match(process.env.PROOF_DESKTOP_SHA,/^[0-9a-f]{64}$/);
+          assert.equal(exeSha,process.env.PROOF_DESKTOP_SHA);
+          await mkdir(sandbox);await mkdir(romp);
+          const files=new Map(), settingsFile=join(cfg,"settings.json");
+          const baseEnv={};
+          for(const key of ["GITHUB_ACTIONS","RUNNER_ENVIRONMENT","SYSTEMROOT","WINDIR","COMSPEC","PATH","APPDATA","LOCALAPPDATA","USERPROFILE","HOMEDRIVE","HOMEPATH","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","TEMP","TMP","OS","USERNAME","COMPUTERNAME"]){
+            if(process.env[key])baseEnv[key]=process.env[key];
+          }
+          Object.assign(baseEnv,{OMP_OFFLINE:"1",NO_UPDATE_NOTIFIER:"1",OMP_AUTH_ENCRYPT:"0",
+            HTTP_PROXY:"http://127.0.0.1:1",HTTPS_PROXY:"http://127.0.0.1:1",ALL_PROXY:"http://127.0.0.1:1",PI_PROXY:"http://127.0.0.1:1",
+            NO_PROXY:"localhost,127.0.0.1,::1"});
+          const tally={gets:0,modelLists:0,unexpected:0};
+          const server=httpServer((req,res)=>{
+            if(req.method!=="GET" || req.socket.remoteAddress!==host){
+              tally.unexpected++;res.writeHead(405);res.end();return;
+            }
+            tally.gets++;
+            if(req.url?.split("?",1)[0].endsWith("/models")){
+              tally.modelLists++;
+              res.writeHead(200,{"content-type":"application/json"});
+              res.end(JSON.stringify({object:"list",data:[{id:"base",object:"model",created:0,owned_by:"synthetic"}]}));
+            }else{
+              res.writeHead(404,{"content-type":"application/json"});res.end("{}");
+            }
+          });
+          const cases=[
+            {mode:"named",expected:"fixture-named",theme:"dark",readOnly:true},
+            {mode:"default",expected:"Default",theme:"light",readOnly:false},
+            {mode:"external",expected:"Not determined",theme:"system",readOnly:false},
+          ];
+          const wx=(path,data)=>writeFile(path,data,{flag:"wx"});
+          async function recordProfileFile(path,data){
+            await wx(path,data);
+            files.set(path,{sha:await digest(path),mtime:(await lstat(path,{bigint:true})).mtimeNs});
+          }
+          async function checkProfileFiles(){
+            for(const [path,f] of files){
+              const stat=await lstat(path,{bigint:true});
+              assert(stat.isFile() && !stat.isSymbolicLink() && stat.mtimeNs===f.mtime,"Fixture profile file changed");
+              assert.equal(await digest(path),f.sha,"Fixture profile content was rewritten");
+            }
+          }
+          async function prepare(spec,port){
+            const env={...baseEnv};
+            const project=join(sandbox,"Project-"+spec.mode),codex=join(sandbox,"Codex-"+spec.mode);
+            let agent;
+            if(spec.mode==="named"){
+              env.OMP_PROFILE=spec.expected;
+              agent=join(romp,"profiles",spec.expected,"agent");
+            }else if(spec.mode==="default"){
+              agent=join(romp,"agent");
+            }else{
+              agent=join(sandbox,"external-private-agent");
+              env.PI_CODING_AGENT_DIR=agent;
+            }
+            const sessions=join(agent,"sessions");
+            Object.assign(env,{CODEX_HOME:codex});
+            for(const path of [project,codex,cfg])await mkdir(path);
+            await mkdir(sessions,{recursive:true});
+            await mkdir(join(codex,"sessions"));
+            const provider="fixture-local-"+spec.mode;
+            await recordProfileFile(join(agent,"models.yml"),[
+              "providers:", "  "+provider+":", "    baseUrl: http://127.0.0.1:"+port+"/v1",
+              "    api: openai-completions", "    apiKey: SYNTHETIC_LOOPBACK_ONLY", "    models:",
+              "      - id: base", "        name: Fixture model", "        contextWindow: 16000", "        maxTokens: 2000", ""
+            ].join("\n"));
+            await recordProfileFile(join(agent,"config.yml"),
+              "startup:\n  setupWizard: false\n  checkUpdate: false\nmarketplace:\n  autoUpdate: \"off\"\n");
+            const opts={env,cwd:project,encoding:"utf8",stdio:["ignore","pipe","pipe"],timeout:25000};
+            const version=execFileSync(omp,["--version"],opts).trim();
+            assert.match(version,/(^|[^\d.])19\.6\.1($|[^\d.])/);
+            const reported=execFileSync(omp,["config","path"],opts).replace(/\r?\n$/,"");
+            assert(!/[\r\n]/.test(reported) && same(reported,agent),"Official CLI resolved a different fixture profile");
+            await checkProfileFiles();
+            await wx(settingsFile,JSON.stringify({ompExecutable:omp,sessionRoot:sessions,language:"en",railMode:"expanded",
+              desktopTheme:spec.theme,lastWorkspace:project,recentWorkspaces:[project]}));
+            return {env,project,sessions,provider};
+          }
+          async function archiveDesktop(pass){
+            // These two directories alone were absent in the hosted test account before the proof.
+            for(const dir of [cfg,local]){
+              const stat=await lstat(dir).catch(e=>{if(e.code==="ENOENT")return null;throw e;});
+              if(!stat)continue;
+              assert(stat.isDirectory() && !stat.isSymbolicLink());
+              const next=dir+"-synthetic-provider-"+pass;
+              await assert.rejects(lstat(next),{code:"ENOENT"});
+              for(let i=0;;i++){
+                try{await rename(dir,next);break;}
+                catch(e){if(i>=20 || !["EPERM","EBUSY","EACCES"].includes(e.code))throw e;await pause(250);}
+              }
+            }
+          }
+
+
+          async function click(selector){
+            const pt=await run(q=>{
+              const button=document.querySelector(q);
+              if(!button || button.disabled || !button.getClientRects().length)return null;
+              const r=button.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+              return document.elementFromPoint(x,y)?.closest(q)?{x,y}:null;
+            },selector);
+            assert(pt,"click target is not visible");
+            await send("Input.dispatchMouseEvent",{type:"mouseMoved",...pt});
+            await send("Input.dispatchMouseEvent",{type:"mousePressed",...pt,button:"left",clickCount:1});
+            await send("Input.dispatchMouseEvent",{type:"mouseReleased",...pt,button:"left",clickCount:1});
+          }
+          const observe=provider=>run(expected=>{
+            const label=document.querySelector(".provider-catalog-profile");
+            const name=label?.querySelector("bdi")?.textContent?.trim();
+            const printed=label?.textContent?.trim().replace(/\s+/g," ");
+            const caption="Profile of the last loaded OMP catalog:";
+            const core=[...document.querySelectorAll(".custom-provider-form input,.custom-provider-form select")];
+            const known=["fixture-named","Default","Not determined"].includes(name);
+            return {visible:!!label?.getClientRects().length, status:label?.getAttribute("role")==="status",
+              profile:known?name:"other", exactCaption:known&&printed===caption+" "+name,
+              pathAndKeyAbsent:!/[\\/]|SYNTHETIC_|external-private-agent/.test(printed??""),
+              wrap:label?getComputedStyle(label).overflowWrap==="anywhere":false,
+              provider:!!document.querySelector(".provider-credential-list")?.textContent.includes(expected),
+              editor:core.map(x=>x.disabled), terminal:!!document.querySelector(".terminal-tab,.xterm")};
+          },provider);
+          async function exercise(pass,spec){
+            let view, marker="fixture-local-"+spec.mode, result={mode:spec.mode};
+            try{
+              stage="synthetic profile and official config path";
+              const {env,project,sessions,provider}=await prepare(spec,server.address().port);
+              marker=provider;result.officialCliResolvedFixture=true;
+              await launch(pass,env,project);
+              assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+              await wait("initialized workbench",()=>run(name=>
+                !!document.querySelector(".topbar-settings:not(:disabled)") &&
+                document.querySelector(".topbar-context")?.textContent.includes(name), "Project-"+spec.mode),65000);
+              assert(verifyOwner());
+              await click(".topbar-settings");
+              await wait("settings providers tab",()=>run(()=>!!document.querySelector("#settings-tab-providers:not(:disabled)")));
+              const settingsSha=await digest(settingsFile);
+              assert.equal((await observe(provider)).visible,false,"label must not appear outside Providers");
+              await click("#settings-tab-providers");
+              view=await wait("real catalog and provider form visible",async()=>{
+                const v=await observe(provider);
+                return v.visible && v.provider && v.editor.length===4 && v;
+              },65000);
+              stage="visible catalog profile and unchanged editor guard";
+              assert(!view.terminal && view.status && view.exactCaption && view.pathAndKeyAbsent && view.wrap);
+              assert.equal(view.profile,spec.expected);
+              assert.deepEqual(view.editor,Array(4).fill(spec.readOnly));
+              assert.deepEqual(await run(async()=>{
+                const s=await window.__TAURI_INTERNALS__.invoke("sample_resource_health",{workspacePath:null});
+                return s.processes.filter(p=>p.source==="omp").map(p=>p.processId);
+              }),[]);
+              assert.deepEqual(await readdir(sessions),[]);
+              assert.equal(await digest(settingsFile),settingsSha,"opening Providers unexpectedly saved settings");
+              await checkProfileFiles();
+              assert.equal(tally.unexpected,0);
+              await click('.settings-header button.icon-button[title="Close"]');
+              await wait("settings closed without saving",()=>run(()=>
+                !document.querySelector("#settings-tab-providers") && !!document.querySelector(".topbar-settings")));
+              assert.equal(await digest(settingsFile),settingsSha);
+              await normalExit();
+              await checkProfileFiles();
+              result={...result,view,editorReadOnly:spec.readOnly,profileFilesUnchanged:true,settingsUnchanged:true,ptyCount:0};
+              console.log("NATIVE_PROVIDER_CATALOG_CASE",JSON.stringify(result));
+              return true;
+            }catch(e){
+              if(socket?.readyState===WebSocket.OPEN){
+                try{view=await observe(marker);}catch{}
+              }
+              console.error("NATIVE_PROVIDER_CATALOG_FAIL",JSON.stringify({...meta,...result,stage,view,
+                unexpectedLoopbackRequests:tally.unexpected,type:e.name,line:e.stack?.match(/native-provider-catalog\.mjs:(\d+)/)?.[1]}));
+              process.exitCode=1;return false;
+            }finally{
+              socket?.close();if(child?.exitCode===null && child?.pid)child.kill();
+            }
+          }
+          try{
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,host,ok);});
+            for(let i=0;i<cases.length;i++){
+              if(!await exercise(i,cases[i]))break;
+              if(i+1<cases.length)await archiveDesktop(i);
+            }
+            if(!process.exitCode)console.log("NATIVE_WINDOWS_PROVIDER_CATALOG_PASS",JSON.stringify({...meta,
+              cases:cases.map(x=>x.mode),binarySha:exeSha,officialCli:"19.6.1",cliSha,syntheticLoopback:tally,
+              persistedProfileFilesUnchanged:true,build:"debug custom-protocol; no installer/updater"}));
+          }finally{
+            server.closeAllConnections();
+            await new Promise(ok=>server.close(ok));
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node --check $harness
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node $harness
+          if ($LASTEXITCODE) { throw 'Windows Providers catalog native assertion failed' }
