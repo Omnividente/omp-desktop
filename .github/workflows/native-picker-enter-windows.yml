@@ -92,6 +92,7 @@ jobs:
             [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
             [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr h,uint type);
             [DllImport("user32")] static extern short GetAsyncKeyState(int key);
+            [DllImport("user32",ExactSpelling=true)] static extern uint MapVirtualKeyW(uint code,uint map);
             [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread,ref Gui g);
             [DllImport("user32",SetLastError=true)] static extern uint SendInput(uint count,[In] Input[] p,int size);
             [StructLayout(LayoutKind.Sequential)] struct Rect {public int l,t,r,b;}
@@ -122,27 +123,41 @@ jobs:
             static void gate(string p){
               using(var stream=new FileStream(p,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){}
             }
-            static bool held(){return (GetAsyncKeyState(13)&0x8000)!=0;}
+            const ushort ReturnVk=0x0d;
+            const ushort ReturnScan=0x1c;
+            static bool held(){return (GetAsyncKeyState(ReturnVk)&0x8000)!=0;}
             // Only for the physical lost-keyup route. Never affects unrelated foreground windows.
             static void enter(IntPtr root,bool up,bool childRequired){
               var g=gui();
               need(GetForegroundWindow()==root && GetGUIThreadInfo(0,ref g) && contains(root,g.focus) &&
                 (!childRequired || g.focus!=root),"owned-foreground-input-target");
               need(held()==up,"enter-physical-state-before-send");
-              var key=new Input {type=1,data=new Payload {key=new Key {vk=13,flags=up?2u:0u}}};
+              // KEYEVENTF_SCANCODE uses wScan instead of wVk. Verify ordinary
+              // Return (0x001c), not the extended numeric keypad Enter (0xe01c).
+              uint scan=MapVirtualKeyW(ReturnVk,4); // MAPVK_VK_TO_VSC_EX
+              need(scan==ReturnScan,"normal-return-scan actual=0x"+scan.ToString("x4"));
+              var key=new Input {type=1,data=new Payload {key=new Key {scan=(ushort)scan,flags=8u|(up?2u:0u)}}};
               int size=Marshal.SizeOf(typeof(Input));
               need(size==(IntPtr.Size==8?40:28),"input-abi-size");
               uint result=SendInput(1,new[]{key},size);
               int last=Marshal.GetLastWin32Error();
               need(result==1,"native-send-enter count="+result+" win32="+last);
               need(SpinWait.SpinUntil(delegate {return held()!=up;},500),"enter-physical-state-after-send");
+              Console.WriteLine("NATIVE_INPUT_ENTER "+(up?"keyup":"keydown")+" scan=0x"+scan.ToString("x4")+" extended=false");
             }
             sealed class LocalKeyFilter:IMessageFilter {
               public IntPtr Root;
               public bool Armed;
               public int Releases;
+              public int Scan;
+              public bool Extended;
               public bool PreFilterMessage(ref Message m){
-                if(Armed && m.Msg==0x101 && m.WParam.ToInt64()==13 && contains(Root,m.HWnd))Releases++;
+                if(Armed && m.Msg==0x101 && m.WParam.ToInt64()==ReturnVk && contains(Root,m.HWnd)){
+                  long lp=m.LParam.ToInt64();
+                  Releases++;
+                  Scan=(int)((lp>>16)&0xff);
+                  Extended=(lp&0x01000000L)!=0;
+                }
                 return false;
               }
             }
@@ -180,7 +195,9 @@ jobs:
                           enter(h,true,false);phase=2;
                         }else if(phase==2 && keyFilter.Releases!=0){
                           need(keyFilter.Releases==1 && !held(),"aux-keyup-once");
-                          Console.WriteLine("AUX_RECEIVED_KEYUP VK_RETURN");
+                          need(keyFilter.Scan==ReturnScan && !keyFilter.Extended,
+                            "aux-keyup-scan actual=0x"+keyFilter.Scan.ToString("x4")+" extended="+keyFilter.Extended);
+                          Console.WriteLine("AUX_RECEIVED_KEYUP VK_RETURN scan=0x"+keyFilter.Scan.ToString("x4")+" extended=false");
                           gate(path("aux-released"));phase=1;
                         }else if(phase==1 && File.Exists(path("aux-return"))){
                           need(GetForegroundWindow()==h && ownedApp(appId)==app,"aux-not-foreground-for-handoff");
@@ -500,7 +517,7 @@ jobs:
               document.addEventListener(type,e=>{
                 const target=role(e.target);
                 if(type==="click" && target==="start")launches.push(e.isTrusted);
-                note(type,{trusted:e.isTrusted,target,code:e.code,repeat:e.repeat,picker:!!one(picker),
+                note(type,{trusted:e.isTrusted,target,key:e.key,code:e.code,location:e.location,repeat:e.repeat,picker:!!one(picker),
                   active:one(".terminal-tab.is-active .terminal-tab-label")?.textContent,
                   ...(type==="click"?{x:e.clientX,y:e.clientY}:{})});
               },{capture:true,passive:true});
@@ -595,9 +612,9 @@ jobs:
               await auxMark("aux-release");
               await wait("official OS keyup delivered to owned auxiliary",()=>auxSeen("aux-released"),3800);
               physicalEnter=false;
-              const keys=(await events()).filter(e=>e.code==="Enter");
-              assert.deepEqual(keys.map(e=>[e.type,e.trusted,e.repeat,e.target]),[["keydown",true,false,"field"]],
-                "the lost keyup must not appear in WebView2");
+              const keys=(await events()).filter(e=>e.type==="keydown"||e.type==="keyup");
+              assert.deepEqual(keys.map(e=>[e.type,e.trusted,e.repeat,e.target,e.key,e.code,e.location]),
+                [["keydown",true,false,"field","Enter","Enter",0]],"the lost keyup must not appear in WebView2");
             }
             await auxMark("aux-return");
             await wait("owned handoff from foreground auxiliary",()=>auxSeen("aux-returned"),4200);
@@ -619,7 +636,7 @@ jobs:
             assert.equal(auxError,"");
             assert.match(auxText,/OS parked foreground=False childFocus=False ownFocus=False visible=True iconic=False/);
             assert.match(auxText,/OS returned foreground=True childFocus=True ownFocus=True visible=True iconic=False/);
-            assert.equal((auxText.match(/AUX_RECEIVED_KEYUP VK_RETURN/g)||[]).length,lostKeyup?1:0);
+            assert.equal((auxText.match(/AUX_RECEIVED_KEYUP VK_RETURN scan=0x001c extended=false/g)||[]).length,lostKeyup?1:0);
             return {...focusEvidence,sequence:[a[b],a[f]],native:auxText.trim()};
           }
           '@ | Set-Content -Encoding utf8 -LiteralPath $harness
@@ -758,20 +775,26 @@ jobs:
             // foreground auxiliary window. Its local message queue has to observe WM_KEYUP.
             stage="native Enter keydown on owned Desktop";
             physicalEnter=true;
-            assert.match(ownedWindow("press-enter"),/DESKTOP_NATIVE_KEYDOWN VK_RETURN/);
+            const nativeEnter=ownedWindow("press-enter");
+            assert.match(nativeEnter,/NATIVE_INPUT_ENTER keydown scan=0x001c extended=false/);
+            assert.match(nativeEnter,/DESKTOP_NATIVE_KEYDOWN VK_RETURN/);
+            console.log("NATIVE_WINDOWS_PICKER_RETURN_ENCODING",JSON.stringify({nativeEnter}));
             await wait("trusted initial native Enter in picker",()=>run(()=>pickerProbe.log.some(e=>
-              e.type==="keydown"&&e.code==="Enter"&&e.trusted&&!e.repeat&&e.target==="field")),2500);
+              e.type==="keydown"&&e.key==="Enter"&&e.code==="Enter"&&e.location===0&&e.trusted&&!e.repeat&&e.target==="field")),2500);
             const restored=await roundtrip(true);await click(close);await click(trigger);
             await until("picker reopened after lost up",s=>s.picker && s.focus==="field");
             await click(row,name);await pause(160);await unchanged(old);
             const a=await events();
             assert.deepEqual(proofClicks(a).map(e=>[e.target,e.trusted]),[["close",true],["trigger",true],["row",true]]);
-            assert.deepEqual(a.filter(e=>e.code==="Enter").map(e=>[e.type,e.trusted,e.repeat]),[["keydown",true,false]]);
+            const nativeKeys=a.filter(e=>e.type==="keydown"||e.type==="keyup");
+            assert.deepEqual(nativeKeys.map(e=>[e.type,e.trusted,e.repeat,e.key,e.code,e.location]),
+              [["keydown",true,false,"Enter","Enter",0]]);
             assert.equal((await state()).focus,"row");
             await reset();await down();await unchanged(old);await up();await selected(name);
             const b=await events(), keys=checkKeys(b,"row",0,old,null,"row");
             deliberateFocus(b,keys.at(-1));
-            describe(a,{keyup:"native WM_KEYUP at foreground auxiliary only",recovery:"fresh Enter",selected:name,focusRecovery:restored});
+            describe(a,{keyup:"native WM_KEYUP at foreground auxiliary only",nativeKeys,
+              recovery:"fresh Enter",selected:name,focusRecovery:restored});
           }
           async function launchTabs(){
             for(const [i,name] of names.entries()){
