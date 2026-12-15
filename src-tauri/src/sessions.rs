@@ -246,10 +246,7 @@ fn build_bootstrap_with_history_mode(
         sessions.retain(|session| path_key(&session.file_path) != excluded);
         warnings.retain(|warning| path_key(&warning.path) != excluded);
     }
-    for session in &mut sessions {
-        apply_session_title_pin(session, &settings.session_title_pins);
-        apply_session_primary_provider_pin(session, &settings.primary_provider_pins);
-    }
+    apply_bootstrap_pins(&mut sessions, settings, bootstrap_pin_key());
     sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
     let workspaces = build_workspaces(&sessions, settings);
 
@@ -261,6 +258,76 @@ fn build_bootstrap_with_history_mode(
         session_warnings: warnings,
         startup_workspace_warning: None,
     })
+}
+
+fn apply_bootstrap_pins(
+    sessions: &mut [SessionSummary],
+    settings: &AppSettings,
+    mut key: impl FnMut(&str) -> String,
+) {
+    for session in sessions {
+        // The path can be replaced between these two lookups. Never share a key.
+        apply_session_title_pin_with(session, &settings.session_title_pins, &mut key);
+        apply_session_primary_provider_pin_with(session, &settings.primary_provider_pins, &mut key);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn bootstrap_pin_key() -> impl FnMut(&str) -> String {
+    path_key
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn bootstrap_pin_key() -> impl FnMut(&str) -> String {
+    use rustix::fs::{openat2, Mode, OFlags, ResolveFlags, CWD};
+
+    linux_pin_key(
+        // A sandbox can kill the caller rather than returning an errno.
+        || fs::read_to_string("/proc/thread-self/status").is_ok_and(|s| seccomp_disabled(&s)),
+        |path| {
+            openat2(
+                CWD,
+                path,
+                OFlags::PATH | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::NO_SYMLINKS,
+            )
+            .map(drop)
+            .is_ok()
+        },
+    )
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn seccomp_disabled(status: &str) -> bool {
+    let mut modes = status.lines().filter_map(|s| s.strip_prefix("Seccomp:"));
+    modes.next().map(str::trim) == Some("0") && modes.next().is_none()
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn linux_pin_key(
+    allowed: impl Fn() -> bool,
+    mut no_symlinks: impl FnMut(&str) -> bool,
+) -> impl FnMut(&str) -> String {
+    // Only the ability to try the syscall lives for this bootstrap, not a path or fd.
+    let mut enabled = None;
+    move |path| {
+        // Check the original spelling, not components(), which collapses "." and "//".
+        // For this subset, a successful no-symlink walk proves glibc realpath would
+        // preserve the spelling. This is only for comparing pins, never validating I/O.
+        if !path.contains(['\0', '\\', '\u{fffd}'])
+            && path
+                .strip_prefix('/')
+                .is_some_and(|rest| rest.split('/').all(|c| !matches!(c, "" | "." | "..")))
+            && *enabled.get_or_insert_with(&allowed)
+        {
+            if no_symlinks(path) {
+                return path.to_owned();
+            }
+            enabled = Some(false);
+        }
+        path_key(path)
+    }
 }
 
 pub fn path_key(path: &str) -> String {
@@ -301,12 +368,20 @@ pub(crate) fn apply_session_title_pin(
     session: &mut SessionSummary,
     pins: &BTreeMap<String, String>,
 ) {
+    apply_session_title_pin_with(session, pins, path_key);
+}
+
+fn apply_session_title_pin_with(
+    session: &mut SessionSummary,
+    pins: &BTreeMap<String, String>,
+    key: impl FnOnce(&str) -> String,
+) {
     if pins.is_empty() {
         session.pinned_title = None;
         return;
     }
     session.pinned_title = pins
-        .get(&path_key(&session.file_path))
+        .get(&key(&session.file_path))
         .or_else(|| pins.get(&lexical_path_key(&session.file_path)))
         .cloned();
     if let Some(title) = session.pinned_title.as_ref() {
@@ -318,11 +393,19 @@ pub(crate) fn apply_session_primary_provider_pin(
     session: &mut SessionSummary,
     pins: &BTreeSet<String>,
 ) {
+    apply_session_primary_provider_pin_with(session, pins, path_key);
+}
+
+fn apply_session_primary_provider_pin_with(
+    session: &mut SessionSummary,
+    pins: &BTreeSet<String>,
+    key: impl FnOnce(&str) -> String,
+) {
     if pins.is_empty() {
         session.primary_provider_pinned = false;
         return;
     }
-    session.primary_provider_pinned = pins.contains(&path_key(&session.file_path))
+    session.primary_provider_pinned = pins.contains(&key(&session.file_path))
         || pins.contains(&lexical_path_key(&session.file_path));
 }
 
