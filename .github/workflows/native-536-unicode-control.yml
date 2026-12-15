@@ -65,10 +65,33 @@ jobs:
 
           def child(kind):
               own = signals(kind)
-              std = bind('GetStdHandle',H,D)
               get = bind('GetConsoleMode',W.BOOL,H,C.POINTER(D))
+              std = bind('GetStdHandle',H,D)
+              probe=D()
+              inherited_stdin_is_console=bool(get(std(D(-10)),C.byref(probe)))
+              # Prove this reader belongs to the new private console, not the runner's.
+              members=bind('GetConsoleProcessList',D,C.POINTER(D),D)
+              procs=(D*16)()
+              count=members(procs,len(procs))
+              ok(count, 'reader is not attached to any console')
+              assert count<=len(procs) and os.getpid() in procs[:count] and os.getppid() not in procs[:count], 'reader not isolated from parent console'
+              (own/'attachment').write_text(json.dumps(dict(inheritedStdinIsConsole=inherited_stdin_is_console,
+                  ownConsole=True, parentOnConsole=False, clientCount=count)),encoding='ascii')
+              openfile=bind('CreateFileW',H,W.LPCWSTR,D,D,P,D,D,H)
+              def device(name):
+                  h=openfile(name,0xc0000000,3,None,3,0,None)
+                  ok(h not in (None,P(-1).value), 'open attached console '+name)
+                  return h
+              stdin=device('CONIN$');stdout=None
+              try:
+                  stdout=device('CONOUT$')
+                  read_from_owned_console(kind,own,stdin,stdout,get)
+              finally:
+                  if stdout:close(stdout)
+                  close(stdin)
+
+          def read_from_owned_console(kind,own,stdin,stdout,get):
               put = bind('SetConsoleMode',W.BOOL,H,D)
-              stdin, stdout = std(D(-10)),std(D(-11))
               m = D(); ok(get(stdin,C.byref(m)),'console stdin')
               prior = m.value
               # Match the #536 receiver exactly, including VT output.
@@ -138,7 +161,7 @@ jobs:
                       time.sleep(.02)
                   data=TEXT.encode('utf-8');n=D()
                   ok(oswrite(writer,C.create_string_buffer(data),len(data),C.byref(n),None) and n.value==len(data),'send exact UTF-8 once')
-                  print('CONPTY_SENT',kind,'mode', (own/'ready').read_text(), 'bytes',data.hex(),flush=True)
+                  print('CONPTY_SENT',kind,'attachment',(own/'attachment').read_text(),'mode',(own/'ready').read_text(),'bytes',data.hex(),flush=True)
                   if kind=='records':
                       time.sleep(1.0);(own/'stop').touch(exist_ok=False)
                   if wait_process(info.process,5000)!=0:
