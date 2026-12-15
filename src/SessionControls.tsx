@@ -3,7 +3,7 @@ import { type ChangeEvent, useEffect, useId, useLayoutEffect, useRef, useState }
 import { Icon } from "./Icon"
 import { normalizeThinkingLevel, thinkingOptionsForModel } from "./ModelPicker"
 import { t, thinkingLevelLabel, type Lang } from "./i18n"
-import { sessionModelSelection } from "./sessionModelSelection"
+import { sessionControlSelection } from "./sessionModelSelection"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { OmpConfigSnapshot, TerminalTab } from "./types"
 
@@ -89,47 +89,27 @@ export function SessionControls({
     )
   }
 
-  const defaultSelector = ompConfig.roles.find((role) => role.role === "default")?.selector ?? ""
-  const chatModels = ompConfig.models.filter((model) => (model.kind ?? "chat") === "chat")
   const requested = tab.requestedStartupModel
-  const configured = sessionModelSelection(
+  const {
     chatModels,
-    tab.currentModel ?? requested?.selector ?? defaultSelector,
-  )
-  const selectedModel = configured.model
-  const baseModel = configured.base
-  const resumeUnconfirmed = !!tab.resumeModelUnconfirmed
-  const thinkingOptions = thinkingOptionsForModel(selectedModel)
-  const reportedThinking = tab.currentThinkingConfigured ?? tab.currentThinking
-  const preferredThinking =
-    reportedThinking ??
-    (!tab.currentModel ? requested?.thinkingLevel : null) ??
-    configured.thinking ??
-    ompConfig.defaultThinkingLevel
-  const currentThinking = normalizeThinkingLevel(
-    preferredThinking,
+    baseModel,
+    selectedModel,
     thinkingOptions,
-    ompConfig.defaultThinkingLevel,
-  )
-
-  // A late catalogue or model-only event cannot confirm the requested
-  // startup effort. Keep the preset or default-role suffix in mind.
-  const startupThinking =
-    requested?.thinkingLevel ??
-    sessionModelSelection(chatModels, defaultSelector).thinking ??
-    ompConfig.defaultThinkingLevel
-  const unconfirmedStartupPersistent =
-    reportedThinking == null &&
-    !tab.currentThinkingReset &&
-    (preferredThinking === "persistent" || startupThinking === "persistent")
-  const modelUnconfirmed = resumeUnconfirmed || unconfirmedStartupPersistent
+    preferredThinking,
+    currentThinking,
+    thinkingUnconfirmed,
+    unconfirmedStartupPersistent,
+    resumeUnconfirmed,
+  } = sessionControlSelection(tab, ompConfig)
+  const modelUnconfirmed =
+    resumeUnconfirmed ||
+    unconfirmedStartupPersistent ||
+    ((requested || tab.selection?.requested) && !tab.currentModel)
   const modelLabel = (name: string) =>
     modelUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
   const modelTitle = t(lang, modelUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
-  const thinkingUnconfirmed =
-    tab.currentThinkingReset ||
-    unconfirmedStartupPersistent ||
-    (resumeUnconfirmed && preferredThinking === "persistent")
+  const requestedLevel = tab.selection?.requested?.thinkingLevel
+  const scopedUnconfirmed = !!tab.selection && thinkingUnconfirmed
 
   const normalizedQuery = modelQuery.trim().normalize("NFC").toLocaleLowerCase()
   const matchingModels = normalizedQuery
@@ -152,6 +132,7 @@ export function SessionControls({
 
   const recoveryPending = tab.switchRecovery !== null
   const modelControlsDisabled =
+    tab.selection?.phase === "changing" ||
     tab.switching ||
     tab.primaryProviderPinPending ||
     recoveryPending ||
@@ -308,6 +289,11 @@ export function SessionControls({
               title={modelTitle}
               value={baseModel}
             >
+              {tab.selection && !baseModel && (
+                <option disabled value="">
+                  {t(lang, "awaitingSessionModel")}
+                </option>
+              )}
               {baseModel && (!selectedModel || !matchingModels.includes(selectedModel)) && (
                 <option value={baseModel}>
                   {modelLabel(selectedModel ? `${selectedModel.name} (${baseModel})` : baseModel)}
@@ -362,13 +348,23 @@ export function SessionControls({
           onChange={handleThinkingChange}
           title={t(
             lang,
-            thinkingUnconfirmed && thinkingOptions.length > 0
-              ? "thinkingUnconfirmedHint"
-              : "sessionThinking",
+            scopedUnconfirmed
+              ? "startupThinkingUnconfirmedHint"
+              : thinkingUnconfirmed && thinkingOptions.length > 0
+                ? "thinkingUnconfirmedHint"
+                : "sessionThinking",
           )}
           value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
         >
-          {thinkingOptions.length === 0 ? (
+          {scopedUnconfirmed ? (
+            <option value="">
+              {requestedLevel
+                ? t(lang, "requestedSessionThinking").replace("{level}", () =>
+                    thinkingLevelLabel(lang, requestedLevel),
+                  )
+                : t(lang, "thinkingUnconfirmed")}
+            </option>
+          ) : thinkingOptions.length === 0 ? (
             <option value="">{t(lang, "thinkingUnavailable")}</option>
           ) : thinkingUnconfirmed ? (
             <option value="">{t(lang, "thinkingUnconfirmed")}</option>
@@ -387,6 +383,8 @@ export function SessionControls({
           className={`primary-provider-pin${tab.primaryProviderPinned ? " is-active" : ""}${tab.primaryProviderPinPending ? " is-pending" : ""}`}
           disabled={
             installingDesktopUpdate ||
+            tab.selection?.phase === "changing" ||
+            tab.selection?.phase === "temporary" ||
             startupEvidence.pending ||
             tab.sessionPath === null ||
             tab.activity === "thinking" ||

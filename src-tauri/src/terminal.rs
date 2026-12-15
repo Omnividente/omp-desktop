@@ -609,6 +609,11 @@ struct TerminalProcess {
     process_id: Option<u32>,
     launched_at: OffsetDateTime,
     tool_approval_scope: u64,
+    scoped_selection: bool,
+    selection_invalidated: bool,
+    selector_generation: u64,
+    temporary_model: bool,
+    switch_origin: Option<(u64, u64)>,
     cwd: String,
     resume_path: Option<String>,
     pending_resume_path: Option<String>,
@@ -1087,6 +1092,9 @@ impl LaunchRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PrimaryProviderPinRequest {
     pub terminal_id: String,
+    pub expected_scope: u64,
+    #[serde(default)]
+    pub expected_generation: u64,
     pub pinned: bool,
 }
 
@@ -1101,6 +1109,9 @@ fn terminal_restart_stopped_error(error: impl std::fmt::Display) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct SwitchRequest {
     pub terminal_id: String,
+    pub expected_scope: u64,
+    #[serde(default)]
+    pub expected_generation: u64,
     pub model_selector: String,
     pub thinking_level: Option<String>,
     #[serde(default)]
@@ -1209,6 +1220,7 @@ pub struct SwitchInputRecoveryRequest {
 pub struct TerminalStarted {
     pub terminal_id: String,
     pub tool_approval_scope: u64,
+    pub scoped_selection: bool,
     pub process_id: Option<u32>,
     pub cwd: String,
 }
@@ -1317,6 +1329,8 @@ struct PtyExitSignal {
 struct PtySessionEvent {
     terminal_id: String,
     tool_approval_scope: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selector_binding: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     runtime_snapshot_end: Option<u64>,
     session: crate::models::SessionSummary,
@@ -1695,6 +1709,11 @@ fn start_terminal_blocking(
     } else {
         request.args.unwrap_or_default()
     };
+    let scoped_selection = restartable
+        && omp
+            .version
+            .as_deref()
+            .is_some_and(supports_scoped_selection);
     if let Some(startup_model) = startup_model {
         startup_model.append_args(&mut args);
     }
@@ -1713,9 +1732,15 @@ fn start_terminal_blocking(
             pixel_height: 0,
         },
         restartable,
+        scoped_selection,
         request.force_session_lease,
         request.resume_identity.as_ref(),
     )
+}
+
+fn supports_scoped_selection(version: &str) -> bool {
+    crate::update::parse_version(version)
+        .is_some_and(|release| release >= semver::Version::new(19, 6, 1))
 }
 
 #[tauri::command]
@@ -1732,6 +1757,39 @@ pub async fn set_terminal_primary_provider_pin(
     .await
 }
 
+fn pin_target(
+    process: &TerminalProcess,
+    request: &PrimaryProviderPinRequest,
+) -> Result<(), String> {
+    if !process.restartable {
+        return Err("Эта служебная вкладка не поддерживает фиксацию провайдера".to_owned());
+    }
+    if process.switch_pending {
+        return Err("Сначала дождитесь завершения смены модели".to_owned());
+    }
+    if process.switch_recovery.is_some() {
+        return Err("Сначала отправьте или удалите сохранённый ввод".to_owned());
+    }
+    if process.thinking {
+        return Err("Дождитесь завершения текущего запроса".to_owned());
+    }
+    if process.exited || process.exit_pending {
+        return Err("Процесс OMP уже завершён".to_owned());
+    }
+    if process.tool_approval_scope != request.expected_scope
+        || process.selector_generation != request.expected_generation
+        || process.temporary_model
+        || process.discovery_pending
+        || process
+            .resume_path
+            .as_deref()
+            .is_none_or(|path| !switch_target_matches(process, path))
+    {
+        return Err(SWITCH_BINDING_CHANGED.to_owned());
+    }
+    Ok(())
+}
+
 fn set_terminal_primary_provider_pin_blocking(
     request: PrimaryProviderPinRequest,
     app: AppHandle,
@@ -1739,50 +1797,26 @@ fn set_terminal_primary_provider_pin_blocking(
     let terminals = app.state::<TerminalState>();
     let _operation = terminals.close_gate.terminal_operation()?;
     let settings_state = app.state::<SettingsState>();
-    let (known_resume_path, cwd, terminal_sessions_dir, breadcrumb_snapshot, breadcrumb_name) = {
+    let (known_resume_path, cwd) = {
         let processes = lock_processes(&terminals);
         let process = processes
             .get(&request.terminal_id)
-            .ok_or_else(|| format!("Терминал не найден: {}", request.terminal_id))?;
-        if !process.restartable {
-            return Err("Эта служебная вкладка не поддерживает фиксацию провайдера".to_owned());
-        }
-        if process.switch_pending {
-            return Err("Сначала дождитесь завершения смены модели".to_owned());
-        }
-        if process.switch_recovery.is_some() {
-            return Err("Сначала отправьте или удалите сохранённый ввод".to_owned());
-        }
-        if process.thinking {
-            return Err("Дождитесь завершения текущего запроса".to_owned());
-        }
-        if process.exited || process.exit_pending {
-            return Err("Процесс OMP уже завершён".to_owned());
-        }
+            .ok_or_else(|| SWITCH_BINDING_CHANGED.to_owned())?;
+        pin_target(process, &request)?;
         (
-            process.resume_path.clone(),
+            process
+                .resume_path
+                .clone()
+                .ok_or_else(|| SWITCH_BINDING_CHANGED.to_owned())?,
             process.cwd.clone(),
-            process.terminal_sessions_dir.clone(),
-            process.breadcrumb_snapshot.clone(),
-            process.breadcrumb_name.clone(),
         )
     };
+    verify_switch_target(&request.terminal_id, &known_resume_path, &terminals)?;
 
     with_settings_transaction(&app, &settings_state, |transaction| {
         let settings = transaction.candidate().clone();
         let session_root = crate::settings::session_root(&app, &settings)?;
-        let resume_path = known_resume_path
-            .clone()
-            .or_else(|| {
-                resolve_resume_path(
-                    &breadcrumb_name,
-                    &cwd,
-                    &terminal_sessions_dir,
-                    &breadcrumb_snapshot,
-                )
-            })
-            .ok_or_else(|| "Сессия OMP ещё не готова к перезапуску".to_owned())?;
-        let resume_path = validated_resume_path(&resume_path, &session_root, &cwd, None)?;
+        let resume_path = validated_resume_path(&known_resume_path, &session_root, &cwd, None)?;
         if !Path::new(&resume_path).is_file() {
             return Err(format!("Файл сессии не найден: {resume_path}"));
         }
@@ -1803,7 +1837,11 @@ fn set_terminal_primary_provider_pin_blocking(
         let args = initial_agent_args_with_config(&cwd, Some(&resume_path), &config_paths);
 
         let _session_file_guard = lock_session_files(&terminals);
-        stop_terminal_for_restart(&request.terminal_id, &terminals)?;
+        stop_terminal_for_restart_checked(
+            &request.terminal_id,
+            &terminals,
+            Some((&request, &known_resume_path)),
+        )?;
         let started = spawn_terminal_process(
             &app,
             &terminals,
@@ -1819,6 +1857,9 @@ fn set_terminal_primary_provider_pin_blocking(
                 pixel_height: 0,
             },
             true,
+            omp.version
+                .as_deref()
+                .is_some_and(supports_scoped_selection),
             false,
             None,
         )
@@ -1941,15 +1982,12 @@ fn switch_terminal_blocking(
         })?;
     let session_file_exists = Path::new(&resume_path).is_file();
     let pending_fresh = !session_file_exists
-        && (pending_resume_path
-            .as_deref()
-            .is_some_and(|pending| path_key(pending) == path_key(&resume_path))
-            || is_pending_fresh_breadcrumb(
-                &breadcrumb_name,
-                &cwd,
-                &terminal_sessions_dir,
-                &resume_path,
-            ));
+        && is_pending_fresh_breadcrumb(
+            &breadcrumb_name,
+            &cwd,
+            &terminal_sessions_dir,
+            &resume_path,
+        );
     if !session_file_exists && !pending_fresh {
         return Err(TerminalSwitchError::new(
             "terminal_switch_failed",
@@ -1966,11 +2004,56 @@ fn switch_terminal_blocking(
     begin_terminal_switch(&request, &resume_path, &terminals)?;
 
     let result = if pending_fresh {
-        perform_pending_fresh_terminal_switch(&request, &terminals)
+        perform_pending_fresh_terminal_switch(&request, &resume_path, &terminals)
     } else {
         perform_terminal_switch(&request, &resume_path, &terminals)
     };
+    let result = result.map(|runtime| (resume_path.as_str(), runtime));
     finalize_switch_result(&request.terminal_id, &terminals, result)
+}
+
+const SWITCH_BINDING_CHANGED: &str = "Сессия OMP изменилась во время переключения";
+
+fn switch_target_matches(process: &TerminalProcess, path: &str) -> bool {
+    !process.selection_invalidated
+        && (!process.switch_pending
+            || process.switch_origin
+                == Some((process.tool_approval_scope, process.selector_generation)))
+        && process
+            .resume_path
+            .as_deref()
+            .is_none_or(|active| active == path)
+        && process
+            .pending_resume_path
+            .as_deref()
+            .is_none_or(|pending| pending == path)
+}
+
+fn verify_switch_target(
+    terminal_id: &str,
+    path: &str,
+    terminals: &TerminalState,
+) -> Result<(), String> {
+    // A /new breadcrumb can change before the 250 ms watcher observes it.
+    // Read only this terminal's post-launch breadcrumb, outside the process lock.
+    let (direct, cwd, previous) = {
+        let processes = lock_processes(terminals);
+        let process = processes
+            .get(terminal_id)
+            .ok_or_else(|| SWITCH_BINDING_CHANGED.to_owned())?;
+        if !switch_target_matches(process, path) {
+            return Err(SWITCH_BINDING_CHANGED.to_owned());
+        }
+        let direct = process.terminal_sessions_dir.join(&process.breadcrumb_name);
+        let previous = process.breadcrumb_snapshot.get(&direct).copied();
+        (direct, process.cwd.clone(), previous)
+    };
+    if breadcrumb_modified(&direct).is_some_and(|time| previous.is_none_or(|before| time > before))
+        && read_breadcrumb(&direct, &cwd).is_none_or(|active| path_key(&active) != path_key(path))
+    {
+        return Err(SWITCH_BINDING_CHANGED.to_owned());
+    }
+    Ok(())
 }
 
 fn begin_terminal_switch(
@@ -1978,6 +2061,7 @@ fn begin_terminal_switch(
     resume_path: &str,
     terminals: &TerminalState,
 ) -> Result<(), TerminalSwitchError> {
+    verify_switch_target(&request.terminal_id, resume_path, terminals)?;
     let mut processes = lock_processes(terminals);
     let process = processes.get_mut(&request.terminal_id).ok_or_else(|| {
         TerminalSwitchError::new(
@@ -2004,6 +2088,26 @@ fn begin_terminal_switch(
             "Процесс OMP уже завершён",
         ));
     }
+    if !switch_target_matches(process, resume_path)
+        || request.expected_scope != process.tool_approval_scope
+        || request.expected_generation != process.selector_generation
+        || (process.temporary_model
+            && (request.current_model.is_some() || request.thinking_level.is_some()))
+    {
+        return Err(TerminalSwitchError::new(
+            "terminal_switch_binding_changed",
+            SWITCH_BINDING_CHANGED,
+        ));
+    }
+    // A pre-file model-only selection is absolute. Relative level keys require
+    // an already bound session, not a launch request or another config process.
+    if process.scoped_selection && process.resume_path.is_none() && request.thinking_level.is_some()
+    {
+        return Err(TerminalSwitchError::new(
+            "terminal_switch_thinking_unconfirmed",
+            SWITCH_THINKING_UNCONFIRMED,
+        ));
+    }
     let next_generation = process.switch_generation.checked_add(1).ok_or_else(|| {
         TerminalSwitchError::new(
             "terminal_switch_failed",
@@ -2014,12 +2118,8 @@ fn begin_terminal_switch(
         // A ready first JSONL is still pending until discovery acquires its lease
         // and publishes identity. Switching may read it but must not complete discovery.
         process.pending_resume_path = Some(resume_path.to_owned());
-    } else if process.resume_path.as_deref() != Some(resume_path) {
-        return Err(TerminalSwitchError::new(
-            "terminal_switch_failed",
-            "Сессия OMP изменилась во время подготовки переключения",
-        ));
     }
+    process.switch_origin = Some((process.tool_approval_scope, process.selector_generation));
     process.switch_pending = true;
     process.switch_generation = next_generation;
     process.switch_input_buffer.clear();
@@ -2030,11 +2130,14 @@ fn begin_terminal_switch(
 fn finalize_switch_result<T>(
     terminal_id: &str,
     terminals: &TerminalState,
-    result: Result<T, String>,
+    result: Result<(&str, T), String>,
 ) -> Result<T, TerminalSwitchError> {
     match result {
-        Ok(value) => {
-            finish_successful_switch_input(terminal_id, terminals)?;
+        Ok((path, value)) => {
+            if let Err(message) = verify_switch_target(terminal_id, path, terminals) {
+                return Err(fail_switch_input(terminal_id, terminals, message));
+            }
+            finish_successful_switch_input(terminal_id, path, terminals)?;
             Ok(value)
         }
         Err(error) => Err(fail_switch_input(terminal_id, terminals, error)),
@@ -2065,6 +2168,7 @@ fn fail_switch_input(
 
 fn finish_successful_switch_input(
     terminal_id: &str,
+    path: &str,
     terminals: &TerminalState,
 ) -> Result<(), TerminalSwitchError> {
     let (writer, completion, generation, token) = {
@@ -2075,6 +2179,15 @@ fn finish_successful_switch_input(
                 format!("Терминал не найден: {terminal_id}"),
             )
         })?;
+        // Discovery can publish another binding while the final file check is in flight.
+        if !switch_target_matches(process, path) {
+            drop(processes);
+            return Err(fail_switch_input(
+                terminal_id,
+                terminals,
+                SWITCH_BINDING_CHANGED.to_owned(),
+            ));
+        }
         let buffered = std::mem::take(&mut process.switch_input_buffer);
         process.switch_pending = false;
         process.switch_input_overflow_notified = false;
@@ -2302,7 +2415,8 @@ fn discard_switch_input_recovery_from_state(
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SessionRuntimeState {
     model: Option<String>,
     model_role: Option<String>,
@@ -2312,6 +2426,30 @@ struct SessionRuntimeState {
 }
 
 impl SessionRuntimeState {
+    // Only explicit selectors in this PTY's first new transcript are startup state.
+    // Retry/health/message records are not a claim about the next primary model.
+    fn observe_startup(&mut self, value: &Value) {
+        match value.get("type").and_then(Value::as_str) {
+            Some("retry_fallback_applied") => *self = Self::default(),
+            Some("model_change" | "thinking_level_change") => {
+                if let Some(event) = runtime_event_from_value("", value) {
+                    if is_temporary_selector(&event) {
+                        *self = Self::default();
+                    } else {
+                        if event.model.is_some()
+                            && self.model.is_some()
+                            && self.model != event.model
+                        {
+                            *self = Self::default();
+                        }
+                        self.apply(event);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn from_request(request: &SwitchRequest) -> Self {
         Self {
             model: request.current_model.clone(),
@@ -2411,7 +2549,7 @@ fn perform_terminal_switch(
 
     if model_changed {
         let input = model_switch_input(&request.model_selector);
-        write_switch_input(&request.terminal_id, input, terminals)?;
+        write_switch_input(&request.terminal_id, resume_path, input, terminals)?;
         wait_for_runtime_state(
             &request.terminal_id,
             path,
@@ -2484,7 +2622,13 @@ fn switch_needs_confirmed_thinking(request: &SwitchRequest, pending_fresh: bool)
         .or(request.current_thinking.as_deref());
     // An unconfirmed resume can carry persistent from a different model,
     // even if the destination also supports it.
-    (request.current_thinking_reset && request.thinking_level.is_some())
+    (request.thinking_level.is_some()
+        && (request.current_thinking_reset
+            || request
+                .current_model
+                .as_deref()
+                .is_none_or(|model| model.trim().is_empty())
+            || current.is_none_or(|level| !THINKING_LEVELS.contains(&level))))
         || (request.current_model.is_none() && current == Some("persistent"))
         || (pending_fresh && unsupported_persistent(current, &request.supported_thinking))
 }
@@ -2513,7 +2657,7 @@ fn pending_fresh_switch_plan(
         let current = configured_thinking_level
             .as_deref()
             .or(thinking_level.as_deref())
-            .unwrap_or("off");
+            .ok_or_else(|| SWITCH_THINKING_UNCONFIRMED.to_owned())?;
         let current = normalize_thinking_level(current, &levels);
         let current_index = levels
             .iter()
@@ -2551,11 +2695,12 @@ fn pending_fresh_switch_plan(
 
 fn perform_pending_fresh_terminal_switch(
     request: &SwitchRequest,
+    resume_path: &str,
     terminals: &TerminalState,
 ) -> Result<TerminalRuntime, String> {
     let (input, runtime) = pending_fresh_switch_plan(request)?;
     if !input.is_empty() {
-        write_switch_input(&request.terminal_id, input, terminals)?;
+        write_switch_input(&request.terminal_id, resume_path, input, terminals)?;
     }
     Ok(runtime)
 }
@@ -2578,7 +2723,7 @@ fn apply_thinking_level(
         .configured_thinking_level
         .as_deref()
         .or(runtime.thinking_level.as_deref())
-        .unwrap_or("off");
+        .ok_or_else(|| SWITCH_THINKING_UNCONFIRMED.to_owned())?;
     let current = normalize_thinking_level(current, &levels);
     let current_index = levels
         .iter()
@@ -2588,7 +2733,12 @@ fn apply_thinking_level(
 
     for step in 1..=steps {
         let expected = levels[(current_index + step) % levels.len()].clone();
-        write_switch_input(terminal_id, OMP_THINKING_CYCLE_ESC.to_vec(), terminals)?;
+        write_switch_input(
+            terminal_id,
+            &path.to_string_lossy(),
+            OMP_THINKING_CYCLE_ESC.to_vec(),
+            terminals,
+        )?;
         wait_for_runtime_state(
             terminal_id,
             path,
@@ -2734,27 +2884,40 @@ fn read_runtime_updates(
             break;
         }
         cursor.note_read(&buffer[..read]);
+        // This reader can beat the runtime watcher. A temporary role matching
+        // the requested name is not confirmation of the model or the effort.
+        let mut temporary = false;
         feed_runtime_lines(
             &buffer[..read],
             &mut cursor.line,
             &mut cursor.line_overflow,
-            |line| {
+            |line, _| {
                 if let Some(event) = runtime_event_from_line("", line) {
-                    runtime.apply(event);
+                    temporary |= is_temporary_selector(&event);
+                    if !temporary {
+                        runtime.apply(event);
+                    }
                     changed = true;
                 }
             },
         );
+        if temporary {
+            return Err(
+                "OMP временно сменил модель. Проверьте текущую модель в терминале.".to_owned(),
+            );
+        }
     }
     Ok(changed)
 }
 
 fn write_switch_input(
     terminal_id: &str,
+    resume_path: &str,
     data: Vec<u8>,
     terminals: &TerminalState,
 ) -> Result<(), String> {
-    let writer = {
+    verify_switch_target(terminal_id, resume_path, terminals)?;
+    let (writer, completion) = {
         let processes = lock_processes(terminals);
         let process = processes
             .get(terminal_id)
@@ -2762,13 +2925,20 @@ fn write_switch_input(
         if process.exited || process.exit_pending {
             return Err("Процесс OMP уже завершён".to_owned());
         }
-        process
+        if !switch_target_matches(process, resume_path) {
+            return Err(SWITCH_BINDING_CHANGED.to_owned());
+        }
+        let writer = process
             .writer
             .clone()
-            .ok_or_else(|| "Процесс OMP уже завершён".to_owned())?
+            .ok_or_else(|| "Процесс OMP уже завершён".to_owned())?;
+        let completion = writer
+            .enqueue_request(data, true)?
+            .expect("confirmed PTY request");
+        (writer, completion)
     };
     writer
-        .enqueue(data, true)
+        .wait_for_completion(completion)
         .map_err(|error| format!("Не удалось отправить команду смены модели в OMP: {error}"))
 }
 
@@ -2943,6 +3113,7 @@ fn spawn_terminal_process(
     args: Vec<String>,
     size: PtySize,
     restartable: bool,
+    scoped_selection: bool,
     force_session_lease: bool,
     resume_identity: Option<&ResumeIdentity>,
 ) -> Result<TerminalStarted, String> {
@@ -3123,6 +3294,11 @@ fn spawn_terminal_process(
         process_id,
         launched_at,
         tool_approval_scope,
+        scoped_selection,
+        selection_invalidated: false,
+        selector_generation: 0,
+        temporary_model: false,
+        switch_origin: None,
         cwd: cwd.clone(),
         resume_path,
         pending_resume_path: None,
@@ -3177,6 +3353,7 @@ fn spawn_terminal_process(
                 session_path,
                 output,
                 tool_approval_scope,
+                false,
             );
         }
         spawn_session_watcher(app.clone(), terminal_id.clone());
@@ -3185,6 +3362,7 @@ fn spawn_terminal_process(
     Ok(TerminalStarted {
         terminal_id,
         tool_approval_scope,
+        scoped_selection,
         process_id,
         cwd,
     })
@@ -3399,13 +3577,15 @@ fn apply_handoff_session_titles(
 }
 
 struct DiscoveredSessionLease {
-    lease: SessionLease,
+    // None on a return to the still-leased A after a lazy /new.
+    lease: Option<SessionLease>,
     saved_work_origin: Option<String>,
 }
 
 enum ResumePathPoll {
     Stop,
     Continue,
+    SelectionInvalidated(u64),
     LeaseFailed(String),
     Discovered {
         resume_path: String,
@@ -3444,6 +3624,7 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
             process.resume_path.clone(),
             process.output.clone(),
             process.breadcrumb_name.clone(),
+            process.pending_resume_path.is_some() && process.resume_path.is_some(),
         )
     };
     let Some(discovery) = discover_session(
@@ -3451,7 +3632,11 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
         &context.0,
         &context.1,
         &context.2,
-        context.3.as_deref(),
+        if context.6 {
+            None
+        } else {
+            context.3.as_deref()
+        },
     ) else {
         return ResumePathPoll::Continue;
     };
@@ -3465,7 +3650,13 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
                 return ResumePathPoll::Stop;
             }
             if process.pending_resume_path.as_deref() != Some(resume_path.as_str()) {
+                let changed =
+                    process.resume_path.is_some() || process.pending_resume_path.is_some();
                 process.pending_resume_path = Some(resume_path);
+                if changed && !process.selection_invalidated {
+                    process.selection_invalidated = true;
+                    return ResumePathPoll::SelectionInvalidated(process.tool_approval_scope);
+                }
             }
             return ResumePathPoll::Continue;
         }
@@ -3474,16 +3665,25 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
             session,
         } => (resume_path, session),
     };
-    let session_lease = match SessionLease::acquire(
-        Path::new(&resume_path),
-        SessionLeasePurpose::RuntimeDiscovered,
-        false,
-    ) {
-        Ok(lease) => DiscoveredSessionLease {
-            saved_work_origin: read_saved_work_file_stamp(Path::new(&resume_path)),
-            lease,
-        },
-        Err(error) => return ResumePathPoll::LeaseFailed(error),
+    let lease = if context
+        .3
+        .as_ref()
+        .is_some_and(|prior| path_key(prior) == path_key(&resume_path))
+    {
+        None
+    } else {
+        match SessionLease::acquire(
+            Path::new(&resume_path),
+            SessionLeasePurpose::RuntimeDiscovered,
+            false,
+        ) {
+            Ok(lease) => Some(lease),
+            Err(error) => return ResumePathPoll::LeaseFailed(error),
+        }
+    };
+    let session_lease = DiscoveredSessionLease {
+        lease,
+        saved_work_origin: read_saved_work_file_stamp(Path::new(&resume_path)),
     };
 
     {
@@ -3497,6 +3697,13 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
         // Reserve this transition before releasing session_files. The watcher and exit
         // waiter may both poll; the second must not mistake our lease for another owner.
         process.discovery_pending = true;
+        if process
+            .pending_resume_path
+            .as_ref()
+            .is_some_and(|pending| pending != &resume_path)
+        {
+            process.selection_invalidated = true;
+        }
         process.pending_resume_path = Some(resume_path.clone());
     }
     ResumePathPoll::Discovered {
@@ -3529,16 +3736,31 @@ where
             || !Arc::ptr_eq(&process.output, output)
             || !process.discovery_pending
             || process.resume_path.as_deref() != previous_path
+            || (session_lease.lease.is_none() && process.session_lease.is_none())
         {
             return None;
         }
+        let initial_binding = process.resume_path.is_none() && !process.selection_invalidated;
         process.pending_resume_path = None;
+        process.selection_invalidated = false;
         process.discovery_pending = false;
         process.resume_path = Some(resume_path.to_owned());
         let scope = NEXT_TOOL_APPROVAL_SCOPE.fetch_add(1, Ordering::Relaxed);
+        // Only a genuinely initial, same-path binding can carry an in-flight switch forward.
+        if initial_binding
+            && process.switch_pending
+            && process.switch_origin
+                == Some((process.tool_approval_scope, process.selector_generation))
+        {
+            process.switch_origin = Some((scope, 0));
+        }
+        process.selector_generation = 0;
+        process.temporary_model = false;
         process.tool_approval_scope = scope;
         process.saved_work_origin = session_lease.saved_work_origin;
-        let previous_lease = process.session_lease.replace(session_lease.lease);
+        let previous_lease = session_lease
+            .lease
+            .and_then(|lease| process.session_lease.replace(lease));
         // Event publication is serialized with close/exit and the path+lease transition.
         // The callback must not reacquire processes/session_files/settings.
         publish(scope);
@@ -3548,10 +3770,46 @@ where
     Some(scope)
 }
 
+fn selector_binding(
+    process: &TerminalProcess,
+    session: &crate::models::SessionSummary,
+) -> Option<&'static str> {
+    if process.resume_path.is_some() || process.selection_invalidated {
+        return Some("handoff");
+    }
+    if !process.scoped_selection {
+        return None;
+    }
+    // A generic pending path is also set by begin_terminal_switch for an existing file.
+    // Only the first session header created during this launch is startup evidence.
+    let created = OffsetDateTime::parse(&session.created_at, &Rfc3339).ok();
+    Some(match created {
+        Some(time) if time < process.launched_at => "restored",
+        Some(time)
+            if time <= OffsetDateTime::now_utc()
+                && session.parent_session_path.is_none()
+                && crate::sessions::lexical_path_key(&session.cwd)
+                    == crate::sessions::lexical_path_key(&process.cwd) =>
+        {
+            "fresh"
+        }
+        _ => "handoff",
+    })
+}
+
 fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathPoll) -> bool {
     let (resume_path, previous_path, session_lease, output, mut session) = match poll {
         ResumePathPoll::Stop => return true,
         ResumePathPoll::Continue => return false,
+        ResumePathPoll::SelectionInvalidated(scope) => {
+            let _ = app.emit(
+                "pty-selection",
+                serde_json::json!({
+                    "kind": "invalidated", "terminalId": terminal_id, "scope": scope
+                }),
+            );
+            return false;
+        }
         ResumePathPoll::LeaseFailed(error) => {
             emit_runtime_error(app, terminal_id, error);
             let state = app.state::<TerminalState>();
@@ -3572,7 +3830,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
     };
 
     let state = app.state::<TerminalState>();
-    {
+    let binding = {
         let processes = lock_processes(&state);
         let Some(process) = processes.get(terminal_id) else {
             return true;
@@ -3580,7 +3838,8 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
         if process.exited || process.exit_pending || !Arc::ptr_eq(&process.output, &output) {
             return true;
         }
-    }
+        selector_binding(process, &session)
+    };
     // No session_files/processes guard while settings are acquired for handoff titles.
     if let Some(previous_path) = previous_path.as_deref() {
         if let Err(error) =
@@ -3609,6 +3868,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
                 PtySessionEvent {
                     terminal_id: terminal_id.to_owned(),
                     runtime_snapshot_end: session.runtime_snapshot_end,
+                    selector_binding: binding,
                     session,
                     tool_approval_scope: scope,
                 },
@@ -3621,6 +3881,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
             resume_path,
             output,
             scope,
+            binding == Some("fresh"),
         );
     }
     false
@@ -3919,7 +4180,7 @@ impl RuntimeWatchCursor {
         let Ok(file) = fs::File::open(path) else {
             return Self::default();
         };
-        Self::baseline(file, approvals).unwrap_or_default()
+        Self::baseline(file, approvals, None).unwrap_or_default()
     }
 
     fn take_baseline_session_title(&mut self) -> (Option<String>, bool) {
@@ -3929,7 +4190,11 @@ impl RuntimeWatchCursor {
         (generated.or(fallback), generated_seen)
     }
 
-    fn baseline(mut file: fs::File, mut approvals: Option<&mut RuntimeApprovals>) -> Option<Self> {
+    fn baseline(
+        mut file: fs::File,
+        mut approvals: Option<&mut RuntimeApprovals>,
+        mut startup: Option<&mut SessionRuntimeState>,
+    ) -> Option<Self> {
         let metadata = file.metadata().ok()?;
         let identity = RuntimeFileIdentity::from_file(&file, &metadata);
         let length = metadata.len();
@@ -3982,6 +4247,9 @@ impl RuntimeWatchCursor {
                 let next = runtime_checkpoint_from_value(&value, bytes);
                 watermark.observe(&next);
                 *checkpoint = Some(next);
+                if let Some(state) = startup.as_deref_mut() {
+                    state.observe_startup(&value);
+                }
                 if let Some(approvals) = approvals.as_deref_mut() {
                     approvals.observe(&value);
                 }
@@ -4009,7 +4277,7 @@ impl RuntimeWatchCursor {
                     return None;
                 }
                 remaining -= read as u64;
-                feed_runtime_lines(&buffer[..read], line, line_overflow, |bytes| {
+                feed_runtime_lines(&buffer[..read], line, line_overflow, |bytes, _| {
                     observe(bytes);
                 });
             }
@@ -4381,7 +4649,7 @@ fn read_runtime_tail<F>(
     on_line: &mut F,
 ) -> bool
 where
-    F: FnMut(&[u8]),
+    F: FnMut(&[u8], u64),
 {
     if length <= cursor.offset {
         return true;
@@ -4422,14 +4690,15 @@ where
             checkpoint_from_tail,
             ..
         } = cursor;
-        feed_runtime_lines(data, line, line_overflow, |runtime_line| {
+        let end = cursor.offset;
+        feed_runtime_lines(data, line, line_overflow, |runtime_line, remaining| {
             if process_runtime_line(
                 checkpoint,
                 watermark,
                 recovery_filter,
                 runtime_line,
                 live_approvals.as_deref_mut(),
-                on_line,
+                &mut |line| on_line(line, end - remaining as u64),
             ) {
                 *checkpoint_from_tail = true;
             }
@@ -4449,7 +4718,7 @@ where
             recovery_filter,
             &completed,
             live_approvals,
-            on_line,
+            &mut |line| on_line(line, cursor.offset),
         ) {
             cursor.checkpoint_from_tail = true;
         }
@@ -4460,12 +4729,16 @@ where
 }
 
 #[cfg(test)]
-fn poll_runtime_file<F, R>(path: &Path, cursor: &mut RuntimeWatchCursor, on_reset: R, on_line: F)
-where
+fn poll_runtime_file<F, R>(
+    path: &Path,
+    cursor: &mut RuntimeWatchCursor,
+    on_reset: R,
+    mut on_line: F,
+) where
     F: FnMut(&[u8]),
     R: FnMut(),
 {
-    poll_runtime_file_with_approvals(path, cursor, None, on_reset, on_line);
+    poll_runtime_file_with_approvals(path, cursor, None, on_reset, |line, _| on_line(line));
 }
 
 fn poll_runtime_file_with_approvals<F, R>(
@@ -4476,7 +4749,7 @@ fn poll_runtime_file_with_approvals<F, R>(
     mut on_line: F,
 ) -> bool
 where
-    F: FnMut(&[u8]),
+    F: FnMut(&[u8], u64),
     R: FnMut(),
 {
     let Ok(mut file) = fs::File::open(path) else {
@@ -4484,7 +4757,7 @@ where
     };
     if !cursor.initialized {
         let mut rebuilt = approvals.as_deref().map(RuntimeApprovals::fresh);
-        let Some(next) = RuntimeWatchCursor::baseline(file, rebuilt.as_mut()) else {
+        let Some(next) = RuntimeWatchCursor::baseline(file, rebuilt.as_mut(), None) else {
             return false;
         };
         if let Some((tracking, snapshot)) = approvals.zip(rebuilt) {
@@ -4547,24 +4820,62 @@ fn runtime_event_for_emit(thinking: &mut bool, event: PtyRuntimeEvent) -> Option
     }
 }
 
+fn is_temporary_selector(event: &PtyRuntimeEvent) -> bool {
+    event.kind == PtyRuntimeEventKind::RetryFallbackApplied
+        || event.resolved_model_is_fallback == Some(true)
+        || event.model_role.as_deref() == Some("fallback")
+}
+
 fn emit_runtime_event(
     app: &AppHandle,
     mut event: PtyRuntimeEvent,
-    watcher: Option<(&str, &SharedTerminalOutput)>,
+    watcher: Option<(&str, &SharedTerminalOutput, u64, u64, u64)>,
 ) {
+    #[derive(Clone, Serialize)]
+    struct RuntimePayload {
+        #[serde(flatten)]
+        event: PtyRuntimeEvent,
+        #[serde(rename = "selectorThrough", skip_serializing_if = "Option::is_none")]
+        through: Option<u64>,
+        #[serde(rename = "selectorGeneration", skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
+    }
+    let mut through = None;
+    let mut generation = None;
     let event = {
         let state = app.state::<TerminalState>();
         let mut processes = lock_processes(&state);
         let Some(process) = processes.get_mut(&event.terminal_id) else {
             return;
         };
-        if let Some((session_path, output)) = watcher {
+        if let Some((session_path, output, scope, position, file_generation)) = watcher {
             if process.exited
                 || process.exit_pending
                 || !Arc::ptr_eq(&process.output, output)
                 || process.resume_path.as_deref() != Some(session_path)
+                || process.tool_approval_scope != scope
             {
                 return;
+            }
+            if matches!(
+                event.kind,
+                PtyRuntimeEventKind::ModelChange
+                    | PtyRuntimeEventKind::ThinkingLevelChange
+                    | PtyRuntimeEventKind::RetryFallbackApplied
+            ) {
+                if process.selection_invalidated {
+                    return;
+                }
+                event.tool_approval_scope = Some(scope);
+                through = Some(position);
+                generation = (file_generation != 0).then_some(file_generation);
+                process.selector_generation = file_generation;
+                if event.kind != PtyRuntimeEventKind::ThinkingLevelChange {
+                    process.temporary_model = is_temporary_selector(&event);
+                    if process.temporary_model && process.switch_pending {
+                        process.switch_origin = None;
+                    }
+                }
             }
             if event.saved_answer {
                 event.saved_answer_path = Some(session_path.to_owned());
@@ -4573,7 +4884,14 @@ fn emit_runtime_event(
         runtime_event_for_emit(&mut process.thinking, event)
     };
     if let Some(event) = event {
-        let _ = app.emit("pty-runtime", event);
+        let _ = app.emit(
+            "pty-runtime",
+            RuntimePayload {
+                event,
+                through,
+                generation,
+            },
+        );
     }
 }
 
@@ -4654,6 +4972,7 @@ fn spawn_runtime_watcher(
     session_path: String,
     output: SharedTerminalOutput,
     scope: u64,
+    fresh_binding: bool,
 ) {
     let error_app = app.clone();
     let error_terminal_id = terminal_id.clone();
@@ -4677,7 +4996,44 @@ fn spawn_runtime_watcher(
             };
             let path = PathBuf::from(&session_path);
             let mut approvals = RuntimeApprovals::new(launched_at);
-            let mut cursor = RuntimeWatchCursor::at_end(&path, Some(&mut approvals));
+            let mut cursor =
+                if fresh_binding {
+                    // Capture one state-only observation using the watcher's bounded read.
+                    // Never replay the history as activity, errors or provider transitions.
+                    let mut selection = SessionRuntimeState::default();
+                    let cursor = fs::File::open(&path)
+                        .ok()
+                        .and_then(|file| {
+                            RuntimeWatchCursor::baseline(
+                                file,
+                                Some(&mut approvals),
+                                Some(&mut selection),
+                            )
+                        })
+                        .unwrap_or_default();
+                    if cursor.initial_history_complete && !cursor.line_overflow {
+                        let through = cursor.offset.saturating_sub(cursor.line.len() as u64);
+                        let state = app.state::<TerminalState>();
+                        if lock_processes(&state)
+                            .get(&terminal_id)
+                            .is_some_and(|process| {
+                                !process.exited
+                                    && !process.exit_pending
+                                    && !process.selection_invalidated
+                                    && process.tool_approval_scope == scope
+                                    && process.resume_path.as_deref() == Some(session_path.as_str())
+                            })
+                        {
+                            let _ = app.emit("pty-selection", serde_json::json!({
+                            "kind": "snapshot", "terminalId": terminal_id, "scope": scope,
+                            "sessionPath": session_path, "through": through, "state": selection
+                        }));
+                        }
+                    }
+                    cursor
+                } else {
+                    RuntimeWatchCursor::at_end(&path, Some(&mut approvals))
+                };
             if !cursor.initialized {
                 approvals.invalidate();
             }
@@ -4703,6 +5059,8 @@ fn spawn_runtime_watcher(
                 );
             }
 
+            // Offsets are comparable only until the watcher detects a rewrite.
+            let generation = std::cell::Cell::new(0_u64);
             loop {
                 let active = {
                     let state = app.state::<TerminalState>();
@@ -4726,8 +5084,8 @@ fn spawn_runtime_watcher(
                     &path,
                     &mut cursor,
                     Some(&mut approvals),
-                    || {},
-                    |runtime_line| {
+                    || generation.set(generation.get().saturating_add(1)),
+                    |runtime_line, through| {
                         if let Some(title) = session_title_for_emit(
                             &mut generated_title_seen,
                             &mut fallback_title_seen,
@@ -4745,7 +5103,17 @@ fn spawn_runtime_watcher(
                             emitted_title = Some(title);
                         }
                         if let Some(event) = runtime_event_from_line(&terminal_id, runtime_line) {
-                            emit_runtime_event(&app, event, Some((session_path.as_str(), &output)));
+                            emit_runtime_event(
+                                &app,
+                                event,
+                                Some((
+                                    session_path.as_str(),
+                                    &output,
+                                    scope,
+                                    through,
+                                    generation.get(),
+                                )),
+                            );
                         }
                     },
                 );
@@ -4781,7 +5149,7 @@ fn feed_runtime_lines<F>(
     line_overflow: &mut bool,
     mut on_line: F,
 ) where
-    F: FnMut(&[u8]),
+    F: FnMut(&[u8], usize),
 {
     while !data.is_empty() {
         let newline = data.iter().position(|byte| *byte == b'\n');
@@ -4798,7 +5166,7 @@ fn feed_runtime_lines<F>(
             return;
         };
         if !*line_overflow {
-            on_line(line);
+            on_line(line, data.len() - newline - 1);
         }
         line.clear();
         *line_overflow = false;
@@ -5329,11 +5697,29 @@ pub fn resize_terminal(
 }
 
 fn stop_terminal_for_restart(terminal_id: &str, terminals: &TerminalState) -> Result<(), String> {
+    stop_terminal_for_restart_checked(terminal_id, terminals, None)
+}
+
+fn stop_terminal_for_restart_checked(
+    terminal_id: &str,
+    terminals: &TerminalState,
+    pin: Option<(&PrimaryProviderPinRequest, &str)>,
+) -> Result<(), String> {
+    // Cleanup after failed settings persistence stops only our newly spawned process.
+    if let Some((_, path)) = pin {
+        verify_switch_target(terminal_id, path, terminals)?;
+    }
     let (exit_waiter, writer) = {
         let mut processes = lock_processes(terminals);
         let process = processes
             .get_mut(terminal_id)
             .ok_or_else(|| format!("Терминал не найден: {terminal_id}"))?;
+        if let Some((request, path)) = pin {
+            pin_target(process, request)?;
+            if process.resume_path.as_deref() != Some(path) {
+                return Err(SWITCH_BINDING_CHANGED.to_owned());
+            }
+        }
         if !process.exited && !process.exit_pending {
             let killer = process
                 .killer
@@ -6364,6 +6750,286 @@ mod tests {
     }
 
     #[test]
+    fn new_breadcrumb_fences_previous_session_before_and_after_poll() {
+        let root = terminal_capture_fixture_root();
+        let a = root.join("a.jsonl").to_string_lossy().into_owned();
+        let b = root.join("b.jsonl").to_string_lossy().into_owned();
+        fs::write(&a, "{}\n").unwrap();
+        fs::write(
+            root.join("apple-terminal-1"),
+            format!("/tmp/project\n{b}\nfresh\n"),
+        )
+        .unwrap();
+        let state = TerminalState::default();
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let mut process = terminal_process(
+            Some(a.clone()),
+            Some(Box::new(RecordingWriter {
+                bytes: bytes.clone(),
+            })),
+        );
+        process.terminal_sessions_dir = root.clone();
+        process.switch_input_buffer = b"draft".to_vec();
+        lock_processes(&state).insert("terminal-1".to_owned(), process);
+        for after_poll in [false, true] {
+            if after_poll {
+                let _guard = lock_session_files(&state);
+                assert!(matches!(
+                    poll_resume_path_locked("terminal-1", &state),
+                    ResumePathPoll::SelectionInvalidated(0)
+                ));
+                assert!(matches!(
+                    poll_resume_path_locked("terminal-1", &state),
+                    ResumePathPoll::Continue
+                ));
+            }
+            assert!(begin_terminal_switch(&switch_request(), &a, &state).is_err());
+            let processes = lock_processes(&state);
+            let current = &processes["terminal-1"];
+            assert!(!current.switch_pending);
+            assert_eq!(current.switch_input_buffer, b"draft");
+            assert!(bytes.lock().unwrap().is_empty());
+        }
+        // A switch which began before the handoff must not flush intercepted input.
+        {
+            let mut processes = lock_processes(&state);
+            let current = processes.get_mut("terminal-1").unwrap();
+            current.switch_pending = true;
+            current.switch_input_buffer.clear();
+        }
+        write_bytes("terminal-1", b"intercepted".to_vec(), &state).unwrap();
+        assert!(super::write_switch_input("terminal-1", &a, b"control".to_vec(), &state).is_err());
+        let err = finalize_switch_result("terminal-1", &state, Ok((a.as_str(), ()))).unwrap_err();
+        assert!(err.recovery.is_some());
+        assert_eq!(
+            lock_processes(&state)["terminal-1"]
+                .switch_recovery
+                .as_ref()
+                .unwrap()
+                .buffer,
+            b"intercepted"
+        );
+        assert!(bytes.lock().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn new_session_binding_requires_first_launch_time_not_a_pending_path() {
+        let root = terminal_capture_fixture_root();
+        let file = root.join("first.jsonl");
+        fs::write(&file, "{\"type\":\"session\",\"id\":\"A\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-01-01T10:00:00Z\"}\n").unwrap();
+        let mut session = super::parse_session(&file).unwrap().unwrap();
+        let mut process = terminal_process(None, None);
+        process.pending_resume_path = Some(session.file_path.clone());
+        process.launched_at = super::OffsetDateTime::now_utc();
+        session.created_at = "2019-01-01T10:00:00Z".into();
+        assert_eq!(
+            super::selector_binding(&process, &session),
+            Some("restored")
+        );
+        process.launched_at = super::OffsetDateTime::UNIX_EPOCH;
+        assert_eq!(super::selector_binding(&process, &session), Some("fresh"));
+        process.resume_path = Some("previous.jsonl".into());
+        assert_eq!(super::selector_binding(&process, &session), Some("handoff"));
+        process.resume_path = None;
+        process.scoped_selection = false;
+        assert_eq!(super::selector_binding(&process, &session), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn handoff_guard_stops_pin_before_killing_the_pty() {
+        #[derive(Clone, Debug)]
+        struct DraftPty(Arc<Mutex<bool>>);
+        impl portable_pty::ChildKiller for DraftPty {
+            fn kill(&mut self) -> std::io::Result<()> {
+                *self.0.lock().unwrap() = true;
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+                Box::new(self.clone())
+            }
+        }
+        let root = terminal_capture_fixture_root();
+        let a = root.join("a.jsonl").to_string_lossy().into_owned();
+        let b = root.join("b.jsonl");
+        fs::write(&a, "{}\n").unwrap();
+        fs::write(
+            root.join("apple-terminal-1"),
+            format!("/tmp/project\n{}\nfresh\n", b.display()),
+        )
+        .unwrap();
+        let state = TerminalState::default();
+        let mut process = terminal_process(Some(a.clone()), None);
+        let stopped = Arc::new(Mutex::new(false));
+        process.killer = Some(Box::new(DraftPty(stopped.clone())));
+        process.terminal_sessions_dir = root.clone();
+        lock_processes(&state).insert("terminal-1".to_owned(), process);
+        {
+            let _guard = lock_session_files(&state);
+            let request = super::PrimaryProviderPinRequest {
+                terminal_id: "terminal-1".into(),
+                pinned: true,
+                expected_scope: 0,
+                expected_generation: 0,
+            };
+            let stop = || {
+                super::stop_terminal_for_restart_checked("terminal-1", &state, Some((&request, &a)))
+            };
+            assert!(stop().is_err());
+            assert!(matches!(
+                poll_resume_path_locked("terminal-1", &state),
+                ResumePathPoll::SelectionInvalidated(0)
+            ));
+            assert!(stop().is_err());
+            assert!(!lock_processes(&state)["terminal-1"].exit_pending);
+            assert!(!*stopped.lock().unwrap());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn handoff_guard_republishes_existing_a_without_a_second_lease_or_startup_replay() {
+        for modern in [false, true] {
+            let root = terminal_capture_fixture_root();
+            let a = root.join("a.jsonl");
+            let b = root.join("b.jsonl");
+            fs::write(&a, "{\"type\":\"session\",\"id\":\"A\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-01-01T10:00:00Z\"}\n").unwrap();
+            let direct = root.join("apple-terminal-1");
+            fs::write(&direct, format!("/tmp/project\n{}\n", a.display())).unwrap();
+            let state = TerminalState::default();
+            let mut process = terminal_process(Some(a.to_string_lossy().into_owned()), None);
+            process.session_lease =
+                Some(SessionLease::acquire(&a, SessionLeasePurpose::Resume, false).unwrap());
+            process.scoped_selection = modern;
+            process.terminal_sessions_dir = root.clone();
+            lock_processes(&state).insert("terminal-1".to_owned(), process);
+            let path = a.to_str().unwrap();
+            begin_terminal_switch(&switch_request(), path, &state).unwrap();
+            let _guard = lock_session_files(&state);
+            fs::write(&direct, format!("/tmp/project\n{}\nfresh\n", b.display())).unwrap();
+            poll_resume_path_locked("terminal-1", &state);
+            fs::write(&direct, format!("/tmp/project\n{}\n", a.display())).unwrap();
+            let ResumePathPoll::Discovered {
+                resume_path,
+                previous_path,
+                session_lease,
+                output,
+                session,
+            } = poll_resume_path_locked("terminal-1", &state)
+            else {
+                panic!("return to A must not be suppressed as an unchanged path")
+            };
+            assert_ne!(
+                super::selector_binding(&lock_processes(&state)["terminal-1"], &session),
+                Some("fresh")
+            );
+            let scope = publish_discovered_session(
+                &state,
+                "terminal-1",
+                &resume_path,
+                previous_path.as_deref(),
+                &output,
+                *session_lease,
+                |_| {},
+            )
+            .unwrap();
+            assert_ne!(scope, 0);
+            assert!(finalize_switch_result("terminal-1", &state, Ok((path, ()))).is_err());
+            assert!(SessionLease::acquire(&a, SessionLeasePurpose::Resume, false).is_err());
+            let mut request = switch_request();
+            request.expected_scope = 0;
+            assert!(begin_terminal_switch(&request, path, &state).is_err());
+            request.expected_scope = scope;
+            begin_terminal_switch(&request, path, &state).unwrap();
+            assert!(matches!(
+                poll_resume_path_locked("terminal-1", &state),
+                ResumePathPoll::Continue
+            ));
+            drop(_guard);
+            drop(state);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn switch_reader_never_confirms_a_temporary_target_before_the_watcher() {
+        struct ReplyWriter {
+            path: PathBuf,
+            row: &'static str,
+            sent: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+        impl Write for ReplyWriter {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                let mut sent = self.sent.lock().unwrap();
+                sent.push(data.to_vec());
+                let row = if sent.len() == 1 {
+                    self.row
+                } else {
+                    r#"{"type":"thinking_level_change","thinkingLevel":"high"}"#
+                };
+                writeln!(
+                    fs::OpenOptions::new().append(true).open(&self.path)?,
+                    "{row}"
+                )?;
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for row in [
+            r#"{"type":"retry_fallback_applied","from":"p/alpha","to":"p/beta:high","role":"default"}"#,
+            r#"{"type":"model_change","model":"p/beta","role":"default","resolvedModelIsFallback":true}"#,
+        ] {
+            let root = terminal_capture_fixture_root();
+            let path = root.join("switch.jsonl");
+            fs::write(&path, "{\"type\":\"session\",\"id\":\"A\"}\n").unwrap();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let writer = ReplyWriter {
+                path: path.clone(),
+                row,
+                sent: sent.clone(),
+            };
+            let state = TerminalState::default();
+            let path = path.to_str().unwrap();
+            let mut process = terminal_process(Some(path.into()), Some(Box::new(writer)));
+            process.terminal_sessions_dir = root.clone();
+            lock_processes(&state).insert("terminal-1".into(), process);
+            let request = SwitchRequest {
+                current_model: Some("p/alpha".into()),
+                current_thinking: Some("medium".into()),
+                current_thinking_configured: Some("medium".into()),
+                model_selector: "p/beta".into(),
+                supported_thinking: vec!["medium".into(), "high".into()],
+                thinking_level: Some("high".into()),
+                ..switch_request()
+            };
+            begin_terminal_switch(&request, path, &state).unwrap();
+            write_bytes("terminal-1", b"draft".to_vec(), &state).unwrap();
+            let result = super::perform_terminal_switch(&request, path, &state);
+            let error = finalize_switch_result("terminal-1", &state, result.map(|_| (path, ())))
+                .unwrap_err();
+            assert!(error.recovery.is_some());
+            assert_eq!(
+                sent.lock().unwrap().as_slice(),
+                [super::model_switch_input("p/beta")]
+            );
+            assert_eq!(
+                lock_processes(&state)["terminal-1"]
+                    .switch_recovery
+                    .as_ref()
+                    .unwrap()
+                    .buffer,
+                b"draft"
+            );
+            drop(state);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn early_ready_jsonl_switch_publishes_identity_and_lease_once() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -6385,10 +7051,23 @@ mod tests {
         let mut process = terminal_process(None, None);
         process.terminal_sessions_dir = root.clone();
         lock_processes(&state).insert("terminal-1".to_owned(), process);
-        // Supported switching before the lazy JSONL exists only records a pending path.
-        begin_terminal_switch(&switch_request(), &path_string, &state).unwrap();
+        // No relative input on a scoped launch before the watcher binds a transcript.
+        let mut absolute = switch_request();
+        assert_eq!(
+            begin_terminal_switch(&absolute, &path_string, &state)
+                .unwrap_err()
+                .code,
+            "terminal_switch_thinking_unconfirmed",
+        );
+        assert!(!lock_processes(&state)["terminal-1"].switch_pending);
+        absolute.thinking_level = None;
+        absolute.current_model = None;
+        absolute.current_thinking = None;
+        absolute.current_thinking_configured = None;
+        // An absolute model switch only records a pending path.
+        begin_terminal_switch(&absolute, &path_string, &state).unwrap();
         assert!(lock_processes(&state)["terminal-1"].resume_path.is_none());
-        finalize_switch_result("terminal-1", &state, Ok(())).unwrap();
+        finalize_switch_result("terminal-1", &state, Ok((path_string.as_str(), ()))).unwrap();
         assert_eq!(
             lock_processes(&state)["terminal-1"]
                 .pending_resume_path
@@ -6400,7 +7079,8 @@ mod tests {
             "{\"type\":\"session\",\"id\":\"fresh-id\",\"cwd\":\"/tmp/project\"}\n",
         )
         .unwrap();
-        begin_terminal_switch(&switch_request(), &path_string, &state).unwrap();
+        assert!(begin_terminal_switch(&switch_request(), &path_string, &state).is_err());
+        begin_terminal_switch(&absolute, &path_string, &state).unwrap();
         let poll = {
             let _guard = lock_session_files(&state);
             poll_resume_path_locked("terminal-1", &state)
@@ -6436,6 +7116,7 @@ mod tests {
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
                     tool_approval_scope: scope,
+                    selector_binding: None,
                     runtime_snapshot_end: session.runtime_snapshot_end,
                     session: *session,
                 });
@@ -6456,7 +7137,7 @@ mod tests {
         assert_eq!(processes["terminal-1"].saved_work_origin, saved_work_origin);
         assert!(processes["terminal-1"].pending_resume_path.is_none());
         drop(processes);
-        finalize_switch_result("terminal-1", &state, Ok(())).unwrap();
+        finalize_switch_result("terminal-1", &state, Ok((path_string.as_str(), ()))).unwrap();
         for force in [false, true] {
             let error = SessionLease::acquire(&path, SessionLeasePurpose::Resume, force)
                 .err()
@@ -6622,6 +7303,7 @@ mod tests {
                 events.push(PtySessionEvent {
                     terminal_id: "terminal-1".to_owned(),
                     tool_approval_scope: scope,
+                    selector_binding: None,
                     runtime_snapshot_end: session.runtime_snapshot_end,
                     session: *session,
                 });
@@ -6808,6 +7490,8 @@ mod tests {
     fn switch_request() -> SwitchRequest {
         SwitchRequest {
             terminal_id: "terminal-1".to_owned(),
+            expected_scope: 0,
+            expected_generation: 0,
             model_selector: "provider/model".to_owned(),
             thinking_level: Some("max".to_owned()),
             supported_thinking: vec!["low".to_owned(), "xhigh".to_owned(), "max".to_owned()],
@@ -6856,7 +7540,7 @@ mod tests {
         let mut tracker = super::RuntimeApprovals::new(launch);
         let mut cursor = RuntimeWatchCursor::default();
         let poll = |cursor: &mut RuntimeWatchCursor, tracker: &mut super::RuntimeApprovals| {
-            super::poll_runtime_file_with_approvals(&path, cursor, Some(tracker), || {}, |_| {})
+            super::poll_runtime_file_with_approvals(&path, cursor, Some(tracker), || {}, |_, _| {})
         };
         assert!(!poll(&mut cursor, &mut tracker));
         let activation = r#"{"type":"custom","customType":"session_activation","timestamp":"2026-11-30T16:06:42.335Z"}
@@ -6913,6 +7597,11 @@ mod tests {
             process_id: Some(7),
             launched_at: super::OffsetDateTime::UNIX_EPOCH,
             tool_approval_scope: 0,
+            scoped_selection: true,
+            selection_invalidated: false,
+            selector_generation: 0,
+            temporary_model: false,
+            switch_origin: None,
             cwd: "/tmp/project".to_owned(),
             resume_path,
             pending_resume_path: None,
@@ -7385,6 +8074,7 @@ mod tests {
     fn switching_state(writer: Box<dyn Write + Send>, buffered: &[u8]) -> TerminalState {
         let state = TerminalState::default();
         let mut process = terminal_process(None, Some(writer));
+        process.switch_origin = Some((0, 0));
         process.switch_pending = true;
         process.switch_generation = 1;
         process.switch_input_buffer = buffered.to_vec();
@@ -7412,6 +8102,26 @@ mod tests {
             b"\x1bpprovider/model\r"
         );
         assert_eq!(OMP_THINKING_CYCLE_ESC, b"\x1b[Z");
+    }
+
+    #[test]
+    fn pending_fresh_switch_does_not_infer_off_from_unknown_effort() {
+        let mut request = switch_request();
+        request.current_model = None;
+        request.current_thinking = None;
+        request.current_thinking_configured = None;
+        assert_eq!(
+            pending_fresh_switch_plan(&request).unwrap_err(),
+            super::SWITCH_THINKING_UNCONFIRMED
+        );
+        for pending in [false, true] {
+            assert!(super::switch_needs_confirmed_thinking(&request, pending));
+        }
+        request.thinking_level = None;
+        let (input, response) = pending_fresh_switch_plan(&request).unwrap();
+        assert_eq!(input, b"\x1bpprovider/model\r");
+        assert!(response.thinking_level.is_none());
+        assert!(response.verified_through.is_none());
     }
 
     #[test]
@@ -7451,7 +8161,7 @@ mod tests {
         request.thinking_level = Some("low".to_owned());
         assert!(super::switch_needs_confirmed_thinking(&request, false));
         request.current_thinking_reset = false;
-        assert!(!super::switch_needs_confirmed_thinking(&request, false));
+        assert!(super::switch_needs_confirmed_thinking(&request, false));
     }
 
     #[test]
@@ -8455,7 +9165,7 @@ mod tests {
             b"ordered input",
         );
 
-        finalize_switch_result("terminal-1", &state, Ok(()))
+        finalize_switch_result("terminal-1", &state, Ok(("a.jsonl", ())))
             .expect("successful switch should flush input");
         assert_eq!(
             *recorded
@@ -8566,7 +9276,7 @@ mod tests {
     fn automatic_flush_failure_keeps_metadata_and_disables_retry() {
         let state = switching_state(Box::new(FailingWriter), b"automatic write");
 
-        let error = finalize_switch_result("terminal-1", &state, Ok(()))
+        let error = finalize_switch_result("terminal-1", &state, Ok(("a.jsonl", ())))
             .expect_err("failed automatic flush should be recoverable only by discard");
         let serialized = serde_json::to_value(error).expect("flush error should serialize");
         assert_eq!(
@@ -8822,6 +9532,48 @@ mod tests {
     }
 
     #[test]
+    fn scoped_startup_selection_requires_supported_cli() {
+        assert!(!super::supports_scoped_selection("omp/19.6.0"));
+        assert!(super::supports_scoped_selection("omp/19.6.1"));
+        assert!(super::supports_scoped_selection("20.0.0"));
+    }
+
+    #[test]
+    fn fresh_binding_reports_only_committed_startup_selectors() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-startup-selector-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let fixture = concat!(
+            "{\"type\":\"model_change\",\"model\":\"provider/primary\",\"role\":\"default\"}\n",
+            "{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"high\"}\n",
+            "{\"type\":\"retry_fallback_applied\",\"from\":\"provider/primary\",\"to\":\"provider/backup:high\",\"role\":\"default\"}\n",
+            "{\"type\":\"thinking_level_change\",\"thinkingLevel\":null,\"configured\":null}\n",
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\"}}\n",
+            "{\"type\":\"model_change\",\"model\":\"unfinished"
+        );
+        fs::write(&path, fixture).unwrap();
+        let mut approvals = super::RuntimeApprovals::new(super::OffsetDateTime::now_utc());
+        let mut state = super::SessionRuntimeState::default();
+        let cursor = RuntimeWatchCursor::baseline(
+            fs::File::open(&path).unwrap(),
+            Some(&mut approvals),
+            Some(&mut state),
+        )
+        .unwrap();
+        assert!(cursor.initial_history_complete);
+        assert!(state.model.is_none());
+        assert!(state.thinking_reset);
+        assert!(state.thinking_level.is_none());
+        assert!(!cursor.line.is_empty());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn runtime_lines_report_model_role_and_configured_thinking() {
         let payload = concat!(
             "{\"type\":\"custom_message\",\"content\":\"ignored\"}\n",
@@ -8835,16 +9587,26 @@ mod tests {
         let mut overflow = false;
         let mut events = Vec::new();
 
-        feed_runtime_lines(&payload[..split], &mut line, &mut overflow, |candidate| {
-            if let Some(event) = runtime_event_from_line("terminal-1", candidate) {
-                events.push(event);
-            }
-        });
-        feed_runtime_lines(&payload[split..], &mut line, &mut overflow, |candidate| {
-            if let Some(event) = runtime_event_from_line("terminal-1", candidate) {
-                events.push(event);
-            }
-        });
+        feed_runtime_lines(
+            &payload[..split],
+            &mut line,
+            &mut overflow,
+            |candidate, _| {
+                if let Some(event) = runtime_event_from_line("terminal-1", candidate) {
+                    events.push(event);
+                }
+            },
+        );
+        feed_runtime_lines(
+            &payload[split..],
+            &mut line,
+            &mut overflow,
+            |candidate, _| {
+                if let Some(event) = runtime_event_from_line("terminal-1", candidate) {
+                    events.push(event);
+                }
+            },
+        );
 
         assert_eq!(events.len(), 3);
         assert_eq!(events[0].kind, PtyRuntimeEventKind::ModelChange);
@@ -9465,7 +10227,7 @@ mod tests {
             &mut cursor,
             filter.as_ref(),
             None,
-            &mut |line| {
+            &mut |line, _| {
                 let value = serde_json::from_slice::<serde_json::Value>(line)
                     .expect("recovered line should stay valid JSON");
                 ids.push(

@@ -590,6 +590,7 @@ export interface CodexSessionSummary {
 
 export interface TerminalStarted {
   terminalId: string
+  scopedSelection?: boolean
   toolApprovalScope?: number
   processId: number | null
   cwd: string
@@ -641,9 +642,23 @@ export interface TerminalCapture {
   droppedBytes: number
 }
 
+export type PtySelectionEvent = { terminalId: string; scope: number } & (
+  | { kind: "invalidated" }
+  | {
+      kind: "snapshot"
+      sessionPath: string
+      through: number
+      state: Pick<
+        TerminalRuntime,
+        "modelRole" | "thinkingLevel" | "configuredThinkingLevel" | "thinkingReset"
+      > & { model: string | null }
+    }
+)
+
 export interface PtySessionEvent {
   terminalId: string
   toolApprovalScope?: number
+  selectorBinding?: "fresh" | "restored" | "handoff"
   runtimeSnapshotEnd?: number
   session: SessionSummary
 }
@@ -665,6 +680,8 @@ export type PtyRuntimeEventKind =
 
 export interface PtyRuntimeEvent {
   terminalId: string
+  selectorThrough?: number
+  selectorGeneration?: number
   kind: PtyRuntimeEventKind
   model: string | null
   modelRole: string | null
@@ -722,6 +739,12 @@ export interface TerminalTab {
   kind: "agent" | "utility"
   switching: boolean
   switchRecovery: SwitchInputRecoveryMetadata | null
+  selection?: {
+    phase: "waiting" | "requested" | "fresh" | "bound" | "changing" | "temporary"
+    requested?: StartupModelSelection
+    through?: number
+    generation?: number
+  }
   requestedStartupModel?: StartupModelSelection
   startupPresetAutoSeen?: boolean
   currentModel?: string

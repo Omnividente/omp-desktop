@@ -1,6 +1,6 @@
-import { splitSelector } from "./ModelPicker"
+import { normalizeThinkingLevel, splitSelector, thinkingOptionsForModel } from "./ModelPicker"
 import { catalogModelForSelector } from "./modelPassportMetadata"
-import type { OmpModelInfo } from "./types"
+import type { OmpModelInfo, OmpConfigSnapshot, TerminalTab, PtySelectionEvent } from "./types"
 
 // Catalog identity for the controls, not proof of the runtime's effective model.
 export function sessionModelSelection(models: OmpModelInfo[], selector: string) {
@@ -19,5 +19,129 @@ export function sessionModelSelection(models: OmpModelInfo[], selector: string) 
     model,
     base: model?.selector ?? (literal ? selector : configured.base),
     thinking: literal ? null : configured.thinking,
+  }
+}
+
+/** Display and relative PTY input must resolve from the same model and level. */
+export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSnapshot) {
+  const scoped = tab.selection
+  const requested = tab.requestedStartupModel
+  const chatModels = ompConfig.models.filter((model) => (model.kind ?? "chat") === "chat")
+  const defaultSelector = ompConfig.roles.find((role) => role.role === "default")?.selector ?? ""
+  const selector =
+    scoped?.phase === "temporary"
+      ? ""
+      : (tab.currentModel ??
+        scoped?.requested?.selector ??
+        (scoped ? "" : (requested?.selector ?? defaultSelector)))
+  const { model: selectedModel, base, thinking } = sessionModelSelection(chatModels, selector)
+  const exact = !!selectedModel?.available && selectedModel.selector === selector
+  const baseModel = base
+  const thinkingOptions = thinkingOptionsForModel(selectedModel)
+  const reported = tab.currentThinkingConfigured ?? tab.currentThinking
+  const preferredThinking =
+    reported ??
+    (scoped
+      ? null
+      : ((!tab.currentModel ? requested?.thinkingLevel : null) ??
+        thinking ??
+        ompConfig.defaultThinkingLevel))
+  const currentThinking = scoped
+    ? (preferredThinking ?? null)
+    : normalizeThinkingLevel(preferredThinking, thinkingOptions, ompConfig.defaultThinkingLevel)
+  const resumeUnconfirmed = !!tab.resumeModelUnconfirmed
+  const unconfirmedStartupPersistent =
+    !scoped &&
+    reported == null &&
+    !tab.currentThinkingReset &&
+    (preferredThinking === "persistent" ||
+      (requested?.thinkingLevel ??
+        sessionModelSelection(chatModels, defaultSelector).thinking ??
+        ompConfig.defaultThinkingLevel) === "persistent")
+  const thinkingUnconfirmed = !!(
+    tab.currentThinkingReset ||
+    unconfirmedStartupPersistent ||
+    resumeUnconfirmed ||
+    (!scoped && requested && reported == null && !requested.thinkingLevel) ||
+    (scoped &&
+      (!tab.sessionPath ||
+        !tab.currentModel ||
+        !baseModel ||
+        !exact ||
+        !currentThinking ||
+        selectedModel.reasoning === false ||
+        !thinkingOptions.includes(currentThinking)))
+  )
+  const currentModel =
+    resumeUnconfirmed || (scoped && (!tab.sessionPath || !tab.currentModel))
+      ? null
+      : baseModel || null
+  return {
+    chatModels,
+    baseModel,
+    selectedModel,
+    thinkingOptions,
+    preferredThinking,
+    currentThinking,
+    thinkingUnconfirmed,
+    unconfirmedStartupPersistent,
+    resumeUnconfirmed,
+    sourceModel: currentModel,
+    sourceThinking: thinkingUnconfirmed ? null : (tab.currentThinking ?? currentThinking),
+    sourceConfigured: thinkingUnconfirmed ? null : (reported ?? currentThinking),
+  }
+}
+
+export function clearSessionSelection(
+  tab: TerminalTab,
+  phase: "fresh" | "bound" | "changing",
+): TerminalTab {
+  return {
+    ...tab,
+    selection: { phase },
+    firstVerifiedSwitch: undefined,
+    currentModel: undefined,
+    currentModelRole: undefined,
+    currentThinking: undefined,
+    currentThinkingConfigured: undefined,
+    currentThinkingReset: undefined,
+    ...(phase === "fresh"
+      ? {}
+      : {
+          requestedStartupModel: undefined,
+          startupPresetAutoSeen: undefined,
+          resumeModelUnconfirmed: undefined,
+        }),
+  }
+}
+
+export function applySessionSelection(tab: TerminalTab, event: PtySelectionEvent): TerminalTab {
+  if (
+    tab.id !== event.terminalId ||
+    tab.toolApprovalScope !== event.scope ||
+    tab.status !== "running"
+  )
+    return tab
+  if (event.kind === "invalidated") return clearSessionSelection(tab, "changing")
+  if (event.kind !== "snapshot") return tab
+  if (
+    (tab.selection?.phase !== "fresh" &&
+      !(tab.selection?.phase === "bound" && tab.firstVerifiedSwitch?.path === event.sessionPath)) ||
+    (tab.selection?.through !== undefined && tab.selection.through >= event.through) ||
+    tab.sessionPath !== event.sessionPath ||
+    (tab.firstVerifiedSwitch?.path === event.sessionPath &&
+      tab.firstVerifiedSwitch.through >= event.through)
+  )
+    return tab
+  const state = event.state
+  return {
+    ...tab,
+    selection: { phase: "bound", through: event.through },
+    firstVerifiedSwitch: undefined,
+    currentModel: state.model ?? undefined,
+    currentModelRole: state.modelRole,
+    currentThinking: state.thinkingLevel,
+    currentThinkingConfigured: state.configuredThinkingLevel,
+    currentThinkingReset: state.thinkingReset,
   }
 }

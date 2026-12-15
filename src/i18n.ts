@@ -1058,6 +1058,10 @@ export const UI_TEXT = {
     thinkingPersistent: "Длительное рассуждение",
     thinkingAuto: "Автоматически",
     sessionModel: "Модель текущей сессии",
+    awaitingSessionModel: "Модель не подтверждена",
+    requestedSessionThinking: "Запрошен: {level}",
+    startupThinkingUnconfirmedHint:
+      "Уровень ещё не подтверждён. Задайте его в терминале или в пресете запуска новой сессии.",
     requestedSessionModel: "Запрошена: {model}",
     requestedSessionModelHint: "Запрошенная модель ещё не подтверждена. Проверьте её в терминале.",
     resumeOtherProfile: "Профиль сессии: {profile}. Проверяйте и меняйте модель в терминале.",
@@ -2493,6 +2497,10 @@ export const UI_TEXT = {
     thinkingPersistent: "Sustained reasoning",
     thinkingAuto: "Automatic",
     sessionModel: "Current session model",
+    awaitingSessionModel: "Model not confirmed",
+    requestedSessionThinking: "Requested: {level}",
+    startupThinkingUnconfirmedHint:
+      "The level is not confirmed yet. Set it in the terminal or in a launch preset for a new session.",
     requestedSessionModel: "Requested: {model}",
     requestedSessionModelHint: "The requested model is not confirmed. Check the terminal.",
     resumeOtherProfile: "Session profile: {profile}. Check or change the model in the terminal.",
@@ -3879,6 +3887,10 @@ export const UI_TEXT = {
     thinkingPersistent: "持续推理",
     thinkingAuto: "自动",
     sessionModel: "当前会话模型",
+    awaitingSessionModel: "尚未确认模型",
+    requestedSessionThinking: "已请求：{level}",
+    startupThinkingUnconfirmedHint:
+      "推理级别尚未确认。请在终端中设置，或在新会话的启动预设中指定。",
     requestedSessionModel: "已请求：{model}",
     requestedSessionModelHint: "尚未确认请求的模型，请查看终端。",
     resumeOtherProfile: "会话配置档案：{profile}。请在终端查看或更改模型。",

@@ -90,6 +90,7 @@ export type PendingRuntimeTab = Pick<TerminalTab, "id"> &
   Partial<
     Pick<
       TerminalTab,
+      | "selection"
       | "currentModel"
       | "currentModelRole"
       | "resumeModelUnconfirmed"
@@ -111,6 +112,15 @@ export function isWaitingForToolApproval(tab: TerminalTab): boolean {
   )
 }
 
+export function selectorFollows(event: PtyRuntimeEvent, through?: number, generation = 0) {
+  const next = event.selectorGeneration ?? 0
+  return (
+    event.selectorThrough === undefined ||
+    next > generation ||
+    (next === generation && (through === undefined || event.selectorThrough > through))
+  )
+}
+
 export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
   tab: T,
   event: PtyRuntimeEvent,
@@ -127,16 +137,49 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
     return { ...tab, toolApprovalPendingScope: event.kind === "toolApprovalPending" ? scope : null }
   }
 
+  const selectorEvent =
+    event.kind === "modelChange" ||
+    event.kind === "thinkingLevelChange" ||
+    event.kind === "retryFallbackApplied"
+  if (
+    selectorEvent &&
+    (tab.selection?.phase === "changing" ||
+      (event.toolApprovalScope !== undefined &&
+        tab.toolApprovalScope !== undefined &&
+        tab.toolApprovalScope !== event.toolApprovalScope) ||
+      !selectorFollows(event, tab.selection?.through, tab.selection?.generation))
+  )
+    return tab
+  const scoped = !!tab.selection || event.selectorThrough !== undefined
+  // A retry can report the default role even when its model is temporary.
+  // Keep the incident, never feed this model or another model's effort into a command.
+  const temporary =
+    scoped &&
+    (event.kind === "retryFallbackApplied" ||
+      (event.kind === "modelChange" &&
+        (event.resolvedModelIsFallback === true || event.modelRole === "fallback")) ||
+      (event.kind === "thinkingLevelChange" && tab.selection?.phase === "temporary"))
+
   const thinkingReset =
     event.kind === "thinkingLevelChange" &&
     event.thinkingLevel === null &&
     event.configuredThinkingLevel === null
   return {
     ...tab,
+    ...(selectorEvent && scoped
+      ? {
+          selection: {
+            phase: temporary ? "temporary" : "bound",
+            through: event.selectorThrough,
+            generation: event.selectorGeneration,
+          },
+        }
+      : {}),
     currentModel: event.model ?? tab.currentModel,
     ...(event.model && tab.resumeModelUnconfirmed ? { resumeModelUnconfirmed: false } : {}),
-    currentModelRole:
-      event.model === null
+    currentModelRole: temporary
+      ? "fallback"
+      : event.model === null
         ? tab.currentModelRole
         : event.kind === "retryFallbackApplied"
           ? (event.fallbackRole ?? event.modelRole ?? tab.currentModelRole)
@@ -146,6 +189,14 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
     currentThinkingConfigured: thinkingReset
       ? null
       : (event.configuredThinkingLevel ?? tab.currentThinkingConfigured),
+    ...(selectorEvent &&
+    (temporary || (event.kind === "modelChange" && tab.selection?.phase === "temporary"))
+      ? {
+          currentThinking: undefined,
+          currentThinkingConfigured: undefined,
+          currentThinkingReset: undefined,
+        }
+      : {}),
     activity: event.activity ?? tab.activity,
     // A completion must survive thinking -> idle events batched into one React render.
     completedResponseVersion:

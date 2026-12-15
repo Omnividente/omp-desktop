@@ -294,6 +294,8 @@ export function switchTerminal(
   currentThinking: string | null,
   currentThinkingConfigured: string | null,
   currentThinkingReset = false,
+  expectedScope?: number,
+  expectedGeneration = 0,
 ): Promise<TerminalRuntime> {
   return invoke("switch_terminal", {
     request: {
@@ -305,6 +307,8 @@ export function switchTerminal(
       currentThinking,
       currentThinkingConfigured,
       ...(currentThinkingReset && { currentThinkingReset }),
+      ...(expectedScope !== undefined && { expectedScope }),
+      ...(expectedGeneration && { expectedGeneration }),
     },
   })
 }
@@ -332,9 +336,11 @@ export function discardSwitchInputRecovery(
 export function setTerminalPrimaryProviderPin(
   terminalId: string,
   pinned: boolean,
+  expectedScope?: number,
+  expectedGeneration = 0,
 ): Promise<TerminalStarted> {
   return invoke("set_terminal_primary_provider_pin", {
-    request: { terminalId, pinned },
+    request: { terminalId, pinned, expectedScope, expectedGeneration },
   })
 }
 

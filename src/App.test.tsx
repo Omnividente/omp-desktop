@@ -24,6 +24,7 @@ import type {
   OmpConfigSnapshot,
   SingleInstanceEvent,
   PtySessionEvent,
+  PtySelectionEvent,
   PtyRuntimeEvent,
   PtyExitEvent,
   TerminalStarted,
@@ -1240,6 +1241,479 @@ describe("App lifecycle serialization", () => {
         },
       })
   }
+
+  describe("scoped startup selectors", () => {
+    const launch = { ...started, toolApprovalScope: 1, scopedSelection: true }
+    const initialModel = "provider/Initial"
+    const session = { ...bootstrap.sessions[0], model: "provider/Initial", thinkingLevel: "medium" }
+    const binding = {
+      terminalId: started.terminalId,
+      toolApprovalScope: 2,
+      session,
+      selectorBinding: "fresh",
+      runtimeSnapshotEnd: 100,
+    } as const
+    const selected = {
+      model: "provider/Actual",
+      modelRole: "default",
+      thinkingLevel: "high",
+      configuredThinkingLevel: "high",
+    }
+    const observation = {
+      kind: "snapshot",
+      terminalId: started.terminalId,
+      scope: 2,
+      sessionPath: session.filePath,
+      through: 110,
+      state: selected,
+    } as const
+    function catalog() {
+      const fixture = config("Initial")
+      fixture.models[0].thinking = ["minimal", "low", "medium", "high"]
+      fixture.models.push({
+        ...fixture.models[0],
+        id: "Actual",
+        selector: selected.model,
+        name: "Actual",
+      })
+      return fixture
+    }
+    const model = () => element<HTMLSelectElement>(".session-model-select")
+    const effort = () => element<HTMLSelectElement>(".session-thinking-select")
+    const pair = () => [model().value, effort().value]
+    function emit(event: "pty-selection", payload: PtySelectionEvent): Promise<void>
+    function emit(event: "pty-session", payload: PtySessionEvent): Promise<void>
+    async function emit(event: string, payload: PtySelectionEvent | PtySessionEvent) {
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === event)![1] as EventCallback<typeof payload>
+      await act(async () => receive({ event, id: 1, payload }))
+    }
+    async function choose(control: HTMLSelectElement, value: string) {
+      await act(async () => {
+        control.value = value
+        control.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+    }
+    beforeEach(() => {
+      vi.mocked(api.startTerminal).mockResolvedValue(launch)
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(catalog())
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        runtime: { ...bootstrap.runtime, ompVersion: "omp/19.6.1" },
+      })
+    })
+    async function start() {
+      await act(async () => root.render(<App />))
+      await act(async () => element(".new-session-button").click())
+    }
+    it.each(["before", "after"])(
+      "waits for OMP evidence when the catalogue arrives %s launch ACK",
+      async (order) => {
+        const pending = deferred<TerminalStarted>(),
+          loading = deferred<OmpConfigSnapshot>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        vi.mocked(api.loadOmpConfig).mockReturnValue(loading.promise)
+        await start()
+        if (order === "before") await act(async () => loading.resolve(catalog()))
+        await act(async () => pending.resolve(launch))
+        if (order === "after") await act(async () => loading.resolve(catalog()))
+        expect(pair()).toEqual(["", ""])
+        expect(model().disabled).toBe(false)
+        expect(effort().disabled).toBe(true)
+        await choose(effort(), "high")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        expect(
+          invokeMock.mock.calls.some(
+            ([cmd]) => cmd === "write_terminal" || cmd === "write_terminal_binary",
+          ),
+        ).toBe(false)
+        await emit("pty-session", binding)
+        expect(effort().disabled).toBe(true)
+        await emit("pty-selection", {
+          ...observation,
+          state: {
+            ...selected,
+            model: initialModel,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+          },
+        })
+        expect(pair()).toEqual([initialModel, "medium"])
+        expect(effort().disabled).toBe(false)
+        vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+          ...selected,
+          terminalId: started.terminalId,
+          model: initialModel,
+          sessionPath: session.filePath,
+          verifiedThrough: 200,
+        })
+        await choose(effort(), "high")
+        expect(api.switchTerminal).toHaveBeenCalledExactlyOnceWith(
+          started.terminalId,
+          initialModel,
+          "high",
+          expect.arrayContaining(["medium", "high"]),
+          initialModel,
+          "medium",
+          "medium",
+          false,
+          2,
+          0,
+        )
+        expect(pair()).toEqual([initialModel, "high"])
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      },
+    )
+    it.each(["before", "after"])(
+      "observes only the first fresh transcript %s launch ACK",
+      async (order) => {
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await start()
+        if (order === "after") {
+          await act(async () => pending.resolve(launch))
+          await emit("pty-selection", { ...observation, scope: 55 })
+          expect(pair()).toEqual(["", ""])
+          expect(effort().disabled).toBe(true)
+        }
+        await emit("pty-session", binding)
+        await emit("pty-selection", { ...observation, sessionPath: "other" })
+        await emit("pty-selection", observation)
+        if (order === "before") await act(async () => pending.resolve(launch))
+        expect(pair()).toEqual([selected.model, "high"])
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      },
+    )
+    it.each(["high", null])(
+      "shows the explicit launch request with effort %s, not an actual setting",
+      async (thinkingLevel) => {
+        const request = { selector: initialModel, thinkingLevel }
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          settings: {
+            ...bootstrap.settings,
+            workspaceLaunchPresets: { project: [{ name: "Explicit", model: request }] },
+          },
+        })
+        await act(async () => root.render(<App />))
+        await act(async () => element(".project-preset-actions button").click())
+        expect(vi.mocked(api.startTerminal).mock.calls[0][6]).toEqual(request)
+        expect(pair()).toEqual([request.selector, ""])
+        expect(model().selectedOptions[0].textContent).toMatch(/Запрошена/)
+        expect(effort().selectedOptions[0].textContent).toMatch(
+          thinkingLevel ? /Запрошен/ : /Не подтверждён/,
+        )
+        expect(effort().disabled).toBe(true)
+        await choose(effort(), "medium")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+          ...selected,
+          terminalId: started.terminalId,
+        })
+        await choose(model(), selected.model)
+        expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(1, 7)).toEqual([
+          selected.model,
+          null,
+          expect.any(Array),
+          null,
+          null,
+          null,
+        ])
+        expect(effort().value).toBe("")
+        expect(effort().disabled).toBe(true)
+      },
+    )
+
+    it.each(["newer snapshot", "older snapshot", "older ACK", "newer ACK"])(
+      "honours the first binding watermark: %s",
+      async (order) => {
+        await start()
+        const pending = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+        vi.mocked(api.switchTerminal).mockReturnValueOnce(pending.promise)
+        await choose(model(), selected.model)
+        const snapshotWins = order === "newer snapshot" || order === "older ACK"
+        const ack = () =>
+          act(async () =>
+            pending.resolve({
+              ...selected,
+              terminalId: started.terminalId,
+              sessionPath: session.filePath,
+              verifiedThrough: 200,
+            }),
+          )
+        const observe = () =>
+          emit("pty-selection", {
+            ...observation,
+            through: snapshotWins ? 301 : 110,
+            state: { ...selected, model: initialModel },
+          })
+        if (order.endsWith("ACK")) {
+          await emit("pty-session", binding)
+          await observe()
+          await ack()
+        } else {
+          await ack()
+          await emit("pty-session", binding)
+          await observe()
+        }
+        expect(pair()).toEqual([snapshotWins ? initialModel : selected.model, "high"])
+      },
+    )
+    it("orders live changes around a held switch ACK and permits a rewritten transcript", async () => {
+      await start()
+      await emit("pty-session", binding)
+      await emit("pty-selection", observation)
+      const pending = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+      vi.mocked(api.switchTerminal).mockReturnValueOnce(pending.promise)
+      await choose(effort(), "medium")
+      const scheduler = runtimeScheduler()
+      const change = (level: string, through: number, reset = false) =>
+        runtimeInput()({
+          kind: "thinkingLevelChange",
+          activity: null,
+          toolApprovalScope: 2,
+          thinkingLevel: level,
+          configuredThinkingLevel: level,
+          selectorThrough: through,
+          selectorGeneration: reset ? 1 : 0,
+        })
+      await act(async () => change("low", 260))
+      await act(async () =>
+        pending.resolve({
+          ...selected,
+          terminalId: started.terminalId,
+          thinkingLevel: "medium",
+          configuredThinkingLevel: "medium",
+          sessionPath: session.filePath,
+          verifiedThrough: 200,
+        }),
+      )
+      await act(async () => scheduler.flush())
+      expect(pair()).toEqual([selected.model, "low"])
+      await act(async () => {
+        change("high", 150, true)
+        scheduler.flush()
+      })
+      expect(pair()).toEqual([selected.model, "high"])
+    })
+    it.each(["unavailable", "duplicate", "unsupported"])(
+      "rejects an observed effort without a usable exact catalogue model: %s",
+      async (reason) => {
+        const c = catalog()
+        if (reason === "unavailable") c.models[0].available = false
+        if (reason === "duplicate") c.models.push({ ...c.models[0], selector: "provider/INITIAL" })
+        if (reason === "unsupported") c.models[0].thinking = ["low", "high"]
+        vi.mocked(api.loadOmpConfig).mockResolvedValue(c)
+        await start()
+        await emit("pty-session", binding)
+        await emit("pty-selection", {
+          ...observation,
+          state: {
+            ...selected,
+            model: initialModel,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+          },
+        })
+        expect(effort().disabled).toBe(true)
+        await choose(effort(), "high")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+      },
+    )
+    it("switches only the model before a preset reports its actual model and level", async () => {
+      await start()
+      vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+        ...selected,
+        terminalId: started.terminalId,
+      })
+      expect(pair()).toEqual(["", ""])
+      await choose(model(), selected.model)
+      expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(1, 7)).toEqual([
+        selected.model,
+        null,
+        expect.any(Array),
+        null,
+        null,
+        null,
+      ])
+      expect(pair()).toEqual([selected.model, ""])
+      expect(effort().disabled).toBe(true)
+    })
+    it("rejects a first path ACK after A → B → the same A, even with an older history watermark", async () => {
+      await start()
+      const pending = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+      vi.mocked(api.switchTerminal).mockReturnValueOnce(pending.promise)
+      await choose(model(), selected.model)
+      await emit("pty-session", binding)
+      await emit("pty-session", {
+        ...binding,
+        toolApprovalScope: 3,
+        selectorBinding: "handoff",
+        session: { ...session, id: "B", filePath: "B.jsonl" },
+      })
+      await emit("pty-session", { ...binding, toolApprovalScope: 4, selectorBinding: "handoff" })
+      await act(async () =>
+        pending.resolve({
+          ...selected,
+          terminalId: started.terminalId,
+          sessionPath: session.filePath,
+          verifiedThrough: 200,
+        }),
+      )
+      expect(pair()).toEqual(["", ""])
+      expect(effort().disabled).toBe(true)
+      expect(model().disabled).toBe(false)
+    })
+    it("rejects stale reset packets and old-file ACKs even when the new offset is smaller", async () => {
+      await start()
+      await emit("pty-session", binding)
+      await emit("pty-selection", observation)
+      const pending = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+      vi.mocked(api.switchTerminal).mockReturnValueOnce(pending.promise)
+      await choose(effort(), "medium")
+      const scheduler = runtimeScheduler()
+      const change = (level: string, offset: number, generation = 1) =>
+        runtimeInput()({
+          kind: "thinkingLevelChange",
+          activity: null,
+          toolApprovalScope: 2,
+          thinkingLevel: level,
+          configuredThinkingLevel: level,
+          selectorThrough: offset,
+          selectorGeneration: generation,
+        })
+      await act(async () => {
+        change("low", 90)
+        change("high", 120)
+        change("low", 90)
+        change("low", 350, 0)
+        scheduler.flush()
+      })
+      expect(pair()).toEqual([selected.model, "high"])
+      await act(async () =>
+        pending.resolve({
+          ...selected,
+          terminalId: started.terminalId,
+          thinkingLevel: "medium",
+          configuredThinkingLevel: "medium",
+          sessionPath: session.filePath,
+          verifiedThrough: 200,
+        }),
+      )
+      expect(pair()).toEqual([selected.model, "high"])
+      await act(async () => element(".primary-provider-pin").click())
+      expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledWith(started.terminalId, true, 2, 1)
+    })
+    it.each(["retryFallbackApplied", "modelChange"] as const)(
+      "never borrows a default from a temporary %s",
+      async (kind) => {
+        await start()
+        await emit("pty-session", binding)
+        await emit("pty-selection", {
+          ...observation,
+          state: {
+            ...selected,
+            model: initialModel,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+          },
+        })
+        const scheduler = runtimeScheduler()
+        await act(async () => {
+          runtimeInput()({
+            kind,
+            model: selected.model,
+            activity: null,
+            toolApprovalScope: 2,
+            selectorThrough: 160,
+            modelRole: "default",
+            fallbackRole: "default",
+            fallbackTo: selected.model + ":high",
+            resolvedModelIsFallback: kind === "modelChange",
+          })
+          runtimeInput()({ kind: "activity", activity: "idle" })
+          scheduler.flush()
+        })
+        expect(pair()).toEqual(["", ""])
+        expect(effort().disabled).toBe(true)
+        await act(async () => element(".primary-provider-pin").click())
+        expect(api.setTerminalPrimaryProviderPin).not.toHaveBeenCalled()
+        vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+          ...selected,
+          terminalId: started.terminalId,
+          sessionPath: session.filePath,
+          verifiedThrough: 210,
+        })
+        await choose(model(), initialModel)
+        expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(1, 7)).toEqual([
+          initialModel,
+          null,
+          expect.any(Array),
+          null,
+          null,
+          null,
+        ])
+      },
+    )
+    it("does not resurrect A after /new, a late switch ACK, or a stale watcher", async () => {
+      await start()
+      await emit("pty-session", binding)
+      await emit("pty-selection", observation)
+      const pending = deferred<Awaited<ReturnType<typeof api.switchTerminal>>>()
+      vi.mocked(api.switchTerminal).mockReturnValueOnce(pending.promise)
+      await choose(effort(), "medium")
+      await emit("pty-selection", { kind: "invalidated", terminalId: started.terminalId, scope: 2 })
+      expect(pair()).toEqual(["", ""])
+      expect(model().disabled).toBe(true)
+      await act(async () =>
+        pending.resolve({
+          ...selected,
+          terminalId: started.terminalId,
+          sessionPath: session.filePath,
+          verifiedThrough: 200,
+        }),
+      )
+      await emit("pty-session", {
+        ...binding,
+        toolApprovalScope: 3,
+        selectorBinding: "handoff",
+        session: { ...session, id: "B", filePath: "B.jsonl" },
+      })
+      await emit("pty-selection", observation)
+      const scheduler = runtimeScheduler()
+      await act(async () => {
+        runtimeInput()({
+          kind: "modelChange",
+          model: selected.model,
+          activity: null,
+          toolApprovalScope: 2,
+          selectorThrough: 300,
+        })
+        scheduler.flush()
+      })
+      expect(pair()).toEqual(["", ""])
+      expect(model().disabled).toBe(false)
+      expect(effort().disabled).toBe(true)
+      expect(api.switchTerminal).toHaveBeenCalledTimes(1)
+    })
+    it.each(["explicit", "automatic"])(
+      "does not replay a startup snapshot over %s resume",
+      async (mode) => {
+        if (mode === "explicit") {
+          vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [session] })
+          await mountAndResume()
+        } else {
+          await start()
+          await emit("pty-session", { ...binding, selectorBinding: "restored" })
+        }
+        await emit("pty-selection", { ...observation, scope: mode === "explicit" ? 1 : 2 })
+        expect(pair()).toEqual([initialModel, "medium"])
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+      },
+    )
+  })
 
   it.each([false, true])(
     "uses the new session file’s explicit effort state after rebind (prior reset: %s)",

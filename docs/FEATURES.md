@@ -64,7 +64,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Session search matches canonically equivalent Unicode (NFC) without rewriting persisted IDs, paths or titles. Recorded model intersects text search and uses the saved summary model, not every model in a dialogue. Expand all / Collapse all manage session chains; search and model filters disable these actions to preserve manual expansion.
 
-- A new terminal starts a normal OMP session in the project session directory configured by Desktop; OMP creates the JSONL file with its first assistant response. Switch models and thinking levels before that response through OMP's live controls without restarting the process or losing the input draft. Desktop picks up the runtime record when the file appears, without sending a synthetic model request. A late refresh from an older terminal does not reset a newer user-selected session or a selection from another terminal's event.
+- With OMP 19.6.1 and later, a new tab does not guess the model or reasoning level from saved configuration. Until OMP records the model and level in this session, the reasoning control is disabled. To set a level before the first response, use a launch preset with an explicit model and level, or select it in OMP’s terminal. A launch request is labeled “Requested” until confirmed. The model can also be selected separately without cycling the level.
+- After `/new`, Desktop clears the previous selection. If the new session does not report its model, the field stays unconfirmed. Desktop sends no synthetic message and does not restart the process. A late refresh from an older terminal cannot reset a newer selection.
 
 - Handoff transitions are tracked without restarting: the current session stays at the root of an expandable group, archived predecessors are nested below it, and search preserves the full lineage. Deep chains use iterative processing rather than recursive traversals.
 
