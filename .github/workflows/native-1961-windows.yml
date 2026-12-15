@@ -1,0 +1,568 @@
+name: Windows native OMP 19.6.1 startup selection
+on:
+  push:
+    branches: ['dot/proof-1961-windows']
+    paths: ['.github/workflows/native-1961-windows.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-1961-windows' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      PROOF_HEAD: '59f13291507f24ebc776a27b4a580630a28ea85e'
+      PROOF_APP_TREE: 'e2636926e6e7d760398550211f8c188539b11cdd'
+      PROOF_PARENT: 'd93e3be9c204a5fc0400416cf225944c6320a29d'
+      PROOF_CLI_SHA: '1404178962e67a778da5cbb4d83a4cae92e1e5cd56214caac8cd853fc1435107'
+    steps:
+      - name: Require disposable interactive VM and immutable application pin
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) { throw 'Interactive hosted runner required' }
+          if ($env:PROOF_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $env:PROOF_HEAD -eq $env:GITHUB_SHA) { throw 'Expected independent app commit' }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PROOF_HEAD }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify the application tree and build one debug binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:PROOF_HEAD -or (git rev-parse 'HEAD^{tree}').Trim() -cne $env:PROOF_APP_TREE) { throw 'Source identity mismatch' }
+          if ((git show -s --format=%P HEAD).Trim() -cne $env:PROOF_PARENT) { throw 'Unexpected app parent' }
+          $app = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
+          if ($app.identifier -cne 'com.ompdesk.desktop' -or $app.version -cne '0.11.5') { throw 'Unexpected app metadata' }
+          Write-Host "APP_CHECKOUT $env:PROOF_HEAD tree=$env:PROOF_APP_TREE parent=$env:PROOF_PARENT harness=$env:GITHUB_SHA"
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin omp-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --exit-code --quiet HEAD --
+          if ($LASTEXITCODE) { throw 'Tracked files changed during build' }
+      - name: Pin official standalone runtime (can1357/oh-my-pi asset 878345813)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $owned = Join-Path $env:RUNNER_TEMP 'owned-native-1961'
+          New-Item -ItemType Directory -Path $owned | Out-Null
+          Copy-Item src-tauri/target/debug/omp-desktop.exe (Join-Path $owned 'omp-desktop.exe')
+          $cli = Join-Path $owned 'omp-windows-x64.exe'
+          curl.exe -fsSL --retry 2 --max-time 180 --proto '=https' --proto-redir '=https' 'https://github.com/can1357/oh-my-pi/releases/download/v19.6.1/omp-windows-x64.exe' -o $cli
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $cli).Length -ne 331378944 -or (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash -ne $env:PROOF_CLI_SHA) { throw 'Runtime pin failed' }
+      - name: Exercise fresh project override and active preset on real ConPTY
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'native-1961.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, rename, readFile, writeFile, readdir, lstat } from "node:fs/promises";
+          import { createServer as httpServer } from "node:http";
+          import { createServer } from "node:net";
+          import { createHash } from "node:crypto";
+          import { join, normalize } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-native-1961");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(ownedRoot, "omp-windows-x64.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", "$ErrorActionPreference='Stop'; "+s], {encoding:"utf8", timeout:15000, stdio:["ignore","pipe","pipe"]}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          const same=(a,b)=>normalize(a).toLowerCase()===normalize(b).toLowerCase();
+          assert(same(process.env.APPDATA, folders.roaming) && same(process.env.LOCALAPPDATA, folders.local) && same(process.env.USERPROFILE, folders.home));
+          const sandbox=join(root,"selection-1961");
+          for(const p of [cfg,local,romp,join(folders.home,".codex"),sandbox])await assert.rejects(lstat(p),{code:"ENOENT"});
+          for(const key of ["PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE","OMP_EXECUTABLE","CODEX_HOME"])assert(!process.env[key],key);
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          const meta={appSha:process.env.PROOF_HEAD,appTree:process.env.PROOF_APP_TREE,proofSha:process.env.GITHUB_SHA};
+          let verifyOwner;
+          let child, socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},16000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true,awaitPromise:true});
+            assert(!obj.exceptionDetails,obj.exceptionDetails?.exception?.description ?? "Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await pause(150);
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(pass,env,project){
+            const server = createServer();
+            const port=24661+pass;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {cwd:project,env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(sandbox,"wv2-"+pass),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:"ignore"});
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+" -or $p.ExecutablePath -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-native-1961','omp-desktop.exe')) {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            verifyOwner=()=>ps(ownerScript)==="owned";
+            await wait("owned WebView2 listener",verifyOwner,90000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{redirect:"error",signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+
+          async function key(key,code,vk,{modifiers=0,text=""}={}) {
+            const spec={key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk,modifiers};
+            await send("Input.dispatchKeyEvent",{type:text?"keyDown":"rawKeyDown",...spec,...(text?{text,unmodifiedText:text}:{})});
+            await send("Input.dispatchKeyEvent",{type:"keyUp",...spec});
+          }
+          const enter=()=>key("Enter","Enter",13,{text:"\r"});
+          async function normalExit(){
+            stage="close owned Desktop";
+            assert(verifyOwner(),"lost owned loopback listener");
+            socket.close();
+            assert.equal(ps("$p=Get-Process -Id "+child.pid+" -ErrorAction Stop; "+
+              "if($p.Path -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-native-1961','omp-desktop.exe')){throw 'Wrong executable'}; "+
+              "if(!$p.CloseMainWindow() -or !$p.WaitForExit(10000)){throw 'Desktop did not close'}; 'closed'"),"closed");
+            for(let n=0;n<50 && child.exitCode===null;n++)await pause(50);
+            assert.equal(child.exitCode,0,"Desktop exit status");
+          }
+
+
+          // The standalone Bun runtime can spawn same-command descendants. A second root is not allowed.
+          const cliProcesses=()=>JSON.parse(ps([
+            "$items=@(Get-CimInstance Win32_Process -Filter \"Name='omp-windows-x64.exe'\" |",
+            "Where-Object { $_.CommandLine -match '--session-dir|--resume' } | ForEach-Object {",
+            "[pscustomobject]@{pid=$_.ProcessId; parent=$_.ParentProcessId; path=$_.ExecutablePath;",
+            "created=$_.CreationDate.ToUniversalTime().Ticks.ToString(); argv=$_.CommandLine} });",
+            "ConvertTo-Json -InputObject $items -Compress"
+          ].join(" ")));
+          const registered=()=>run(async()=>{
+            const data=await window.__TAURI_INTERNALS__.invoke("sample_resource_health",{workspacePath:null});
+            return data.processes.filter(p=>p.source==="omp").map(p=>({id:p.terminalId,pid:p.processId}));
+          });
+          async function identity(project,sessions){
+            const registry=await registered();
+            assert.equal(registry.length,1);
+            const items=cliProcesses();
+            const roots=items.filter(p=>p.parent===child.pid);
+            assert.equal(roots.length,1);
+            const main=roots[0];
+            assert.equal(registry[0].pid,main.pid);
+            assert(registry[0].id.startsWith("terminal-"+child.pid+"-"));
+            assert.match(main.created,/^\d{15,20}$/);
+            for(const item of items){
+              assert(same(item.path,omp));
+              let p=item;
+              for(let n=0;p && p.pid!==main.pid && n<items.length;n++)
+                p=items.find(r=>r.pid===p.parent);
+              assert(p?.pid===main.pid,"foreign CLI tree");
+            }
+            const args=main.argv.replaceAll('"',"").replaceAll("\\","/").toLowerCase();
+            const dir=p=>p.replaceAll("\\","/").toLowerCase();
+            assert(args.includes("--cwd "+dir(project)+" ") && args.includes("--session-dir "+dir(sessions)+"/"));
+            assert(!/--(resume|model|thinking|profile)(\s|=|$)/i.test(args));
+            return {id:registry[0].id,pid:main.pid,created:main.created,path:main.path.toLowerCase()};
+          }
+
+          function fixture(model){
+            const log={gets:0,posts:0,completed:0,bad:0,early:0,submitted:false,turnHigh:0};
+            const server=httpServer(async(req,res)=>{
+              try{
+                assert(req.socket.remoteAddress===host);
+                if(req.method==="GET"){
+                  log.gets++;
+                  res.writeHead(200,{"content-type":"application/json"});
+                  res.end('{"object":"list","data":[]}');
+                  return;
+                }
+                assert(req.method==="POST" && req.url==="/v1/chat/completions");
+                log.posts++;
+                if(!log.submitted)log.early++;
+                let body="";
+                req.setEncoding("utf8");
+                for await(const part of req){body+=part;assert(body.length<4*1024*1024);}
+                const data=JSON.parse(body);
+                assert.equal(data.model,model);
+                if(data.tools?.length && data.reasoning_effort==="high" &&
+                   data.messages?.some(m=>m.role==="user" && JSON.stringify(m.content).includes("synthetic-check")))log.turnHigh++;
+                res.writeHead(200,{"content-type":"text/event-stream"});
+                for(const [delta,finish_reason] of [[{role:"assistant",content:"synthetic-pass"},null],[{},"stop"]]){
+                  const chunk={id:"fixture",object:"chat.completion.chunk",created:1,model,choices:[{index:0,delta,finish_reason}]};
+                  res.write("data: "+JSON.stringify(chunk)+"\n\n");
+                }
+                res.end("data: [DONE]\n\n");
+                log.completed++;
+              }catch{log.bad++;res.writeHead(400);res.end();}
+            });
+            return {server,log};
+          }
+          async function histories(sessions){
+            const files=(await readdir(sessions,{recursive:true})).filter(f=>f.endsWith(".jsonl")).sort();
+            const docs=[];
+            for(const f of files){
+              const raw=await readFile(join(sessions,f),"utf8");
+              if(!raw.endsWith("\n"))return null;
+              const rows=raw.trim().split(/\r?\n/).filter(Boolean).map(s=>JSON.parse(s));
+              const list=type=>rows.filter(r=>r.type===type);
+              const messages=list("message").map(r=>r.message);
+              docs.push({id:list("session")[0]?.id,models:list("model_change").map(r=>r.model),
+                levels:list("thinking_level_change").map(r=>r.thinkingLevel),
+                presets:list("model_preset").map(r=>r.preset),
+                versions:[...new Set(rows.map(r=>r.runtime?.version).filter(Boolean))],
+                messages:messages.map(m=>[m.role,m.content.map(c=>c.text??"").join("")]),
+                provider:messages[1]?.provider,model:messages[1]?.model});
+            }
+            return docs;
+          }
+
+
+          async function observeStart(){
+            await wait("new session button",()=>run(()=>!!document.querySelector(".new-session-button:not(:disabled)") &&
+              !!window.__TAURI_INTERNALS__?.transformCallback));
+            assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+            assert.deepEqual(await registered(),[]);
+            assert.equal(cliProcesses().length,0);
+            assert(await run(async()=>{
+              const api=window.__TAURI_INTERNALS__, trace=window.proof={keys:[],events:[],samples:0,badNode:false,guessed:false};
+              for(const event of ["pty-session","pty-selection"]){
+                const handler=api.transformCallback(({payload:p})=>{
+                  trace.events.push({id:p.terminalId,kind:p.kind,binding:p.selectorBinding,
+                    session:p.session?.id,model:p.state?.model,level:p.state?.thinkingLevel});
+                });
+                await api.invoke("plugin:event|listen",{event,target:{kind:"Any"},handler});
+              }
+              let node;
+              document.addEventListener("keydown",ev=>trace.keys.push([ev.key,ev.isTrusted,!!node?.contains(ev.target)]),true);
+              window.observeSelection=()=>{
+                const root=document.querySelector(".xterm");
+                const m=document.querySelector(".session-model-select"),t=document.querySelector(".session-thinking-select");
+                const rows=document.querySelector(".xterm-rows")?.textContent?.replace(/\s+/g," ")??"";
+                return {one:!!root && root===node && document.querySelectorAll(".xterm").length===1 &&
+                    document.querySelectorAll(".terminal-tab").length===1,
+                  controls:!!(m?.getClientRects().length && t?.getClientRects().length),
+                  model:m?.value,label:m?.selectedOptions?.[0]?.textContent,
+                  effort:t?.value,level:t?.selectedOptions?.[0]?.textContent,locked:t?.disabled,blocked:m?.disabled,
+                  footer:/fixture[ -]?(base|selected)|fixture-local\/(base|selected)/i.test(rows)};
+              };
+              const sample=()=>{
+                node??=document.querySelector(".xterm");
+                if(node){
+                  const s=window.observeSelection();
+                  trace.samples++;
+                  if(!s.one)trace.badNode=true;
+                  if(!trace.keys.length && (s.model || s.effort))trace.guessed=true;
+                }
+                requestAnimationFrame(sample);
+              };
+              sample();
+              const b=document.querySelector(".new-session-button:not(:disabled)");
+              if(!b)return false;
+              b.click();return true;
+            }));
+          }
+          const snap=()=>run(()=>window.observeSelection());
+          const trace=()=>run(()=>window.proof);
+          const unknown=s=>s.model==="" && s.effort==="" && s.label==="Model not confirmed" && s.level==="Not confirmed" && s.locked;
+          async function typeLine(text,log){
+            assert(await run(()=>{
+              const input=document.querySelector(".xterm-helper-textarea");
+              if(!input)return false;
+              input.focus();return document.activeElement===input;
+            }));
+            const start=(await trace()).keys.length;
+            for(const c of text){
+              const special={"-":["Minus",189],"/":["Slash",191]};
+              const [code,vk]=special[c]??["Key"+c.toUpperCase(),c.toUpperCase().charCodeAt(0)];
+              await key(c,code,vk,{text:c});await pause(35);
+            }
+            if(log){
+              assert.equal(log.posts,0);assert.equal(log.bad,0);
+              log.submitted=true;
+            }
+            await enter();
+            const keys=(await trace()).keys.slice(start);
+            assert.deepEqual(keys.map(k=>k[0]),[...text,"Enter"]);
+            assert(keys.every(k=>k[1] && k[2]));
+          }
+          async function turn(sessions,prompt,count){
+            return wait("one completed synthetic turn "+count,async()=>{
+              const docs=await histories(sessions);
+              if(!docs || docs.length<count || docs.at(-1).messages.length<2)return false;
+              assert.equal(docs.length,count);
+              assert.deepEqual(docs.at(-1).messages,[["user",prompt],["assistant","synthetic-pass"]]);
+              return docs;
+            },45000);
+          }
+
+          const globalConfig=`modelRoles:
+            default: fixture-local/base
+          defaultThinkingLevel: medium
+          modelPreset: deep
+          modelPresets:
+            deep:
+              modelRoles:
+                default: fixture-local/selected
+              defaultThinkingLevel: high
+          startup:
+            setupWizard: false
+            showSplash: false
+            checkUpdate: false
+            changelogMode: hidden
+          marketplace:
+            autoUpdate: "off"
+          `;
+          const modelConfig=`providers:
+            fixture-local:
+              baseUrl: http://127.0.0.1:PORT/v1
+              api: openai-completions
+              apiKey: FIXTURE_KEY
+              models:
+                - id: base
+                  name: Fixture Base
+                  reasoning: true
+                  contextWindow: 16000
+                  maxTokens: 2000
+                - id: selected
+                  name: Fixture Selected
+                  reasoning: true
+                  contextWindow: 16000
+                  maxTokens: 2000
+          `;
+
+          const digest=async p=>createHash("sha256").update(await readFile(p)).digest("hex");
+          const onlySystem=/^(SystemRoot|WINDIR|SystemDrive|COMSPEC|TEMP|TMP|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|ProgramFiles(?:\(x86\))?|ProgramW6432|ProgramData|PUBLIC|USERNAME|USERDOMAIN|COMPUTERNAME|OS|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|PATH|PATHEXT)$/i;
+          const cleanEnv=Object.fromEntries(Object.entries(process.env).filter(([k])=>onlySystem.test(k)));
+          const write=(file,data)=>writeFile(file,data,{flag:"wx"});
+          async function prepare(pass,port){
+            const project=join(sandbox,"Workspace-"+pass),agent=join(romp,"agent");
+            const sessions=join(agent,"sessions"),codex=join(sandbox,"codex-"+pass);
+            for(const p of [cfg,romp,project,agent,sessions,codex,join(codex,"sessions")])await mkdir(p);
+            await write(join(cfg,"settings.json"),JSON.stringify({ompExecutable:omp,sessionRoot:sessions,
+              language:"en",railMode:"expanded",lastWorkspace:project,recentWorkspaces:[project]}));
+            await write(join(agent,"config.yml"),globalConfig);
+            await write(join(agent,"models.yml"),modelConfig.replace(":PORT/",":"+port+"/"));
+            if(!pass){
+              await mkdir(join(project,".omp"));
+              await write(join(project,".omp","config.yml"),"modelPreset: null\n");
+            }
+            // No runner credentials, provider accounts, runtime self-update or external model endpoint.
+            const env={...cleanEnv,PI_CODING_AGENT_DIR:agent,CODEX_HOME:codex,NO_UPDATE_NOTIFIER:"1",
+              HTTPS_PROXY:"http://127.0.0.1:1",HTTP_PROXY:"http://127.0.0.1:1",NO_PROXY:"localhost,127.0.0.1,::1"};
+            const version=execFileSync(omp,["--version"],{env,cwd:project,timeout:20000,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
+            assert.match(version,/(^|[^\d.])19\.6\.1($|[^\d.])/);
+            return {project,agent,sessions,env};
+          }
+          async function archiveOwned(){
+            // Move only the two formerly absent directories created by prepare(), within each volume.
+            for(const dir of [cfg,romp]){
+              const target=dir+"-synthetic-1961-plain";
+              await assert.rejects(lstat(target),{code:"ENOENT"});
+              for(let i=0;;i++){
+                try{await rename(dir,target);break;}
+                catch(e){if(i>20 || !["EPERM","EBUSY","EACCES"].includes(e.code))throw e;await pause(250);}
+              }
+            }
+          }
+
+
+          async function exercise(pass){
+            const active=pass===1,expected=active?"selected":"base",selector="fixture-local/"+expected;
+            const {server,log}=fixture(expected);
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,host,ok);});
+            const result={mode:active?"deep":"project-null",status:"FAIL"};
+            try{
+              stage="prepare synthetic profile";
+              const {project,sessions,env}=await prepare(pass,server.address().port);
+              await launch(pass,env,project);
+              await observeStart();
+              await wait("one visible running terminal, CLI footer and controls",async()=>{
+                const s=await snap();return s.one && s.controls && s.footer;
+              },75000);
+              await pause(1500);
+              const original=await identity(project,sessions);
+              const unchanged=async()=>assert.deepEqual(await identity(project,sessions),original);
+              result.pid=original.pid;result.creationTicks=original.created;
+              const before=await snap();
+              assert(before.one && before.controls && before.footer && !before.blocked);
+              if(active){
+                assert(unknown(before) && !(await trace()).guessed);
+              }else{
+                assert(before.model===selector && before.label==="Configured: Fixture Base" &&
+                  before.effort==="medium" && !before.locked);
+              }
+              assert.deepEqual(await histories(sessions),[]);
+              assert.equal(log.posts+log.bad,0);
+              result.initial=active?"unconfirmed; reasoning disabled":"configured base / medium";
+              if(!active){
+                stage="select high in the Desktop control";
+                assert(await run(()=>{
+                  const t=document.querySelector(".session-thinking-select");
+                  if(t.disabled || ![...t.options].some(o=>o.value==="high" && !o.disabled))return false;
+                  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(t,"high");
+                  t.dispatchEvent(new Event("change",{bubbles:true}));return true;
+                }));
+                await wait("high selected",async()=>{
+                  const s=await snap();return s.one && s.model===selector && s.effort==="high" && !s.locked;
+                },15000);
+                await unchanged();
+              }
+              assert.deepEqual(await histories(sessions),[]);
+              assert.equal(log.posts+log.bad,0);
+              assert.equal((await trace()).keys.length,0);
+              result.discoveryGets=log.gets;
+              stage="trusted synthetic prompt";
+              await typeLine("synthetic-check",log);
+              const [doc]=await turn(sessions,"synthetic-check",1);
+              await wait("confirmed model, effort and live snapshot",async()=>{
+                const s=await snap();
+                return s.one && s.controls && s.model===selector && s.effort==="high" && !s.locked &&
+                  !s.blocked && s.label===(active?"Fixture Selected":"Fixture Base") &&
+                  (await trace()).events.some(e=>e.kind==="snapshot");
+              });
+              await pause(1800);
+              await unchanged();
+              stage="validate native runtime and persisted first turn";
+              assert(doc.id && doc.provider==="fixture-local" && doc.model===expected);
+              assert.deepEqual(doc.versions,["19.6.1"]);
+              assert.deepEqual(doc.models,[selector]);
+              assert.deepEqual(doc.levels,active?["high"]:["medium","high"]);
+              assert.deepEqual(doc.presets,active?["deep"]:[]);
+              assert(!log.early && !log.bad && log.posts>0 && log.completed===log.posts && log.turnHigh>0);
+              const events=(await trace()).events, snapshots=events.filter(e=>e.kind==="snapshot");
+              assert.equal(snapshots.length,1);
+              assert(snapshots[0].model===selector && snapshots[0].level==="high");
+              assert(events.some(e=>e.binding==="fresh" && e.session===doc.id));
+              if(active)assert(!(await trace()).guessed);
+              result.confirmed=expected+" / high";result.levels=doc.levels;
+              result.preSubmitPosts=log.early;result.firstTurnPosts=log.posts;
+              result.oneConversationPair=true;
+              if(active){
+                stage="new session in the same terminal";
+                const previousPosts=log.posts;
+                await typeLine("/new");
+                await wait("previous selection cleared",async()=>{
+                  const s=await snap();return s.one && s.controls && unknown(s);
+                },20000);
+                await pause(1400);
+                const handoff=await histories(sessions);
+                assert([1,2].includes(handoff.length) && handoff[0].id===doc.id);
+                assert.deepEqual(handoff[0].messages,doc.messages);
+                if(handoff.length===2)assert(!handoff[1].models.length && !handoff[1].messages.length);
+                assert.equal(log.posts,previousPosts);
+                await unchanged();
+                await typeLine("synthetic-handoff");
+                const both=await turn(sessions,"synthetic-handoff",2);
+                assert.deepEqual(both[0].messages,doc.messages);
+                assert(both[0].id===doc.id && both[1].id && both[1].id!==doc.id && !both[1].models.length);
+                await wait("new binding stays unconfirmed without model",async()=>{
+                  const s=await snap();return s.one && unknown(s) && !s.blocked &&
+                    (await trace()).events.some(e=>e.binding==="handoff" && e.session===both[1].id);
+                });
+                await pause(1500);await unchanged();
+                assert(unknown(await snap()) && log.posts>previousPosts);
+                result.handoff="two distinct sessions; unconfirmed; no /new inference";
+              }
+              stage="final identity and session checks";
+              const t=await trace();
+              assert(t.samples>0 && !t.badNode && t.events.every(e=>e.id===original.id));
+              assert.deepEqual(t.events.filter(e=>e.binding).map(e=>e.binding),active?["fresh","handoff"]:["fresh"]);
+              assert.equal(t.events.filter(e=>e.kind==="snapshot").length,1);
+              assert.equal(t.keys.filter(k=>k[0]==="Enter").length,active?3:1);
+              const final=await histories(sessions);
+              assert.equal(final.length,active?2:1);
+              assert.deepEqual(final[0].messages,doc.messages);
+              if(active)assert.deepEqual(final[1].messages,[["user","synthetic-handoff"],["assistant","synthetic-pass"]]);
+              assert(!log.early && !log.bad && log.completed===log.posts && verifyOwner());
+              result.sameRegisteredPty=true;
+              stage="stop only the owned PTY before closing the window";
+              assert(await run(id=>window.__TAURI_INTERNALS__.invoke("close_saved_terminal",{terminalId:id}),original.id));
+              await wait("PTY stopped",async()=>!(await registered()).length && !cliProcesses().length,20000);
+              await normalExit();
+              assert(!log.bad && !log.early && log.completed===log.posts);
+              result.exit=child.exitCode;result.status="PASS";
+              console.log("NATIVE_1961_CASE",JSON.stringify(result));
+            }catch(e){
+              let ui={};
+              if(socket?.readyState===WebSocket.OPEN){
+                try{
+                  ui=await run(()=>{const s=window.observeSelection?.();return {
+                    one:s?.one,controls:s?.controls,footer:s?.footer,locked:s?.locked,blocked:s?.blocked,
+                    model:["fixture-local/base","fixture-local/selected",""].includes(s?.model)?s.model:"other",
+                    level:["medium","high",""].includes(s?.effort)?s.effort:"other",
+                    samples:window.proof?.samples,events:window.proof?.events.length,keys:window.proof?.keys.length};});
+                }catch{}
+              }
+              console.error("NATIVE_1961_FAIL",JSON.stringify({...result,stage,ui,stats:log,
+                line:e.stack?.match(/native-1961\.mjs:(\d+)/)?.[1],type:e.name}));
+              process.exitCode=1;
+            }finally{
+              socket?.close();
+              if(child?.exitCode===null && child?.pid)child.kill();
+              server.closeAllConnections();
+              await new Promise(ok=>server.close(ok));
+            }
+          }
+          assert.equal(process.versions.node.split(".")[0],"22");
+          assert.equal(await digest(omp),process.env.PROOF_CLI_SHA);
+          await mkdir(sandbox);
+          meta.cli="19.6.1";meta.asset=878345813;meta.cliSha=process.env.PROOF_CLI_SHA;
+          meta.binary=await digest(exe);meta.build="debug custom-protocol";
+          for(const pass of [0,1]){
+            await exercise(pass);
+            if(process.exitCode)break;
+            if(!pass)await archiveOwned();
+          }
+          if(!process.exitCode)console.log("NATIVE_WINDOWS_1961_PASS",JSON.stringify(meta));
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node --check $harness
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node $harness
+          if ($LASTEXITCODE) { throw 'Windows native assertion failed' }
