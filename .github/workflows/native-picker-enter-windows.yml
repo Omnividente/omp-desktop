@@ -86,31 +86,99 @@ jobs:
             [DllImport("user32")] static extern bool ShowWindowAsync(IntPtr hwnd,int flag);
             [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr hwnd);
             [DllImport("user32")] static extern bool IsIconic(IntPtr hwnd);
+            [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+            [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+            [DllImport("user32")] static extern bool GetClientRect(IntPtr hwnd,out Rect area);
+            [DllImport("user32")] static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
+            [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
+            [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd,uint kind);
+            [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32")] static extern bool GetCursorPos(out Point point);
+            [DllImport("user32")] static extern short GetAsyncKeyState(int key);
+            [DllImport("user32")] static extern bool GetGUIThreadInfo(uint id,ref GuiInfo info);
+            [DllImport("user32",SetLastError=true)] static extern uint SendInput(uint count,[In] NativeInput[] input,int size);
+            [StructLayout(LayoutKind.Sequential)] struct Point {public int x,y;}
+            [StructLayout(LayoutKind.Sequential)] struct Rect {public int left,top,right,bottom;}
+            [StructLayout(LayoutKind.Sequential)] struct GuiInfo {
+              public uint size, flags;public IntPtr active,focus,capture,menu,move,caret;public Rect caretRect;
+            }
+            [StructLayout(LayoutKind.Sequential)] struct Mouse {public int dx,dy;public uint data,flags,time;public UIntPtr extra;}
+            [StructLayout(LayoutKind.Sequential)] struct NativeInput {public uint type;public Mouse mouse;}
 
-            // The only focus target is this run's copied Desktop. No global input or synthetic DOM events.
-            static int window(string action,int id) {
-              var p=Process.GetProcessById(id);
-              need(String.Equals(p.MainModule.FileName,file("omp-desktop.exe"),StringComparison.OrdinalIgnoreCase));
-              var h=p.MainWindowHandle; need(h!=IntPtr.Zero && p.SessionId==Process.GetCurrentProcess().SessionId);
-              if(action=="minimize") {
-                need(GetForegroundWindow()==h && !IsIconic(h));
-                ShowWindowAsync(h,6);
-                need(SpinWait.SpinUntil(delegate {return IsIconic(h) && GetForegroundWindow()!=h;},3500));
-              } else {
-                need(action=="activate");
-                if(IsIconic(h)) ShowWindowAsync(h,9);
-                need(SpinWait.SpinUntil(delegate {return !IsIconic(h);},3500));
-                if(GetForegroundWindow()!=h) SetForegroundWindow(h);
-                need(SpinWait.SpinUntil(delegate {return GetForegroundWindow()==h;},3500));
+            static bool inside(IntPtr root,IntPtr child) {
+              return child!=IntPtr.Zero && GetAncestor(child,2)==root;
+            }
+            static string boolean(bool value) {return value ? "true":"false";}
+            static GuiInfo gui() {return new GuiInfo {size=(uint)Marshal.SizeOf(typeof(GuiInfo))};}
+            static void status(IntPtr h) {
+              var g=gui();
+              bool known=GetGUIThreadInfo(0,ref g);
+              Console.WriteLine("{\"foregroundOwned\":"+boolean(GetForegroundWindow()==h)+
+                  ",\"known\":"+boolean(known)+
+                  ",\"activeOwned\":"+boolean(known && inside(h,g.active))+
+                  ",\"focusOwned\":"+boolean(inside(h,g.focus))+
+                  ",\"focusChild\":"+boolean(g.focus!=h && inside(h,g.focus))+
+                  ",\"minimized\":"+boolean(IsIconic(h))+"}");
+            }
+            // Real USER32 pointer input, but only to the same visible search field of this owned app.
+            static void fieldClick(IntPtr h,string[] args) {
+              need(args.Length==7 && !IsIconic(h));
+              var old=SetThreadDpiAwarenessContext(new IntPtr(-4)); // Per-monitor aware, physical pixels.
+              need(old!=IntPtr.Zero);
+              try {
+                int width=int.Parse(args[5]), height=int.Parse(args[6]);
+                var point=new Point{x=int.Parse(args[3]),y=int.Parse(args[4])};
+                Rect area;
+                need(GetClientRect(h,out area) && Math.Abs(area.right-area.left-width)<=3 &&
+                  Math.Abs(area.bottom-area.top-height)<=3);
+                need(point.x>4 && point.y>4 && point.x<area.right-4 && point.y<area.bottom-4);
+                need(ClientToScreen(h,ref point) && inside(h,WindowFromPoint(point)));
+                need(SetCursorPos(point.x,point.y));
+                Point actual;
+                var g=gui();
+                need(GetGUIThreadInfo(0,ref g) && GetCursorPos(out actual) && actual.x==point.x && actual.y==point.y &&
+                  (g.capture==IntPtr.Zero || inside(h,g.capture)) &&
+                  (GetAsyncKeyState(1)&0x8000)==0 && inside(h,WindowFromPoint(actual)));
+                var up=new NativeInput {mouse=new Mouse {flags=4u}};
+                int size=Marshal.SizeOf(typeof(NativeInput));
+                uint result=SendInput(2,new[]{new NativeInput {mouse=new Mouse {flags=2u}},up},size);
+                if(result==1)SendInput(1,new[]{up},size); // Release only if the down was accepted.
+                need(result==2);
+              } finally {SetThreadDpiAwarenessContext(old);}
+            }
+
+            // This helper never attaches input queues (which would reset keyboard state).
+            static int window(string[] args) {
+              need(Environment.UserInteractive && Process.GetCurrentProcess().SessionId>0);
+              using(var p=Process.GetProcessById(int.Parse(args[2]))) {
+                need(String.Equals(p.MainModule.FileName,file("omp-desktop.exe"),StringComparison.OrdinalIgnoreCase));
+                var h=p.MainWindowHandle;uint owner;
+                need(h!=IntPtr.Zero && p.SessionId==Process.GetCurrentProcess().SessionId &&
+                  GetWindowThreadProcessId(h,out owner)!=0 && owner==(uint)p.Id);
+                string action=args[1];
+                if(action=="field-click"){fieldClick(h,args);return 0;}
+                need(args.Length==3);
+                if(action=="minimize") {
+                  need(GetForegroundWindow()==h && !IsIconic(h));
+                  ShowWindowAsync(h,6);
+                  need(SpinWait.SpinUntil(delegate {return IsIconic(h) && GetForegroundWindow()!=h;},3500));
+                } else if(action=="restore" || action=="activate") {
+                  if(IsIconic(h)) ShowWindowAsync(h,9);
+                  need(SpinWait.SpinUntil(delegate {return !IsIconic(h);},3500));
+                  if(GetForegroundWindow()!=h) SetForegroundWindow(h);
+                  // Initial activation must work. After a blur, document focus is a separate check.
+                  if(action=="activate")need(SpinWait.SpinUntil(delegate {return GetForegroundWindow()==h;},3500));
+                } else need(action=="status");
+                status(h);
+                return 0;
               }
-              return 0;
             }
             static int Main(string[] args) {
               need(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true" &&
                    Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted");
               var sid=Environment.GetEnvironmentVariable("TERM_SESSION_ID");
               if(String.IsNullOrEmpty(sid)) {
-                if(args.Length==3 && args[0]=="--owned-window") return window(args[1],int.Parse(args[2]));
+                if(args.Length>=3 && args[0]=="--owned-window") return window(args);
                 if(args.Length==1 && args[0]=="--version") {Console.WriteLine("19.6.1");return 0;}
                 return 95; // No other CLI functionality, no model, provider or shell.
               }
@@ -325,9 +393,12 @@ jobs:
               "if(!$p -or $p.ExecutablePath -ine $exe -or $p.ParentProcessId -ne "+child.pid+"){throw 'Wrong ConPTY process'}}; 'owned'";
             assert.equal(ps(script),"owned");
           }
-          function ownedWindow(action){
-            assert(["activate","minimize"].includes(action) && child.exitCode===null);
-            execFileSync(omp,["--owned-window",action,String(child.pid)],{env:baseEnv,windowsHide:true,timeout:10000,stdio:"ignore"});
+          let focusEvidence;
+          function ownedWindow(action,args=[]){
+            assert(["activate","minimize","restore","status","field-click"].includes(action) && child.exitCode===null);
+            const x=execFileSync(omp,["--owned-window",action,String(child.pid),...args.map(String)],
+              {env:baseEnv,windowsHide:true,timeout:10000,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+            return action==="field-click"?null:JSON.parse(x);
           }
 
           // No IPC hooks, event dispatch, focus(), click(), state changes or terminal writes.
@@ -366,7 +437,8 @@ jobs:
                 const target=role(e.target);
                 if(type==="click" && target==="start")launches.push(e.isTrusted);
                 note(type,{trusted:e.isTrusted,target,code:e.code,repeat:e.repeat,picker:!!one(picker),
-                  active:one(".terminal-tab.is-active .terminal-tab-label")?.textContent});
+                  active:one(".terminal-tab.is-active .terminal-tab-label")?.textContent,
+                  ...(type==="click"?{x:e.clientX,y:e.clientY}:{})});
               },{capture:true,passive:true});
             }
             for(const type of ["blur","focus"])window.addEventListener(type,e=>{
@@ -434,13 +506,57 @@ jobs:
             await until("selected "+name,s=>!s.picker && s.focus==="terminal" && s.active===name && s.hasFocus);
             await pause(160);await unchanged(name,false);
           }
+          const focusReturned=()=>run(()=>{
+            const a=pickerProbe.log, b=a.findIndex(e=>e.type==="blur"&&e.trusted);
+            return document.hasFocus() && b>=0 && a.slice(b+1).some(e=>e.type==="focus"&&e.trusted);
+          });
           async function roundtrip(){
-            ownedWindow("minimize");
-            await wait("trusted window blur",()=>run(()=>!document.hasFocus() && pickerProbe.log.some(e=>e.type==="blur" && e.trusted)),5500);
-            ownedWindow("activate");
-            await wait("trusted window focus",()=>run(()=>document.hasFocus() && pickerProbe.log.some(e=>e.type==="focus" && e.trusted)),5500);
-            const log=await events(), b=log.findIndex(e=>e.type==="blur" && e.trusted), f=log.findIndex(e=>e.type==="focus" && e.trusted);
+            const initial=await state();
+            assert(initial.picker && initial.hasFocus && initial.focus==="field");
+            focusEvidence={};
+            stage="minimize owned Desktop";
+            focusEvidence.minimize=ownedWindow("minimize");
+            assert(focusEvidence.minimize.minimized&&!focusEvidence.minimize.foregroundOwned);
+            await wait("trusted window blur",()=>run(()=>!document.hasFocus() &&
+              pickerProbe.log.some(e=>e.type==="blur" && e.trusted)),5500);
+            stage="restore owned host window";
+            focusEvidence.restore=ownedWindow("restore");
+            assert(!focusEvidence.restore.minimized);
+            for(const end=Date.now()+420;Date.now()<end && !(await focusReturned());)await pause(45);
+            focusEvidence.mode="restore";
+            if(!(await focusReturned())){
+              // HWND activation by itself does not necessarily give the WebView2 child focus.
+              // Ask the OS to click the same already-focused picker input, not a result or an action.
+              const point=await wait("verify visible same picker search field",()=>run(()=>{
+                const el=document.querySelector(".terminal-tab-picker input[type=search]");
+                if(!el || document.activeElement!==el || !window.visualViewport ||
+                  visualViewport.scale!==1 || visualViewport.offsetLeft!==0 || visualViewport.offsetTop!==0)return null;
+                const r=el.getBoundingClientRect(), dpr=devicePixelRatio, x=Math.round(r.left+r.width/3), y=Math.round(r.top+r.height/2);
+                if(r.width<80 || r.height<20 || document.elementFromPoint(x,y)!==el)return null;
+                const px=[x,y,innerWidth,innerHeight].map(a=>Math.round(a*dpr));
+                return Number.isFinite(dpr) && dpr>0 && dpr<=3 ? {x,y,px}:null;
+              }),1500);
+              focusEvidence.mode="owned-field-click";
+              stage="real pointer activation inside owned Desktop";
+              ownedWindow("field-click",point.px);
+              const observed=await wait("observed real click in the same search field",()=>run(p=>{
+                const c=pickerProbe.log.filter(e=>e.type==="click");
+                return c.length===1 && c[0].trusted && c[0].target==="field" &&
+                  Math.abs(c[0].x-p.x)<=3 && Math.abs(c[0].y-p.y)<=3;
+              },point),2600);
+              assert(observed);
+            }
+            await wait("trusted window focus",focusReturned,5500);
+            focusEvidence.after=ownedWindow("status");
+            assert(focusEvidence.after.foregroundOwned&&!focusEvidence.after.minimized);
+            const a=await events(), b=a.findIndex(e=>e.type==="blur" && e.trusted);
+            const f=a.findIndex((e,i)=>i>b && e.type==="focus" && e.trusted);
             assert(b>=0 && f>b,"missing owned blur/focus");
+            assert(!a.some(e=>e.type==="mount" || e.type==="unmount" || e.type==="click" && e.target!=="field"));
+            const after=await state();
+            assert(after.hasFocus && after.focus==="field" && after.picker);
+            assert.equal(after.active,initial.active);assert.deepEqual(after.results,initial.results);
+            return {...focusEvidence};
           }
           '@ | Set-Content -Encoding utf8 -LiteralPath $harness
       - name: Verify picker Enter delivery on three live ConPTYs
@@ -462,6 +578,12 @@ jobs:
             if(repeatTarget)assert(keys.slice(1,-1).every(e=>e.target===repeatTarget));
             if(upTarget)assert.equal(keys.at(-1).target,upTarget);
             return keys;
+          }
+          function proofClicks(log,restore){
+            const all=log.filter(e=>e.type==="click"), helper=all.filter(e=>e.target==="field");
+            assert.equal(helper.length,restore?.mode==="owned-field-click"?1:0);
+            if(helper.length)assert(all[0]===helper[0] && helper[0].trusted && helper[0].picker);
+            return all.filter(e=>e.target!=="field");
           }
           function deliberateFocus(log,release){
             const first=log.findIndex(e=>e.type==="focusin" && e.target==="terminal");
@@ -505,7 +627,7 @@ jobs:
             activeCase=label;
             const old=await open(name,origin);
             await down();
-            if(kind==="blur" || kind==="blurClick")await roundtrip();
+            const restored=kind==="blur" || kind==="blurClick"?await roundtrip():null;
             if(kind==="reopen"){
               // Precisely preserve the race: close, reopen and click BEFORE sending the first repeat.
               await click(close);await click(trigger);
@@ -515,10 +637,12 @@ jobs:
             if(pointer)await click(row,name);
             await burst(n);await unchanged(old);
             await up();await pause(180);await unchanged(old);
-            const a=await events(), keys=checkKeys(a,origin,n,old,pointer?"row":null);
+            const a=await events(), keys=checkKeys(a,origin,n,old,pointer?"row":"field");
             assert(keys.every(e=>e.picker),"held Enter escaped picker");
             assert(!a.some(e=>e.type==="focusin" && e.target==="terminal"),"spurious terminal focus");
-            const clicks=a.filter(e=>e.type==="click");
+            const clicks=proofClicks(a,restored);
+            if(restored?.mode==="owned-field-click")
+              assert(a.findIndex(e=>e.type==="click" && e.target==="field")<a.indexOf(keys[1]));
             assert.deepEqual(clicks.map(e=>e.target),kind==="reopen"?["close","trigger","row"]:pointer?["row"]:[]);
             if(pointer){
               assert(a.indexOf(clicks[0])>a.indexOf(keys[0]));
@@ -527,10 +651,11 @@ jobs:
             }
             await click(row,name);await selected(name);
             const recovery=await events();
-            assert.equal(recovery.filter(e=>e.type==="click").length,clicks.length+1);
+            assert.equal(proofClicks(recovery,restored).length,clicks.length+1);
             assert(recovery.some((e,i)=>e.type==="click" && e.target==="row" && e.trusted && i>a.indexOf(keys.at(-1))));
             const extra=kind==="reopen"?await explicitEnter(name):{};
-            describe(a,{selectedAfterFreshClick:name,...(pointer?{clickAfterDownMs:clicks.at(-1).t-keys[0].t}:{}),...extra});
+            describe(a,{selectedAfterFreshClick:name,...(pointer?{clickAfterDownMs:clicks.at(-1).t-keys[0].t}:{}),
+              ...(restored?{focusRecovery:restored}:{}),...extra});
           }
           async function dismiss(button,name){
             const normal=button===trigger, focus=normal?"trigger":"monitor";
@@ -559,27 +684,27 @@ jobs:
           async function ordinaryBlur(name){
             activeCase="ordinaryBlurThenClick";
             const old=await open(name);
-            await roundtrip();await unchanged(old);
+            const restored=await roundtrip();await unchanged(old);
             await click(row,name);await selected(name);
             const a=await events();
-            assert.deepEqual(a.filter(e=>e.type==="click").map(e=>[e.target,e.trusted]),[["row",true]]);
-            describe(a,{selected:name,held:false});
+            assert.deepEqual(proofClicks(a,restored).map(e=>[e.target,e.trusted]),[["row",true]]);
+            describe(a,{selected:name,held:false,focusRecovery:restored});
           }
           async function lostRelease(name){
             activeCase="missingUpAndFreshPress";
             const old=await open(name);
             // CDP deliberately omits one keyup. This models loss, not an OS-level physical release.
-            await down();await roundtrip();await click(close);await click(trigger);
+            await down();const restored=await roundtrip();await click(close);await click(trigger);
             await until("picker reopened after lost up",s=>s.picker && s.focus==="field");
             await click(row,name);await pause(160);await unchanged(old);
             const a=await events();
-            assert.deepEqual(a.filter(e=>e.type==="click").map(e=>[e.target,e.trusted]),[["close",true],["trigger",true],["row",true]]);
+            assert.deepEqual(proofClicks(a,restored).map(e=>[e.target,e.trusted]),[["close",true],["trigger",true],["row",true]]);
             assert.deepEqual(a.filter(e=>e.code==="Enter").map(e=>[e.type,e.trusted,e.repeat]),[["keydown",true,false]]);
             assert.equal((await state()).focus,"row");
             await reset();await down();await unchanged(old);await up();await selected(name);
             const b=await events(), keys=checkKeys(b,"row",0,old,null,"row");
             deliberateFocus(b,keys.at(-1));
-            describe(a,{omittedKeyup:"CDP model",recovery:"fresh Enter",selected:name});
+            describe(a,{omittedKeyup:"CDP model",recovery:"fresh Enter",selected:name,focusRecovery:restored});
           }
           async function launchTabs(){
             for(const [i,name] of names.entries()){
@@ -638,12 +763,13 @@ jobs:
               cases:reports.length,trustedRepeats:reports.reduce((n,r)=>n+r.repeats,0),ptys,inputsHex:await input(),
               unexpectedBytes:0,scope:"debug custom-protocol; hosted WebView2 CDP + local ConPTY byte receiver; not official CLI, physical keyboard, installer or updater"}));
           }catch(e){
-            let ui,recent,byteCounts;
+            let ui,recent,byteCounts,nativeWindow;
             if(socket?.readyState===WebSocket.OPEN){
               try{ui=await state();recent=(await events()).slice(-8)}catch{}
             }
             try{byteCounts=(await input()).map(h=>h.length/2)}catch{}
-            console.error("NATIVE_WINDOWS_PICKER_FAIL",JSON.stringify({...meta,stage,activeCase,ui,recent,byteCounts,
+            try{if(focusEvidence && child?.exitCode===null)nativeWindow=ownedWindow("status")}catch{}
+            console.error("NATIVE_WINDOWS_PICKER_FAIL",JSON.stringify({...meta,stage,activeCase,ui,recent,byteCounts,focusEvidence,nativeWindow,
               type:e.name,code:e.code,line:e.stack?.match(/native-picker-enter\.mjs:(\d+)/)?.[1]}));
             process.exitCode=1;
           }finally{socket?.close();if(child?.exitCode===null&&child?.pid)child.kill()}
