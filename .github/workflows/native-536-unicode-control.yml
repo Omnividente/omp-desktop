@@ -1,0 +1,182 @@
+name: Diagnose Unicode delivery in owned Windows ConPTY (536)
+on:
+  push:
+    branches: [dot/proof-536-unicode-control]
+    paths: ['.github/workflows/native-536-unicode-control.yml']
+permissions:
+  contents: read
+jobs:
+  control:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-536-unicode-control' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2022
+    timeout-minutes: 3
+    steps:
+      - name: Compare key records with Unicode stream under exact receiver modes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner only' }
+          $control = Join-Path $env:RUNNER_TEMP 'native-536-unicode-control.py'
+          @'
+          import ctypes as C
+          from ctypes import wintypes as W
+          from pathlib import Path
+          import json, os, struct, subprocess, sys, threading, time
+
+          assert os.name == 'nt' and os.environ.get('GITHUB_ACTIONS') == 'true'
+          assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
+          root = Path(os.environ['RUNNER_TEMP']) / 'omp536-unicode-control'
+          TEXT = 'Regarding the selected passage: \u201cR000586\u201d \u2014 '
+          ASCII = TEXT.translate(str.maketrans('', '', '\u201c\u201d\u2014'))
+          K = C.WinDLL('kernel32', use_last_error=True)
+          D,H,P,S = W.DWORD,W.HANDLE,C.c_void_p,C.c_size_t
+          class Coord(C.Structure):
+              _fields_ = [('X',C.c_short),('Y',C.c_short)]
+          class Startup(C.Structure):
+              _fields_ = [('cb',D),('reserved',W.LPWSTR),('desktop',W.LPWSTR),('title',W.LPWSTR)] + [
+                  (name,D) for name in ('x','y','xsize','ysize','xchars','ychars','fill','flags')] + [
+                  ('show',W.WORD),('reserved2Size',W.WORD),('reserved2',P),('in',H),('out',H),('err',H)]
+          class StartupEx(C.Structure):
+              _fields_ = [('info',Startup),('attrs',P)]
+          class ProcessInfo(C.Structure):
+              _fields_ = [('process',H),('thread',H),('pid',D),('tid',D)]
+          def bind(name, result, *args):
+              f = getattr(K, name); f.restype = result; f.argtypes = args; return f
+          def ok(value, label):
+              if not value:
+                  raise OSError(C.get_last_error(), label)
+          pipe = bind('CreatePipe',W.BOOL,C.POINTER(H),C.POINTER(H),P,D)
+          close = bind('CloseHandle',W.BOOL,H)
+          pseudo = bind('CreatePseudoConsole',C.c_long,Coord,H,H,D,C.POINTER(H))
+          end_pseudo = bind('ClosePseudoConsole',None,H)
+          osread = bind('ReadFile',W.BOOL,H,P,D,C.POINTER(D),P)
+          oswrite = bind('WriteFile',W.BOOL,H,P,D,C.POINTER(D),P)
+          init = bind('InitializeProcThreadAttributeList',W.BOOL,P,D,D,C.POINTER(S))
+          update = bind('UpdateProcThreadAttribute',W.BOOL,P,D,S,P,S,P,P)
+          delete = bind('DeleteProcThreadAttributeList',None,P)
+          spawn = bind('CreateProcessW',W.BOOL,W.LPCWSTR,W.LPWSTR,P,P,W.BOOL,D,P,W.LPCWSTR,C.POINTER(StartupEx),C.POINTER(ProcessInfo))
+          wait_process = bind('WaitForSingleObject',D,H,D)
+          terminate = bind('TerminateProcess',W.BOOL,H,D)
+          exitcode = bind('GetExitCodeProcess',W.BOOL,H,C.POINTER(D))
+          def signals(kind):
+              owned = root / kind
+              assert owned.parent == root and owned.is_dir()
+              return owned
+
+          def child(kind):
+              own = signals(kind)
+              std = bind('GetStdHandle',H,D)
+              get = bind('GetConsoleMode',W.BOOL,H,C.POINTER(D))
+              put = bind('SetConsoleMode',W.BOOL,H,D)
+              stdin, stdout = std(D(-10)),std(D(-11))
+              m = D(); ok(get(stdin,C.byref(m)),'console stdin')
+              prior = m.value
+              # Match the #536 receiver exactly, including VT output.
+              ok(put(stdin,prior&~7),'disable processed, line and echo input')
+              ok(get(stdout,C.byref(m)),'console stdout')
+              ok(put(stdout,m.value|7),'enable VT output')
+              ok(get(stdin,C.byref(m)),'verify console input mode')
+              assert m.value == prior&~7
+              # Same private output-mode reset as Desktop's Windows guard.
+              vt=b'\x1b[?9001l'; wrote=D()
+              ok(oswrite(stdout,C.create_string_buffer(vt),len(vt),C.byref(wrote),None) and wrote.value==len(vt),'disable win32 input mode')
+              temp=own/'ready.tmp';temp.write_text(str(m.value),encoding='ascii');temp.rename(own/'ready')
+              n = D()
+              if kind == 'stream':
+                  call = bind('ReadConsoleW',W.BOOL,H,P,D,C.POINTER(D),P)
+                  with (own/'text').open('w',encoding='utf-8',newline='') as f:
+                      for i in range(len(TEXT)):
+                          out = C.create_unicode_buffer(2)
+                          ok(call(stdin,out,1,C.byref(n),None) and n.value==1,'ReadConsoleW character')
+                          f.write(out[0]);f.flush()
+              else:
+                  queued = bind('GetNumberOfConsoleInputEvents',W.BOOL,H,C.POINTER(D))
+                  getrec = bind('ReadConsoleInputW',W.BOOL,H,P,D,C.POINTER(D))
+                  out = C.create_string_buffer(20)
+                  with (own/'records').open('w',encoding='ascii') as f:
+                      limit = time.monotonic()+8
+                      while time.monotonic()<limit:
+                          ok(queued(stdin,C.byref(n)),'records count')
+                          if not n.value:
+                              if (own/'stop').exists():return
+                              time.sleep(.02);continue
+                          ok(getrec(stdin,out,1,C.byref(n)) and n.value==1,'record read')
+                          typ,down,repeat,vk,scan,char,mods=struct.unpack('<H2xIHHHHI',out.raw)
+                          f.write(json.dumps([typ,bool(down),repeat,vk,scan,char,mods])+'\n');f.flush()
+                      raise TimeoutError('records control not stopped')
+
+          def supervise(kind):
+              own=signals(kind)
+              inp,writer,reader,out,con=H(),H(),H(),H(),H()
+              info=ProcessInfo()
+              attr=None;drainer=None
+              def empty():
+                  buf=C.create_string_buffer(1024); n=D()
+                  while osread(reader,buf,len(buf),C.byref(n),None) and n.value:
+                      pass
+              try:
+                  ok(pipe(C.byref(inp),C.byref(writer),None,0),'input pipe')
+                  ok(pipe(C.byref(reader),C.byref(out),None,0),'output pipe')
+                  assert pseudo(Coord(80,25),inp,out,0,C.byref(con))==0,'create actual ConPTY'
+                  drainer=threading.Thread(target=empty,daemon=True);drainer.start()
+                  needed=S()
+                  init(None,1,0,C.byref(needed))
+                  assert needed.value>0
+                  block=C.create_string_buffer(needed.value)
+                  ok(init(block,1,0,C.byref(needed)),'initialize attributes')
+                  attr=block
+                  ok(update(block,0,0x20016,con,C.sizeof(H),None,None),'pseudoconsole attribute')
+                  start=StartupEx();start.info.cb=C.sizeof(start);start.attrs=C.addressof(block)
+                  line=C.create_unicode_buffer(subprocess.list2cmdline([sys.executable,str(Path(__file__).resolve()),'child',kind]))
+                  ok(spawn(sys.executable,line,None,None,False,0x80000,None,str(root),C.byref(start),C.byref(info)),'spawn own reader')
+                  close(inp);inp=H()
+                  close(out);out=H()
+                  deadline=time.monotonic()+4
+                  while not (own/'ready').exists():
+                      assert wait_process(info.process,0)==258,'reader exited before modes ready'
+                      if time.monotonic()>deadline:raise TimeoutError('reader readiness')
+                      time.sleep(.02)
+                  data=TEXT.encode('utf-8');n=D()
+                  ok(oswrite(writer,C.create_string_buffer(data),len(data),C.byref(n),None) and n.value==len(data),'send exact UTF-8 once')
+                  print('CONPTY_SENT',kind,'mode', (own/'ready').read_text(), 'bytes',data.hex(),flush=True)
+                  if kind=='records':
+                      time.sleep(1.0);(own/'stop').touch(exist_ok=False)
+                  if wait_process(info.process,5000)!=0:
+                      print('CONPTY_PARTIAL',kind,[(f.name,f.read_text(encoding='utf-8')) for f in own.iterdir()],flush=True)
+                      raise TimeoutError('reader completion')
+                  code=D();ok(exitcode(info.process,C.byref(code)),'reader exit code')
+                  assert code.value==0,(kind,code.value)
+              finally:
+                  if info.process and wait_process(info.process,0)==258:
+                      terminate(info.process,9);wait_process(info.process,1500)
+                  if attr is not None:delete(attr)
+                  if writer:close(writer)
+                  if con:end_pseudo(con)
+                  if drainer:drainer.join(1)
+                  for h in (inp,out,reader,info.thread,info.process):
+                      if h:close(h)
+
+          if len(sys.argv)>1:
+              assert sys.argv[1:] in [['child','records'],['child','stream']]
+              child(sys.argv[2])
+          else:
+              root.mkdir()
+              for kind in ('records','stream'):
+                  (root/kind).mkdir()
+              supervise('records')
+              events=[json.loads(line) for line in (signals('records')/'records').read_text().splitlines()]
+              plain=''.join(chr(c)*max(1,r) for t,d,r,v,s,c,m in events if t==1 and d and c)
+              # Conhost may emit Alt-numpad synthesized text on the VK_MENU release.
+              alt=[chr(c) for t,d,r,v,s,c,m in events if t==1 and not d and v==0x12 and c]
+              logical=''.join(chr(c)*max(1,r) for t,d,r,v,s,c,m in events if t==1 and c and (d or v==0x12))
+              print('CONPTY_RECORDS',json.dumps(dict(keyDown=plain,altUp=alt,logical=logical,records=events)),flush=True)
+              supervise('stream')
+              stream=(signals('stream')/'text').read_bytes().decode('utf-8')
+              print('CONPTY_UNICODE',json.dumps(dict(stream=stream,expected=TEXT)),flush=True)
+              assert stream==TEXT, 'stream receiver changed quoted payload'
+              assert logical==TEXT and plain in (TEXT,ASCII), 'unexpected raw console projection'
+              assert (plain==ASCII and alt==list('\u201c\u201d\u2014')) or (plain==TEXT and not alt)
+              print('OMP536_CONPTY_UNICODE_CONTROL_PASS', 'legacy-keydown-projection' if plain==ASCII else 'keypress-text')
+          '@ | Set-Content -LiteralPath $control -Encoding utf8
+          python -B $control
+          if ($LASTEXITCODE) { throw 'ConPTY Unicode control failed'; }
