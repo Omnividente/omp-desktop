@@ -1,0 +1,418 @@
+name: Diagnose native WebView2 focus handoff without rebuilding OMP
+on:
+  push:
+    branches: ['dot/proof-picker-focus-diag']
+    paths: ['.github/workflows/native-picker-focus-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-picker-focus-diag' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Extract the pinned 0.11.5 executable without running its installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) { throw 'Interactive hosted runner required' }
+          $root = Join-Path $env:RUNNER_TEMP 'owned-wv2-focus-diagnostic'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $asset = Join-Path $root 'pinned-release-installer.exe'
+          Invoke-WebRequest -UseBasicParsing -TimeoutSec 35 -Uri 'https://github.com/Omnividente/omp-desktop/releases/download/v0.11.5/OMP.Desktop_0.11.5_x64-setup.exe' -OutFile $asset
+          if ((Get-Item -LiteralPath $asset).Length -ne 6147218 -or (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ine 'e36aab270025104a859fce4acde6ddafd69184401ae826ec765b09861046e691') { throw 'Unexpected release asset' }
+          $zip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          if (!(Test-Path -LiteralPath $zip -PathType Leaf)) { $zip = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop).Source }
+          & $zip e -tNsis -y ("-o" + $root) $asset 'omp-desktop.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned desktop extraction failed' }
+          $exe = Join-Path $root 'omp-desktop.exe'
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine 'c9bea27801f4270f25b9c91826062c05c4b450f7348b310cf95a36d03e4b3ada') { throw 'Unexpected extracted executable' }
+      - name: Compile only the disposable two-window focus fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'owned-wv2-focus-diagnostic'
+          $source = Join-Path $root 'FocusBridge.cs'
+          @'
+          using System;
+          using System.Diagnostics;
+          using System.Drawing;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          using System.Windows.Forms;
+          class Bridge {
+            static string root=AppDomain.CurrentDomain.BaseDirectory;
+            static string file(string s){return Path.Combine(root,s);}
+            static void need(bool ok,string why){if(!ok)throw new InvalidOperationException(why);}
+            [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+            [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr window);
+            [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpi);
+            [DllImport("user32")] static extern bool IsIconic(IntPtr h);
+            [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+            [DllImport("user32")] static extern bool GetClientRect(IntPtr h,out Rect r);
+            [DllImport("user32")] static extern bool ClientToScreen(IntPtr h,ref Pt p);
+            [DllImport("user32")] static extern IntPtr WindowFromPoint(Pt p);
+            [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr h,uint type);
+            [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32")] static extern bool GetCursorPos(out Pt p);
+            [DllImport("user32")] static extern short GetAsyncKeyState(int key);
+            [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread,ref Gui g);
+            [DllImport("user32",SetLastError=true)] static extern uint SendInput(uint count,[In] Input[] p,int size);
+            [StructLayout(LayoutKind.Sequential)] struct Pt {public int x,y;}
+            [StructLayout(LayoutKind.Sequential)] struct Rect {public int l,t,r,b;}
+            [StructLayout(LayoutKind.Sequential)] struct Gui {public uint cb,flags;public IntPtr active,focus,capture,menu,move,caret;public Rect rc;}
+            [StructLayout(LayoutKind.Sequential)] struct Mouse {public int dx,dy;public uint data,flags,time;public UIntPtr extra;}
+            [StructLayout(LayoutKind.Sequential)] struct Input {public uint type;public Mouse mouse;}
+            static bool contains(IntPtr root,IntPtr h){return h!=IntPtr.Zero && GetAncestor(h,2)==root;}
+            static IntPtr ownedApp(int id){
+              using(var p=Process.GetProcessById(id)){
+                need(p.SessionId==Process.GetCurrentProcess().SessionId &&
+                  String.Equals(p.MainModule.FileName,file("omp-desktop.exe"),StringComparison.OrdinalIgnoreCase),"app-identity");
+                var h=p.MainWindowHandle;uint pid;
+                need(h!=IntPtr.Zero && GetWindowThreadProcessId(h,out pid)>0 && pid==id && IsWindowVisible(h)&&!IsIconic(h),"visible-app-owner");
+                return h;
+              }
+            }
+            static Gui gui(){return new Gui{cb=(uint)Marshal.SizeOf(typeof(Gui))};}
+            static void snapshot(string name,IntPtr app){
+              var g=gui();var known=GetGUIThreadInfo(0,ref g);
+              Console.WriteLine("OS "+name+" foreground="+(GetForegroundWindow()==app)+" childFocus="+
+                (known && g.focus!=app && contains(app,g.focus))+" ownFocus="+(known && contains(app,g.focus))+
+                " visible="+IsWindowVisible(app)+" iconic="+IsIconic(app));
+            }
+            static void inspectOrClick(IntPtr h,int x,int y,int expectedW,int expectedH,bool click){
+              Rect a; need(GetClientRect(h,out a),"client-rect");
+              int w=a.r-a.l,ht=a.b-a.t;
+              var screen=new Pt{x=x,y=y};
+              need(ClientToScreen(h,ref screen),"client-to-screen");
+              bool inRoot=contains(h,WindowFromPoint(screen));
+              var g=gui();bool known=GetGUIThreadInfo(0,ref g);
+              Console.WriteLine("POINT client="+w+"x"+ht+" expected="+expectedW+"x"+expectedH+
+                " x="+x+" y="+y+" hitOwned="+inRoot+" gui="+known+
+                " captureOk="+(known&&(g.capture==IntPtr.Zero||contains(h,g.capture))));
+              if(!click)return;
+              need(Math.Abs(w-expectedW)<=3&&Math.Abs(ht-expectedH)<=3,"viewport-client-delta");
+              need(x>4&&x<w-4&&y>4&&y<ht-4,"client-point-bounds");
+              need(inRoot,"initial-window-hit");
+              need(SetCursorPos(screen.x,screen.y),"cursor-position");
+              Pt actual;
+              need(GetCursorPos(out actual)&&actual.x==screen.x&&actual.y==screen.y,"cursor-readback");
+              need(GetGUIThreadInfo(0,ref g)&&(g.capture==IntPtr.Zero||contains(h,g.capture)),"mouse-capture");
+              need((GetAsyncKeyState(1)&0x8000)==0,"held-mouse-button");
+              need(contains(h,WindowFromPoint(actual)),"final-window-hit");
+              var up=new Input{mouse=new Mouse{flags=4}};
+              int cb=Marshal.SizeOf(typeof(Input));
+              uint sent=SendInput(2,new[]{new Input{mouse=new Mouse{flags=2}},up},cb);
+              int last=Marshal.GetLastWin32Error();
+              if(sent==1)SendInput(1,new[]{up},cb);
+              need(sent==2,"send-input count="+sent+" win32="+last);
+              Console.WriteLine("CLICK_OK");
+            }
+            static void gate(string name){
+              using(var stream=new FileStream(file(name),FileMode.CreateNew,FileAccess.Write,FileShare.Read)){}
+            }
+            static int park(int appId){
+              var app=ownedApp(appId);
+              need(GetForegroundWindow()==app,"app-not-initially-foreground");
+              Application.EnableVisualStyles();
+              using(var form=new Form()){
+                var work=Screen.PrimaryScreen.WorkingArea;
+                form.Text="Owned WebView2 focus probe";
+                form.TopMost=true;form.ShowInTaskbar=false;form.ControlBox=false;
+                form.StartPosition=FormStartPosition.Manual;
+                form.Bounds=new Rectangle(work.Right-260,work.Top+75,220,110);
+                form.Controls.Add(new Label{Text="Temporary foreground control",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});
+                int phase=0,rc=0;var clock=Stopwatch.StartNew();
+                using(var timer=new Timer{Interval=45}){
+                  timer.Tick+=delegate {
+                    try{
+                      need(clock.ElapsedMilliseconds<28000,"aux-timeout-phase-"+phase);
+                      var h=form.Handle;
+                      if(phase==0){
+                        if(GetForegroundWindow()!=h)
+                          inspectOrClick(h,30,18,form.ClientSize.Width,form.ClientSize.Height,true);
+                        phase=1;
+                      }else if(phase==1 && GetForegroundWindow()==h){
+                        need(ownedApp(appId)==app,"app-hwnd-before-handoff");snapshot("parked",app);gate("aux-active");phase=2;
+                      }else if(phase==2 && File.Exists(file("aux-return"))){
+                        need(GetForegroundWindow()==h && ownedApp(appId)==app,"aux-not-foreground-for-handoff");
+                        need(SetForegroundWindow(app),"set-foreground-from-aux");phase=3;
+                      }else if(phase==3 && GetForegroundWindow()==app){
+                        need(ownedApp(appId)==app,"app-hwnd-after-handoff");snapshot("returned",app);gate("aux-returned");phase=4;
+                      }else if(phase==4 && File.Exists(file("aux-finish"))){timer.Stop();form.Close();}
+                    }catch(Exception e){Console.Error.WriteLine("NATIVE_GUARD "+e.Message);rc=4;timer.Stop();form.Close();}
+                  };
+                  form.Shown+=delegate{timer.Start();};
+                  Application.Run(form);
+                }
+                return rc;
+              }
+            }
+            [STAThread] static int Main(string[] a){
+              try{
+                need(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true" &&
+                  Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
+                  Environment.UserInteractive && Process.GetCurrentProcess().SessionId>0,"not-interactive-hosted");
+                need(SetThreadDpiAwarenessContext(new IntPtr(-4))!=IntPtr.Zero,"per-monitor-dpi");
+                need(a.Length>=2,"arguments");
+                int id=int.Parse(a[1]);var app=ownedApp(id);
+                if(a[0]=="park"&&a.Length==2)return park(id);
+                if(a[0]=="status"&&a.Length==2){snapshot("sample",app);return 0;}
+                need((a[0]=="measure"||a[0]=="click")&&a.Length==6,"operation");
+                inspectOrClick(app,int.Parse(a[2]),int.Parse(a[3]),int.Parse(a[4]),int.Parse(a[5]),a[0]=="click");
+                return 0;
+              }catch(Exception e){Console.Error.WriteLine("NATIVE_GUARD "+e.Message);return 3;}
+            }
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $source
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $helper = Join-Path $root 'FocusBridge.exe'
+          & $csc /nologo /target:exe /r:System.Windows.Forms.dll /r:System.Drawing.dll ("/out:" + $helper) $source
+          if ($LASTEXITCODE) { throw 'Focus fixture did not compile' }
+      - name: Observe trusted WebView2 blur and focus from native foreground handoff
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Join-Path $env:RUNNER_TEMP 'focus-mechanism.mjs'
+          @'
+          import assert from "node:assert/strict";
+          import { spawn, execFileSync } from "node:child_process";
+          import { mkdir, readFile, writeFile, readdir, lstat } from "node:fs/promises";
+          import { createServer } from "node:net";
+          import { createHash } from "node:crypto";
+          import { join, normalize } from "node:path";
+          const host = "127.0.0.1";
+          const root = process.env.RUNNER_TEMP;
+          const ownedRoot = join(root, "owned-wv2-focus-diagnostic");
+          const exe = join(ownedRoot, "omp-desktop.exe");
+          const omp = join(ownedRoot,"intentionally-absent.exe"), helper=join(ownedRoot,"FocusBridge.exe");
+          const ps = (s) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", s], {encoding:"utf8", timeout:15000, windowsHide:true}).trim();
+          const folders = JSON.parse(ps("[pscustomobject]@{roaming=[Environment]::GetFolderPath('ApplicationData'); local=[Environment]::GetFolderPath('LocalApplicationData'); home=[Environment]::GetFolderPath('UserProfile'); interactive=[Environment]::UserInteractive; session=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress"));
+          assert.equal(process.platform, "win32");
+          assert.equal(process.env.GITHUB_ACTIONS, "true");
+          assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+          assert(folders.interactive && folders.session > 0, "Interactive Windows session required");
+          const cfg = join(folders.roaming, "com.ompdesk.desktop");
+          const local = join(folders.local, "com.ompdesk.desktop");
+          const romp = join(folders.home, ".omp");
+          const same=(a,b)=>normalize(a).toLowerCase()===normalize(b).toLowerCase();
+          assert(same(process.env.APPDATA, folders.roaming) && same(process.env.LOCALAPPDATA, folders.local) && same(process.env.USERPROFILE, folders.home));
+          const sandbox=join(root,"owned-wv2-focus-profile");
+          for(const p of [cfg,local,romp,join(folders.home,".codex"),sandbox])await assert.rejects(lstat(p),{code:"ENOENT"});
+          for(const key of ["PI_CONFIG_DIR","PI_CODING_AGENT_DIR","OMP_PROFILE","PI_PROFILE","OMP_EXECUTABLE","CODEX_HOME"])assert(!process.env[key],key);
+
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          const meta={product:"published-v0.11.5",proofSha:process.env.GITHUB_SHA,scope:"focus mechanism only; not PR #535 or ConPTY acceptance"};
+          let verifyOwner;
+          let child, socket, stage="start";
+          let serial=0;
+          const pending=new Map();
+          const send=(method,params={})=>new Promise((resolve,reject)=>{
+            const id=++serial;
+            const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout: "+method))},13000);
+            pending.set(id,{resolve,reject,timer});
+            socket.send(JSON.stringify({id,method,params}));
+          });
+          const run=async (fn,arg=null)=>{
+            const obj=await send("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true,awaitPromise:true});
+            assert(!obj.exceptionDetails,"Browser evaluation failed");
+            return obj.result.value;
+          };
+          async function wait(name,fn,ms=45000) {
+            stage=name;
+            for (const end=Date.now()+ms;Date.now()<end;) {
+              assert.equal(child.exitCode,null,"Desktop exited during "+name);
+              const v=await fn();if(v)return v;
+              await pause(55);
+            }
+            throw Error("Timed out: "+name);
+          }
+          async function launch(env,project){
+            const server = createServer();
+            const port=23148;
+            await new Promise((ok,fail)=>{server.once("error",fail);server.listen(port,host,ok)});
+            await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()));
+            child = spawn(exe, [], {env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(sandbox,"wv2"),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--disable-background-networking --disable-component-update --remote-debugging-port="+port},cwd:project,stdio:"ignore"});
+            assert(child.pid,"Desktop did not start");
+            const ownerScript = [
+              "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);",
+              "if (!$c) {return}; foreach ($row in $c) {",
+              "if ($row.LocalAddress -notin @('127.0.0.1','::1')) {throw 'Debugger not loopback'};",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$row.OwningProcess);",
+              "if ($p.Name -ine 'msedgewebview2.exe') {throw 'Not WebView2'};",
+              "for($n=0;$p -and $p.ProcessId -ne "+child.pid+" -and $n -lt 20;$n++){",
+              "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };",
+              "if (!$p -or $p.ProcessId -ne "+child.pid+" -or $p.ExecutablePath -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-wv2-focus-diagnostic','omp-desktop.exe')) {throw 'Unexpected debugger process'} }; 'owned'"
+            ].join(" ");
+            verifyOwner=()=>ps(ownerScript)==="owned";
+            await wait("owned WebView2 listener",verifyOwner,30000);
+            const page=await wait("bundled Desktop page",async()=>{
+              const res=await fetch("http://"+host+":"+port+"/json/list",{redirect:"error",signal:AbortSignal.timeout(5000)});
+              if(!res.ok)return false;
+              const pages=(await res.json()).filter(x=>x.type==="page");
+              assert(pages.length<=1,"Unexpected extra WebView2 page");
+              return pages[0]?.title==="OMP Desktop" && pages[0];
+            });
+            const url = new URL(page.url), ws=new URL(page.webSocketDebuggerUrl);
+            assert.equal(url.origin,"http://tauri.localhost");
+            assert(["/","/index.html"].includes(url.pathname) && !url.search && !url.hash);
+            assert(ws.protocol==="ws:" && [host,"localhost","[::1]"].includes(ws.hostname) && Number(ws.port)===port);
+            socket=new WebSocket(ws);
+            socket.addEventListener("message",e=>{
+              const m=JSON.parse(String(e.data));
+              const req=pending.get(m.id);if(!req)return;
+              pending.delete(m.id);clearTimeout(req.timer);
+              if(m.error)req.reject(Error("CDP error: "+m.error.message));else req.resolve(m.result);
+            });
+            await new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error("WebView2 connection timeout")),6000);
+              socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true});
+              socket.addEventListener("error",()=>{clearTimeout(timer);fail(Error("WebView2 connection error"))},{once:true});
+            });
+          }
+
+          async function normalExit(){
+            stage="close owned Desktop";
+            assert(verifyOwner(),"lost owned loopback listener");
+            socket.close();
+            assert.equal(ps("$p=Get-Process -Id "+child.pid+" -ErrorAction Stop; "+
+              "if($p.Path -ine [IO.Path]::Combine($env:RUNNER_TEMP,'owned-wv2-focus-diagnostic','omp-desktop.exe')){throw 'Wrong executable'}; "+
+              "if(!$p.CloseMainWindow() -or !$p.WaitForExit(10000)){throw 'Desktop did not close'}; 'closed'"),"closed");
+            for(let n=0;n<50 && child.exitCode===null;n++)await pause(50);
+            assert.equal(child.exitCode,0,"Desktop exit status");
+          }
+
+          assert.equal(process.versions.node.split(".")[0],"22");
+          const digest=p=>readFile(p).then(buf=>createHash("sha256").update(buf).digest("hex"));
+          const exeSha=await digest(exe);
+          assert.equal(exeSha,"c9bea27801f4270f25b9c91826062c05c4b450f7348b310cf95a36d03e4b3ada");
+          await mkdir(sandbox);
+          const settingsFile=join(cfg,"settings.json");
+          const baseEnv={};
+          for(const key of ["GITHUB_ACTIONS","RUNNER_ENVIRONMENT","SYSTEMROOT","WINDIR","COMSPEC","PATH","APPDATA","LOCALAPPDATA","USERPROFILE","HOMEDRIVE","HOMEPATH","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","TEMP","TMP","OS","USERNAME","COMPUTERNAME"]){
+            if(process.env[key])baseEnv[key]=process.env[key];
+          }
+          Object.assign(baseEnv,{OMP_OFFLINE:"1",NO_UPDATE_NOTIFIER:"1",OMP_EXECUTABLE:omp,
+            HTTP_PROXY:"http://127.0.0.1:1",HTTPS_PROXY:"http://127.0.0.1:1",ALL_PROXY:"http://127.0.0.1:1",PI_PROXY:"http://127.0.0.1:1",
+            NO_PROXY:"localhost,127.0.0.1,::1"});
+          const project=join(sandbox,"FocusDiagnostic"), home=join(sandbox,"home"), agent=join(sandbox,"agent"), codex=join(sandbox,"codex");
+          const sessions=join(agent,"sessions");
+          for(const dir of [project,home,agent,sessions,codex,join(codex,"sessions"),cfg])await mkdir(dir);
+          Object.assign(baseEnv,{HOME:home,PI_CODING_AGENT_DIR:agent,CODEX_HOME:codex});
+          await assert.rejects(lstat(omp),{code:"ENOENT"});
+          await writeFile(settingsFile,JSON.stringify({language:"en",railMode:"expanded",
+            ompExecutable:omp,sessionRoot:sessions,lastWorkspace:project,recentWorkspaces:[project]}),{flag:"wx"});
+          function observe(){
+            const selector=".project-search input[type=search]", logs=[];
+            const el=()=>document.querySelector(selector);
+            const emit=(type,e)=>logs.push({type,trusted:e.isTrusted,focus:document.hasFocus(),field:document.activeElement===el(),
+              ...(type==="click"?{x:e.clientX,y:e.clientY}:{})});
+            for(const key of ["blur","focus"])window.addEventListener(key,e=>{if(e.target===window)emit(key,e)},{passive:true});
+            document.addEventListener("click",e=>{if(e.target===el())emit("click",e)},{capture:true,passive:true});
+            const snap=()=>({focus:document.hasFocus(),field:!!el()&&document.activeElement===el(),terminals:document.querySelectorAll(".xterm").length});
+            const point=()=>{
+              if(!el()||el().disabled||!visualViewport||visualViewport.scale!==1||
+                visualViewport.offsetLeft!==0||visualViewport.offsetTop!==0)return null;
+              const r=el().getBoundingClientRect(), dpr=devicePixelRatio, x=Math.round(r.left+r.width/3), y=Math.round(r.top+r.height/2);
+              if(r.width<60||r.height<16||document.elementFromPoint(x,y)!==el()||!Number.isFinite(dpr)||dpr<=0||dpr>3)return null;
+              return {x,y,px:[x,y,innerWidth,innerHeight].map(a=>Math.round(a*dpr)),dpr};
+            };
+            window.focusDiag={logs,snap,point};
+            return true;
+          }
+          const state=()=>run(()=>focusDiag.snap()), read=()=>run(()=>focusDiag.logs);
+          const info=(kind,p=[])=>{
+            const result=execFileSync(helper,[kind,String(child.pid),...p.map(String)],
+              {env:baseEnv,windowsHide:true,timeout:6000,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+            console.log(result);
+            return result;
+          };
+          let aux, auxText="", auxError="", geometry;
+          const flag=name=>join(ownedRoot,name);
+          const marker=name=>writeFile(flag(name),"",{flag:"wx"});
+          const seen=async name=>{
+            if(aux.exitCode!==null)throw Error("Auxiliary exited "+aux.exitCode);
+            return (await lstat(flag(name)).catch(e=>{if(e.code==="ENOENT")return false;throw e;}))?.isFile();
+          };
+          async function mouse(x,y){
+            for(const type of ["mousePressed","mouseReleased"])
+              await send("Input.dispatchMouseEvent",{type,x,y,button:"left",buttons:type==="mousePressed"?1:0,clickCount:1});
+          }
+          const trustedRoundtrip=()=>run(()=>{
+            const a=focusDiag.logs,b=a.findIndex(e=>e.type==="blur"&&e.trusted&&!e.focus);
+            return document.hasFocus()&&b>=0&&a.slice(b+1).some(e=>e.type==="focus"&&e.trusted);
+          });
+          try{
+            await launch(baseEnv,project);
+            assert.match(await run(()=>navigator.userAgent),/Windows NT/);
+            const {product:runtime}=await send("Browser.getVersion");
+            await wait("initialized workbench",()=>run(()=>document.querySelector(".topbar-context")?.textContent.includes("FocusDiagnostic")));
+            await run(observe);
+            let pt=await wait("visible inert project search",()=>run(()=>focusDiag.point()),7000);
+            await mouse(pt.x,pt.y);
+            await wait("focused original field",async()=>{const s=await state();return s.focus&&s.field&&s.terminals===0},5500);
+            await run(()=>{const a=focusDiag.logs; if(a.filter(e=>e.type==="click"&&e.trusted).length!==1)throw Error("initial input");a.length=0;return true});
+            assert.match(info("status"),/foreground=True.*visible=True iconic=False/);
+            console.log("MEASURE before",JSON.stringify(pt));
+            info("measure",pt.px);
+            aux=spawn(helper,["park",String(child.pid)],{env:baseEnv,windowsHide:false,stdio:["ignore","pipe","pipe"]});
+            aux.stdout.on("data",b=>auxText+=String(b));aux.stderr.on("data",b=>auxError+=String(b));
+            await wait("auxiliary is actual OS foreground",()=>seen("aux-active"),4000);
+            await wait("genuine trusted WebView2 blur",()=>run(()=>
+              !document.hasFocus()&&focusDiag.logs.some(e=>e.type==="blur"&&e.trusted&&!e.focus)),4000);
+            assert((await state()).field,"selected field changed during blur");
+            await marker("aux-return");
+            await wait("owner handoff from foreground auxiliary",()=>seen("aux-returned"),4000);
+            pt=await wait("same visible search input after handoff",()=>run(()=>focusDiag.snap().field&&focusDiag.point()),2000);
+            geometry=pt;
+            console.log("MEASURE after",JSON.stringify(pt));
+            assert.match(info("status"),/foreground=True.*visible=True iconic=False/);
+            info("measure",pt.px);
+            for(const end=Date.now()+650;Date.now()<end && !(await trustedRoundtrip());)await pause(45);
+            const usedPointer=!(await trustedRoundtrip());
+            if(usedPointer){
+              stage="named-guard same field native click";
+              assert.match(info("click",pt.px),/CLICK_OK/);
+              await wait("trusted USER32 click at same field",()=>run(p=>{
+                const c=focusDiag.logs.filter(e=>e.type==="click");
+                return c.length===1 && c[0].trusted && Math.abs(c[0].x-p.x)<=3&&Math.abs(c[0].y-p.y)<=3;
+              },pt),2300);
+            }
+            await wait("genuine trusted WebView2 focus after blur",trustedRoundtrip,3500);
+            assert.deepEqual(await state(),{focus:true,field:true,terminals:0});
+            const a=await read();
+            assert(a.every(e=>e.trusted));
+            assert.equal(a.filter(e=>e.type==="blur").length,1);
+            assert.equal(a.filter(e=>e.type==="focus").length,1);
+            assert.equal(a.filter(e=>e.type==="click").length,usedPointer?1:0);
+            await marker("aux-finish");
+            await wait("owned auxiliary closed",()=>aux.exitCode!==null,2300);
+            assert.equal(aux.exitCode,0);
+            assert.match(auxText,/OS parked foreground=False childFocus=False ownFocus=False visible=True iconic=False/);
+            assert.match(auxText,/OS returned foreground=True.*visible=True iconic=False/);
+            assert.equal(auxError,"");
+            assert(!(await readdir(sessions,{recursive:true})).some(x=>x.endsWith(".jsonl")));
+            await normalExit();
+            console.log("NATIVE_FOCUS_DIAG_PASS",JSON.stringify({...meta,exeSha,runtime,usedPointer,events:a,aux:auxText.trim()}));
+          }catch(e){
+            let ui,recent;
+            if(socket?.readyState===WebSocket.OPEN){try{ui=await state();recent=(await read()).slice(-8)}catch{}}
+            console.error("NATIVE_FOCUS_DIAG_FAIL",JSON.stringify({...meta,stage,ui,recent,geometry,auxText:auxText.trim(),
+              auxError:auxError.trim(),helperStatus:e.status,helperOut:Buffer.isBuffer(e.stdout)?e.stdout.toString("utf8").trim():e.stdout?.trim(),
+              helperErr:Buffer.isBuffer(e.stderr)?e.stderr.toString("utf8").trim():e.stderr?.trim(),
+              reason:String(e.message).split("\n")[0]}));
+            process.exitCode=1;
+          }finally{
+            socket?.close();if(aux?.exitCode===null&&aux?.pid)aux.kill();
+            if(child?.exitCode===null&&child?.pid)child.kill();
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $harness
+          node --check $harness
+          if ($LASTEXITCODE) { throw 'Driver did not parse' }
+          node $harness
+          if ($LASTEXITCODE) { throw 'Focus handoff diagnostic failed' }
