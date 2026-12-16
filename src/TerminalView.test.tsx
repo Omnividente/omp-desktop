@@ -32,6 +32,7 @@ const terminalState = vi.hoisted(() => ({
   searchClear: vi.fn(),
   searchDispose: vi.fn(),
   parsedFind: null as (() => void) | null,
+  rendered: null as (() => void) | null,
   mockLineCount: 0,
   mockWrapGroup: 0,
   keyHandler: null as ((event: KeyboardEvent) => boolean) | null,
@@ -58,6 +59,8 @@ const terminalState = vi.hoisted(() => ({
   bufferChanged: null as ((buffer?: MockBuffer) => void) | null,
   marker: null as MockMarker | null,
   fitThrows: false,
+  fitAction: null as (() => void) | null,
+  hardReset: null as (() => boolean) | null,
   instance: null as {
     cols: number
     rows: number
@@ -84,6 +87,7 @@ vi.mock("@xterm/addon-fit", () => ({
     }
     fit() {
       if (terminalState.fitThrows) throw new Error("zero-sized terminal")
+      if (terminalState.fitAction) return terminalState.fitAction()
       if (terminalState.instance) {
         terminalState.instance.cols = terminalState.instance.options.fontSize === 16 ? 70 : 80
       }
@@ -112,7 +116,17 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80
     rows = 24
     modes = { bracketedPasteMode: false, mouseTrackingMode: "none" }
-    parser = { registerCsiHandler: () => ({ dispose: () => undefined }) }
+    parser = {
+      registerCsiHandler: () => ({ dispose: () => undefined }),
+      registerEscHandler: (_id: unknown, cb: () => boolean) => {
+        terminalState.hardReset = cb
+        return {
+          dispose: () => {
+            terminalState.hardReset = null
+          },
+        }
+      },
+    }
     buffer = {
       active: {
         viewportY: 0,
@@ -207,6 +221,14 @@ vi.mock("@xterm/xterm", () => ({
       return {
         dispose() {
           terminalState.lineFeed = null
+        },
+      }
+    }
+    onRender(callback: () => void) {
+      terminalState.rendered = callback
+      return {
+        dispose: () => {
+          terminalState.rendered = null
         },
       }
     }
@@ -322,6 +344,9 @@ beforeEach(async () => {
   terminalState.dataHandler = null
   terminalState.selectionRange = { start: { x: 2, y: 0 }, end: { x: 6, y: 0 } }
   terminalState.fitThrows = false
+  terminalState.fitAction = null
+  terminalState.hardReset = null
+  terminalState.rendered = null
   terminalState.instance = null
   terminalState.scrollChanged = null
   terminalState.bufferChanged = null
@@ -2145,6 +2170,133 @@ it("counts live line feeds while a queued write follows the attachment replay", 
       vi.advanceTimersByTime(150)
     })
     expect(container.querySelector(".terminal-scroll-bottom")?.textContent).toBe("+1")
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  "return",
+  "output before render",
+  "fullscreen input",
+  "gap",
+  "hard reset",
+  "sibling Reply",
+] as const)("keeps native fit recovery scoped to the same stream: %s", async (action) => {
+  const frames = new Map<number, FrameRequestCallback>()
+  let next = 0
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+    frames.set(++next, frame)
+    return next
+  })
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id))
+  const flush = () => {
+    for (const [id, frame] of [...frames]) {
+      frames.delete(id)
+      frame(performance.now())
+    }
+  }
+  const host = container.querySelector<HTMLElement>(".terminal-host")!
+  vi.spyOn(host, "clientWidth", "get").mockReturnValue(1480)
+  vi.spyOn(host, "clientHeight", "get").mockReturnValue(740)
+  vi.spyOn(host, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList)
+  const terminal = terminalState.instance!
+  const buffer = terminal.buffer.active
+  Object.assign(buffer, { viewportY: 18, baseY: 96, cursorY: 12, length: 120 })
+  act(() => terminalState.scrollChanged?.())
+  const jump = () => container.querySelector(".terminal-scroll-bottom")
+  expect(jump()).not.toBeNull()
+  if (action === "sibling Reply") {
+    terminal.rows = 41
+    showSelection("Synthetic retained selection")
+  }
+  terminalState.fitAction = () => {
+    terminal.cols = 139
+    terminal.rows = 41
+    Object.assign(buffer, { viewportY: 55, baseY: 55, cursorY: 20 })
+    terminalState.marker!.line = 14
+  }
+  await renderMotionTerminal("linux", 16)
+  act(flush)
+  const marker = terminalState.marker!
+  expect(marker.isDisposed).toBe(false)
+  expect(terminalState.scrollToLine).not.toHaveBeenCalled()
+  if (action === "sibling Reply") {
+    const button = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((entry) => entry.textContent !== "Copy")!
+    expect(button).toBeDefined()
+    expect(host.contains(button)).toBe(false)
+    await act(async () => button.click())
+    expect(terminalState.paste).toHaveBeenCalledTimes(1)
+    expect(marker.isDisposed).toBe(true)
+    await act(async () => terminalState.rendered?.())
+    expect(buffer.viewportY).toBe(55)
+    expect(terminalState.scrollToLine).not.toHaveBeenCalled()
+    return
+  }
+  act(() => {
+    Object.assign(buffer, { type: "alternate", viewportY: 0, baseY: 0 })
+    terminalState.bufferChanged?.(buffer)
+    terminalState.scrollChanged?.()
+    // xterm can answer the terminal itself. This is not a user's key press.
+    terminalState.dataHandler?.("\x1b[1;1R")
+  })
+  expect(jump()).toBeNull()
+  expect(marker.isDisposed).toBe(false)
+
+  if (action === "fullscreen input")
+    act(() => host.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true })))
+  if (action === "gap")
+    act(() =>
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq: 3, data: btoa("fresh terminal data") },
+      }),
+    )
+  if (action === "hard reset") act(() => terminalState.hardReset?.())
+  const restore = action === "return" || action === "output before render"
+  expect(marker.isDisposed).toBe(!restore)
+
+  if (action === "output before render") vi.useFakeTimers()
+  try {
+    await act(async () => {
+      Object.assign(buffer, { type: "normal", viewportY: 55, baseY: 55 })
+      terminalState.bufferChanged?.(buffer)
+      terminalState.scrollChanged?.()
+      if (action === "output before render") {
+        buffer.baseY++
+        terminalState.lineFeed?.()
+        vi.advanceTimersByTime(150)
+      }
+      terminalState.rendered?.()
+    })
+    if (action === "output before render") {
+      expect(jump()?.textContent).toBe("+1")
+      expect(buffer.viewportY).toBe(14)
+      expect(terminalState.scrollToLine).toHaveBeenCalledExactlyOnceWith(14)
+      expect(marker.isDisposed).toBe(true)
+      return
+    }
+  } finally {
+    if (action === "output before render") vi.useRealTimers()
+  }
+  expect(buffer.viewportY).toBe(restore ? 14 : 55)
+  expect(marker.isDisposed).toBe(true)
+  if (!restore) {
+    expect(terminalState.scrollToLine).not.toHaveBeenCalled()
+    return
+  }
+  expect(terminalState.scrollToLine).toHaveBeenCalledExactlyOnceWith(14)
+  expect(jump()?.textContent).toBe("")
+  vi.useFakeTimers()
+  try {
+    act(() => {
+      buffer.baseY++
+      terminalState.lineFeed?.()
+      vi.advanceTimersByTime(150)
+    })
+    expect(jump()?.textContent).toBe("+1")
+    expect(buffer.viewportY).toBe(14)
   } finally {
     vi.useRealTimers()
   }

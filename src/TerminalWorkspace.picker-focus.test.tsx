@@ -56,7 +56,10 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80
     rows = 24
     modes = { bracketedPasteMode: false, mouseTrackingMode: "none" }
-    parser = { registerCsiHandler: () => ({ dispose() {} }) }
+    parser = {
+      registerCsiHandler: () => ({ dispose() {} }),
+      registerEscHandler: () => ({ dispose() {} }),
+    }
     onLineFeed() {
       return { dispose() {} }
     }
@@ -64,6 +67,9 @@ vi.mock("@xterm/xterm", () => ({
       return { dispose() {} }
     }
     onResize() {
+      return { dispose() {} }
+    }
+    onRender() {
       return { dispose() {} }
     }
     buffer = { active: { viewportY: 0, baseY: 0 }, onBufferChange: () => ({ dispose() {} }) }

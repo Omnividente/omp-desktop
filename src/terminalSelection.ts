@@ -105,3 +105,58 @@ export function guardTerminalSelection(
     },
   }
 }
+
+// Track only primary drags originating in this terminal. xterm's scrollbar
+// can capture the pointer or fall back to window listeners until release.
+export function trackTerminalReadingDrag(host: HTMLElement, onDrag: () => void) {
+  const window = host.ownerDocument.defaultView
+  let press: { id: number; x: number; y: number; dragging: boolean } | undefined
+
+  function reset() {
+    if (!press) return
+    press = undefined
+    window?.removeEventListener("pointermove", move, true)
+    window?.removeEventListener("pointerup", release, true)
+    window?.removeEventListener("pointercancel", release, true)
+    window?.removeEventListener("blur", reset)
+  }
+  function release(event: PointerEvent) {
+    if (
+      event.isTrusted &&
+      event.pointerId === press?.id &&
+      (event.type === "pointercancel" || !(event.buttons & 1))
+    ) {
+      reset()
+    }
+  }
+  function move(event: PointerEvent) {
+    const current = press
+    if (!current || !event.isTrusted || event.pointerId !== current.id) return
+    if (!(event.buttons & 1)) {
+      reset()
+      return
+    }
+    // The viewport/window can move under a stationary pointer at resize.
+    if (current.dragging || (event.screenX === current.x && event.screenY === current.y)) return
+    current.dragging = true
+    onDrag()
+  }
+  function down(event: PointerEvent) {
+    if (!event.isTrusted || !event.isPrimary || event.button !== 0 || !(event.buttons & 1)) return
+    reset()
+    press = { id: event.pointerId, x: event.screenX, y: event.screenY, dragging: false }
+    window?.addEventListener("pointermove", move, { capture: true, passive: true })
+    window?.addEventListener("pointerup", release, true)
+    window?.addEventListener("pointercancel", release, true)
+    window?.addEventListener("blur", reset)
+  }
+  host.addEventListener("pointerdown", down, { capture: true, passive: true })
+  return {
+    active: () => press?.dragging === true,
+    reset,
+    dispose() {
+      reset()
+      host.removeEventListener("pointerdown", down, true)
+    },
+  }
+}
