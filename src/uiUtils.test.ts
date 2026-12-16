@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { BootstrapPayload, SessionSummary, TerminalTab } from "./types"
+import type { BootstrapPayload, SessionSummary, TerminalTab, WorkspaceSummary } from "./types"
 import {
   buildSessionTree,
   filterSessionTree,
@@ -9,6 +9,7 @@ import {
   isSuccessfulTerminalTab,
   mergeSessionIntoPayload,
   normalizedPath,
+  otherTerminalProject,
   parseTerminalWorkingLabel,
   replaceTerminalAfterRestart,
   terminalTabLabel,
@@ -96,6 +97,107 @@ describe("normalizedPath", () => {
 
   it("preserves case on non-Windows platforms", () => {
     expect(normalizedPath("/Users/Omniv/Project/", "macos")).toBe("/Users/Omniv/Project")
+  })
+})
+
+describe("otherTerminalProject", () => {
+  function workspace(
+    key: string,
+    path = key,
+    patch: Partial<WorkspaceSummary> = {},
+  ): WorkspaceSummary {
+    return {
+      key,
+      path,
+      // Matching titles intentionally carry no identity.
+      name: "Synthetic work",
+      sessionCount: 0,
+      lastActive: 0,
+      pinned: false,
+      favoriteUnavailable: false,
+      directoryMissing: false,
+      ...patch,
+    }
+  }
+
+  it.each([
+    ["linux", "/case/One", "/case/one", "/case/one", "/case/one"],
+    ["macos", "/case/One", "/case/one", "/case/one", "/case/one"],
+    ["windows", "c:/work/one", "c:\\work\\Two", "c:/work/two", "C:/work/Two/"],
+    ["windows", "//host/share/one", "\\\\HOST\\SHARE\\Two", "//host/share/two", "//HOST/SHARE/Two"],
+  ])("matches only the exact physical key (%s)", (platform, from, cwd, key, path) => {
+    const current = workspace(from)
+    const target = workspace(key, path)
+    expect(otherTerminalProject(cwd, current, [current, target], platform)).toBe(target)
+  })
+
+  it.each([
+    ["C:/lab/project", "C:/lab/Project", "c:/lab/project"],
+    ["C:/Lab/Project", "C:/lab/Project", "c:/lab/project"],
+    ["//HOST/Share/Project", "//host/Share/Project", "//host/share/project"],
+    ["//HOST/Share/Project", "//HOST/SHARE/Project", "//host/share/project"],
+    ["C:/lab/é", "C:/lab/É", "c:/lab/é"],
+  ])("rejects a folded Windows key when literal identities differ: %s vs %s", (cwd, path, key) => {
+    const current = workspace("c:/elsewhere", "C:/elsewhere")
+    const rowRetainedByCaseFold = workspace(key, path)
+    expect(
+      otherTerminalProject(cwd, current, [current, rowRetainedByCaseFold], "windows"),
+    ).toBeNull()
+  })
+
+  it("fails closed for the Unix root whose stored identity is empty without hiding ordinary absolute paths", () => {
+    const current = workspace("/projects/A")
+    const root = workspace("", "/")
+    const target = workspace("/projects/B")
+    expect(otherTerminalProject("/", current, [current, root, target], "linux")).toBeNull()
+    expect(otherTerminalProject(target.path, root, [current, root, target], "linux")).toBeNull()
+    expect(otherTerminalProject("/projects/B/", current, [current, root, target], "linux")).toBe(
+      target,
+    )
+  })
+
+  it("does not mistake aliases, a missing or ambiguous project, a title, or a child directory for a match", () => {
+    const current = workspace("/projects/A")
+    const target = workspace("/projects/B")
+    expect(otherTerminalProject("/projects/B", current, [current], "linux")).toBeNull()
+    expect(otherTerminalProject(target.name, current, [current, target], "linux")).toBeNull()
+    expect(
+      otherTerminalProject("/projects/B/other", current, [current, target], "linux"),
+    ).toBeNull()
+    expect(otherTerminalProject("/projects/b", current, [current, target], "linux")).toBeNull()
+    expect(otherTerminalProject(current.path, current, [current, target], "linux")).toBeNull()
+    expect(
+      otherTerminalProject(target.path, current, [current, target, target], "linux"),
+    ).toBeNull()
+    expect(
+      otherTerminalProject(target.path, current, [current, current, target], "linux"),
+    ).toBeNull()
+    const sameAlias = workspace(current.key, "/shortcut/alpha")
+    const unrelatedAlias = workspace(target.key, "/shortcut/beta")
+    expect(otherTerminalProject(current.path, sameAlias, [sameAlias, target], "linux")).toBeNull()
+    expect(
+      otherTerminalProject(target.path, current, [current, unrelatedAlias], "linux"),
+    ).toBeNull()
+  })
+
+  it("rejects known unavailable status, missing attestations, and literal Unix backslash collisions", () => {
+    const current = workspace("/projects/A")
+    const cwd = "/projects/B/main"
+    for (const patch of [
+      { directoryMissing: true },
+      { favoriteUnavailable: true },
+      { directoryMissing: undefined },
+      { favoriteUnavailable: undefined },
+    ]) {
+      const bad = workspace(cwd, cwd, patch)
+      expect(otherTerminalProject(cwd, current, [current, bad], "linux")).toBeNull()
+    }
+    const clean = workspace(cwd)
+    const collision = workspace(cwd, "/projects/B\\main")
+    expect(otherTerminalProject(cwd, current, [current, collision], "linux")).toBeNull()
+    expect(otherTerminalProject(collision.path, current, [current, clean], "linux")).toBeNull()
+    expect(otherTerminalProject(cwd, current, [current, clean, collision], "linux")).toBeNull()
+    expect(otherTerminalProject(cwd, current, [current, clean], "unknown")).toBeNull()
   })
 })
 

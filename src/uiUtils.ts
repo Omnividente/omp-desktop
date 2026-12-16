@@ -5,6 +5,7 @@ import type {
   SessionSummary,
   TerminalStarted,
   TerminalTab,
+  WorkspaceSummary,
 } from "./types"
 
 type SessionIdentity = Pick<SessionSummary, "id" | "filePath" | "cwd">
@@ -111,6 +112,55 @@ export function formatRelative(timestamp: number, lang: Lang): string {
 export function normalizedPath(path: string, platform: string): string {
   const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "")
   return platform === "windows" ? normalized.toLocaleLowerCase("en-US") : normalized
+}
+
+function overviewLiteralPath(path: string, platform: string): string | null {
+  if (path.includes("\0") || path.includes("\ufffd")) return null
+  if (platform === "windows") {
+    const separated = path.replaceAll("\\", "/")
+    // TerminalStarted reports drive-absolute or normalized UNC paths. Drive
+    // letters are case-insensitive syntax, unlike the path components.
+    if (!/^(?:[a-z]:\/|\/\/[^/.?][^/]*\/[^/]+(?:\/|$))/i.test(separated)) return null
+    return separated.replace(/^[a-z]:/i, (drive) => drive.toLowerCase()).replace(/\/+$/, "")
+  }
+  if (platform !== "linux" && platform !== "macos") return null
+  // The legacy workspace key replaces '\' even on Unix, where it is literal.
+  if (!path.startsWith("/") || path.includes("\\")) return null
+  return path.replace(/\/+$/, "") || null
+}
+
+export function otherTerminalProject(
+  cwd: string,
+  selected: WorkspaceSummary,
+  workspaces: readonly WorkspaceSummary[],
+  platform: string,
+): WorkspaceSummary | null {
+  // TerminalStarted.cwd is already physical. Use the bootstrap key to narrow
+  // candidates, but require literal equality too: a folded Windows key may
+  // collapse genuinely distinct directories from a case-sensitive filesystem.
+  const literal = overviewLiteralPath(cwd, platform)
+  const selectedLiteral = overviewLiteralPath(selected.path, platform)
+  if (!literal || !selectedLiteral) return null
+  const key = normalizedPath(literal, platform)
+  if (
+    key === selected.key ||
+    normalizedPath(selectedLiteral, platform) !== selected.key ||
+    workspaces.filter((workspace) => workspace.key === selected.key).length !== 1
+  ) {
+    return null
+  }
+  const matches = workspaces.filter((workspace) => workspace.key === key)
+  const target = matches[0]
+  if (
+    matches.length !== 1 ||
+    !target ||
+    target.favoriteUnavailable !== false ||
+    target.directoryMissing !== false ||
+    overviewLiteralPath(target.path, platform) !== literal
+  ) {
+    return null
+  }
+  return target
 }
 
 export function tabMatchesSession(

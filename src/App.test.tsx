@@ -31,6 +31,7 @@ import type {
   TerminalTab,
 } from "./types"
 
+const shortcutInputFixtures = vi.hoisted(() => new WeakSet<Event>())
 const updaterAction = vi.hoisted(() => ({ install: null as (() => void) | null }))
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }))
 const terminalReady = vi.hoisted(() => new Map<string, (terminalId: string) => void>())
@@ -38,6 +39,17 @@ const terminalExits = vi.hoisted(() => new Map<string, (event: PtyExitEvent) => 
 const folderDrop = vi.hoisted(() => ({
   prepare: null as Parameters<typeof useProjectFolderDrop>[1] | null,
 }))
+
+// Only interactions explicitly driven by this fixture cross the shortcut's
+// native input gate. Unmarked dispatchEvent events still use the real gate.
+vi.mock("./projectShortcutInput", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./projectShortcutInput")>()
+  return {
+    ...actual,
+    isNativeShortcutInput: (event: Event) =>
+      shortcutInputFixtures.has(event) || actual.isNativeShortcutInput(event),
+  }
+})
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }))
 vi.mock("./useProjectFolderDrop", () => ({
@@ -3785,6 +3797,1037 @@ describe("App lifecycle serialization", () => {
       expect(open).not.toHaveBeenCalled()
     },
   )
+
+  describe("active tab project in the project switcher", () => {
+    const alpha = "C:/fixture/Alpha"
+    const beta = "C:/fixture/B/Twin"
+    const gamma = "C:/fixture/C/Twin"
+    const action = ".project-switcher-tab-project"
+    const pick = (path: string) => element('.project-item[title*="' + path + '"]')
+    const tab = (index: number) =>
+      container.querySelectorAll<HTMLButtonElement>(".terminal-tab > button:first-child")[index]
+
+    const keyEvent = (
+      type: "keydown" | "keyup",
+      target: HTMLElement,
+      key: string,
+      extra: KeyboardEventInit = {},
+      asNativeFixture = true,
+    ) => {
+      const event = new KeyboardEvent(type, {
+        key,
+        code: key === "Enter" ? "Enter" : key === " " ? "Space" : "",
+        bubbles: true,
+        cancelable: true,
+        ...extra,
+      })
+      if (asNativeFixture) shortcutInputFixtures.add(event)
+      target.dispatchEvent(event)
+      return event
+    }
+    const pointerEvent = (
+      target: HTMLElement,
+      type: string,
+      extra: PointerEventInit = {},
+      asNativeFixture = true,
+    ) => {
+      const event = new PointerEvent(type, {
+        pointerId: 7,
+        pointerType: "mouse",
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+        ...extra,
+      })
+      if (asNativeFixture) shortcutInputFixtures.add(event)
+      target.dispatchEvent(event)
+      return event
+    }
+    const press = (target: HTMLElement, key: string, extra?: KeyboardEventInit) =>
+      keyEvent("keydown", target, key, extra)
+    const release = (target: HTMLElement, key: string, extra?: KeyboardEventInit) =>
+      keyEvent("keyup", target, key, extra)
+    const clickAction = (target: HTMLElement, method: "click" | "Space") => {
+      if (method === "Space") {
+        expect(press(target, " ").defaultPrevented).toBe(false)
+        expect(release(target, " ").defaultPrevented).toBe(false)
+        // jsdom does not dispatch the native button click on Space keyup.
+      }
+      target.click()
+    }
+    const changeQuery = (input: HTMLInputElement, text: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+    const openSwitcher = async () => {
+      await act(async () => element(".project-switcher-trigger").click())
+      return element<HTMLInputElement>(".project-switcher input")
+    }
+
+    async function prepare({
+      language = "ru",
+      betaPath = beta,
+      betaName = "Twin",
+      cwd = betaPath === beta ? "C:\\fixture\\B\\Twin" : betaPath,
+      readyBeta = true,
+    }: {
+      language?: BootstrapPayload["settings"]["language"]
+      betaPath?: string
+      betaName?: string
+      cwd?: string
+      readyBeta?: boolean
+    } = {}) {
+      const data = workspacePayload("Alpha", "Beta", "Gamma")
+      data.settings = { ...data.settings, lastWorkspace: alpha, language }
+      data.workspaces = data.workspaces.map((item, index) => {
+        const path = [alpha, betaPath, gamma][index]
+        return {
+          ...item,
+          path,
+          key: path.toLowerCase(),
+          name: ["Alpha", betaName, "Twin"][index],
+          directoryMissing: false,
+          favoriteUnavailable: false,
+        }
+      })
+      data.sessions = data.sessions.map((session, index) => ({
+        ...session,
+        cwd: data.workspaces[index].path,
+        projectKey: data.workspaces[index].key,
+      }))
+      vi.mocked(api.bootstrap).mockResolvedValue(data)
+      vi.mocked(api.startTerminal)
+        .mockResolvedValueOnce({ ...started, terminalId: "tab-beta", cwd })
+        .mockResolvedValueOnce({
+          ...started,
+          terminalId: "tab-gamma",
+          processId: 102,
+          cwd: gamma,
+        })
+      await act(async () => root.render(<App />))
+      await act(async () => pick(betaPath).click())
+      await act(async () => element(".workspace-new").click())
+      if (readyBeta) await act(async () => terminalReady.get("tab-beta")!("tab-beta"))
+      await act(async () => pick(gamma).click())
+      await act(async () => element(".new-tab-button").click())
+      await act(async () => terminalReady.get("tab-gamma")!("tab-gamma"))
+      await act(async () => pick(alpha).click())
+      await act(async () => tab(0).click())
+      expect(element('[data-terminal-id="tab-beta"]').dataset.active).toBe("true")
+      expect(element(".project-item.is-active").title).toContain(alpha)
+      return data
+    }
+
+    const applySnapshot = async (data: BootstrapPayload) => {
+      vi.mocked(api.bootstrap).mockResolvedValue(data)
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.find(
+          ([name]) => name === "single-instance",
+        )![1] as EventCallback<SingleInstanceEvent>
+      await act(async () =>
+        receive({ event: "single-instance", id: 33, payload: { workspace: null, error: null } }),
+      )
+    }
+
+    it.each([
+      ["ru", "Открыть проект активной вкладки: Twin"],
+      ["en", "Open the active tab’s project: Twin"],
+      ["zh", "打开当前标签页的项目：Twin"],
+    ] as const)(
+      "adds one separate exact-project command without changing search or focus in %s",
+      async (language, label) => {
+        await prepare({ language })
+        const toolbar = element(".terminal-tabs").outerHTML
+        const pane = element('[data-terminal-id="tab-beta"]')
+        const input = await openSwitcher()
+        const open = element(action)
+        expect(open.closest(".project-switcher-results")).toBeNull()
+        if (!open.closest(".project-switcher")) throw new Error("Missing dialog action")
+        const controls = Array.from(
+          open.closest(".project-switcher")!.querySelectorAll("button,input"),
+        )
+        expect(controls[controls.indexOf(input) - 1]).toBe(open)
+        expect(open.getAttribute("aria-label")).toBe(label + " (" + beta + ")")
+        expect(open.textContent).toContain(beta)
+        expect(open.title).toBe(label + " (" + beta + ")")
+        expect(document.activeElement).toBe(input)
+        // Interior traversal stays with the WebView: Shift+Tab reaches the
+        // preceding action and Tab from that action goes back to search.
+        // jsdom does not execute the browser's default focus navigation.
+        expect(press(input, "Tab", { shiftKey: true }).defaultPrevented).toBe(false)
+        open.focus()
+        expect(press(open, "Tab").defaultPrevented).toBe(false)
+        input.focus()
+        expect(element(".terminal-tabs").outerHTML).toBe(toolbar)
+        const results = [...container.querySelectorAll(".project-switcher-result")]
+        expect(results.map((result) => result.querySelector("small")?.textContent)).toEqual([
+          alpha,
+          beta,
+          gamma,
+        ])
+        expect(results[0].getAttribute("aria-current")).toBe("true")
+        await act(async () => press(input, "ArrowDown"))
+        expect(document.activeElement).toBe(results[0])
+        await act(async () => press(results[0] as HTMLElement, "ArrowUp"))
+        expect(document.activeElement).toBe(input)
+        await act(async () => press(input, "Enter"))
+        expect(container.querySelector(".project-switcher")).not.toBeNull()
+        await act(async () => changeQuery(input, gamma))
+        expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
+        await act(async () => press(input, "Enter", { isComposing: true }))
+        expect(container.querySelector(".project-switcher")).not.toBeNull()
+        await act(async () => press(input, "Enter"))
+        expect(container.querySelector(".project-switcher")).toBeNull()
+        expect(element(".project-item.is-active").title).toContain(gamma)
+        expect(document.activeElement).toBe(element(".project-switcher-trigger"))
+        expect(element('[data-terminal-id="tab-beta"]')).toBe(pane)
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it.each(["click", "Enter", "Space"] as const)(
+      "opens only the terminal's exact project by %s without replacing or writing to either terminal",
+      async (method) => {
+        await prepare()
+        const pane = element('[data-terminal-id="tab-beta"]')
+        const other = element('[data-terminal-id="tab-gamma"]')
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        if (method === "Enter") {
+          await act(async () => {
+            press(open, "Enter", { repeat: true })
+            press(open, "Enter", { isComposing: true })
+            press(open, "Enter", { keyCode: 229 } as KeyboardEventInit)
+            press(open, "Enter", { ctrlKey: true })
+          })
+          expect(document.activeElement).toBe(open)
+          expect(container.querySelector(".project-switcher")).not.toBeNull()
+          expect(save).not.toHaveBeenCalled()
+          await act(async () => {
+            expect(press(open, "Enter").defaultPrevented).toBe(true)
+            press(open, "Enter", { repeat: true })
+            release(open, "Enter", { code: "NumpadEnter", location: 3 })
+          })
+          expect(document.activeElement).toBe(open)
+          expect(element(".project-item.is-active").title).toContain(alpha)
+          expect(save).not.toHaveBeenCalled()
+          await act(async () => expect(release(open, "Enter").defaultPrevented).toBe(true))
+        } else {
+          await act(async () => clickAction(open, method))
+        }
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+        expect(element(".project-item.is-active").title).toContain(beta)
+        expect(element(".workspace-home h1").textContent).toBe("Twin")
+        const main = element("#workspace-main")
+        expect(document.activeElement).toBe(main)
+        if (method === "Enter")
+          expect(press(main, "Enter", { repeat: true }).defaultPrevented).toBe(false)
+        expect(pane.dataset.active).toBe("false")
+        expect(other.dataset.active).toBe("false")
+        expect(container.querySelector(action)).toBeNull()
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+        expect(
+          invokeMock.mock.calls.filter(([name]) =>
+            [
+              "write_terminal",
+              "write_terminal_binary",
+              "close_terminal",
+              "close_saved_terminal",
+            ].includes(name),
+          ),
+        ).toEqual([])
+        await act(async () => tab(0).click())
+        expect(element('[data-terminal-id="tab-beta"]')).toBe(pane)
+        expect(element('[data-terminal-id="tab-gamma"]')).toBe(other)
+        expect(pane.dataset.active).toBe("true")
+        const sameProjectInput = await openSwitcher()
+        expect(container.querySelector(action)).toBeNull()
+        await act(async () => press(sameProjectInput, "Escape"))
+        expect(document.activeElement).toBe(element(".project-switcher-trigger"))
+      },
+    )
+
+    it.each(["focus departure", "dismissal", "changed snapshot"] as const)(
+      "cancels the new command's pending Enter on %s",
+      async (edge) => {
+        const data = await prepare()
+        const input = await openSwitcher()
+        const command = element(action)
+        await act(async () => command.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => press(command, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        if (edge === "focus departure") {
+          await act(async () => input.focus())
+          await act(async () => command.focus())
+        } else if (edge === "dismissal") {
+          await act(async () => press(command, "Escape"))
+        } else {
+          const workspaces = data.workspaces.map((item) =>
+            item.path === beta ? { ...item, name: "Twin renamed" } : item,
+          )
+          await applySnapshot({ ...data, workspaces })
+          expect(element(action)).toBe(command)
+          expect(command.title).toContain("Twin renamed")
+        }
+        await act(async () => release(command, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it("cancels on window blur and recovers after a missed release and a fresh tap", async () => {
+      await prepare()
+      await openSwitcher()
+      const command = element(action)
+      await act(async () => command.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => press(command, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => window.dispatchEvent(new FocusEvent("blur")))
+      await act(async () => window.dispatchEvent(new FocusEvent("focus")))
+      expect(element(".project-item.is-active").title).toContain(alpha)
+      // No release reached Desktop. A click or apparent repeat cannot commit.
+      await act(async () => {
+        command.click()
+        press(command, "Enter", { repeat: true })
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => expect(release(command, "Enter").defaultPrevented).toBe(true))
+      expect(save).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(command)
+      await act(async () => press(command, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(command, "Enter"))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      expect(document.activeElement).toBe(element("#workspace-main"))
+    })
+
+    it("does not revive a dismissed Enter intent in a chooser reopened before release", async () => {
+      await prepare()
+      await openSwitcher()
+      const old = element(action)
+      await act(async () => old.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => press(old, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => press(old, "Escape"))
+      expect(old.isConnected).toBe(false)
+      const search = await openSwitcher()
+      expect(document.activeElement).toBe(search)
+      const command = element(action)
+      await act(async () => {
+        command.focus()
+        press(command, "Unidentified", { code: "Enter", repeat: true })
+        command.click()
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(command, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      expect(container.querySelector(".project-switcher")).not.toBeNull()
+      await act(async () => command.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it.each(["click", "Space"] as const)(
+      "does not let %s commit the new command while its Enter is owned",
+      async (method) => {
+        await prepare()
+        await openSwitcher()
+        const command = element(action)
+        await act(async () => command.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => press(command, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (method === "Space") {
+            expect(press(command, " ").defaultPrevented).toBe(true)
+            expect(release(command, " ").defaultPrevented).toBe(true)
+          }
+          command.click()
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => release(command, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => clickAction(command, method))
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each([
+      ["Enter", "NumpadEnter", "Enter", false, true],
+      ["NumpadEnter", "Enter", "Enter", false, true],
+      ["Enter", "NumpadEnter", "Enter", false, false],
+      ["Enter", "NumpadEnter", "Unidentified", true, true],
+      ["Enter", "NumpadEnter", "Unidentified", false, true],
+    ] as const)(
+      "cancels overlapping %s and %s (%s, repeat=%s, release initiating key first=%s)",
+      async (first, second, label, repeat, releaseFirst) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        const physical = (code: string) => ({ code, location: code === "NumpadEnter" ? 3 : 0 })
+        const released = releaseFirst ? [first, second] : [second, first]
+        await act(async () => {
+          press(open, "Enter", physical(first))
+          press(open, label, { ...physical(second), repeat, keyCode: 13 })
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => release(open, "Enter", physical(released[0])))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => open.click())
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => release(open, "Enter", physical(released[1])))
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => {
+          press(open, "Enter", physical(first))
+          release(open, "Enter", physical(first))
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each([
+      ["Enter", 0, "pointer"],
+      ["NumpadEnter", 3, "Space"],
+      ["Unidentified", 3, "logical Enter"],
+      ["", 0, "pointer"],
+    ] as const)(
+      "records but never arms fresh Unidentified code=%s location=%s before %s",
+      async (code, location, gesture) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        const alias = { code, location, keyCode: 13 }
+        await act(async () => {
+          expect(press(open, "Unidentified", alias).defaultPrevented).toBe(true)
+          if (gesture === "pointer") open.click()
+          if (gesture === "Space") {
+            expect(press(open, " ").defaultPrevented).toBe(true)
+            expect(release(open, " ").defaultPrevented).toBe(true)
+          }
+          if (gesture === "logical Enter") {
+            press(open, "Enter")
+            release(open, "Enter")
+          }
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => release(open, "Unidentified", alias))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each(["pointer", "Space"] as const)(
+      "cancels a mixed %s gesture even when Enter is released first",
+      async (gesture) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        const pointer = (kind: "pointerdown" | "pointerup") =>
+          pointerEvent(open, kind, { button: 0, buttons: kind === "pointerdown" ? 1 : 0 })
+        const click = () =>
+          open.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+          )
+        await act(async () => {
+          press(open, "Enter")
+          if (gesture === "pointer") pointer("pointerdown")
+          else expect(press(open, " ").defaultPrevented).toBe(true)
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (gesture === "pointer") {
+            pointer("pointerup")
+            click()
+          } else expect(release(open, " ").defaultPrevented).toBe(true)
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => {
+          if (gesture === "pointer") {
+            pointer("pointerdown")
+            pointer("pointerup")
+            click()
+          } else clickAction(open, "Space")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each(["pointer", "Space"] as const)(
+      "does not arm Enter during an already-started %s gesture",
+      async (gesture) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        const pointer = (kind: "pointerdown" | "pointerup") =>
+          pointerEvent(open, kind, { button: 0, buttons: kind === "pointerdown" ? 1 : 0 })
+        await act(async () => {
+          if (gesture === "pointer") pointer("pointerdown")
+          else expect(press(open, " ").defaultPrevented).toBe(false)
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (gesture === "pointer") {
+            pointer("pointerup")
+            open.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+          } else expect(release(open, " ").defaultPrevented).toBe(true)
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it("does not revive a held shortcut when it disappears and returns in the same chooser", async () => {
+      const data = await prepare()
+      const search = await openSwitcher()
+      const old = element(action)
+      await act(async () => old.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => press(old, "Enter"))
+      await applySnapshot({
+        ...data,
+        workspaces: data.workspaces.map((item) =>
+          item.path === beta ? { ...item, directoryMissing: true } : item,
+        ),
+      })
+      expect(old.isConnected).toBe(false)
+      expect(document.activeElement).toBe(search)
+      await applySnapshot(data)
+      const open = element(action)
+      expect(open).not.toBe(old)
+      await act(async () => open.click())
+      expect(save).not.toHaveBeenCalled()
+      // The release on another control clears ownership without taking over that control.
+      await act(async () => expect(release(search, "Enter").defaultPrevented).toBe(false))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not transform remapped keys or React's legacy Enter normalization into a command", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        for (const key of ["a", "Dead", "ArrowDown"]) {
+          expect(press(open, key, { code: "Enter" }).defaultPrevented).toBe(false)
+          expect(release(open, key, { code: "Enter" }).defaultPrevented).toBe(false)
+        }
+        const unrelated = { code: "KeyA", keyCode: 13 }
+        expect(press(open, "Unidentified", unrelated).defaultPrevented).toBe(false)
+        expect(release(open, "Unidentified", unrelated).defaultPrevented).toBe(false)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        expect(press(open, "Enter", { code: "KeyA" }).defaultPrevented).toBe(true)
+        expect(release(open, "a", { code: "KeyA" }).defaultPrevented).toBe(false)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        press(open, "Enter", { code: "KeyA" })
+        release(open, "Enter", { code: "KeyA" })
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not confuse a remapped Enter release with a different held Space", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, " ")
+        press(open, "Enter")
+        expect(release(open, " ", { code: "Enter" }).defaultPrevented).toBe(false)
+        expect(release(open, " ").defaultPrevented).toBe(true)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not commit when a held physical Enter starts reporting a non-Enter label", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        expect(press(open, "a", { code: "Enter", repeat: true }).defaultPrevented).toBe(false)
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("cancels Enter when composition starts and leaves plain input usable afterwards", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        open.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))
+        open.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        search.focus()
+        changeQuery(search, gamma)
+        press(search, "Enter")
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(gamma)
+    })
+
+    it("recovers from a lost outside release on a truly fresh nonrepeated Enter", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        window.dispatchEvent(new FocusEvent("blur"))
+        window.dispatchEvent(new FocusEvent("focus"))
+        press(open, "Enter", { repeat: true })
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => press(open, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(open, "Enter"))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("uses the same physical position when the engine omits its Enter code on repeat and release", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter", { code: "NumpadEnter", location: 3 })
+        const ambiguous = { code: "", keyCode: 13, location: 3 }
+        expect(press(open, "Unidentified", { ...ambiguous, repeat: true }).defaultPrevented).toBe(
+          true,
+        )
+        release(open, "Unidentified", { ...ambiguous, location: 0 })
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(open, "Unidentified", { code: "", keyCode: 13, location: 3 }))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not arm when a plain Enter down is only a dispatched DOM event", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        const synthetic = keyEvent("keydown", open, "Enter", {}, false)
+        expect(synthetic.isTrusted).toBe(false)
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      expect(element(".project-item.is-active").title).toContain(alpha)
+      await act(async () => {
+        press(open, "Enter")
+        release(open, "Enter")
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not let a dispatched matching keyup navigate or release the held Enter", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        const synthetic = keyEvent("keyup", open, "Enter", {}, false)
+        expect(synthetic.isTrusted).toBe(false)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(open, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("keeps a valid intent through an unobserved synthetic keyup", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        keyEvent("keyup", open, "Enter", { code: "Unidentified", keyCode: 13 }, false)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(open, "Enter"))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it.each(["away-up", "return-clear", "window-blur"] as const)(
+      "keeps the physical pointer hold through leave/return and recovers after %s",
+      async (ending) => {
+        await prepare()
+        const search = await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => {
+          pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+          pointerEvent(open, "pointerout", { buttons: 1, relatedTarget: search })
+          if (ending === "window-blur") {
+            window.dispatchEvent(new FocusEvent("blur"))
+            window.dispatchEvent(new FocusEvent("focus"))
+          }
+          pointerEvent(open, "pointerover", { buttons: 1, relatedTarget: search })
+          pointerEvent(open, "pointermove", { buttons: 1 })
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => {
+          if (ending === "away-up") pointerEvent(search, "pointerup", { buttons: 0 })
+          else pointerEvent(open, "pointermove", { buttons: 0 })
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it("does not mistake a pointer boundary event for a release", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+        pointerEvent(open, "pointerout", { buttons: 1, relatedTarget: search })
+        pointerEvent(search, "pointerout", { buttons: 0, relatedTarget: open })
+        press(open, "Enter")
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        pointerEvent(open, "pointermove", { buttons: 0 })
+        press(open, "Enter")
+        release(open, "Enter")
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not settle a real pointer hold on an untrusted release or button state", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+        pointerEvent(search, "pointerup", { buttons: 0 }, false)
+        pointerEvent(open, "pointermove", { buttons: 0 }, false)
+        press(open, "Enter")
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => pointerEvent(search, "pointercancel", { buttons: 0 }))
+      await act(async () => clickAction(open, "Space"))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("allows a new pointer click after the mixed held gesture ended off the button", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+        press(open, "Enter")
+        pointerEvent(open, "pointerout", { relatedTarget: search, buttons: 1 })
+        pointerEvent(search, "pointerup", { buttons: 0 })
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+        pointerEvent(open, "pointerup", { buttons: 0 })
+        open.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }))
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it.each(["dispatched", "other touch"] as const)(
+      "does not let a denied %s click clear another held pointer",
+      async (kind) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => {
+          pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+          press(open, "Enter")
+          if (kind === "other touch") {
+            const touch = { pointerId: 8, pointerType: "touch", isPrimary: true }
+            pointerEvent(open, "pointerdown", { ...touch, button: 0, buttons: 1 })
+            pointerEvent(open, "pointerup", { ...touch, buttons: 0 })
+          }
+          const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })
+          if (kind === "other touch") shortcutInputFixtures.add(click)
+          open.dispatchEvent(click)
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          // No native signal released the first mouse pointer. A second tap is
+          // therefore still a mixed gesture, even if the click looked physical.
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => {
+          pointerEvent(open, "pointerup", { buttons: 0 })
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each(["mouse", "touch", "detail zero"] as const)(
+      "accepts ordinary %s activation after the prior mixed pointer has ended",
+      async (kind) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => {
+          pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+          press(open, "Enter")
+          pointerEvent(open, "pointerup", { buttons: 0 })
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (kind === "detail zero") open.click()
+          else {
+            const pointer = { pointerId: kind === "mouse" ? 7 : 8, pointerType: kind }
+            pointerEvent(open, "pointerdown", { ...pointer, button: 0, buttons: 1 })
+            pointerEvent(open, "pointerup", { ...pointer, buttons: 0 })
+            open.dispatchEvent(
+              new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+            )
+          }
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it("exposes the full name and path of a long project via the accessible name and tooltip", async () => {
+      const betaName = "A".repeat(250)
+      const betaPath = "C:/fixture/" + "parent/".repeat(45) + "Twin"
+      await prepare({ language: "en", betaName, betaPath })
+      await openSwitcher()
+      const open = element(action)
+      const label = "Open the active tab’s project: " + betaName + " (" + betaPath + ")"
+      expect(open.getAttribute("aria-label")).toBe(label)
+      expect(open.title).toBe(label)
+      expect(open.querySelector("small")?.textContent).toBe(betaPath)
+      await act(async () => open.click())
+      expect(element(".project-item.is-active").title).toContain(betaPath)
+    })
+
+    it("leaves ordinary Overview and + on the separately selected project", async () => {
+      await prepare()
+      await act(async () => element(".workspace-overview-button").click())
+      expect(element(".workspace-home h1").textContent).toBe("Alpha")
+      await act(async () => tab(0).click())
+      const input = await openSwitcher()
+      expect(element(action).title).toContain(beta)
+      await act(async () => press(input, "Escape"))
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({
+        ...started,
+        terminalId: "new-alpha",
+        cwd: alpha,
+      })
+      await act(async () => element(".new-tab-button").click())
+      expect(vi.mocked(api.startTerminal).mock.lastCall?.[0]).toBe(alpha)
+    })
+
+    it.each(["tab", "workspace", "dismissal"] as const)(
+      "refuses a stale action after newer %s intent before React commits it",
+      async (intent) => {
+        await prepare()
+        const input = await openSwitcher()
+        const old = element(action)
+        await act(async () => old.focus())
+        vi.mocked(api.saveWorkspaceSelection).mockClear()
+        act(() => {
+          if (intent === "tab") tab(1).click()
+          if (intent === "workspace") pick(gamma).click()
+          if (intent === "dismissal") press(old, "Escape")
+          old.click()
+        })
+        expect(old.isConnected).toBe(false)
+        expect(container.querySelector(action)).toBeNull()
+        expect(element(".project-item.is-active").title).toContain(
+          intent === "workspace" ? gamma : alpha,
+        )
+        expect(vi.mocked(api.saveWorkspaceSelection).mock.calls).not.toContainEqual([beta])
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+        if (intent === "tab") {
+          expect(document.activeElement).toBe(input)
+          expect(element('[data-terminal-id="tab-gamma"]').dataset.active).toBe("true")
+          await act(async () => tab(0).click())
+          expect(container.querySelector(action)).toBeNull()
+        }
+      },
+    )
+
+    it("keeps the offered project through a refresh that leaves its exact identity unchanged", async () => {
+      const data = await prepare()
+      await openSwitcher()
+      const open = element(action)
+      open.focus()
+      const workspaces = data.workspaces.map((item) =>
+        item.path === beta ? { ...item, name: "Twin renamed" } : item,
+      )
+      await applySnapshot({ ...data, workspaces })
+      expect(element(action)).toBe(open)
+      expect(document.activeElement).toBe(open)
+      expect(open.title).toContain("Twin renamed (" + beta + ")")
+      await act(async () => open.click())
+      expect(element(".workspace-home h1").textContent).toBe("Twin renamed")
+    })
+
+    it.each(["missing", "offline", "hidden", "case collision", "unready"] as const)(
+      "removes a focused command when the next snapshot makes its exact project %s",
+      async (reason) => {
+        const data = await prepare()
+        const input = await openSwitcher()
+        const open = element(action)
+        open.focus()
+        const settings =
+          reason === "hidden" ? { ...data.settings, hiddenWorkspaces: [beta] } : data.settings
+        const workspaces = data.workspaces.flatMap((item) => {
+          if (item.path !== beta) return [item]
+          if (reason === "hidden") return []
+          return [
+            {
+              ...item,
+              path: reason === "case collision" ? beta.toLowerCase() : item.path,
+              directoryMissing: reason === "unready" ? undefined : reason === "missing",
+              favoriteUnavailable: reason === "offline",
+            },
+          ]
+        })
+        await applySnapshot({ ...data, settings, workspaces })
+        expect(open.isConnected).toBe(false)
+        expect(document.activeElement).toBe(input)
+        expect(container.querySelector(action)).toBeNull()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        expect(element('[data-terminal-id="tab-beta"]').dataset.active).toBe("true")
+      },
+    )
+
+    it.each([{ cwd: "C:\\fixture\\B\\twin" }, { readyBeta: false }])(
+      "does not offer an unready or case-folded-only terminal (%j)",
+      async (options) => {
+        await prepare(options)
+        await openSwitcher()
+        expect(container.querySelector(action)).toBeNull()
+        expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(3)
+      },
+    )
+
+    it("keeps the existing choice-save order when another project is chosen during the disk write", async () => {
+      await prepare()
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      const held = deferred<void>()
+      save.mockClear().mockReturnValueOnce(held.promise)
+      await openSwitcher()
+      await act(async () => element(action).click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      await act(async () => pick(gamma).click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      expect(element(".project-item.is-active").title).toContain(gamma)
+      await act(async () => held.resolve(undefined))
+      expect(save.mock.calls).toEqual([[beta], [gamma]])
+      expect(element(".project-item.is-active").title).toContain(gamma)
+    })
+  })
 
   it("opens an empty project from the compact rail without launching a terminal", async () => {
     const fixture = workspacePayload("Alpha", "Beta")
