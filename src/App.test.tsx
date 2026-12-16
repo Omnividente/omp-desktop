@@ -4313,6 +4313,106 @@ describe("App lifecycle serialization", () => {
       },
     )
 
+    it.each(["removed action", "search", "result", "close"] as const)(
+      "does not retarget the shortcut's held Enter after focus moves (%s)",
+      async (edge) => {
+        const data = await prepare()
+        const search = await openSwitcher()
+        await act(async () => changeQuery(search, gamma))
+        expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
+        const command = element(action)
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => {
+          command.focus()
+          press(command, "Enter")
+        })
+        let target: HTMLElement = search
+        if (edge === "removed action") {
+          await applySnapshot({
+            ...data,
+            workspaces: data.workspaces.map((item) =>
+              item.path === beta ? { ...item, directoryMissing: true } : item,
+            ),
+          })
+          expect(command.isConnected).toBe(false)
+        } else {
+          if (edge === "result") target = element(".project-switcher-result")
+          if (edge === "close") target = element(".project-switcher .icon-button")
+          await act(async () => target.focus())
+        }
+        expect(document.activeElement).toBe(target)
+        await act(async () => {
+          expect(press(target, "Enter", { repeat: true }).defaultPrevented).toBe(true)
+          // A non-cancelable DOM event must not reach the selection handlers either.
+          keyEvent("keydown", target, "Enter", { repeat: true, cancelable: false }, false)
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        expect(element('[data-terminal-id="tab-beta"]').dataset.active).toBe("true")
+        expect(document.activeElement).toBe(target)
+        await act(async () => release(target, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          search.focus()
+          press(search, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(gamma)
+      },
+    )
+
+    it("keeps a retargeted keypad alias blocked until its own trusted release", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const command = element(action)
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      const keypad = { code: "NumpadEnter", location: 3 }
+      await act(async () => changeQuery(search, gamma))
+      await act(async () => {
+        command.focus()
+        press(command, "Enter", keypad)
+        search.focus()
+        release(search, "Enter")
+        keyEvent("keyup", search, "Enter", keypad, false)
+        press(search, "Unidentified", { code: "", location: 3, keyCode: 13, repeat: true })
+      })
+      expect(save).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(search)
+      await act(async () => release(search, "Enter", keypad))
+      expect(save).not.toHaveBeenCalled()
+      // The chooser normally accepts a repeat on a single result. Don't filter it globally.
+      await act(async () => press(search, "Enter", { ...keypad, repeat: true }))
+      expect(save).toHaveBeenCalledExactlyOnceWith(gamma)
+    })
+
+    it.each(["other key", "fresh press"] as const)(
+      "keeps ordinary Enter selection after focus moves to search (%s)",
+      async (edge) => {
+        await prepare()
+        const search = await openSwitcher()
+        const command = element(action)
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => changeQuery(search, gamma))
+        await act(async () => {
+          command.focus()
+          press(command, "Enter")
+          search.focus()
+          expect(press(search, "a", { code: "Enter", repeat: true }).defaultPrevented).toBe(false)
+          for (const ime of [{ isComposing: true }, { keyCode: 229 }])
+            expect(press(search, "Enter", { repeat: true, ...ime }).defaultPrevented).toBe(false)
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (edge === "other key")
+            press(search, "Enter", { code: "NumpadEnter", location: 3, repeat: true })
+          else press(search, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(gamma)
+      },
+    )
+
     it("does not revive a held shortcut when it disappears and returns in the same chooser", async () => {
       const data = await prepare()
       const search = await openSwitcher()
