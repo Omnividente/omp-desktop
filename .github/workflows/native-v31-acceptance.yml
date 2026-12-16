@@ -16,14 +16,14 @@ jobs:
     timeout-minutes: 23
     env:
       OMP_PROOF_BASE: 75a734a2b41b06fa4285b868795459386a96d1cc
-      OMP_PROOF_APP_TREE: a7007a3502a6937c0baa441008c682ffe2fe9806
-      OMP_PROOF_PATCH_SHA256: f59f771f56adc48fc640513740853180e7600484833e7866a0a316671ba61ebb
+      OMP_PROOF_APP_TREE: 4583386607c66f0d8dd3796718d392183f5cc488
+      OMP_PROOF_PATCH_SHA256: 0177643e58a90af658ebdaf9288bd1d03cde7bd7739a7b97234e15d541d8bcd6
       OMP_PROOF_LANGUAGE: ru
       OMP_PROOF_PHASE: native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -39,18 +39,23 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse "$OMP_PROOF_BASE^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
           # One direct fast-forward after the recorded native V3.1 result.
-          previous=954056cd5a00a6ae88405e047bc8f6de784b6178
+          previous=48aa923cf4e17ec63618c4efaa1bafd3a5b1dde7
+          prior=954056cd5a00a6ae88405e047bc8f6de784b6178
           earlier=0a3e2fdf585b2fecd62d684fa975b8979e7c7fae
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = 1db03e9cdbdf976974685bf544d45fa26ad51c32
-          test "$(git show -s --format=%P "$previous")" = "$earlier"
+          test "$(git rev-parse "$previous^{tree}")" = 7a07a31377a0ebbd7bc0157804caa8bce13a2539
+          test "$(git show -s --format=%P "$previous")" = "$prior"
+          test "$(git rev-parse "$prior^{tree}")" = 1db03e9cdbdf976974685bf544d45fa26ad51c32
+          test "$(git show -s --format=%P "$prior")" = "$earlier"
           test "$(git rev-parse "$earlier^{tree}")" = fabb0cb6bf5b497de0e680b2a62fc35cecde7fc0
           test "$(git show -s --format=%P "$earlier")" = "$OMP_PROOF_BASE"
           test "$(git diff --name-only "$previous" HEAD)" = "$(cat <<'PATHS'
           .github/native-v31/host.mjs
+          .github/native-v31/inert-gtk.py
           .github/native-v31/native-case.mjs
           .github/native-v31/observe.mjs
           .github/native-v31/omp-receiver.cs
+          .github/native-v31/omp-receiver.py
           .github/native-v31/windows-launcher-only.mjs
           .github/native-v31/windows-launcher-same-job.ps1
           .github/workflows/native-v31-acceptance.yml
@@ -62,6 +67,7 @@ jobs:
           src/ProjectSwitcher.tsx
           src/navigationEnter.test.ts
           src/navigationEnter.ts
+          src/projectShortcutInput.ts
           PATHS
           )"
           tmp="$RUNNER_TEMP"
@@ -77,6 +83,10 @@ jobs:
             git apply --cached "$here/app.patch"
             test "$(git write-tree)" = "$OMP_PROOF_APP_TREE"
           )
+          # Only the dialog action, its tests and design differ from pre-guard V3.1.
+          test "$(git diff --name-only "$earlier" "$OMP_PROOF_APP_TREE" -- . \
+            ':(exclude).github/workflows/native-v31-acceptance.yml' \
+            ':(exclude).github/native-v31/**')" = "$(printf '%s\n' DESIGN.md src/App.test.tsx src/ProjectSwitcher.tsx src/projectShortcutInput.ts)"
           git diff --exit-code "$OMP_PROOF_BASE" "$OMP_PROOF_APP_TREE" -- \
             .github/release-notes/v0.11.6.md package.json package-lock.json \
             src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
@@ -103,18 +113,49 @@ jobs:
           printf 'APP_CHECKOUT %s %s %s\n' "$OMP_PROOF_BASE" "$OMP_PROOF_APP_TREE" "$OMP_PROOF_PATCH_SHA256"
       - name: Admit Linux native dependencies and prove raw PTY harness separately
         if: runner.os == 'Linux'
+        timeout-minutes: 4
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
+          grep -qx 'ID=ubuntu' /etc/os-release
+          grep -qx 'VERSION_ID="24.04"' /etc/os-release
+          test "$(dpkg --print-architecture)" = amd64
+          keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$keyring"
+          # Do not read unrelated runner feeds. Keep the system sources intact.
+          sources="$(mktemp -d "$RUNNER_TEMP/omp-v31-ubuntu.XXXXXX")"
+          mkdir "$sources/empty"
+          cat >"$sources/sources.list" <<SOURCES
+          deb [arch=amd64 signed-by=$keyring] https://archive.ubuntu.com/ubuntu noble main universe
+          deb [arch=amd64 signed-by=$keyring] https://archive.ubuntu.com/ubuntu noble-updates main universe
+          deb [arch=amd64 signed-by=$keyring] https://security.ubuntu.com/ubuntu noble-security main universe
+          SOURCES
+          apt_sources=(-o "Dir::Etc::sourcelist=$sources/sources.list"
+                       -o "Dir::Etc::sourceparts=$sources/empty"
+                       -o Acquire::https::Timeout=15 -o Acquire::Retries=0)
+          sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any \
+            -o APT::Get::List-Cleanup=0 update
+          packages=(libwebkit2gtk-4.1-0 libwebkit2gtk-4.1-dev webkit2gtk-driver)
+          version=2.52.6-0ubuntu0.24.04.2
+          for package in "${packages[@]}"; do
+            candidate="$(LC_ALL=C apt-cache "${apt_sources[@]}" policy "$package" | sed -n 's/^ *Candidate: //p')"
+            if [[ "$candidate" != "$version" ]]; then
+              printf 'HOST_CAPABILITY: missing exact Ubuntu candidate for %s; skip install and Rust\n' "$package"
+              exit 1
+            fi
+          done
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver \
             xvfb xauth xdotool x11-utils dbus-x11 openbox python3-gi gir1.2-gtk-3.0 fonts-noto-cjk
           test -x /usr/bin/WebKitWebDriver
-          dpkg-query -W libwebkit2gtk-4.1-0 webkit2gtk-driver
+          dpkg-query -W "${packages[@]}"
+          for package in "${packages[@]}"; do
+            test "$(dpkg-query -W -f='${Version}' "$package")" = "$version"
+          done
           /usr/bin/python3 .github/native-v31/posix-counter-control.py .github/native-v31/omp-receiver.py "$OMP_PROOF_BUILD_ROOT"
       - name: Check Windows runtime, launcher, and owned foreground before Rust
         if: runner.os == 'Windows'
+        timeout-minutes: 2
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'

@@ -19,8 +19,17 @@ export const bounded=async (name,fn,ms=8000)=>{
   }while(Date.now()<limit)
   throw new Error("Unmet-"+name)
 }
-const ownedCmd=(file,args,env,limit=8000)=>execFileSync(file,args,
-  {stdio:["ignore","pipe","pipe"],encoding:"utf8",timeout:limit,windowsHide:true,env}).trim()
+export const guardReason=(args,rc,stderr)=>args[0]==="--control"&&rc===31?
+  /^Owned guard: ([-A-Za-z0-9 ]{2,64})$/.exec(stderr?.trim()??"")?.[1]:undefined
+function ownedCmd(file,args,env,limit=8000){
+  try{return execFileSync(file,args,
+    {stdio:["ignore","pipe","pipe"],encoding:"utf8",timeout:limit,windowsHide:true,env}).trim()}
+  catch(error){
+    const reason=guardReason(args,error.status,error.stderr)
+    if(reason)throw new Error(reason)
+    throw error
+  }
+}
 export function PS(script,env){
   const pwsh=process.env.OMP_PROOF_WINDOWS_PWSH
   ensure(windows&&isAbsolute(pwsh??"")&&basename(pwsh).toLowerCase()==="pwsh.exe","missing verified Windows shell")
@@ -53,6 +62,33 @@ function track(child) {child.once("error",()=>{});return child}
 function alive(child){return child?.pid && child.exitCode===null && child.signalCode===null}
 export function stop(child){
   if(alive(child)){try{child.kill()}catch{}}
+}
+export async function ownedSink(child,root){
+  return bounded("Windows-owned-focus-sink",async()=>{
+    ensure(alive(child),"inert window quit")
+    const row=await readFile(join(root,"inert-ready"),"ascii").catch(()=>null)
+    const m=/^([1-9][0-9]{0,9}):([1-9][0-9]{0,18})$/.exec(row??"")
+    if(!m)return false
+    ensure(m[1]===String(child.pid),"wrong owned sink receipt")
+    return {row,args:action=>{
+      ensure(alive(child),"inert window quit")
+      return ["--control",m[1],action,m[2]]
+    }}
+  })
+}
+export async function requireEmptySink(root){
+  const fresh=await readFile(join(root,"inert-release")).then(()=>false,e=>e.code==="ENOENT")
+  ensure(fresh,"unexpected stale release receipt")
+}
+export async function confirmRelease(child,root,expected){
+  return bounded("owned-received-main-Return-up",async()=>{
+    ensure(alive(child),"inert window quit before release")
+    return await readFile(join(root,"inert-release"),"ascii").catch(()=>null)===expected
+  },2500)
+}
+function downBit(state){
+  ensure(state==="up"||state==="down","invalid native Return state")
+  return state==="down"
 }
 export async function winHost(root,env,exe){
   const port=await freePort()
@@ -122,15 +158,17 @@ export async function winHost(root,env,exe){
     inert=track(spawn(join(root,"omp-receiver.exe"),["--inert"],{env,cwd:root,stdio:"ignore"}))
     const control=(...args)=>ownedCmd(join(root,"omp-receiver.exe"),
       ["--control",String(pid),...args.map(String)],env)
-    await bounded("Windows-owned-focus-sink",async()=>{
-      ensure(alive(inert),"inert window quit")
-      const n=await readFile(join(root,"inert-ready"),"ascii").catch(()=>null)
-      return +n===inert.pid
-    })
+    const sink=await ownedSink(inert,root)
+    const inertControl=action=>ownedCmd(join(root,"omp-receiver.exe"),sink.args(action),env)
     return {pid,engine:"WebView2 "+engine,apply:eval_,
-      activate:()=>control("activate-app"),
-      away:()=>ownedCmd(join(root,"omp-receiver.exe"),["--control",String(inert.pid),"activate-inert"],env),
-      releaseAway:()=>ownedCmd(join(root,"omp-receiver.exe"),["--control",String(inert.pid),"release-inert"],env),
+      activate:(modal=false)=>control(modal?"activate-modal":"activate-app"),
+      returnDown:()=>downBit(control("return-state")),
+      away:()=>inertControl("activate-inert"),
+      releaseAway:async()=>{
+        await requireEmptySink(root)
+        inertControl("release-inert")
+        return confirmRelease(inert,root,sink.row)
+      },
       rect:(w,h)=>control("size",w,h),
       click:pt=>control("click",...pt.physical),wheel:pt=>control("wheel",...pt.physical),
       key:k=>control(k==="shift-tab"||k==="ctrl-n"?k:"press",k),down:()=>control("down","enter"),
@@ -188,7 +226,7 @@ export async function linuxHost(root,env,exe,inertScript) {
     const maps=await readFile("/proc/"+top+"/maps","utf8")
     ensure(/libwebkit2gtk-4\.1\.so\./.test(maps),"owned executable did not load WebKitGTK")
     const gtkVersion=ownedCmd("/usr/bin/dpkg-query",["-W","-f=${Version}","libwebkit2gtk-4.1-0"],env)
-    ensure(/^[-+\.\w:~]{2,100}$/.test(gtkVersion),"invalid platform engine identity")
+    ensure(gtkVersion==="2.52.6-0ubuntu0.24.04.2","different WebKitGTK engine")
     const candidates=x("search","--all","--onlyvisible","--pid",top,"--name","^OMP Desktop$").split(/\r?\n/).filter(Boolean)
     ensure(candidates.length===1&&/^\d+$/.test(candidates[0])&&x("getwindowpid",candidates[0])===String(top),"unowned Linux client window")
     wid=candidates[0]
@@ -209,11 +247,24 @@ export async function linuxHost(root,env,exe,inertScript) {
       if(wheel)x("click","--repeat","10","4")
       else x("click","1")
     }
+    const returnDown=()=>downBit(ownedCmd("/usr/bin/python3",[inertScript,"--return-state"],env))
+    const sinkGuard=()=>ensure(alive(inert)&&x("getactivewindow")===inertWindow&&x("getwindowpid",inertWindow)===String(inert.pid),
+      "Linux outside release lost its owned foreground")
     return {pid:appPid,engine:"WebKitGTK "+gtkVersion+" via wry "+cap.browserVersion,apply,
       activate:()=>{x("windowactivate","--sync",wid);guard()},
-      away:()=>{x("windowactivate","--sync",inertWindow);ensure(x("getactivewindow")===inertWindow,"Linux inert not foreground")},
-      releaseAway:()=>{ensure(alive(inert)&&x("getactivewindow")===inertWindow&&x("getwindowpid",inertWindow)===String(inert.pid),
-        "Linux outside release lost its owned foreground");x("keyup","Return")},
+      away:()=>{
+        ensure(alive(inert)&&x("getwindowpid",inertWindow)===String(inert.pid),"unowned inert window")
+        x("windowactivate","--sync",inertWindow);sinkGuard()
+      },
+      returnDown:()=>{guard();return returnDown()},
+      releaseAway:async()=>{
+        await requireEmptySink(root)
+        sinkGuard();ensure(returnDown(),"missing Linux held Return")
+        sinkGuard();x("keyup","Return")
+        await confirmRelease(inert,root,inertWindow)
+        sinkGuard();ensure(!returnDown(),"Linux Return still held")
+        return true
+      },
       rect:async(w,h)=>{const a=await tryFetch(prefix+"/window/rect",{width:w,height:h,x:30,y:85},"POST");ensure(a?.value,"Linux native resize")},
       click:pt=>pick(pt,false),wheel:pt=>pick(pt,true),
       key:k=>{guard();x("key",commands[k]??k)},

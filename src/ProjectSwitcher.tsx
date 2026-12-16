@@ -1,17 +1,25 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react"
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react"
 import { Icon } from "./Icon"
+import { isNativeShortcutInput, readActionKey } from "./projectShortcutInput"
 import { t, type Lang } from "./i18n"
 import type { WorkspaceSummary } from "./types"
 import { useModalFocus } from "./useModalFocus"
-import { navigationEnterCode, type NavigationEnterCode } from "./navigationEnter"
 
 interface Props {
   language: Lang
   projects: WorkspaceSummary[]
   currentKey: string | null
-  activeTabProject?: { name: string; path: string; open: (enterCode?: NavigationEnterCode) => void }
+  activeTabProject?: { name: string; path: string; open: (fromEnter: boolean) => void }
   onClose: () => void
-  onSelect: (key: string, enterCode?: NavigationEnterCode) => void
+  onSelect: (key: string, fromEnter: boolean) => void
 }
 
 function plainKey(event: KeyboardEvent<HTMLElement>) {
@@ -40,6 +48,21 @@ export function ProjectSwitcher({
   const resultList = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const actionButton = useRef<HTMLButtonElement>(null)
+  const actionInput = useRef<{
+    held: Set<string>
+    intent: { owner: string; open: NonNullable<Props["activeTabProject"]>["open"] } | null
+    space: { owner: string; down: boolean; blocked: boolean } | null
+    pointer: { id: number; type: string; down: boolean; blocked: boolean } | null
+  }>({ held: new Set(), intent: null, space: null, pointer: null })
+  const cancelAction = useCallback(() => {
+    const state = actionInput.current
+    state.intent = null
+    if (state.space?.down) {
+      state.space.down = false
+      state.space.blocked = true
+    }
+  }, [])
   const [query, setQuery] = useState("")
   const normalize = (value: string) => value.normalize("NFC").toLocaleLowerCase(language)
   const term = normalize(query.trim())
@@ -51,9 +74,110 @@ export function ProjectSwitcher({
   const hasTabProject = Boolean(activeTabProject)
   useLayoutEffect(() => {
     // The modal traps focus on its panel if the focused action disappears.
-    if (!hasTabProject && document.activeElement === panel.current)
-      input.current?.focus({ preventScroll: true })
-  }, [hasTabProject])
+    if (!hasTabProject) {
+      cancelAction()
+      if (document.activeElement === panel.current) input.current?.focus({ preventScroll: true })
+    }
+  }, [cancelAction, hasTabProject])
+  const finishPointer = useCallback((event: WindowEventMap["pointerup"]) => {
+    const pointer = actionInput.current.pointer
+    if (
+      pointer?.down &&
+      pointer.id === event.pointerId &&
+      (event.type === "pointercancel" || !(event.buttons & 1)) &&
+      isNativeShortcutInput(event)
+    )
+      pointer.down = false
+  }, [])
+  useLayoutEffect(() => {
+    // A window blur or pointer leave does not end a physical hold.
+    // These passive listeners observe release elsewhere in this window. They
+    // neither capture the pointer nor change another element's gesture.
+    window.addEventListener("blur", cancelAction)
+    window.addEventListener("pointerup", finishPointer, { passive: true })
+    window.addEventListener("pointercancel", finishPointer, { passive: true })
+    return () => {
+      window.removeEventListener("blur", cancelAction)
+      window.removeEventListener("pointerup", finishPointer)
+      window.removeEventListener("pointercancel", finishPointer)
+    }
+  }, [cancelAction, finishPointer])
+
+  const trackActionDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!isNativeShortcutInput(event.nativeEvent)) return
+    const state = actionInput.current
+    const { owner, logical, alias } = readActionKey(event.nativeEvent)
+    if (event.key === " ") {
+      const space = owner ?? "Space:" + event.location
+      if (!event.repeat || state.space?.owner !== space)
+        state.space = { owner: space, down: true, blocked: state.held.size > 0 }
+      if (state.held.size || state.space.blocked) {
+        state.intent = null
+        state.space.blocked = true
+        event.preventDefault()
+      }
+      return
+    }
+
+    if (!owner) return
+    if (!logical && !alias) {
+      // A repeated physical owner can start reporting a different logical key.
+      // Let that key keep its default, but do not later commit the old intent.
+      if (state.held.has(owner)) state.intent = null
+      return
+    }
+    const plain = plainKey(event)
+    // Keep the native button from clicking on Enter down.
+    event.preventDefault()
+    if (event.repeat && state.held.has(owner)) {
+      if (!plain) state.intent = null
+      return
+    }
+
+    state.held.add(owner)
+    state.intent = null
+    const mixed = state.space?.down || state.pointer?.down
+    if (state.space?.down) state.space.blocked = true
+    if (state.pointer?.down) state.pointer.blocked = true
+    if (
+      logical &&
+      plain &&
+      !event.repeat &&
+      !mixed &&
+      state.held.size === 1 &&
+      activeTabProject &&
+      document.activeElement === event.currentTarget &&
+      document.hasFocus()
+    ) {
+      // The callback owns the exact project, tab and chooser snapshot at keydown.
+      state.intent = { owner, open: activeTabProject.open }
+    }
+  }
+  const trackActionUp = (event: KeyboardEvent<HTMLElement>) => {
+    if (!isNativeShortcutInput(event.nativeEvent)) return
+    const state = actionInput.current
+    const button = actionButton.current
+    const onAction = button !== null && event.target === button && document.activeElement === button
+    const { owner, logical, alias } = readActionKey(event.nativeEvent)
+    const space = owner ?? (event.key === " " ? "Space:" + event.location : null)
+    if (state.space && state.space.owner === space) {
+      if (onAction && state.space.blocked) event.preventDefault()
+      state.space = null
+    }
+    if (!owner || !state.held.delete(owner)) return
+    const intent = state.intent
+    state.intent = null
+    if ((!logical && !alias) || !onAction || !document.hasFocus()) return
+    const commit = plainKey(event) && !event.repeat && !state.held.size && intent?.owner === owner
+    event.preventDefault()
+    // The key was released before navigating. No App-wide held-Enter guard is needed.
+    if (commit) intent.open(false)
+  }
+  const observePointer = (event: PointerEvent<HTMLButtonElement>) => {
+    // If release happened outside, a trusted pointer move with the primary
+    // bit clear is new evidence. Boundary events are not physical releases.
+    finishPointer(event.nativeEvent)
+  }
   const tabProjectTitle = activeTabProject
     ? t(language, "projectSwitcherTabProject").replace(
         "{project}",
@@ -75,6 +199,7 @@ export function ProjectSwitcher({
           handleModalKey(event)
           event.stopPropagation()
         }}
+        onKeyUpCapture={trackActionUp}
         onMouseDown={(event) => event.stopPropagation()}
         ref={panel}
         role="dialog"
@@ -95,16 +220,53 @@ export function ProjectSwitcher({
           <button
             aria-label={tabProjectTitle + " (" + activeTabProject.path + ")"}
             className="button secondary project-switcher-tab-project"
-            onClick={() => activeTabProject.open()}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.defaultPrevented) return
-              const enterCode = navigationEnterCode(event)
-              if (!enterCode) return
-              const activate = plainKey(event) && !event.repeat
-              // Suppress a second native click, including non-activating IME/repeated Enter.
-              event.preventDefault()
-              if (activate) activeTabProject.open(enterCode)
+            onBlur={cancelAction}
+            onClick={(event) => {
+              const state = actionInput.current
+              // A click can be simulated or come from another pointer. It does not end a hold.
+              const blockedPointer = event.detail > 0 && state.pointer?.blocked
+              if (state.held.size || blockedPointer) {
+                state.intent = null
+                return
+              }
+              activeTabProject.open(false)
             }}
+            onCompositionStart={cancelAction}
+            onKeyDown={trackActionDown}
+            onPointerCancel={observePointer}
+            onPointerDown={(event) => {
+              if (
+                event.button !== 0 ||
+                !event.isPrimary ||
+                !isNativeShortcutInput(event.nativeEvent)
+              )
+                return
+              const state = actionInput.current
+              const current = state.pointer
+              // A new primary press of the same kind can replace a release lost
+              // outside. A different device cannot end this pointer's hold.
+              if (
+                current?.down &&
+                current.id !== event.pointerId &&
+                current.type !== event.pointerType
+              )
+                return
+              const blocked = state.held.size > 0
+              if (blocked) state.intent = null
+              state.pointer = { id: event.pointerId, type: event.pointerType, down: true, blocked }
+            }}
+            onPointerLeave={(event) => {
+              const state = actionInput.current
+              if (
+                state.pointer?.down &&
+                state.pointer.id === event.pointerId &&
+                isNativeShortcutInput(event.nativeEvent)
+              )
+                state.intent = null
+            }}
+            onPointerMove={observePointer}
+            onPointerUp={observePointer}
+            ref={actionButton}
             title={tabProjectTitle + " (" + activeTabProject.path + ")"}
             type="button"
           >
@@ -128,10 +290,8 @@ export function ProjectSwitcher({
               event.preventDefault()
               first.focus()
             } else if (event.key === "Enter" && results.length === 1) {
-              const enterCode = navigationEnterCode(event)
-              if (!enterCode) return
               event.preventDefault()
-              if (!event.repeat) onSelect(results[0].key, enterCode)
+              onSelect(results[0].key, true)
             }
           }}
           placeholder={t(language, "projectSwitcherSearch")}
@@ -178,13 +338,11 @@ export function ProjectSwitcher({
               aria-current={project.key === currentKey ? "true" : undefined}
               className="project-switcher-result"
               key={project.key}
-              onClick={() => onSelect(project.key)}
+              onClick={() => onSelect(project.key, false)}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" || !plainKey(event)) return
-                const enterCode = navigationEnterCode(event)
-                if (!enterCode) return
                 event.preventDefault()
-                if (!event.repeat) onSelect(project.key, enterCode)
+                onSelect(project.key, true)
               }}
               type="button"
             >

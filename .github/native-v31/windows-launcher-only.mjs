@@ -1,12 +1,12 @@
 // Private Windows-host capability probe only. No OMP app, Rust or network.
+import {ownedSink,confirmRelease,requireEmptySink,guardReason} from "./host.mjs"
 import {spawn,spawnSync} from "node:child_process"
 import {createServer} from "node:net"
-import {copyFile,mkdir,mkdtemp,readFile,realpath} from "node:fs/promises"
+import {copyFile,lstat,mkdir,mkdtemp,readFile,realpath} from "node:fs/promises"
 import {createHash} from "node:crypto"
 import {basename,isAbsolute,join,relative} from "node:path"
 const started=performance.now()
 const ensure=(value,what)=>{if(!value)throw new Error(what)}
-const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const say=(label,payload)=>console.log(label,JSON.stringify(payload))
 const vars=["SystemRoot","WINDIR","SystemDrive","ComSpec","PATH","APPDATA","LOCALAPPDATA",
   "USERPROFILE","HOMEPATH","HOMEDRIVE","ProgramFiles","ProgramFiles(x86)","ProgramW6432",
@@ -19,7 +19,8 @@ function invoke(label,file,args,options,timeout){
   const t=performance.now()
   const z=spawnSync(file,args,{windowsHide:true,encoding:"utf8",stdio:["ignore","pipe","pipe"],
     maxBuffer:8192,timeout,...options})
-  say("WINDOWS_LAUNCHER_STAGE",{label,elapsedMs:Math.round(performance.now()-t),status:z.status,
+  const guard=guardReason(args,z.status,z.stderr)
+  say("WINDOWS_LAUNCHER_STAGE",{label,guard,elapsedMs:Math.round(performance.now()-t),status:z.status,
     timeout:z.error?.code==="ETIMEDOUT",spawnFailed:!!z.error&&z.error.code!=="ETIMEDOUT"})
   return z.status===0&&!z.error?z.stdout.trim():null
 }
@@ -28,6 +29,12 @@ const native="$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8
 const folders="[pscustomobject]@{Roaming=[Environment]::GetFolderPath('ApplicationData');"+
   "Home=[Environment]::GetFolderPath('UserProfile');Local=[Environment]::GetFolderPath('LocalApplicationData');"+
   "Interactive=[Environment]::UserInteractive;Session=(Get-Process -Id $PID).SessionId}|ConvertTo-Json -Compress"
+async function requireAbsentDefaultProfiles({Roaming,Home,Local}){
+  for(const path of [join(Roaming,"com.ompdesk.desktop"),join(Local,"com.ompdesk.desktop"),join(Home,".omp")]){
+    const empty=await lstat(path).then(()=>false,e=>e.code==="ENOENT")
+    ensure(empty,"default app or OMP profile present or inaccessible")
+  }
+}
 const owned=[]
 function launch(exe,where,profile){
   const child=spawn(exe,["--inert"],{cwd:where,env:profile,stdio:"ignore"})
@@ -36,15 +43,6 @@ function launch(exe,where,profile){
   ensure(Number.isSafeInteger(w.pid)&&w.pid>0,"owned inert window did not launch")
   owned.push(w)
   return w
-}
-async function shown({pid,child,where}){
-  const limit=performance.now()+7000
-  do{
-    ensure(child.exitCode===null&&child.signalCode===null,"owned inert window quit")
-    if(Number(await readFile(join(where,"inert-ready"),"ascii").catch(()=>null))===pid)return
-    await sleep(75)
-  }while(performance.now()<limit)
-  throw new Error("owned inert window did not report shown")
 }
 try{
   ensure(process.platform==="win32"&&process.env.GITHUB_ACTIONS==="true"&&
@@ -58,10 +56,6 @@ try{
   const rel=relative(tmp,receiver)
   ensure(rel&&!rel.startsWith("..")&&!isAbsolute(rel),"receiver outside disposable runner temp")
   const sourceDigest=createHash("sha256").update(await readFile(receiver)).digest("hex")
-  // Bare legacy shell startup and the old exact pre-app lookup are separate.
-  const legacy=invoke("legacy-noop","powershell.exe",[...prefix,native+"[Console]::WriteLine('ready')"],{env},12000)
-  const legacyFolders=legacy==="ready"?invoke("legacy-exact-known-folders","powershell.exe",
-    [...prefix,native+folders],{env},12000):null
   const modernFolders=invoke("known-pwsh-folders",pwsh,[...prefix,native+folders],{env},15000)
   function valid(raw){
     try{
@@ -70,6 +64,9 @@ try{
     }catch{return false}
   }
   ensure(valid(modernFolders),"verified installed pwsh lacks Windows known-folder capability")
+  // Check only these paths' absence using the same proven absolute pwsh as the
+  // actual app launch. Never open or change a pre-existing profile.
+  await requireAbsentDefaultProfiles(JSON.parse(modernFolders))
   // The actual CDP check will use these same CIM/TCP commands. Detect a
   // missing/inoperable Windows provider before building the Rust app.
   const ownerProbe=createServer()
@@ -92,12 +89,14 @@ try{
   await copyFile(receiver,exe)
   ensure(createHash("sha256").update(await readFile(exe)).digest("hex")===sourceDigest,"receiver copy digest changed")
   const item=launch(exe,where,{...env,OMP_PROOF_ROOT:where,OMP_PROOF_MODE:"hosted",TEMP:where,TMP:where,TMPDIR:where})
-  await shown(item)
-  ensure(invoke("owned-foreground",item.exe,["--control",String(item.pid),"activate-inert"],
+  const sink=await ownedSink(item.child,where)
+  ensure(invoke("owned-foreground",item.exe,sink.args("activate-inert"),
     {cwd:item.where,env:item.profile},7000)!==null,"owned native window was not foreground")
-  ensure(invoke("owned-sink-keyup",item.exe,["--control",String(item.pid),"release-inert"],
+  await requireEmptySink(where)
+  ensure(invoke("owned-sink-keyup",item.exe,sink.args("test-inert"),
     {cwd:item.where,env:item.profile},7000)!==null,"owned synthetic foreground keyup control failed")
-  say("NATIVE_V31_WINDOWS_LAUNCHER_ONLY",{legacyFolders:valid(legacyFolders),modernFolders:valid(modernFolders),
+  await confirmRelease(item.child,where,sink.row)
+  say("NATIVE_V31_WINDOWS_LAUNCHER_ONLY",{shownHwndVerified:true,defaultProfilesAbsent:true,modernFolders:valid(modernFolders),
     windowsShown:1,foregroundChecks:1,ownedSinkKeyup:true,ownedLoopbackProvider:true,elapsedMs:Math.round(performance.now()-started),
     app:false,webview:false,conpty:false})
 }catch(e){

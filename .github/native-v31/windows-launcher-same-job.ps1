@@ -24,7 +24,7 @@ $source = (Resolve-Path -LiteralPath $source).ProviderPath
 $csc = (Resolve-Path -LiteralPath $csc).ProviderPath
 $probe = (Resolve-Path -LiteralPath $probe).ProviderPath
 $sourceSha = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($sourceSha -ne 'f68be6988b0a288e9b50a4f33079fe2271ecb72bcf45788ddb1a8541ba6249ba') {
+if ($sourceSha -ne 'ac3f090cbcfa46547dbd277feca6a8994657d81b4d8de92f7f1745add90fb30a') {
   throw 'Audited owned C# source digest mismatch'
 }
 $temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).ProviderPath

@@ -8,8 +8,8 @@ import {constants} from "node:fs"
 import {windows,ensure,bounded,pause,PS,winHost,linuxHost,observe} from "./host.mjs"
 
 const expectedBase="75a734a2b41b06fa4285b868795459386a96d1cc"
-const expectedTree="a7007a3502a6937c0baa441008c682ffe2fe9806"
-const expectedPatch="f59f771f56adc48fc640513740853180e7600484833e7866a0a316671ba61ebb"
+const expectedTree="4583386607c66f0d8dd3796718d392183f5cc488"
+const expectedPatch="0177643e58a90af658ebdaf9288bd1d03cde7bd7739a7b97234e15d541d8bcd6"
 const optionalMode=process.env.OMP_PROOF_PHASE || "native"
 const fixtureDir=dirname(fileURLToPath(import.meta.url))
 const cleanKeys=(windows?["SystemRoot","WINDIR","SystemDrive","ComSpec","PATH","APPDATA","LOCALAPPDATA",
@@ -24,13 +24,13 @@ const same=(a,b)=>a!=null&&b!=null&&fold(a)===fold(b)
 // Object order is not state: Rust HashMap serialization can reorder fields.
 // Unlike object properties, array order is meaningful.
 export const checkJson=(actual,expected,code)=>ensure(isDeepStrictEqual(actual,expected),code)
-const proofKeyCodes={"ctrl-n":"KeyN",enter:"Enter",tab:"Tab","shift-tab":"Tab"}
+const proofKeyCodes={"ctrl-n":"KeyN",enter:"Enter",space:"Space",tab:"Tab","shift-tab":"Tab"}
 export function isProofKey(e,input,focus){
   const code=proofKeyCodes[input]
   return typeof code==="string"&&e.type==="keydown"&&e.code===code&&e.focus===focus&&
     e.trusted===true&&!e.repeat&&!e.composing&&!e.alt&&!e.meta&&
     e.shift===(input==="shift-tab")&&e.ctrl===(input==="ctrl-n")&&
-    (input!=="enter"||e.k==="Enter")
+    (input!=="enter"||e.k==="Enter")&&(input!=="space"||e.k===" ")
 }
 const safeErr=e=>/^[-\w +/.]{2,130}$/.test(e?.message??"")?e.message:"native tool returned a failure"
 const env0=Object.fromEntries(cleanKeys.filter(k=>process.env[k]).map(k=>[k,process.env[k]]))
@@ -312,128 +312,181 @@ async function runCase(language,origin,tmp,windowsPrefs){
       return
     }
 
-    const isMainEnter=e=>e.code==="Enter"||
-      ((!e.code||e.code==="Unidentified")&&e.k==="Enter"&&e.location===0)
-    const scopedKeys=(events,at,type)=>events.slice(at).filter(e=>e.type===type&&isMainEnter(e))
-    async function expectNoExtraInput(expected,mode,readingState,trustedPtyRepeats){
+    const mainEvents=(events,start)=>events.slice(start).filter(e=>
+      (e.type==="keydown"||e.type==="keyup")&&(e.k==="Enter"||e.code==="Enter"||e.code==="NumpadEnter"||e.keyCode===13))
+    const genuine=(e,focus)=>e?.trusted&&e.documentFocus&&e.focus===focus&&e.code==="Enter"&&
+      e.k==="Enter"&&e.location===0&&!e.composing&&!e.shift&&!e.ctrl&&!e.alt&&!e.meta
+    const noSwitch=q=>q.totalTabs===1&&same(q.projectPath,paths[0])&&same(q.dialog?.current,paths[0])&&
+      same(q.dialog?.cmd?.visiblePath,paths[1])&&q.dialog.results.length===3&&
+      q.dialog.results.every((path,i)=>same(path,paths[i]))
+    async function unchanged(prior,mode,point){
       const bytes=await ledger()
-      if(bytes.equals(expected))return
-      const extra=bytes.subarray(expected.length)
-      console.log("NATIVE_V31_HELD_INPUT_REJECTED",JSON.stringify({
-        engine:host.engine,language,mode,samePid:true,anchor:readingState.anchor,trustedPtyRepeats,
+      if(bytes.equals(prior))return
+      const extra=bytes.subarray(prior.length)
+      console.log("NATIVE_V31_HELD_INPUT_REJECTED",JSON.stringify({mode,point,
         unexpectedBytes:extra.length,unexpectedCR:extra.filter(x=>x===13).length,
-        prefixPreserved:bytes.subarray(0,expected.length).equals(expected)
-      }))
+        prefixPreserved:bytes.subarray(0,prior.length).equals(prior)}))
       throw new Error("Unintended input outside the deliberate Enter press")
     }
-    async function heldCase(release,prior,readingState){
-      phase=release==="observed"?"held-Enter-with-OS-blur":"held-Enter-with-keyup-outside"
+    async function stillAlpha(prior,mode,point,focused){
+      const q=await snap()
+      ensure(noSwitch(q)&&q.documentFocus===focused&&(!focused||q.focus==="action"),
+        "held or cancelled action changed chooser or selection at "+point)
+      ensure(same((await parse(settings)).lastWorkspace,paths[0]),"premature project save")
+      await unchanged(prior,mode,point)
+    }
+    async function ordinaryChoice(){
+      // The long equal names may put the third row below the visible area.
+      // Use native focus traversal and Space rather than synthetic scrolling.
+      await click(".project-switcher input[type=search]")
+      await wait("ordinary-search-after-cancel",q=>noSwitch(q)&&q.focus==="search")
+      for(let i=0;i<3;i++)
+        await checkedKey("ordinary-row-"+i,"tab",i?"result":"search",()=>
+          wait("native-ordinary-focus-"+i,q=>noSwitch(q)&&q.focus==="result"&&same(q.dialog.focusedResult,paths[i])))
+      await checkedKey("ordinary-space-C","space","result",()=>
+        wait("ordinary-duplicate-name-C",q=>!q.dialog&&same(q.overviewPath,paths[2])))
+      await waitPersist(paths[2])
+    }
+    function proveHeld(rows,mode,complete){
+      const keys=mainEvents(rows,0)
+      const downs=keys.filter(e=>e.type==="keydown")
+      const ups=keys.filter(e=>e.type==="keyup")
+      ensure(downs.length>=2&&downs.every((e,i)=>genuine(e,"action")&&e.repeat===(i>0)),
+        "missing trusted initial or repeated action Enter")
+      const inView=complete&&mode!=="outside"
+      ensure(ups.length===(inView?1:0)&&(!inView||
+        (keys.at(-1)===ups[0]&&genuine(ups[0],"action")&&!ups[0].repeat)),
+        "wrong early outside or unmatched keyup")
+      const transitions=rows.filter(e=>e.type==="focus"||e.type==="blur")
+      if(!complete||mode==="observed"){
+        ensure(!transitions.length,"unexpected focus loss before release")
+      }else{
+        ensure(transitions.length===2&&transitions[0].type==="blur"&&transitions[1].type==="focus"&&
+          transitions.every(e=>e.trusted)&&rows.indexOf(downs[1])<rows.indexOf(transitions[0])&&
+          (!inView||rows.indexOf(ups[0])>rows.indexOf(transitions[1])),
+          "missing ordered trusted blur and return")
+      }
+      return downs.length-1
+    }
+    async function heldCase(mode,prior,readingState){
+      phase="action-Enter-"+mode
       await select(paths[0])
       await waitPersist(paths[0])
       await showOriginal(readingState)
       await openChooser()
-      await host.key("shift-tab")
-      await wait("action-before-held-Enter",q=>q.focus==="action")
+      await checkedKey("focus-held-"+mode,"shift-tab","search",()=>
+        wait("action-before-held-Enter",q=>noSwitch(q)&&q.focus==="action"))
+      ensure(!await host.returnDown(),"unexpected physical hold before test")
       const start=(await o.events()).length
-      held=true
-      await host.down()
-      await expectOverview()
-      await waitPersist(paths[1])
-      // A repeated scan-down is never accepted just because we requested one.
-      // The WebView must independently witness a trusted repeated main Enter.
-      await host.down()
-      const beforeBlur=await bounded("trusted-repeat-before-OS-blur",async()=>{
-        const rows=await o.events()
-        const downs=scopedKeys(rows,start,"keydown")
-        ensure(scopedKeys(rows,start,"keyup").length===0,"early Enter keyup before blur")
-        ensure(!downs.slice(1).some(e=>!e.repeat),"second fresh Enter before blur")
-        const count=downs.filter(e=>e.trusted&&e.repeat&&e.focus==="overview").length
-        return count&&downs[0]?.trusted&&!downs[0].repeat&&downs[0].focus==="action"&&{count}
-      },2500)
-      await expectNoExtraInput(prior,release,readingState,0)
-      await host.away()
-      await wait("observed-Desktop-blur",q=>!q.documentFocus)
-      if(release==="outside"){
-        // Release only into the still-owned foreground sink, not the WebView.
-        await host.releaseAway()
-        held=false
-        await wait("still-away-after-owned-release",q=>!q.documentFocus)
+      let deliveredOutside=false
+      try{
+        held=true
+        await host.down()
+        await bounded("action-start",async()=>mainEvents(await o.events(),start).length,2500)
+        await stillAlpha(prior,mode,"first-down",true)
+        await host.down()
+        await bounded("action-repeat",async()=>mainEvents(await o.events(),start).length>=2,2500)
+        ensure(await host.returnDown(),"missing actual held Return state")
+        await stillAlpha(prior,mode,"repeat",true)
+        proveHeld((await o.events()).slice(start),mode,false)
+        if(mode!=="observed"){
+          await host.away()
+          await wait("observed-Desktop-blur",q=>!q.documentFocus)
+          await stillAlpha(prior,mode,"blur",false)
+          if(mode==="outside"){
+            deliveredOutside=await host.releaseAway()
+            ensure(deliveredOutside===true,"missing receipt from owned release sink")
+            held=false
+            await stillAlpha(prior,mode,"outside",false)
+          }
+          await host.activate(true)
+          await wait("observed-Desktop-return",q=>q.documentFocus&&q.focus==="action")
+          await stillAlpha(prior,mode,"return",true)
+          ensure(await host.returnDown()===held,"wrong physical Return state on return")
+        }
+        if(held){
+          await host.up()
+          held=false
+          await bounded("trusted-return-release",async()=>
+            mainEvents(await o.events(),start).some(e=>e.type==="keyup"),2500)
+        }
+        ensure(!await host.returnDown(),"Return still physically down")
+        if(mode==="observed"){
+          await expectOverview()
+          await waitPersist(paths[1])
+        }else{
+          await pause(180)
+          await stillAlpha(prior,mode,"cancelled",true)
+        }
+        const repeats=proveHeld((await o.events()).slice(start),mode,true)
+        await unchanged(prior,mode,"resolved")
+        if(mode!=="observed")await ordinaryChoice()
+        await showOriginal(readingState)
+        await click(inputScreen)
+        await wait("original-PTY-after-action",q=>q.documentFocus&&q.focus==="pty")
+        await pause(180)
+        await unchanged(prior,mode,"before-positive")
+        // A later click or tab traversal cannot stand in for the missing keyup.
+        proveHeld((await o.events()).slice(start),mode,true)
+        ensure(!await host.returnDown(),"unexpected hold before deliberate press")
+        const at=(await o.events()).length
+        const expected=Buffer.concat([prior,Buffer.from("\r")])
+        await host.key("enter")
+        const press=await bounded("deliberate-Enter-events",async()=>{
+          const keys=mainEvents(await o.events(),at)
+          return keys.length>=2&&keys
+        },2500)
+        console.log("NATIVE_V31_DELIBERATE_TRACE",JSON.stringify({mode,
+          keys:press.slice(0,4),byteDelta:(await ledger()).length-prior.length}))
+        ensure(press.length===2&&press[0].type==="keydown"&&press[1].type==="keyup"&&
+          press.every(e=>genuine(e,"pty")&&!e.repeat),"wrong deliberate PTY Enter pair")
+        await bounded("deliberate-CR-positive-control",()=>matchInput(expected))
+        await pause(200)
+        ensure((await matchInput(expected))&&mainEvents(await o.events(),at).length===2&&
+          !await host.returnDown(),"expected one deliberate 0d only")
+        await verifyOwner()
+        await afterNoProfile()
+        await waitPersist(mode==="observed"?paths[1]:paths[2])
+        ensure((await snap()).findings.length===0,"observer limit reached")
+        const receipt={mode,anchor:readingState.anchor,samePid:true,trustedActionRepeats:repeats,
+          projectWhileHeld:"A",projectAfterRelease:mode==="observed"?"B":"A",
+          ordinaryNextChoice:mode==="observed"?null:"C",outsideReceipt:deliveredOutside,
+          desktopObservedKeyup:mode!=="outside",unexpectedBytes:0,unexpectedCR:0,deliberateCR:1}
+        console.log("NATIVE_V31_RELEASE_CASE",JSON.stringify(receipt))
+        return {expected,receipt}
+      }catch(error){
+        const events=(await o.events().catch(()=>[])).slice(start)
+        const bytes=await ledger().catch(()=>null)
+        const relevant=events.filter(e=>e.type==="focus"||e.type==="blur"||mainEvents([e],0).length)
+        console.log("NATIVE_V31_RELEASE_INCOMPLETE",JSON.stringify({mode,deliveredOutside,
+          byteDelta:bytes?bytes.length-prior.length:null,eventCount:relevant.length,
+          first:relevant.slice(0,3),last:relevant.slice(-5)}))
+        throw error
       }
-      await host.activate()
-      await wait("observed-Desktop-return",q=>q.documentFocus)
-      await showOriginal(readingState)
-      await click(inputScreen)
-      await wait("mouse-reentered-original-PTY",q=>q.focus==="pty")
-      const resumed=(await o.events()).length
-      if(release==="observed"){
-        for(let i=0;i<3;i++){await host.down();await pause(75)}
-      }
-      await pause(125)
-      const pre=await o.events()
-      const boundary=pre.slice(start)
-      const laterDown=scopedKeys(pre,resumed,"keydown")
-      const repeats=laterDown.filter(e=>e.focus==="pty"&&e.trusted&&e.repeat)
-      const blur=boundary.findIndex(e=>e.type==="blur"&&e.trusted)
-      ensure(blur>=0&&boundary.slice(blur+1).some(e=>e.type==="focus"&&e.trusted),
-        "missing ordered trusted native blur or return")
-      ensure(scopedKeys(pre,start,"keyup").length===0,"Desktop received an early or outside Enter keyup")
-      // Report a genuine leak independently of a missing positive control.
-      await expectNoExtraInput(prior,release,readingState,repeats.length)
-      if(release==="observed"){
-        ensure(repeats.length>=2&&laterDown.every(e=>e.trusted&&e.repeat&&e.focus==="pty"),
-          "need trusted actual post-blur repeat before acceptance")
-        await host.up()
-        held=false
-        await bounded("real-keyup-after-hold",async()=>
-          scopedKeys(await o.events(),resumed,"keyup").some(e=>e.trusted&&e.focus==="pty"))
-      } else {
-        ensure(laterDown.length===0,"unexpected Desktop Enter after release in owned sink")
-      }
-      await pause(180)
-      await expectNoExtraInput(prior,release,readingState,repeats.length)
-      const deliberateAt=(await o.events()).length
-      if(release==="outside")
-        ensure(scopedKeys(await o.events(),start,"keyup").length===0,"Desktop saw the outside keyup before fresh press")
-      const expected=Buffer.concat([prior,Buffer.from("\r")])
-      await host.key("enter")
-      await bounded("deliberate-CR-positive-control",()=>matchInput(expected))
-      const deliberate=scopedKeys(await o.events(),deliberateAt,"keydown")
-      ensure(deliberate.length===1&&deliberate[0].trusted&&!deliberate[0].repeat&&deliberate[0].focus==="pty",
-        "missing exactly one intentional trusted PTY Enter")
-      await pause(200)
-      ensure(await matchInput(expected),"exact deliberate 0d was not the only added byte")
-      await verifyOwner()
-      await afterNoProfile()
-      await waitPersist(paths[1])
-      ensure((await snap()).findings.length===0,"observer limit reached")
-      const receipt={release,anchor:readingState.anchor,samePid:true,trustedPreBlurRepeats:beforeBlur.count,
-        trustedPtyRepeats:repeats.length,unexpectedBytes:0,unexpectedCR:0,
-        desktopObservedKeyup:release==="observed",deliberateCR:1}
-      console.log("NATIVE_V31_RELEASE_CASE",JSON.stringify(receipt))
-      return {expected,receipt}
     }
     const observed=await heldCase("observed",expectedDraft,reading)
-    // Deliberate user input can legitimately move xterm to its live tail.
-    // Re-establish a manual reading position if needed before the next case.
-    let nextReading=(await snap()).rows
-    if(!nextReading?.manual||!(nextReading.anchor>0)||nextReading.ratio[0]>=nextReading.ratio[1]){
-      const nextPoint=await bounded("manual-reading-reset-hit",()=>o.hit(inputScreen))
-      await host.wheel(nextPoint)
-      nextReading=(await wait("manual-reading-before-outside-release",q=>
+    async function nextReading(){
+      const current=(await snap()).rows
+      if(current?.manual&&current.anchor>0&&current.ratio[0]<current.ratio[1])return current
+      await host.wheel(await bounded("manual-reading-reset-hit",()=>o.hit(inputScreen)))
+      return (await wait("manual-reading-before-cancel",q=>
         q.rows?.manual&&q.rows.anchor>0&&q.rows.ratio[0]<q.rows.ratio[1])).rows
     }
-    const outside=await heldCase("outside",observed.expected,nextReading)
+    const blur=await heldCase("blur",observed.expected,await nextReading())
+    const outside=await heldCase("outside",blur.expected,await nextReading())
     checkJson((await o.grid()).slice(domFitOffset),[],"navigation causes WebView terminal resize")
     ensure(await sizeLog()===ptyFitBefore,"navigation causes native PTY resize")
     console.log("NATIVE_V31_EXACT_ACCEPTANCE",JSON.stringify({
       engine:host.engine,language,appTree:expectedTree,binarySha256:process.env.OMP_PROOF_BINARY_SHA256,shapes,grid:ptyGrid,
-      observed:observed.receipt,outside:outside.receipt,deliberateCRTotal:2,historyUnchanged:true,nonNavigationPreferencesUnchanged:true
+      runtime:"synthetic-receiver",advertisedVersion:"19.7.0",officialCli:false,
+      observed:observed.receipt,blur:blur.receipt,outside:outside.receipt,deliberateCRTotal:3,
+      historyUnchanged:true,nonNavigationPreferencesUnchanged:true
     }))
   } catch(e) {
     console.error("Native V3.1 evidence incomplete at phase "+phase+": "+safeErr(e))
     throw new Error("Owned native V3.1 scenario did not complete")
   } finally{
-    if(held&&host){try{await host.activate();await host.up()}catch{}}
+    if(held&&host){try{await host.up()}catch{try{await host.releaseAway()}catch{}}}
     await writeFile(join(root,"receiver","stop"),"",{flag:"wx"}).catch(()=>{})
     if(host)try{await host.close()}catch{}
   }

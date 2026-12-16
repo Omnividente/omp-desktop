@@ -13,7 +13,8 @@ using System.Text.RegularExpressions;
 class NativeFixture {
   static readonly string root=Environment.GetEnvironmentVariable("OMP_PROOF_ROOT");
   static readonly Encoding Utf8=new UTF8Encoding(false);
-  static void Require(bool ok,string tag){if(!ok)throw new Exception(tag);}
+  sealed class Guard : Exception { public Guard(string tag) : base(tag) {} }
+  static void Require(bool ok,string tag){if(!ok)throw new Guard(tag);}
   static void Admit(){
     Require(Environment.GetEnvironmentVariable("OMP_PROOF_MODE")=="hosted" &&
       Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
@@ -27,14 +28,15 @@ class NativeFixture {
   static int Main(string[] args){
     try {
       Admit();
-      if(args.Length==1 && (args[0]=="--version" || args[0]=="-v")) {Console.WriteLine("19.6.0");return 0;}
+      if(args.Length==1 && (args[0]=="--version" || args[0]=="-v")) {Console.WriteLine("19.7.0");return 0;}
       if(args.Length==1 && args[0]=="--inert") {Inert();return 0;}
       if(args.Length>=3 && args[0]=="--control") {Control(args);return 0;}
       string id=Environment.GetEnvironmentVariable("TERM_SESSION_ID");
       if(String.IsNullOrEmpty(id)){Console.WriteLine("[]");return 0;}
       Receive(id);
       return 0;
-    } catch(Exception e) {Console.Error.WriteLine("Owned fixture error: "+e.Message);return 31;}
+    } catch(Guard e) {Console.Error.WriteLine("Owned guard: "+e.Message);return 31;}
+      catch(Exception) {Console.Error.WriteLine("Owned guard: native exception");return 31;}
   }
   [DllImport("kernel32")] static extern IntPtr GetStdHandle(int id);
   [DllImport("kernel32")] static extern bool GetConsoleMode(IntPtr h,out uint mode);
@@ -120,27 +122,57 @@ class NativeFixture {
     public ushort VirtualKey,Scan;public uint Flags,Time;public UIntPtr Extra;
   }
 
+  [DllImport("user32")] static extern bool IsWindow(IntPtr hwnd);
+  [DllImport("user32")] static extern short GetAsyncKeyState(int key);
+  static bool ReturnDown(){return (GetAsyncKeyState(0x0d)&0x8000)!=0;}
+  static void AwaitReturn(IntPtr hwnd,bool down){
+    Require(SpinWait.SpinUntil(delegate {return GetForegroundWindow()==hwnd&&ReturnDown()==down;},600),
+      "wrong owned Return state");
+  }
+  static string Receipt(IntPtr hwnd){return Process.GetCurrentProcess().Id+":"+hwnd.ToInt64();}
+  static void Mark(string name,IntPtr hwnd){
+    using(var file=new StreamWriter(new FileStream(Path.Combine(root,name),FileMode.CreateNew,
+      FileAccess.Write,FileShare.Read),Utf8)) file.Write(Receipt(hwnd));
+  }
+  sealed class Sink : Form {
+    protected override void WndProc(ref Message m){
+      // Require actual delivery of the non-extended main Return release.
+      if(m.Msg==0x101 && m.WParam.ToInt64()==0x0d &&
+         ((m.LParam.ToInt64()>>16)&0x1ff)==0x1c && GetForegroundWindow()==Handle)
+        Mark("inert-release",Handle);
+      base.WndProc(ref m);
+    }
+  }
   static void Inert(){
     SetProcessDPIAware();
-    var form=new Form{Text="Owned OMP proof focus sink",Width=160,Height=60,TopMost=true,
+    var form=new Sink{Text="Owned OMP proof focus sink",Width=160,Height=60,TopMost=true,
       StartPosition=FormStartPosition.Manual,Location=new Point(8,8),ShowInTaskbar=false,
       FormBorderStyle=FormBorderStyle.FixedToolWindow,KeyPreview=true};
     form.KeyDown+=delegate(object _sender,KeyEventArgs e){e.SuppressKeyPress=true;};
     form.Shown+=delegate {
-      File.WriteAllText(Path.Combine(root,"inert-ready"),Process.GetCurrentProcess().Id.ToString(),Utf8);
+      Mark("inert-ready",form.Handle);
     };
     Application.Run(form);
   }
-  static IntPtr Owned(int pid,bool inert){
+  static IntPtr Owned(int pid,bool inert,string handle){
     using(var process=Process.GetProcessById(pid)){
       Require(process.SessionId==Process.GetCurrentProcess().SessionId,"different desktop session");
       string expected=inert?Path.Combine(root,"omp-receiver.exe"):Path.Combine(root,@"app\omp-desktop.exe");
       Require(String.Equals(process.MainModule.FileName,expected,StringComparison.OrdinalIgnoreCase),
         "native process owner mismatch");
-      var h=process.MainWindowHandle;
-      Require(h!=IntPtr.Zero && IsWindowVisible(h)&&!IsIconic(h),"no owned native window");
-      uint actual;GetWindowThreadProcessId(h,out actual);
-      Require(actual==pid,"wrong HWND owner");
+      // ShowInTaskbar=false can give the sink a hidden taskbar owner.
+      // Only its Shown receipt is authoritative; never enumerate other windows.
+      IntPtr h;
+      if(inert){
+        long exact;
+        Require(Int64.TryParse(handle,out exact)&&exact>0&&
+          File.ReadAllText(Path.Combine(root,"inert-ready"))==pid+":"+exact,"invalid sink receipt");
+        h=new IntPtr(exact);
+      }else h=process.MainWindowHandle;
+      Require(h!=IntPtr.Zero&&IsWindow(h)&&GetAncestor(h,2)==h,"missing owned top-level HWND");
+      Require(IsWindowVisible(h)&&!IsIconic(h),"no visible owned window");
+      uint actual;
+      Require(GetWindowThreadProcessId(h,out actual)!=0&&actual==pid,"wrong HWND owner");
       return h;
     }
   }
@@ -164,12 +196,15 @@ class NativeFixture {
   }
   static void Control(string[] args){
     SetProcessDPIAware();
-    bool inert=args[2]=="activate-inert" || args[2]=="release-inert";
-    var hwnd=Owned(Int32.Parse(args[1]),inert);
     var action=args[2];
-    if(action=="activate-app" || action=="activate-inert"){
+    bool inert=action=="activate-inert" || action=="release-inert" || action=="test-inert";
+    Require(!inert || args.Length==4,"missing sink handle");
+    var hwnd=Owned(Int32.Parse(args[1]),inert,inert?args[3]:null);
+    if(action=="activate-app" || action=="activate-modal" || action=="activate-inert"){
       SetForegroundWindow(hwnd);Thread.Sleep(60);
       if(GetForegroundWindow()!=hwnd) {
+        // An edge click would itself dismiss the open modal and invalidate this route.
+        Require(action!="activate-modal","owned modal foreground unavailable");
         Rect b;Require(GetClientRect(hwnd,out b)&&b.Bottom>=10,"foreground click bound");
         // On the app this is a bare left edge, far from the project chooser/input.
         Click(ToScreen(hwnd,5,Math.Min(12,b.Bottom-1)),hwnd);
@@ -188,8 +223,17 @@ class NativeFixture {
       Console.WriteLine(client.Right+" "+client.Bottom);return;
     }
     Require(GetForegroundWindow()==hwnd,"only act on owned foreground");
-    if(action=="release-inert"){
-      SendScan(0x001c,true);return;
+    if(action=="return-state"){Console.WriteLine(ReturnDown()?"down":"up");return;}
+    if(action=="release-inert"||action=="test-inert"){
+      if(action=="test-inert"){
+        Require(!ReturnDown(),"unexpected preflight hold");
+        SendScan(0x001c,false);
+        AwaitReturn(hwnd,true);
+      }
+      Require(GetForegroundWindow()==hwnd&&ReturnDown(),"missing owned sink hold");
+      SendScan(0x001c,true);
+      AwaitReturn(hwnd,false);
+      return;
     }
     if(action=="click"||action=="wheel"){
       var p=ToScreen(hwnd,Int32.Parse(args[3]),Int32.Parse(args[4]));

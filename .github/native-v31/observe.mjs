@@ -30,8 +30,8 @@ export function installProbe(){
     if(events.length>=640){if(!faults.includes('event-overflow'))faults.push('event-overflow');return}
     if(e.type==='keydown'||e.type==='keyup') {
       // GTK can report ISO_Left_Tab as key 'Unidentified', with code 'Tab'.
-      if(!['KeyN','Tab','End','Enter'].includes(e.code)&&!['Enter','Tab',' ','Escape','End','ArrowDown','ArrowUp'].includes(e.key))return
-      events.push({type:e.type,k:e.key,code:e.code,repeat:!!e.repeat,trusted:e.isTrusted,
+      if(e.keyCode!==13&&!['KeyN','Tab','End','Enter','NumpadEnter','Space'].includes(e.code)&&!['Enter','Tab',' ','Escape','End','ArrowDown','ArrowUp'].includes(e.key))return
+      events.push({type:e.type,k:e.key,code:e.code,keyCode:e.keyCode,documentFocus:document.hasFocus(),repeat:!!e.repeat,trusted:e.isTrusted,
         shift:!!e.shiftKey,ctrl:!!e.ctrlKey,alt:!!e.altKey,meta:!!e.metaKey,
         composing:!!e.isComposing,location:e.location,focus:focus(),at:performance.now()})
     } else {
@@ -110,6 +110,7 @@ export function installProbe(){
         }:null,
         results:[...dialog.querySelectorAll('.project-switcher-result small')].map(e=>e.textContent),
         resultNames:[...dialog.querySelectorAll('.project-switcher-result strong')].map(e=>e.textContent),
+        focusedResult:document.activeElement?.closest('.project-switcher-result')?.querySelector('small')?.textContent??null,
         current:dialog.querySelector('.project-switcher-result[aria-current=true] small')?.textContent??null
       }:null}
   }

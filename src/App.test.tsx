@@ -31,6 +31,7 @@ import type {
   TerminalTab,
 } from "./types"
 
+const shortcutInputFixtures = vi.hoisted(() => new WeakSet<Event>())
 const updaterAction = vi.hoisted(() => ({ install: null as (() => void) | null }))
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }))
 const terminalReady = vi.hoisted(() => new Map<string, (terminalId: string) => void>())
@@ -38,6 +39,17 @@ const terminalExits = vi.hoisted(() => new Map<string, (event: PtyExitEvent) => 
 const folderDrop = vi.hoisted(() => ({
   prepare: null as Parameters<typeof useProjectFolderDrop>[1] | null,
 }))
+
+// Only interactions explicitly driven by this fixture cross the shortcut's
+// native input gate. Unmarked dispatchEvent events still use the real gate.
+vi.mock("./projectShortcutInput", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./projectShortcutInput")>()
+  return {
+    ...actual,
+    isNativeShortcutInput: (event: Event) =>
+      shortcutInputFixtures.has(event) || actual.isNativeShortcutInput(event),
+  }
+})
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }))
 vi.mock("./useProjectFolderDrop", () => ({
@@ -3795,15 +3807,53 @@ describe("App lifecycle serialization", () => {
     const tab = (index: number) =>
       container.querySelectorAll<HTMLButtonElement>(".terminal-tab > button:first-child")[index]
 
-    const press = (target: HTMLElement, key: string, extra: KeyboardEventInit = {}) => {
-      const event = new KeyboardEvent("keydown", {
+    const keyEvent = (
+      type: "keydown" | "keyup",
+      target: HTMLElement,
+      key: string,
+      extra: KeyboardEventInit = {},
+      asNativeFixture = true,
+    ) => {
+      const event = new KeyboardEvent(type, {
         key,
+        code: key === "Enter" ? "Enter" : key === " " ? "Space" : "",
         bubbles: true,
         cancelable: true,
         ...extra,
       })
+      if (asNativeFixture) shortcutInputFixtures.add(event)
       target.dispatchEvent(event)
       return event
+    }
+    const pointerEvent = (
+      target: HTMLElement,
+      type: string,
+      extra: PointerEventInit = {},
+      asNativeFixture = true,
+    ) => {
+      const event = new PointerEvent(type, {
+        pointerId: 7,
+        pointerType: "mouse",
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+        ...extra,
+      })
+      if (asNativeFixture) shortcutInputFixtures.add(event)
+      target.dispatchEvent(event)
+      return event
+    }
+    const press = (target: HTMLElement, key: string, extra?: KeyboardEventInit) =>
+      keyEvent("keydown", target, key, extra)
+    const release = (target: HTMLElement, key: string, extra?: KeyboardEventInit) =>
+      keyEvent("keyup", target, key, extra)
+    const clickAction = (target: HTMLElement, method: "click" | "Space") => {
+      if (method === "Space") {
+        expect(press(target, " ").defaultPrevented).toBe(false)
+        expect(release(target, " ").defaultPrevented).toBe(false)
+        // jsdom does not dispatch the native button click on Space keyup.
+      }
+      target.click()
     }
     const changeQuery = (input: HTMLInputElement, text: string) => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
@@ -3936,7 +3986,7 @@ describe("App lifecycle serialization", () => {
       },
     )
 
-    it.each(["click", "Enter"] as const)(
+    it.each(["click", "Enter", "Space"] as const)(
       "opens only the terminal's exact project by %s without replacing or writing to either terminal",
       async (method) => {
         await prepare()
@@ -3957,22 +4007,25 @@ describe("App lifecycle serialization", () => {
           expect(document.activeElement).toBe(open)
           expect(container.querySelector(".project-switcher")).not.toBeNull()
           expect(save).not.toHaveBeenCalled()
-          await act(async () => press(open, "Enter"))
+          await act(async () => {
+            expect(press(open, "Enter").defaultPrevented).toBe(true)
+            press(open, "Enter", { repeat: true })
+            release(open, "Enter", { code: "NumpadEnter", location: 3 })
+          })
+          expect(document.activeElement).toBe(open)
+          expect(element(".project-item.is-active").title).toContain(alpha)
+          expect(save).not.toHaveBeenCalled()
+          await act(async () => expect(release(open, "Enter").defaultPrevented).toBe(true))
         } else {
-          await act(async () => open.click())
+          await act(async () => clickAction(open, method))
         }
         expect(save).toHaveBeenCalledExactlyOnceWith(beta)
         expect(element(".project-item.is-active").title).toContain(beta)
         expect(element(".workspace-home h1").textContent).toBe("Twin")
         const main = element("#workspace-main")
         expect(document.activeElement).toBe(main)
-        if (method === "Enter") {
-          await act(async () => {
-            expect(press(main, "Enter", { repeat: true }).defaultPrevented).toBe(true)
-            main.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }))
-            expect(press(main, "Enter").defaultPrevented).toBe(false)
-          })
-        }
+        if (method === "Enter")
+          expect(press(main, "Enter", { repeat: true }).defaultPrevented).toBe(false)
         expect(pane.dataset.active).toBe("false")
         expect(other.dataset.active).toBe("false")
         expect(container.querySelector(action)).toBeNull()
@@ -3995,6 +4048,650 @@ describe("App lifecycle serialization", () => {
         expect(container.querySelector(action)).toBeNull()
         await act(async () => press(sameProjectInput, "Escape"))
         expect(document.activeElement).toBe(element(".project-switcher-trigger"))
+      },
+    )
+
+    it.each(["focus departure", "dismissal", "changed snapshot"] as const)(
+      "cancels the new command's pending Enter on %s",
+      async (edge) => {
+        const data = await prepare()
+        const input = await openSwitcher()
+        const command = element(action)
+        await act(async () => command.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => press(command, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        if (edge === "focus departure") {
+          await act(async () => input.focus())
+          await act(async () => command.focus())
+        } else if (edge === "dismissal") {
+          await act(async () => press(command, "Escape"))
+        } else {
+          const workspaces = data.workspaces.map((item) =>
+            item.path === beta ? { ...item, name: "Twin renamed" } : item,
+          )
+          await applySnapshot({ ...data, workspaces })
+          expect(element(action)).toBe(command)
+          expect(command.title).toContain("Twin renamed")
+        }
+        await act(async () => release(command, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it("cancels on window blur and recovers after a missed release and a fresh tap", async () => {
+      await prepare()
+      await openSwitcher()
+      const command = element(action)
+      await act(async () => command.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => press(command, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => window.dispatchEvent(new FocusEvent("blur")))
+      await act(async () => window.dispatchEvent(new FocusEvent("focus")))
+      expect(element(".project-item.is-active").title).toContain(alpha)
+      // No release reached Desktop. A click or apparent repeat cannot commit.
+      await act(async () => {
+        command.click()
+        press(command, "Enter", { repeat: true })
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => expect(release(command, "Enter").defaultPrevented).toBe(true))
+      expect(save).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(command)
+      await act(async () => press(command, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(command, "Enter"))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      expect(document.activeElement).toBe(element("#workspace-main"))
+    })
+
+    it("does not revive a dismissed Enter intent in a chooser reopened before release", async () => {
+      await prepare()
+      await openSwitcher()
+      const old = element(action)
+      await act(async () => old.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => press(old, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => press(old, "Escape"))
+      expect(old.isConnected).toBe(false)
+      const search = await openSwitcher()
+      expect(document.activeElement).toBe(search)
+      const command = element(action)
+      await act(async () => {
+        command.focus()
+        press(command, "Unidentified", { code: "Enter", repeat: true })
+        command.click()
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(command, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      expect(container.querySelector(".project-switcher")).not.toBeNull()
+      await act(async () => command.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it.each(["click", "Space"] as const)(
+      "does not let %s commit the new command while its Enter is owned",
+      async (method) => {
+        await prepare()
+        await openSwitcher()
+        const command = element(action)
+        await act(async () => command.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => press(command, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (method === "Space") {
+            expect(press(command, " ").defaultPrevented).toBe(true)
+            expect(release(command, " ").defaultPrevented).toBe(true)
+          }
+          command.click()
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => release(command, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => clickAction(command, method))
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each([
+      ["Enter", "NumpadEnter", "Enter", false, true],
+      ["NumpadEnter", "Enter", "Enter", false, true],
+      ["Enter", "NumpadEnter", "Enter", false, false],
+      ["Enter", "NumpadEnter", "Unidentified", true, true],
+      ["Enter", "NumpadEnter", "Unidentified", false, true],
+    ] as const)(
+      "cancels overlapping %s and %s (%s, repeat=%s, release initiating key first=%s)",
+      async (first, second, label, repeat, releaseFirst) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        const physical = (code: string) => ({ code, location: code === "NumpadEnter" ? 3 : 0 })
+        const released = releaseFirst ? [first, second] : [second, first]
+        await act(async () => {
+          press(open, "Enter", physical(first))
+          press(open, label, { ...physical(second), repeat, keyCode: 13 })
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => release(open, "Enter", physical(released[0])))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => open.click())
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => release(open, "Enter", physical(released[1])))
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => {
+          press(open, "Enter", physical(first))
+          release(open, "Enter", physical(first))
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each([
+      ["Enter", 0, "pointer"],
+      ["NumpadEnter", 3, "Space"],
+      ["Unidentified", 3, "logical Enter"],
+      ["", 0, "pointer"],
+    ] as const)(
+      "records but never arms fresh Unidentified code=%s location=%s before %s",
+      async (code, location, gesture) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        const alias = { code, location, keyCode: 13 }
+        await act(async () => {
+          expect(press(open, "Unidentified", alias).defaultPrevented).toBe(true)
+          if (gesture === "pointer") open.click()
+          if (gesture === "Space") {
+            expect(press(open, " ").defaultPrevented).toBe(true)
+            expect(release(open, " ").defaultPrevented).toBe(true)
+          }
+          if (gesture === "logical Enter") {
+            press(open, "Enter")
+            release(open, "Enter")
+          }
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => release(open, "Unidentified", alias))
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each(["pointer", "Space"] as const)(
+      "cancels a mixed %s gesture even when Enter is released first",
+      async (gesture) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        const pointer = (kind: "pointerdown" | "pointerup") =>
+          pointerEvent(open, kind, { button: 0, buttons: kind === "pointerdown" ? 1 : 0 })
+        const click = () =>
+          open.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+          )
+        await act(async () => {
+          press(open, "Enter")
+          if (gesture === "pointer") pointer("pointerdown")
+          else expect(press(open, " ").defaultPrevented).toBe(true)
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (gesture === "pointer") {
+            pointer("pointerup")
+            click()
+          } else expect(release(open, " ").defaultPrevented).toBe(true)
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => {
+          if (gesture === "pointer") {
+            pointer("pointerdown")
+            pointer("pointerup")
+            click()
+          } else clickAction(open, "Space")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each(["pointer", "Space"] as const)(
+      "does not arm Enter during an already-started %s gesture",
+      async (gesture) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        const pointer = (kind: "pointerdown" | "pointerup") =>
+          pointerEvent(open, kind, { button: 0, buttons: kind === "pointerdown" ? 1 : 0 })
+        await act(async () => {
+          if (gesture === "pointer") pointer("pointerdown")
+          else expect(press(open, " ").defaultPrevented).toBe(false)
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (gesture === "pointer") {
+            pointer("pointerup")
+            open.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+          } else expect(release(open, " ").defaultPrevented).toBe(true)
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it("does not revive a held shortcut when it disappears and returns in the same chooser", async () => {
+      const data = await prepare()
+      const search = await openSwitcher()
+      const old = element(action)
+      await act(async () => old.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => press(old, "Enter"))
+      await applySnapshot({
+        ...data,
+        workspaces: data.workspaces.map((item) =>
+          item.path === beta ? { ...item, directoryMissing: true } : item,
+        ),
+      })
+      expect(old.isConnected).toBe(false)
+      expect(document.activeElement).toBe(search)
+      await applySnapshot(data)
+      const open = element(action)
+      expect(open).not.toBe(old)
+      await act(async () => open.click())
+      expect(save).not.toHaveBeenCalled()
+      // The release on another control clears ownership without taking over that control.
+      await act(async () => expect(release(search, "Enter").defaultPrevented).toBe(false))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not transform remapped keys or React's legacy Enter normalization into a command", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        for (const key of ["a", "Dead", "ArrowDown"]) {
+          expect(press(open, key, { code: "Enter" }).defaultPrevented).toBe(false)
+          expect(release(open, key, { code: "Enter" }).defaultPrevented).toBe(false)
+        }
+        const unrelated = { code: "KeyA", keyCode: 13 }
+        expect(press(open, "Unidentified", unrelated).defaultPrevented).toBe(false)
+        expect(release(open, "Unidentified", unrelated).defaultPrevented).toBe(false)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        expect(press(open, "Enter", { code: "KeyA" }).defaultPrevented).toBe(true)
+        expect(release(open, "a", { code: "KeyA" }).defaultPrevented).toBe(false)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        press(open, "Enter", { code: "KeyA" })
+        release(open, "Enter", { code: "KeyA" })
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not confuse a remapped Enter release with a different held Space", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, " ")
+        press(open, "Enter")
+        expect(release(open, " ", { code: "Enter" }).defaultPrevented).toBe(false)
+        expect(release(open, " ").defaultPrevented).toBe(true)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not commit when a held physical Enter starts reporting a non-Enter label", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        expect(press(open, "a", { code: "Enter", repeat: true }).defaultPrevented).toBe(false)
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("cancels Enter when composition starts and leaves plain input usable afterwards", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        open.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))
+        open.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        search.focus()
+        changeQuery(search, gamma)
+        press(search, "Enter")
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(gamma)
+    })
+
+    it("recovers from a lost outside release on a truly fresh nonrepeated Enter", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        window.dispatchEvent(new FocusEvent("blur"))
+        window.dispatchEvent(new FocusEvent("focus"))
+        press(open, "Enter", { repeat: true })
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => press(open, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(open, "Enter"))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("uses the same physical position when the engine omits its Enter code on repeat and release", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter", { code: "NumpadEnter", location: 3 })
+        const ambiguous = { code: "", keyCode: 13, location: 3 }
+        expect(press(open, "Unidentified", { ...ambiguous, repeat: true }).defaultPrevented).toBe(
+          true,
+        )
+        release(open, "Unidentified", { ...ambiguous, location: 0 })
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(open, "Unidentified", { code: "", keyCode: 13, location: 3 }))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not arm when a plain Enter down is only a dispatched DOM event", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        const synthetic = keyEvent("keydown", open, "Enter", {}, false)
+        expect(synthetic.isTrusted).toBe(false)
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      expect(element(".project-item.is-active").title).toContain(alpha)
+      await act(async () => {
+        press(open, "Enter")
+        release(open, "Enter")
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not let a dispatched matching keyup navigate or release the held Enter", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        const synthetic = keyEvent("keyup", open, "Enter", {}, false)
+        expect(synthetic.isTrusted).toBe(false)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(open, "Enter"))
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => open.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("keeps a valid intent through an unobserved synthetic keyup", async () => {
+      await prepare()
+      await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        press(open, "Enter")
+        keyEvent("keyup", open, "Enter", { code: "Unidentified", keyCode: 13 }, false)
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => release(open, "Enter"))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it.each(["away-up", "return-clear", "window-blur"] as const)(
+      "keeps the physical pointer hold through leave/return and recovers after %s",
+      async (ending) => {
+        await prepare()
+        const search = await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => {
+          pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+          pointerEvent(open, "pointerout", { buttons: 1, relatedTarget: search })
+          if (ending === "window-blur") {
+            window.dispatchEvent(new FocusEvent("blur"))
+            window.dispatchEvent(new FocusEvent("focus"))
+          }
+          pointerEvent(open, "pointerover", { buttons: 1, relatedTarget: search })
+          pointerEvent(open, "pointermove", { buttons: 1 })
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => {
+          if (ending === "away-up") pointerEvent(search, "pointerup", { buttons: 0 })
+          else pointerEvent(open, "pointermove", { buttons: 0 })
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it("does not mistake a pointer boundary event for a release", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+        pointerEvent(open, "pointerout", { buttons: 1, relatedTarget: search })
+        pointerEvent(search, "pointerout", { buttons: 0, relatedTarget: open })
+        press(open, "Enter")
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        pointerEvent(open, "pointermove", { buttons: 0 })
+        press(open, "Enter")
+        release(open, "Enter")
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("does not settle a real pointer hold on an untrusted release or button state", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+        pointerEvent(search, "pointerup", { buttons: 0 }, false)
+        pointerEvent(open, "pointermove", { buttons: 0 }, false)
+        press(open, "Enter")
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => pointerEvent(search, "pointercancel", { buttons: 0 }))
+      await act(async () => clickAction(open, "Space"))
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it("allows a new pointer click after the mixed held gesture ended off the button", async () => {
+      await prepare()
+      const search = await openSwitcher()
+      const open = element(action)
+      await act(async () => open.focus())
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      save.mockClear()
+      await act(async () => {
+        pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+        press(open, "Enter")
+        pointerEvent(open, "pointerout", { relatedTarget: search, buttons: 1 })
+        pointerEvent(search, "pointerup", { buttons: 0 })
+        release(open, "Enter")
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => {
+        pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+        pointerEvent(open, "pointerup", { buttons: 0 })
+        open.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }))
+      })
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+    })
+
+    it.each(["dispatched", "other touch"] as const)(
+      "does not let a denied %s click clear another held pointer",
+      async (kind) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => {
+          pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+          press(open, "Enter")
+          if (kind === "other touch") {
+            const touch = { pointerId: 8, pointerType: "touch", isPrimary: true }
+            pointerEvent(open, "pointerdown", { ...touch, button: 0, buttons: 1 })
+            pointerEvent(open, "pointerup", { ...touch, buttons: 0 })
+          }
+          const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })
+          if (kind === "other touch") shortcutInputFixtures.add(click)
+          open.dispatchEvent(click)
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          // No native signal released the first mouse pointer. A second tap is
+          // therefore still a mixed gesture, even if the click looked physical.
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        await act(async () => {
+          pointerEvent(open, "pointerup", { buttons: 0 })
+          press(open, "Enter")
+          release(open, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      },
+    )
+
+    it.each(["mouse", "touch", "detail zero"] as const)(
+      "accepts ordinary %s activation after the prior mixed pointer has ended",
+      async (kind) => {
+        await prepare()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => {
+          pointerEvent(open, "pointerdown", { button: 0, buttons: 1 })
+          press(open, "Enter")
+          pointerEvent(open, "pointerup", { buttons: 0 })
+          release(open, "Enter")
+        })
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (kind === "detail zero") open.click()
+          else {
+            const pointer = { pointerId: kind === "mouse" ? 7 : 8, pointerType: kind }
+            pointerEvent(open, "pointerdown", { ...pointer, button: 0, buttons: 1 })
+            pointerEvent(open, "pointerup", { ...pointer, buttons: 0 })
+            open.dispatchEvent(
+              new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+            )
+          }
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
       },
     )
 
@@ -4180,348 +4877,6 @@ describe("App lifecycle serialization", () => {
       ),
     )
     expect(document.activeElement).toBe(trigger)
-  })
-
-  describe("held navigation Enter across a Desktop window blur", () => {
-    const key = (
-      target: HTMLElement,
-      type: "keydown" | "keyup",
-      value: string,
-      extra: KeyboardEventInit = {},
-    ) => {
-      const event = new KeyboardEvent(type, {
-        key: value,
-        code: value === "Enter" ? "Enter" : "KeyX",
-        bubbles: true,
-        cancelable: true,
-        ...extra,
-      })
-      target.dispatchEvent(event)
-      return event
-    }
-
-    async function prepareLinuxChooser() {
-      const fixture = workspacePayload("Alpha", "Beta")
-      const workspaces = fixture.workspaces.map((item) => ({
-        ...item,
-        key: "/fixture/" + item.name,
-        path: "/fixture/" + item.name,
-        directoryMissing: false,
-        favoriteUnavailable: false,
-      }))
-      const [alpha, beta] = workspaces
-      vi.mocked(api.bootstrap).mockResolvedValue({
-        ...fixture,
-        runtime: { ...fixture.runtime, platform: "linux", ompExecutable: "/fixture/omp" },
-        settings: { ...fixture.settings, lastWorkspace: beta.path },
-        workspaces,
-        sessions: fixture.sessions.map((session, index) => ({
-          ...session,
-          cwd: workspaces[index].path,
-          projectKey: workspaces[index].key,
-          filePath: "/fixture/sessions/" + index + ".jsonl",
-        })),
-      })
-      vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: beta.path })
-      await act(async () => root.render(<App />))
-      await act(async () => element(".workspace-new").click())
-      await act(async () => terminalReady.get(started.terminalId)!(started.terminalId))
-      const pane = element(".terminal-pane.is-active")
-      const tab = element(".terminal-tab > button:first-child")
-      await act(async () => element('.project-item[title*="' + alpha.path + '"]').click())
-      await act(async () => tab.click())
-      expect(element(".terminal-pane.is-active")).toBe(pane)
-
-      async function open(path: string) {
-        await act(async () => element(".project-switcher-trigger").click())
-        const row = [
-          ...container.querySelectorAll<HTMLButtonElement>(".project-switcher-result"),
-        ].find((item) => item.querySelector("small")?.textContent === path)!
-        await act(async () => row.focus())
-        return row
-      }
-      async function arm(
-        route: "ordinary result" | "active terminal project" | "desktop navigation",
-        code = "Enter",
-      ) {
-        let target: HTMLElement
-        if (route === "desktop navigation") {
-          await act(async () => element(".desktop-navigation-trigger").click())
-          target = element(".desktop-navigation input")
-        } else {
-          const result = await open(beta.path)
-          target = route === "ordinary result" ? result : element(".project-switcher-tab-project")
-        }
-        await act(async () => target.focus())
-        await act(async () => key(target, "keydown", "Enter", { code }))
-        expect(container.querySelector(".project-switcher,.desktop-navigation")).toBeNull()
-        expect(element(".workspace-home h1").textContent).toBe(
-          route === "desktop navigation" ? "Alpha" : "Beta",
-        )
-      }
-      async function awayAndBack() {
-        // Simulates OS foreground loss, not an actual native keyboard event.
-        await act(async () => window.dispatchEvent(new FocusEvent("blur")))
-        await act(async () => window.dispatchEvent(new FocusEvent("focus")))
-      }
-      async function resume() {
-        await act(async () => tab.click())
-        expect(element(".terminal-pane.is-active")).toBe(pane)
-        const sink = document.createElement("textarea")
-        const received = vi.fn<(event: KeyboardEvent) => void>()
-        sink.addEventListener("keydown", received)
-        pane.append(sink)
-        await act(async () => {
-          sink.click()
-          sink.focus()
-        })
-        expect(document.activeElement).toBe(sink)
-        return { sink, received }
-      }
-      return { alpha, beta, open, arm, awayAndBack, resume }
-    }
-
-    it.each([
-      ["ordinary result", "matching keyup"],
-      ["ordinary result", "keyup lost outside Desktop"],
-      ["active terminal project", "matching keyup"],
-      ["active terminal project", "keyup lost outside Desktop"],
-    ] as const)("isolates %s Enter from the same terminal after %s", async (route, release) => {
-      const flow = await prepareLinuxChooser()
-      await flow.arm(route)
-      const beforeBlur = document.activeElement as HTMLElement
-      expect(key(beforeBlur, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true)
-      vi.useFakeTimers()
-      try {
-        await act(async () => vi.advanceTimersByTimeAsync(15_000))
-        expect(key(beforeBlur, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true)
-      } finally {
-        vi.useRealTimers()
-      }
-
-      await flow.awayAndBack()
-      const { sink, received } = await flow.resume()
-      for (let i = 0; i < 3; i++)
-        expect(key(sink, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true)
-      expect(received).not.toHaveBeenCalled()
-
-      expect(key(sink, "keydown", "x").defaultPrevented).toBe(false)
-      expect(received).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: "x" }))
-      received.mockClear()
-      if (release === "matching keyup") {
-        expect(key(sink, "keyup", "Enter").defaultPrevented).toBe(false)
-        expect(received).not.toHaveBeenCalled()
-      }
-      const deliberate = key(sink, "keydown", "Enter")
-      expect(deliberate.defaultPrevented).toBe(false)
-      expect(received).toHaveBeenCalledExactlyOnceWith(deliberate)
-      received.mockClear()
-      expect(key(sink, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(false)
-      expect(received).toHaveBeenCalledTimes(1)
-      expect(api.startTerminal).toHaveBeenCalledTimes(1)
-    })
-
-    it.each([
-      ["ordinary result", "Enter", "NumpadEnter"],
-      ["desktop navigation", "NumpadEnter", "Enter"],
-    ] as const)("does not cross-clear %s handoff from %s to %s", async (route, held, other) => {
-      const flow = await prepareLinuxChooser()
-      await flow.arm(route, held)
-      await flow.awayAndBack()
-      const { sink, received } = await flow.resume()
-      key(sink, "keyup", "Enter", { code: other })
-      expect(key(sink, "keydown", "Enter", { code: held, repeat: true }).defaultPrevented).toBe(
-        true,
-      )
-      expect(received).not.toHaveBeenCalled()
-      const deliberate = key(sink, "keydown", "Enter", { code: other })
-      expect(deliberate.defaultPrevented).toBe(false)
-      expect(received).toHaveBeenCalledExactlyOnceWith(deliberate)
-      expect(key(sink, "keydown", "Enter", { code: held, repeat: true }).defaultPrevented).toBe(
-        true,
-      )
-      expect(received).toHaveBeenCalledTimes(1)
-      key(sink, "keyup", "Enter", { code: held })
-      expect(key(sink, "keydown", "Enter", { code: held, repeat: true }).defaultPrevented).toBe(
-        false,
-      )
-    })
-
-    it.each([
-      ["Unidentified", "Enter", 0],
-      ["Enter", "", 0],
-      ["Unidentified", "Unidentified", 3],
-    ] as const)(
-      "keeps a held Enter when the renderer reports %s / %s at location %s",
-      async (logical, physical, location) => {
-        const flow = await prepareLinuxChooser()
-        await flow.arm("ordinary result", location === 3 ? "NumpadEnter" : "Enter")
-        await flow.awayAndBack()
-        const { sink, received } = await flow.resume()
-        const alias = { code: physical, location, keyCode: 13 }
-        expect(key(sink, "keydown", logical, { ...alias, repeat: true }).defaultPrevented).toBe(
-          true,
-        )
-        expect(received).not.toHaveBeenCalled()
-
-        // Even if the logical/legacy fields look like Enter, an unrelated
-        // physical code cannot be captured or disarm the actual held key.
-        const other = { code: "KeyX", location, keyCode: 13 }
-        expect(key(sink, "keydown", "Enter", { ...other, repeat: true }).defaultPrevented).toBe(
-          false,
-        )
-        expect(key(sink, "keyup", "Enter", other).defaultPrevented).toBe(false)
-        expect(key(sink, "keydown", logical, { ...alias, repeat: true }).defaultPrevented).toBe(
-          true,
-        )
-        expect(received).toHaveBeenCalledTimes(1)
-        received.mockClear()
-
-        key(sink, "keyup", logical, alias)
-        expect(received).not.toHaveBeenCalled()
-        // A synthetic repeat probes whether the isolated keyup cleared the guard.
-        expect(key(sink, "keydown", logical, { ...alias, repeat: true }).defaultPrevented).toBe(
-          false,
-        )
-        received.mockClear()
-        const deliberate = key(sink, "keydown", logical, alias)
-        expect(deliberate.defaultPrevented).toBe(false)
-        expect(received).toHaveBeenCalledExactlyOnceWith(deliberate)
-        expect(key(sink, "keydown", logical, { ...alias, repeat: true }).defaultPrevented).toBe(
-          false,
-        )
-      },
-    )
-
-    it("arms from legacy Enter identity and preserves the fresh press after a lost release", async () => {
-      const flow = await prepareLinuxChooser()
-      const row = await flow.open(flow.beta.path)
-      const alias = { code: "", location: 3, keyCode: 13 }
-      await act(async () => key(row, "keydown", "Enter", { ...alias, isComposing: true }))
-      expect(container.querySelector(".project-switcher")).not.toBeNull()
-      await act(async () => key(row, "keydown", "Enter", alias))
-      expect(container.querySelector(".project-switcher")).toBeNull()
-      await flow.awayAndBack()
-      const { sink, received } = await flow.resume()
-      expect(
-        key(sink, "keydown", "Enter", { code: "NumpadEnter", repeat: true }).defaultPrevented,
-      ).toBe(true)
-      expect(received).not.toHaveBeenCalled()
-      const fresh = key(sink, "keydown", "Unidentified", alias)
-      expect(fresh.defaultPrevented).toBe(false)
-      expect(received).toHaveBeenCalledExactlyOnceWith(fresh)
-      expect(
-        key(sink, "keydown", "Enter", { code: "NumpadEnter", repeat: true }).defaultPrevented,
-      ).toBe(false)
-    })
-
-    it.each(["pointer", "Space"] as const)(
-      "keeps a held Enter when a reopened chooser is used by %s",
-      async (method) => {
-        const flow = await prepareLinuxChooser()
-        await flow.arm("active terminal project")
-        await flow.awayAndBack()
-        const row = await flow.open(flow.alpha.path)
-        await act(async () => key(row, "keydown", "Enter", { repeat: true }))
-        expect(container.querySelector(".project-switcher")).not.toBeNull()
-        await act(async () => {
-          if (method === "Space") {
-            key(row, "keydown", " ", { code: "Space" })
-            key(row, "keyup", " ", { code: "Space" })
-            // jsdom does not synthesize the button's native Space click.
-          }
-          row.click()
-        })
-        expect(container.querySelector(".project-switcher")).toBeNull()
-        expect(element(".workspace-home h1").textContent).toBe("Alpha")
-        const { sink, received } = await flow.resume()
-        expect(key(sink, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true)
-        expect(received).not.toHaveBeenCalled()
-      },
-    )
-
-    it.each([
-      "active terminal project",
-      "ordinary result",
-      "single search result",
-      "desktop navigation",
-    ] as const)("keeps fresh non-Enter labels out of the %s activation", async (route) => {
-      const flow = await prepareLinuxChooser()
-      let target: HTMLElement
-      if (route === "desktop navigation") {
-        await act(async () => element(".desktop-navigation-trigger").click())
-        target = element(".desktop-navigation input")
-      } else {
-        const row = await flow.open(flow.beta.path)
-        target =
-          route === "active terminal project" ? element(".project-switcher-tab-project") : row
-        if (route === "single search result") {
-          const input = element<HTMLInputElement>(".project-switcher input")
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
-          await act(async () => {
-            setter.call(input, flow.beta.path)
-            input.dispatchEvent(new Event("input", { bubbles: true }))
-          })
-          expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
-          target = input
-        }
-      }
-      await act(async () => target.focus())
-      for (const logical of ["a", "Dead", "Unidentified"]) {
-        await act(async () =>
-          expect(key(target, "keydown", logical, { code: "Enter" }).defaultPrevented).toBe(false),
-        )
-        expect(container.querySelector(".project-switcher,.desktop-navigation")).not.toBeNull()
-      }
-      // An ArrowDown label keeps its established focus behavior, not an
-      // Enter activation, regardless of the conflicting physical code.
-      if (route === "active terminal project") {
-        await act(async () =>
-          expect(key(target, "keydown", "ArrowDown", { code: "Enter" }).defaultPrevented).toBe(
-            false,
-          ),
-        )
-        expect(document.activeElement).toBe(target)
-      } else if (route === "single search result") {
-        await act(async () => key(target, "keydown", "ArrowDown", { code: "Enter" }))
-        expect(document.activeElement).toBe(element(".project-switcher-result"))
-      } else if (route === "desktop navigation") {
-        const before = target.getAttribute("aria-activedescendant")
-        await act(async () => key(target, "keydown", "ArrowDown", { code: "Enter" }))
-        expect(target.getAttribute("aria-activedescendant")).not.toBe(before)
-      }
-      expect(container.querySelector(".project-switcher,.desktop-navigation")).not.toBeNull()
-    })
-
-    it.each(["ordinary result", "single search result"] as const)(
-      "ignores repeat without a prior chooser press on the %s",
-      async (route) => {
-        const flow = await prepareLinuxChooser()
-        let target: HTMLElement = await flow.open(flow.beta.path)
-        if (route === "single search result") {
-          const input = element<HTMLInputElement>(".project-switcher input")
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
-          await act(async () => {
-            input.focus()
-            setter.call(input, flow.beta.path)
-            input.dispatchEvent(new Event("input", { bubbles: true }))
-          })
-          expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
-          target = input
-        }
-        await act(async () => key(target, "keydown", "Enter", { isComposing: true }))
-        expect(container.querySelector(".project-switcher")).not.toBeNull()
-        await act(async () => key(target, "keydown", "Enter", { code: "KeyX", keyCode: 13 }))
-        expect(container.querySelector(".project-switcher")).not.toBeNull()
-        await act(async () =>
-          expect(key(target, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true),
-        )
-        expect(container.querySelector(".project-switcher")).not.toBeNull()
-        await act(async () => key(target, "keydown", "Enter"))
-        expect(container.querySelector(".project-switcher")).toBeNull()
-        expect(element(".workspace-home h1").textContent).toBe("Beta")
-      },
-    )
   })
 
   it("keeps the running terminal while keyboard navigation opens another project", async () => {

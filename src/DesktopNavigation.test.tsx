@@ -61,8 +61,8 @@ it("filters by translated words, then opens only the highlighted available desti
   expect(navigate).not.toHaveBeenCalled()
   type(input, "параметры модели")
   expect(container.querySelectorAll('[role="option"]')).toHaveLength(1)
-  key(input, "Enter", { code: "NumpadEnter" })
-  expect(navigate).toHaveBeenCalledExactlyOnceWith("settings", "NumpadEnter")
+  key(input, "Enter")
+  expect(navigate).toHaveBeenCalledExactlyOnceWith("settings", true)
 })
 
 it("hides message search if there is no available project", () => {

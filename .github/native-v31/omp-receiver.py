@@ -27,7 +27,7 @@ def main():
     elif mode != "counter-control":
         raise ValueError("No disposable proof context")
     if len(sys.argv) == 2 and sys.argv[1] in ("--version", "-v"):
-        print("19.6.0")
+        print("19.7.0")
         return
     tid = os.environ.get("TERM_SESSION_ID", "")
     if not tid:
