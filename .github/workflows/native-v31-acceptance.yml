@@ -1,4 +1,4 @@
-name: Hosted native project chooser V3.1 acceptance
+name: Hosted native project chooser V3.1 Linux focus continuation
 on:
   push:
     branches: [dot/proof-v31-native]
@@ -7,23 +7,23 @@ permissions:
   contents: read
 jobs:
   exact:
-    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-v31-native' && github.event_name == 'push' && !github.event.deleted
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2022]
-    runs-on: ${{ matrix.os }}
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-v31-native' && github.event_name == 'push' &&
+          github.run_attempt == '1' && !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'bb6c67debcf09425342776f6d00a3da655960792' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 23
     env:
       OMP_PROOF_BASE: 75a734a2b41b06fa4285b868795459386a96d1cc
       OMP_PROOF_APP_TREE: 4583386607c66f0d8dd3796718d392183f5cc488
       OMP_PROOF_PATCH_SHA256: 0177643e58a90af658ebdaf9288bd1d03cde7bd7739a7b97234e15d541d8bcd6
       OMP_PROOF_LANGUAGE: ru
-      OMP_PROOF_PHASE: native
+      OMP_PROOF_PHASE: linux-focus-continuation
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -32,47 +32,35 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_RUN_ATTEMPT" = github-hosted/Linux/X64/1
           test "$GITHUB_REPOSITORY" = Omnividente/omp-desktop
           test "$GITHUB_REF" = refs/heads/dot/proof-v31-native
           test "$GITHUB_EVENT_NAME" = push
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse "$OMP_PROOF_BASE^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
-          # One direct fast-forward after the recorded native V3.1 result.
-          previous=48aa923cf4e17ec63618c4efaa1bafd3a5b1dde7
+          # One direct fast-forward from the run with the recorded observed-release result.
+          previous=bb6c67debcf09425342776f6d00a3da655960792
+          original=48aa923cf4e17ec63618c4efaa1bafd3a5b1dde7
           prior=954056cd5a00a6ae88405e047bc8f6de784b6178
           earlier=0a3e2fdf585b2fecd62d684fa975b8979e7c7fae
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = 7a07a31377a0ebbd7bc0157804caa8bce13a2539
-          test "$(git show -s --format=%P "$previous")" = "$prior"
+          test "$(git rev-parse "$previous^{tree}")" = 2e37e3f583557554642fb679b6390633b53fbcd9
+          test "$(git show -s --format=%P "$previous")" = "$original"
+          test "$(git rev-parse "$original^{tree}")" = 7a07a31377a0ebbd7bc0157804caa8bce13a2539
+          test "$(git show -s --format=%P "$original")" = "$prior"
           test "$(git rev-parse "$prior^{tree}")" = 1db03e9cdbdf976974685bf544d45fa26ad51c32
           test "$(git show -s --format=%P "$prior")" = "$earlier"
           test "$(git rev-parse "$earlier^{tree}")" = fabb0cb6bf5b497de0e680b2a62fc35cecde7fc0
           test "$(git show -s --format=%P "$earlier")" = "$OMP_PROOF_BASE"
-          test "$(git diff --name-only "$previous" HEAD)" = "$(cat <<'PATHS'
+          test "$(git diff --name-only --no-renames "$previous" HEAD)" = "$(cat <<'PATHS'
           .github/native-v31/host.mjs
           .github/native-v31/inert-gtk.py
           .github/native-v31/native-case.mjs
           .github/native-v31/observe.mjs
-          .github/native-v31/omp-receiver.cs
-          .github/native-v31/omp-receiver.py
-          .github/native-v31/windows-launcher-only.mjs
-          .github/native-v31/windows-launcher-same-job.ps1
           .github/workflows/native-v31-acceptance.yml
-          DESIGN.md
-          src/App.test.tsx
-          src/App.tsx
-          src/DesktopNavigation.test.tsx
-          src/DesktopNavigation.tsx
-          src/ProjectSwitcher.tsx
-          src/navigationEnter.test.ts
-          src/navigationEnter.ts
-          src/projectShortcutInput.ts
           PATHS
           )"
-          tmp="$RUNNER_TEMP"
-          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
-          here="$(mktemp -d "$tmp/omp-v31-source.XXXXXX")"
+          here="$(mktemp -d "$RUNNER_TEMP/omp-v31-source.XXXXXX")"
           git diff --binary --full-index --no-renames "$OMP_PROOF_BASE" HEAD -- . \
             ':(exclude).github/workflows/native-v31-acceptance.yml' \
             ':(exclude).github/native-v31/**' > "$here/app.patch"
@@ -107,12 +95,11 @@ jobs:
           git archive "$OMP_PROOF_APP_TREE" | tar -xf - -C "$here/app"
           git ls-tree -r --name-only -z "$OMP_PROOF_APP_TREE" > "$here/source-paths.nul"
           (cd "$here/app"; xargs -0 sha256sum < "$here/source-paths.nul") > "$here/source-files.sha256"
-          for f in host observe native-case windows-launcher-only; do node --check ".github/native-v31/$f.mjs"; done
-          if [[ "$RUNNER_OS" == Windows ]]; then here="$(cygpath -w "$here")"; fi
+          for f in host observe native-case; do node --check ".github/native-v31/$f.mjs"; done
+          /usr/bin/python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/native-v31/inert-gtk.py").read_text())'
           printf 'OMP_PROOF_BUILD_ROOT=%s\n' "$here" >> "$GITHUB_ENV"
           printf 'APP_CHECKOUT %s %s %s\n' "$OMP_PROOF_BASE" "$OMP_PROOF_APP_TREE" "$OMP_PROOF_PATCH_SHA256"
       - name: Admit Linux native dependencies and prove raw PTY harness separately
-        if: runner.os == 'Linux'
         timeout-minutes: 4
         shell: bash
         run: |
@@ -153,31 +140,11 @@ jobs:
             test "$(dpkg-query -W -f='${Version}' "$package")" = "$version"
           done
           /usr/bin/python3 .github/native-v31/posix-counter-control.py .github/native-v31/omp-receiver.py "$OMP_PROOF_BUILD_ROOT"
-      - name: Check Windows runtime, launcher, and owned foreground before Rust
-        if: runner.os == 'Windows'
-        timeout-minutes: 2
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) {throw 'Expected isolated interactive Windows runner'}
-          $runtimeGuid='{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          $keys=@(
-            ('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\' + $runtimeGuid),
-            ('HKCU:\Software\Microsoft\EdgeUpdate\Clients\' + $runtimeGuid)
-          )
-          $reports = @(foreach ($key in $keys) {
-            $r = Get-ItemProperty -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
-            if ($r.pv -match '^\d+\.\d+\.\d+\.\d+$' -and ([version]$r.pv -gt [version]'0.0.0.0')) { $r.pv }
-          })
-          if (!$reports.Count) {throw 'HOST_CAPABILITY: Evergreen WebView2 Runtime not registered'}
-          Write-Host "HOST_CAPABILITY: interactive Windows, WebView2 installed versions $($reports -join ','); CDP attachment not yet verified"
-          & (Join-Path $env:GITHUB_WORKSPACE '.github\native-v31\windows-launcher-same-job.ps1')
       - name: Build exact application once, no packaging
         shell: bash
         run: |
           set -euo pipefail
           here="$OMP_PROOF_BUILD_ROOT"
-          if [[ "$RUNNER_OS" == Windows ]]; then here="$(cygpath -u "$here")"; fi
           cd "$here/app"
           npm ci --no-audit --no-fund
           npm run build
@@ -185,29 +152,25 @@ jobs:
           cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
           sha256sum --check --quiet "$here/source-files.sha256"
           executable="$here/app/src-tauri/target/debug/omp-desktop"
-          if [[ "$RUNNER_OS" == Windows ]]; then executable="$executable.exe"; fi
           test -f "$executable"
           digest="$(sha256sum "$executable" | cut -d' ' -f1)"
-          if [[ "$RUNNER_OS" == Windows ]]; then executable="$(cygpath -w "$executable")"; fi
           {
             printf 'OMP_PROOF_BINARY=%s\n' "$executable"
             printf 'OMP_PROOF_BINARY_SHA256=%s\n' "$digest"
           } >> "$GITHUB_ENV"
           printf 'APP_BINARY_SHA256 %s\n' "$digest"
-      - name: WebKitGTK real window and PTY
-        if: runner.os == 'Linux'
+      - name: WebKitGTK focus-loss routes with a real POSIX PTY
         shell: bash
         run: |
           set -euo pipefail
-          xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- bash -euc '
+          umask 077
+          OMP_PROOF_X11_DIR="$(realpath "$(mktemp -d "$RUNNER_TEMP/omp-v31-xvfb.XXXXXX")")"
+          export OMP_PROOF_X11_DIR
+          : > "$OMP_PROOF_X11_DIR/Xauthority"
+          /usr/bin/xvfb-run -a -f "$OMP_PROOF_X11_DIR/Xauthority" -s '-screen 0 1600x1000x24 -nolisten tcp' \
+            /usr/bin/dbus-run-session -- bash -euc '
             openbox >/dev/null 2>&1 &
             manager=$!
             trap "kill $manager 2>/dev/null || true" EXIT
             node .github/native-v31/native-case.mjs
           '
-      - name: WebView2 real window and ConPTY
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          node .github/native-v31/native-case.mjs
-          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}

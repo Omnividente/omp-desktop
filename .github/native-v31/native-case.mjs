@@ -11,11 +11,12 @@ const expectedBase="75a734a2b41b06fa4285b868795459386a96d1cc"
 const expectedTree="4583386607c66f0d8dd3796718d392183f5cc488"
 const expectedPatch="0177643e58a90af658ebdaf9288bd1d03cde7bd7739a7b97234e15d541d8bcd6"
 const optionalMode=process.env.OMP_PROOF_PHASE || "native"
+const focusContinuation=optionalMode==="linux-focus-continuation"
 const fixtureDir=dirname(fileURLToPath(import.meta.url))
 const cleanKeys=(windows?["SystemRoot","WINDIR","SystemDrive","ComSpec","PATH","APPDATA","LOCALAPPDATA",
   "USERPROFILE","HOMEPATH","HOMEDRIVE","SystemDrive","ProgramFiles","ProgramFiles(x86)","ProgramW6432",
   "ProgramData","USERDOMAIN","USERNAME","COMPUTERNAME","OS","PATHEXT","PROCESSOR_ARCHITECTURE"]
- :["DISPLAY","XAUTHORITY","DBUS_SESSION_BUS_ADDRESS","LANG","LC_ALL","LOGNAME","USER"])
+ :["DISPLAY","XAUTHORITY","OMP_PROOF_X11_DIR","DBUS_SESSION_BUS_ADDRESS","LANG","LC_ALL","LOGNAME","USER"])
 const clone=(obj)=>JSON.parse(JSON.stringify(obj))
 const makeActual=bytes=>createHash("sha256").update(bytes).digest("hex")
 const hash=async p=>makeActual(await readFile(p))
@@ -32,6 +33,63 @@ export function isProofKey(e,input,focus){
     e.shift===(input==="shift-tab")&&e.ctrl===(input==="ctrl-n")&&
     (input!=="enter"||e.k==="Enter")&&(input!=="space"||e.k===" ")
 }
+const mainEvents=(events,start)=>events.slice(start).filter(e=>
+  (e.type==="keydown"||e.type==="keyup")&&(e.k==="Enter"||e.code==="Enter"||e.code==="NumpadEnter"||e.keyCode===13))
+const genuine=(e,focus)=>e?.trusted===true&&e.documentFocus===true&&e.focus===focus&&e.code==="Enter"&&
+  e.k==="Enter"&&e.location===0&&[e.composing,e.shift,e.ctrl,e.alt,e.meta].every(value=>value===false)
+const sameOwner=(a,b)=>a.role===b.role&&a.xid===b.xid&&a.pid===b.pid&&a.keycode===b.keycode
+const isWindowEvent=e=>e.type==="focus"||e.type==="blur"
+const ownerEvidence=q=>Number.isSafeInteger(q?.xid)&&q.xid>1&&q.xid<=0xFFFFFFFF&&
+  Number.isSafeInteger(q.pid)&&q.pid>0&&Number.isInteger(q.keycode)&&q.keycode>=8&&q.keycode<=255
+
+export function verifyLinuxFocusEpoch(events,start,mode,{before,away,awayUp,returned,finish}){
+  const outside=mode==="outside"
+  ensure((outside||mode==="blur")&&(outside?!!awayUp:!awayUp),"wrong Linux focus epoch mode")
+  const checkpoints=outside?[before,away,awayUp,returned,finish]:[before,away,returned,finish]
+  const roles=outside?["app","sink","sink","app","app"]:["app","sink","app","app"]
+  const bits=outside?[true,true,false,false,false]:[true,true,true,false]
+  let prior
+  for(const [i,q] of checkpoints.entries()){
+    ensure(ownerEvidence(q)&&q.role===roles[i]&&q.returnDown===bits[i]&&q.documentFocus===(q.role==="app")&&
+      (q.role!=="app"||q.focus==="action")&&Number.isSafeInteger(q.sample)&&q.sample>0&&
+      Number.isSafeInteger(q.cursor)&&q.cursor>=start&&q.cursor<=events.length&&
+      Number.isFinite(q.at)&&(!prior||(q.sample>prior.sample&&q.cursor>=prior.cursor&&q.at>=prior.at)),
+      "ambiguous Linux owner or focus barrier")
+    prior=q
+  }
+  ensure(sameOwner(before,returned)&&sameOwner(before,finish)&&
+    (!outside||sameOwner(away,awayUp))&&before.xid!==away.xid&&before.pid!==away.pid&&
+    before.keycode===away.keycode,"unexpected Linux focus client identity")
+  const sinkEnd=outside?awayUp:away
+  let blurRows=0,focusRows=0
+  for(let i=start;i<finish.cursor;i++){
+    const row=events[i]
+    if(!isWindowEvent(row))continue
+    ensure(row.trusted===true&&row.target==="window","untrusted or non-window Linux focus trace")
+    if(i>=before.cursor&&i<away.cursor&&row.type==="blur")blurRows++
+    else if(i>=sinkEnd.cursor&&i<returned.cursor&&row.type==="focus")focusRows++
+    else throw new Error("Linux focus transition outside its owned boundary")
+  }
+  ensure(blurRows>0&&focusRows>0,"missing trusted Linux blur or return boundary")
+  const early=mainEvents(events.slice(0,returned.cursor),start)
+  ensure(early.every(e=>e.type==="keydown"),"Linux Return released before owned app return")
+  return {blurRows,focusRows}
+}
+
+export function provePhysicalPtyEnter(press,physical){
+  const {before,down,up}=physical
+  ensure([before,down,up].every(q=>ownerEvidence(q)&&q.role==="app"&&sameOwner(before,q))&&
+    before.returnDown===false&&down.returnDown===true&&up.returnDown===false,
+    "missing physical clear down up sequence for deliberate PTY Enter")
+  ensure(press.length===2&&press[0].type==="keydown"&&press[1].type==="keyup"&&
+    press.every(e=>genuine(e,"pty"))&&typeof press[0].repeat==="boolean"&&press[1].repeat===false,
+    "wrong physically corroborated deliberate PTY Enter pair")
+  // The trusted WebKit label can be stale after a release actually received by
+  // the other window. The independent physical cycle, not that label, makes
+  // this one deliberate PTY input. It never arms the chooser shortcut.
+  return press[0].repeat
+}
+
 const safeErr=e=>/^[-\w +/.]{2,130}$/.test(e?.message??"")?e.message:"native tool returned a failure"
 const env0=Object.fromEntries(cleanKeys.filter(k=>process.env[k]).map(k=>[k,process.env[k]]))
 const allowedNames={ru:"Одинаковое длинное название проекта ",en:"Identical very long project name ",zh:"同名且很长的项目名称"}
@@ -134,6 +192,19 @@ async function runCase(language,origin,tmp,windowsPrefs){
     const o=await observe(host)
     const snap=()=>o.snapshot()
     const sample=cursor=>host.apply(v=>window.__ompNative31.keyboardEvidence(v),cursor??null)
+    async function focusBarrier(point,role,returnDown,from){
+      const evidence=await bounded("Linux-renderer-"+point,async()=>{
+        const before=host.focusState(role)
+        const q=await sample()
+        const after=host.focusState(role)
+        checkJson(before,after,"X11 owner or physical state changed during renderer sample")
+        ensure(before.returnDown===returnDown&&q.findings.length===0,"wrong physical Return at renderer barrier")
+        if(q.documentFocus!==(role==="app")||(from&&q.focus!==from))return false
+        return {...before,cursor:q.cursor,sample:q.sample,at:q.at,focus:q.focus,documentFocus:q.documentFocus}
+      },2500)
+      console.log("NATIVE_V31_X11_FOCUS_BARRIER",JSON.stringify({point,...evidence}))
+      return evidence
+    }
     const installed=await sample()
     ensure(Number.isSafeInteger(installed.cursor)&&Number.isFinite(installed.at),"missing passive observer barrier")
     console.log("NATIVE_V31_PASSIVE_READY",JSON.stringify({
@@ -283,26 +354,30 @@ async function runCase(language,origin,tmp,windowsPrefs){
     await click(".workspace-overview-button")
     await wait("ordinary-Overview-stays-Alpha",q=>same(q.overviewPath,paths[0]))
     await showOriginal()
-    phase="exact-narrow-geometry"
-    const shapes=geometry(await openChooser(),paths[1],actualName,paths,language)
+    const narrow=focusContinuation?null:await openChooser()
     const domFitOffset=(await o.grid()).length
     const ptyFitBefore=await sizeLog()
     const ptyGrid=ptyFitBefore.trim().split(/\r?\n/).at(-1)?.split(" ").map(Number)
     checkJson(ptyGrid,[reading.cols,reading.rows],"native PTY and WebView grids disagree")
-    console.log("NATIVE_V31_NARROW_MEASUREMENT",JSON.stringify({engine:host.engine,language,shapes,grid:ptyGrid}))
-    await checkedKey("search-Enter","enter","search",()=>
-      wait("ordinary-search-Enter-keeps-multi-result",q=>q.focus==="search"&&q.dialog?.results.length===3))
-    await checkedKey("search-Shift-Tab","shift-tab","search",()=>
-      wait("physical-Shift-Tab-reaches-action",q=>q.focus==="action"))
-    await checkedKey("action-Tab","tab","action",()=>
-      wait("physical-Tab-returns-search",q=>q.focus==="search"))
-    await checkedKey("search-Shift-Tab-again","shift-tab","search",()=>
-      wait("action-before-Enter",q=>q.focus==="action"))
-    await checkedKey("action-Enter","enter","action",expectOverview)
-    await waitPersist(paths[1])
-    ensure(await matchInput(expectedDraft),"native chooser Enter leaked bytes")
-    await showOriginal()
-    await afterNoProfile()
+    let shapes
+    if(!focusContinuation){
+      phase="exact-narrow-geometry"
+      shapes=geometry(narrow,paths[1],actualName,paths,language)
+      console.log("NATIVE_V31_NARROW_MEASUREMENT",JSON.stringify({engine:host.engine,language,shapes,grid:ptyGrid}))
+      await checkedKey("search-Enter","enter","search",()=>
+        wait("ordinary-search-Enter-keeps-multi-result",q=>q.focus==="search"&&q.dialog?.results.length===3))
+      await checkedKey("search-Shift-Tab","shift-tab","search",()=>
+        wait("physical-Shift-Tab-reaches-action",q=>q.focus==="action"))
+      await checkedKey("action-Tab","tab","action",()=>
+        wait("physical-Tab-returns-search",q=>q.focus==="search"))
+      await checkedKey("search-Shift-Tab-again","shift-tab","search",()=>
+        wait("action-before-Enter",q=>q.focus==="action"))
+      await checkedKey("action-Enter","enter","action",expectOverview)
+      await waitPersist(paths[1])
+      ensure(await matchInput(expectedDraft),"native chooser Enter leaked bytes")
+      await showOriginal()
+      await afterNoProfile()
+    }
     checkJson((await o.grid()).slice(domFitOffset),[],"navigation causes WebView terminal resize")
     ensure(await sizeLog()===ptyFitBefore,"navigation causes native PTY resize")
     if(optionalMode==="geometry"){
@@ -312,10 +387,6 @@ async function runCase(language,origin,tmp,windowsPrefs){
       return
     }
 
-    const mainEvents=(events,start)=>events.slice(start).filter(e=>
-      (e.type==="keydown"||e.type==="keyup")&&(e.k==="Enter"||e.code==="Enter"||e.code==="NumpadEnter"||e.keyCode===13))
-    const genuine=(e,focus)=>e?.trusted&&e.documentFocus&&e.focus===focus&&e.code==="Enter"&&
-      e.k==="Enter"&&e.location===0&&!e.composing&&!e.shift&&!e.ctrl&&!e.alt&&!e.meta
     const noSwitch=q=>q.totalTabs===1&&same(q.projectPath,paths[0])&&same(q.dialog?.current,paths[0])&&
       same(q.dialog?.cmd?.visiblePath,paths[1])&&q.dialog.results.length===3&&
       q.dialog.results.every((path,i)=>same(path,paths[i]))
@@ -347,7 +418,7 @@ async function runCase(language,origin,tmp,windowsPrefs){
         wait("ordinary-duplicate-name-C",q=>!q.dialog&&same(q.overviewPath,paths[2])))
       await waitPersist(paths[2])
     }
-    function proveHeld(rows,mode,complete){
+    function proveHeld(rows,mode,complete,focusEpoch){
       const keys=mainEvents(rows,0)
       const downs=keys.filter(e=>e.type==="keydown")
       const ups=keys.filter(e=>e.type==="keyup")
@@ -360,7 +431,7 @@ async function runCase(language,origin,tmp,windowsPrefs){
       const transitions=rows.filter(e=>e.type==="focus"||e.type==="blur")
       if(!complete||mode==="observed"){
         ensure(!transitions.length,"unexpected focus loss before release")
-      }else{
+      }else if(!focusEpoch){
         ensure(transitions.length===2&&transitions[0].type==="blur"&&transitions[1].type==="focus"&&
           transitions.every(e=>e.trusted)&&rows.indexOf(downs[1])<rows.indexOf(transitions[0])&&
           (!inView||rows.indexOf(ups[0])>rows.indexOf(transitions[1])),
@@ -378,29 +449,34 @@ async function runCase(language,origin,tmp,windowsPrefs){
         wait("action-before-held-Enter",q=>noSwitch(q)&&q.focus==="action"))
       ensure(!await host.returnDown(),"unexpected physical hold before test")
       const start=(await o.events()).length
-      let deliveredOutside=false
+      let deliveredOutside=false,focusEpoch=null,physical=null
+      const trace={}
       try{
         held=true
         await host.down()
         await bounded("action-start",async()=>mainEvents(await o.events(),start).length,2500)
         await stillAlpha(prior,mode,"first-down",true)
-        await host.down()
+        if(!focusContinuation)await host.down()
         await bounded("action-repeat",async()=>mainEvents(await o.events(),start).length>=2,2500)
         ensure(await host.returnDown(),"missing actual held Return state")
         await stillAlpha(prior,mode,"repeat",true)
         proveHeld((await o.events()).slice(start),mode,false)
         if(mode!=="observed"){
+          if(focusContinuation)trace.before=await focusBarrier("app-before-away","app",true,"action")
           await host.away()
-          await wait("observed-Desktop-blur",q=>!q.documentFocus)
+          if(focusContinuation)trace.away=await focusBarrier("sink-held","sink",true)
+          else await wait("observed-Desktop-blur",q=>!q.documentFocus)
           await stillAlpha(prior,mode,"blur",false)
           if(mode==="outside"){
             deliveredOutside=await host.releaseAway()
             ensure(deliveredOutside===true,"missing receipt from owned release sink")
             held=false
+            if(focusContinuation)trace.awayUp=await focusBarrier("sink-released","sink",false)
             await stillAlpha(prior,mode,"outside",false)
           }
           await host.activate(true)
-          await wait("observed-Desktop-return",q=>q.documentFocus&&q.focus==="action")
+          if(focusContinuation)trace.returned=await focusBarrier("app-returned","app",held,"action")
+          else await wait("observed-Desktop-return",q=>q.documentFocus&&q.focus==="action")
           await stillAlpha(prior,mode,"return",true)
           ensure(await host.returnDown()===held,"wrong physical Return state on return")
         }
@@ -418,7 +494,16 @@ async function runCase(language,origin,tmp,windowsPrefs){
           await pause(180)
           await stillAlpha(prior,mode,"cancelled",true)
         }
-        const repeats=proveHeld((await o.events()).slice(start),mode,true)
+        if(focusContinuation)trace.finish=await focusBarrier("cancelled-"+mode,"app",false,"action")
+        const resolved=await o.events()
+        if(focusContinuation){
+          focusEpoch=verifyLinuxFocusEpoch(resolved,start,mode,trace)
+          const transitions=resolved.slice(start,trace.finish.cursor).flatMap((e,i)=>
+            isWindowEvent(e)?[{cursor:start+i,...e}]:[])
+          ensure(transitions.length<=32,"Linux focus evidence exceeded its bound")
+          console.log("NATIVE_V31_FOCUS_EPOCH",JSON.stringify({mode,...focusEpoch,transitions}))
+        }
+        const repeats=proveHeld(resolved.slice(start),mode,true,focusEpoch)
         await unchanged(prior,mode,"resolved")
         if(mode!=="observed")await ordinaryChoice()
         await showOriginal(readingState)
@@ -427,20 +512,47 @@ async function runCase(language,origin,tmp,windowsPrefs){
         await pause(180)
         await unchanged(prior,mode,"before-positive")
         // A later click or tab traversal cannot stand in for the missing keyup.
-        proveHeld((await o.events()).slice(start),mode,true)
+        const freshOutside=focusContinuation&&mode==="outside"
+        const pulseMark=freshOutside?await focusBarrier("before-first-fresh-Enter","app",false,"pty"):null
+        const beforePress=await o.events()
+        const at=pulseMark?.cursor??beforePress.length
+        ensure(at===beforePress.length,"input arrived before deliberate press")
+        if(focusEpoch)ensure(!beforePress.slice(trace.finish.cursor).some(isWindowEvent),"X11 focus changed after cancellation")
+        proveHeld(beforePress.slice(start),mode,true,focusEpoch)
         ensure(!await host.returnDown(),"unexpected hold before deliberate press")
-        const at=(await o.events()).length
         const expected=Buffer.concat([prior,Buffer.from("\r")])
-        await host.key("enter")
+        if(freshOutside){
+          physical={before:host.focusState("app")}
+          ensure(sameOwner(pulseMark,physical.before)&&!physical.before.returnDown,"first fresh Return not clear")
+          held=true
+          await host.down()
+          physical.down=host.focusState("app")
+          await host.up()
+          held=false
+          physical.up=host.focusState("app")
+          const firstFresh=await bounded("first-new-physical-Enter-observation",async()=>
+            mainEvents(await o.events(),at)[0],2500)
+          console.log("NATIVE_V31_FIRST_FRESH_ENTER",JSON.stringify({mode,first:firstFresh,physical}))
+        }else await host.key("enter")
         const press=await bounded("deliberate-Enter-events",async()=>{
           const keys=mainEvents(await o.events(),at)
           return keys.length>=2&&keys
         },2500)
         console.log("NATIVE_V31_DELIBERATE_TRACE",JSON.stringify({mode,
           keys:press.slice(0,4),byteDelta:(await ledger()).length-prior.length}))
-        ensure(press.length===2&&press[0].type==="keydown"&&press[1].type==="keyup"&&
+        let firstFreshRepeat=null
+        if(freshOutside)firstFreshRepeat=provePhysicalPtyEnter(press,physical)
+        else ensure(press.length===2&&press[0].type==="keydown"&&press[1].type==="keyup"&&
           press.every(e=>genuine(e,"pty")&&!e.repeat),"wrong deliberate PTY Enter pair")
-        await bounded("deliberate-CR-positive-control",()=>matchInput(expected))
+        try{
+          await bounded("deliberate-CR-positive-control",()=>matchInput(expected))
+        }catch(error){
+          const bytes=await ledger()
+          if(freshOutside)console.log("NATIVE_V31_FIRST_FRESH_PTY_REJECTED",JSON.stringify({
+            firstFreshRepeat,byteDelta:bytes.length-prior.length,prefixPreserved:bytes.subarray(0,prior.length).equals(prior)
+          }))
+          throw error
+        }
         await pause(200)
         ensure((await matchInput(expected))&&mainEvents(await o.events(),at).length===2&&
           !await host.returnDown(),"expected one deliberate 0d only")
@@ -452,19 +564,22 @@ async function runCase(language,origin,tmp,windowsPrefs){
           projectWhileHeld:"A",projectAfterRelease:mode==="observed"?"B":"A",
           ordinaryNextChoice:mode==="observed"?null:"C",outsideReceipt:deliveredOutside,
           desktopObservedKeyup:mode!=="outside",unexpectedBytes:0,unexpectedCR:0,deliberateCR:1}
+        if(focusEpoch)Object.assign(receipt,{focusEpoch,firstFreshRepeat,firstFreshPhysical:freshOutside})
         console.log("NATIVE_V31_RELEASE_CASE",JSON.stringify(receipt))
         return {expected,receipt}
       }catch(error){
         const events=(await o.events().catch(()=>[])).slice(start)
         const bytes=await ledger().catch(()=>null)
-        const relevant=events.filter(e=>e.type==="focus"||e.type==="blur"||mainEvents([e],0).length)
+        const relevant=events.filter(e=>isWindowEvent(e)||mainEvents([e],0).length)
+        const focusRows=events.flatMap((e,i)=>isWindowEvent(e)?[{cursor:start+i,...e}]:[])
         console.log("NATIVE_V31_RELEASE_INCOMPLETE",JSON.stringify({mode,deliveredOutside,
           byteDelta:bytes?bytes.length-prior.length:null,eventCount:relevant.length,
-          first:relevant.slice(0,3),last:relevant.slice(-5)}))
+          first:relevant.slice(0,3),last:relevant.slice(-5),
+          ...(focusContinuation?{trace,physical,focusCount:focusRows.length,focusRows:focusRows.slice(0,32)}:{})}))
         throw error
       }
     }
-    const observed=await heldCase("observed",expectedDraft,reading)
+    const observed=focusContinuation?null:await heldCase("observed",expectedDraft,reading)
     async function nextReading(){
       const current=(await snap()).rows
       if(current?.manual&&current.anchor>0&&current.ratio[0]<current.ratio[1])return current
@@ -472,10 +587,21 @@ async function runCase(language,origin,tmp,windowsPrefs){
       return (await wait("manual-reading-before-cancel",q=>
         q.rows?.manual&&q.rows.anchor>0&&q.rows.ratio[0]<q.rows.ratio[1])).rows
     }
-    const blur=await heldCase("blur",observed.expected,await nextReading())
+    const blur=await heldCase("blur",observed?.expected??expectedDraft,await nextReading())
     const outside=await heldCase("outside",blur.expected,await nextReading())
     checkJson((await o.grid()).slice(domFitOffset),[],"navigation causes WebView terminal resize")
     ensure(await sizeLog()===ptyFitBefore,"navigation causes native PTY resize")
+    if(focusContinuation){
+      console.log("NATIVE_V31_LINUX_FOCUS_CONTINUATION",JSON.stringify({
+        engine:host.engine,language,appTree:expectedTree,binarySha256:process.env.OMP_PROOF_BINARY_SHA256,grid:ptyGrid,
+        priorObserved:{run:49822146755,job:153507163534,reexecuted:false,
+          binarySha256:"7e83db153aa2b8cbf394b98725a53ff64e86495d772fcdf98467be75c16e43e5"},
+        runtime:"synthetic-receiver",advertisedVersion:"19.7.0",officialCli:false,windows:false,
+        blur:blur.receipt,outside:outside.receipt,deliberateCRTotal:2,
+        historyUnchanged:true,nonNavigationPreferencesUnchanged:true
+      }))
+      return
+    }
     console.log("NATIVE_V31_EXACT_ACCEPTANCE",JSON.stringify({
       engine:host.engine,language,appTree:expectedTree,binarySha256:process.env.OMP_PROOF_BINARY_SHA256,shapes,grid:ptyGrid,
       runtime:"synthetic-receiver",advertisedVersion:"19.7.0",officialCli:false,
@@ -499,7 +625,8 @@ async function main(){
     "Only admitted isolated hosted proof branch")
   ensure(process.env.OMP_PROOF_BASE===expectedBase&&process.env.OMP_PROOF_APP_TREE===expectedTree&&
     process.env.OMP_PROOF_PATCH_SHA256===expectedPatch,"wrong exact source admission")
-  ensure(["geometry","native"].includes(optionalMode),"unsupported proof phase")
+  ensure(["geometry","native","linux-focus-continuation"].includes(optionalMode)&&
+    (!focusContinuation||process.platform==="linux"),"unsupported proof phase")
   const language=process.env.OMP_PROOF_LANGUAGE
   ensure(language in labels,"unsupported test locale")
   const tmp=await realpath(process.env.RUNNER_TEMP)

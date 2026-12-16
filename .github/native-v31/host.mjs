@@ -178,6 +178,8 @@ export async function winHost(root,env,exe){
 }
 
 export async function linuxHost(root,env,exe,inertScript) {
+  const xProof=(...args)=>ownedCmd("/usr/bin/python3",[inertScript,...args.map(String)],env,4000)
+  ensure(xProof("--check-display")==="owned","unowned Linux proof display")
   const port=await freePort()
   const wd="http://"+localhost+":"+port
   const driver=track(spawn("/usr/bin/WebKitWebDriver",
@@ -247,22 +249,49 @@ export async function linuxHost(root,env,exe,inertScript) {
       if(wheel)x("click","--repeat","10","4")
       else x("click","1")
     }
-    const returnDown=()=>downBit(ownedCmd("/usr/bin/python3",[inertScript,"--return-state"],env))
+    const owned={app:{xid:wid,pid:appPid},sink:{xid:inertWindow,pid:inert.pid}}
+    const focusStateOrNull=role=>{
+      const target=owned[role]
+      ensure(target&&(role==="app"?alive(driver):alive(inert)),"unowned X11 witness client")
+      const {xid,pid}=target
+      if(x("getactivewindow")!==xid)return null
+      ensure(x("getwindowpid",xid)===String(pid),"X11 foreground client PID changed")
+      const state=xProof("--input-state",xid)
+      if(state==="other"||x("getactivewindow")!==xid)return null
+      const info=/^([0-9]{1,3}):(down|up)$/.exec(state)
+      ensure(info&&Number(info[1])>=8&&Number(info[1])<=255,"invalid X11 Return state")
+      ensure(x("getwindowpid",xid)===String(pid),"X11 input client PID changed")
+      return {role,xid:Number(xid),pid,keycode:Number(info[1]),returnDown:downBit(info[2])}
+    }
+    const focusState=role=>{
+      const snapshot=focusStateOrNull(role)
+      ensure(snapshot,"X11 active window and input owner disagree")
+      return snapshot
+    }
+    const settledOwner=role=>bounded("actual Linux input owner",()=>focusStateOrNull(role),2500)
     const sinkGuard=()=>ensure(alive(inert)&&x("getactivewindow")===inertWindow&&x("getwindowpid",inertWindow)===String(inert.pid),
       "Linux outside release lost its owned foreground")
-    return {pid:appPid,engine:"WebKitGTK "+gtkVersion+" via wry "+cap.browserVersion,apply,
-      activate:()=>{x("windowactivate","--sync",wid);guard()},
-      away:()=>{
-        ensure(alive(inert)&&x("getwindowpid",inertWindow)===String(inert.pid),"unowned inert window")
-        x("windowactivate","--sync",inertWindow);sinkGuard()
+    return {pid:appPid,engine:"WebKitGTK "+gtkVersion+" via wry "+cap.browserVersion,apply,focusState,
+      activate:async()=>{
+        ensure(x("getwindowpid",wid)===String(appPid),"unowned Linux activation target")
+        x("windowactivate","--sync",wid);guard();await settledOwner("app")
       },
-      returnDown:()=>{guard();return returnDown()},
+      away:async()=>{
+        ensure(alive(inert)&&x("getwindowpid",inertWindow)===String(inert.pid),"unowned inert window")
+        x("windowactivate","--sync",inertWindow);sinkGuard();await settledOwner("sink")
+      },
+      returnDown:()=>focusState("app").returnDown,
       releaseAway:async()=>{
         await requireEmptySink(root)
-        sinkGuard();ensure(returnDown(),"missing Linux held Return")
+        const before=focusState("sink")
+        ensure(before.returnDown,"missing Linux held Return")
         sinkGuard();x("keyup","Return")
-        await confirmRelease(inert,root,inertWindow)
-        sinkGuard();ensure(!returnDown(),"Linux Return still held")
+        await confirmRelease(inert,root,before.pid+":"+before.xid+":"+before.keycode)
+        const after=focusState("sink")
+        ensure(after.keycode===before.keycode&&!after.returnDown,"Linux Return release not confirmed")
+        console.log("NATIVE_V31_X11_SINK_KEYUP",JSON.stringify({
+          pid:before.pid,xid:before.xid,keycode:before.keycode,beforeDown:true,afterDown:false
+        }))
         return true
       },
       rect:async(w,h)=>{const a=await tryFetch(prefix+"/window/rect",{width:w,height:h,x:30,y:85},"POST");ensure(a?.value,"Linux native resize")},

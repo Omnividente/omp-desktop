@@ -8,6 +8,7 @@ export function installProbe(){
   const grid=[]
   let watched
   let watchedElement
+  let samples=0
   const rect=(el)=> {
     if(!el)return null
     const {x,y,width,height}=el.getBoundingClientRect()
@@ -35,7 +36,8 @@ export function installProbe(){
         shift:!!e.shiftKey,ctrl:!!e.ctrlKey,alt:!!e.altKey,meta:!!e.metaKey,
         composing:!!e.isComposing,location:e.location,focus:focus(),at:performance.now()})
     } else {
-      events.push({type:e.type,trusted:e.isTrusted,focus:focus(),at:performance.now()})
+      events.push({type:e.type,trusted:e.isTrusted,focus:focus(),at:performance.now(),
+        target:e.target===window?"window":"element",documentFocus:document.hasFocus()})
     }
   }
   // App stops repeated Enter at Window capture. A passive listener on the
@@ -134,7 +136,7 @@ export function installProbe(){
   function keyboardEvidence(since){
     const cursor=events.length
     const start=since??cursor
-    return {cursor,at:performance.now(),focus:focus(),documentFocus:document.hasFocus(),
+    return {cursor,sample:++samples,at:performance.now(),focus:focus(),documentFocus:document.hasFocus(),
       count:cursor-start,rows:events.slice(start,start+12),findings:[...faults]}
   }
   window.__ompNative31={bind,snapshot,hit,events,grid,keyboardEvidence}
