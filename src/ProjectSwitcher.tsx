@@ -153,6 +153,17 @@ export function ProjectSwitcher({
       state.intent = { owner, open: activeTabProject.open }
     }
   }
+  const blockRetargetedRepeat = (event: KeyboardEvent<HTMLElement>) => {
+    const { held } = actionInput.current
+    if (!event.repeat || !held.size || event.target === actionButton.current) return
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    // Focus can return to search when the action disappears. Its held Enter
+    // must not choose a result or click the newly focused button.
+    const { owner, alias } = readActionKey(event.nativeEvent)
+    if (!owner || !held.has(owner) || (event.key !== "Enter" && !alias)) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
   const trackActionUp = (event: KeyboardEvent<HTMLElement>) => {
     if (!isNativeShortcutInput(event.nativeEvent)) return
     const state = actionInput.current
@@ -199,6 +210,7 @@ export function ProjectSwitcher({
           handleModalKey(event)
           event.stopPropagation()
         }}
+        onKeyDownCapture={blockRetargetedRepeat}
         onKeyUpCapture={trackActionUp}
         onMouseDown={(event) => event.stopPropagation()}
         ref={panel}

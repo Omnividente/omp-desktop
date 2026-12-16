@@ -1,4 +1,4 @@
-name: Hosted native project chooser V3.1 Linux focus continuation
+name: Hosted native PR 540 Linux held Enter retarget
 on:
   push:
     branches: [dot/proof-v31-native]
@@ -11,19 +11,19 @@ jobs:
       ${{ github.repository == 'Omnividente/omp-desktop' &&
           github.ref == 'refs/heads/dot/proof-v31-native' && github.event_name == 'push' &&
           github.run_attempt == '1' && !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == 'bb6c67debcf09425342776f6d00a3da655960792' && github.event.after == github.sha }}
+          github.event.before == 'c25b1d7e6b76bb5d8085bc0ea72d04bf08d316c1' && github.event.after == github.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 23
     env:
       OMP_PROOF_BASE: 75a734a2b41b06fa4285b868795459386a96d1cc
-      OMP_PROOF_APP_TREE: 4583386607c66f0d8dd3796718d392183f5cc488
-      OMP_PROOF_PATCH_SHA256: 0177643e58a90af658ebdaf9288bd1d03cde7bd7739a7b97234e15d541d8bcd6
+      OMP_PROOF_APP_TREE: 917e6aea38bb3b8d7c4a840f303d2271d817a666
+      OMP_PROOF_PATCH_SHA256: 4f5015dc5944761ac1d3cbbeef519d9df17e702fc7f5868deb6fdbe29883fafd
       OMP_PROOF_LANGUAGE: ru
-      OMP_PROOF_PHASE: linux-focus-continuation
+      OMP_PROOF_PHASE: linux-540-retarget
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 6
+          fetch-depth: 7
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -38,14 +38,17 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse "$OMP_PROOF_BASE^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
-          # One direct fast-forward from the run with the recorded observed-release result.
-          previous=bb6c67debcf09425342776f6d00a3da655960792
+          # One direct fast-forward from the already passed Linux focus-loss acceptance.
+          previous=c25b1d7e6b76bb5d8085bc0ea72d04bf08d316c1
+          checked=bb6c67debcf09425342776f6d00a3da655960792
           original=48aa923cf4e17ec63618c4efaa1bafd3a5b1dde7
           prior=954056cd5a00a6ae88405e047bc8f6de784b6178
           earlier=0a3e2fdf585b2fecd62d684fa975b8979e7c7fae
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = 2e37e3f583557554642fb679b6390633b53fbcd9
-          test "$(git show -s --format=%P "$previous")" = "$original"
+          test "$(git rev-parse "$previous^{tree}")" = b7403e0f172d9b0cd247de2991e6f95097ec0005
+          test "$(git show -s --format=%P "$previous")" = "$checked"
+          test "$(git rev-parse "$checked^{tree}")" = 2e37e3f583557554642fb679b6390633b53fbcd9
+          test "$(git show -s --format=%P "$checked")" = "$original"
           test "$(git rev-parse "$original^{tree}")" = 7a07a31377a0ebbd7bc0157804caa8bce13a2539
           test "$(git show -s --format=%P "$original")" = "$prior"
           test "$(git rev-parse "$prior^{tree}")" = 1db03e9cdbdf976974685bf544d45fa26ad51c32
@@ -54,10 +57,12 @@ jobs:
           test "$(git show -s --format=%P "$earlier")" = "$OMP_PROOF_BASE"
           test "$(git diff --name-only --no-renames "$previous" HEAD)" = "$(cat <<'PATHS'
           .github/native-v31/host.mjs
-          .github/native-v31/inert-gtk.py
           .github/native-v31/native-case.mjs
           .github/native-v31/observe.mjs
           .github/workflows/native-v31-acceptance.yml
+          DESIGN.md
+          src/App.test.tsx
+          src/ProjectSwitcher.tsx
           PATHS
           )"
           here="$(mktemp -d "$RUNNER_TEMP/omp-v31-source.XXXXXX")"
@@ -71,6 +76,9 @@ jobs:
             git apply --cached "$here/app.patch"
             test "$(git write-tree)" = "$OMP_PROOF_APP_TREE"
           )
+          test "$(git diff --name-only "$previous" "$OMP_PROOF_APP_TREE" -- . \
+            ':(exclude).github/workflows/native-v31-acceptance.yml' \
+            ':(exclude).github/native-v31/**')" = "$(printf '%s\n' DESIGN.md src/App.test.tsx src/ProjectSwitcher.tsx)"
           # Only the dialog action, its tests and design differ from pre-guard V3.1.
           test "$(git diff --name-only "$earlier" "$OMP_PROOF_APP_TREE" -- . \
             ':(exclude).github/workflows/native-v31-acceptance.yml' \
@@ -159,8 +167,10 @@ jobs:
             printf 'OMP_PROOF_BINARY_SHA256=%s\n' "$digest"
           } >> "$GITHUB_ENV"
           printf 'APP_BINARY_SHA256 %s\n' "$digest"
-      - name: WebKitGTK focus-loss routes with a real POSIX PTY
+      - name: WebKitGTK owned held Enter retarget and real PTY
         shell: bash
+        env:
+          OMP_PROOF_CAPTURE_DIR: ${{ runner.temp }}/omp540-owned-result
         run: |
           set -euo pipefail
           umask 077
@@ -174,3 +184,11 @@ jobs:
             trap "kill $manager 2>/dev/null || true" EXIT
             node .github/native-v31/native-case.mjs
           '
+      - name: Keep only a synthetic app chooser crop when available
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr540-owned-synthetic-chooser-linux
+          path: ${{ runner.temp }}/omp540-owned-result/chooser.png
+          if-no-files-found: ignore
+          retention-days: 7

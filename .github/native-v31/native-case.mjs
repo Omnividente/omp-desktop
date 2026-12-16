@@ -8,10 +8,11 @@ import {constants} from "node:fs"
 import {windows,ensure,bounded,pause,PS,winHost,linuxHost,observe} from "./host.mjs"
 
 const expectedBase="75a734a2b41b06fa4285b868795459386a96d1cc"
-const expectedTree="4583386607c66f0d8dd3796718d392183f5cc488"
-const expectedPatch="0177643e58a90af658ebdaf9288bd1d03cde7bd7739a7b97234e15d541d8bcd6"
+const expectedTree="917e6aea38bb3b8d7c4a840f303d2271d817a666"
+const expectedPatch="4f5015dc5944761ac1d3cbbeef519d9df17e702fc7f5868deb6fdbe29883fafd"
 const optionalMode=process.env.OMP_PROOF_PHASE || "native"
 const focusContinuation=optionalMode==="linux-focus-continuation"
+const retarget=optionalMode==="linux-540-retarget"
 const fixtureDir=dirname(fileURLToPath(import.meta.url))
 const cleanKeys=(windows?["SystemRoot","WINDIR","SystemDrive","ComSpec","PATH","APPDATA","LOCALAPPDATA",
   "USERPROFILE","HOMEPATH","HOMEDRIVE","SystemDrive","ProgramFiles","ProgramFiles(x86)","ProgramW6432",
@@ -90,6 +91,33 @@ export function provePhysicalPtyEnter(press,physical){
   return press[0].repeat
 }
 
+export function proveOwnedRetarget(rows,move,release){
+  ensure(Number.isSafeInteger(move)&&move>=2&&move<=rows.length,"wrong retarget mark")
+  const keys=mainEvents(rows,0)
+  ensure(keys.length===rows.filter(e=>e.type==="keydown"||e.type==="keyup").length&&
+    typeof release==="boolean","unrelated keyboard input in retarget trace")
+  const before=mainEvents(rows.slice(0,move),0)
+  ensure(before.length>=2&&before.every((e,i)=>
+    e.type==="keydown"&&genuine(e,"action")&&e.targetActive===true&&e.repeat===(i>0)),
+    "missing trusted initial or repeat at the action")
+  let searchDowns=0,ups=0
+  for(const e of mainEvents(rows,move)){
+    if(e.type==="keyup"){
+      ups++
+      ensure(release&&genuine(e,"search")&&e.targetActive===true&&e.repeat===false&&
+        e===keys.at(-1)&&searchDowns>0,"unexpected release in retarget trace")
+    }else{
+      const focus=searchDowns>0?"search":e.focus
+      ensure(["action","search"].includes(focus)&&genuine(e,focus)&&e.targetActive===true&&e.repeat===true,
+        "untrusted or fresh input after the held action")
+      if(focus==="search")searchDowns++
+    }
+  }
+  ensure(searchDowns>0,"INCOMPLETE no trusted repeat retargeted to search")
+  ensure(ups===(release?1:0),"missing one matched release at search")
+  return {actionRepeats:before.length-1,searchRepeats:searchDowns,releases:ups}
+}
+
 const safeErr=e=>/^[-\w +/.]{2,130}$/.test(e?.message??"")?e.message:"native tool returned a failure"
 const env0=Object.fromEntries(cleanKeys.filter(k=>process.env[k]).map(k=>[k,process.env[k]]))
 const allowedNames={ru:"Одинаковое длинное название проекта ",en:"Identical very long project name ",zh:"同名且很长的项目名称"}
@@ -147,12 +175,12 @@ function geometry(q,b,actualName,otherPaths,language){
     rail:q.rail,actionTextOverflowClipped:[a.head.scroll>a.head.client,a.tail.scroll>a.tail.client]}
 }
 async function runCase(language,origin,tmp,windowsPrefs){
-  let root=await mkdtemp(join(tmp,"omp-v31-native-long-project-"))
+  let root=await mkdtemp(join(tmp,retarget?"omp540-":"omp-v31-native-long-project-"))
   root=await realpath(root)
   let host,held=false,phase="fixture"
-  const expectedDraft=Buffer.from("v3-draft")
+  const expectedDraft=retarget?Buffer.alloc(0):Buffer.from("v3-draft")
   try {
-    const paths=[join(root,"Alpha"),join(root,"B","Twin"),join(root,"C","Twin")]
+    const paths=[join(root,"Alpha"),join(root,"B","Twin"),join(root,retarget?"GammaUnique":"C","Twin")]
     const home=join(root,"home"),receiver=join(root,"receiver"),sessions=join(root,"history")
     const agent=join(root,"omp-agent"),profile=join(root,"config"),runtime=join(root,"run")
     for(const p of [...paths,home,receiver,sessions,agent,profile,runtime,join(root,"app")])
@@ -184,8 +212,9 @@ async function runCase(language,origin,tmp,windowsPrefs){
     }
     const seededSettings={ompExecutable:cli,sessionRoot:sessions,lastWorkspace:paths[1],
       language,desktopTheme:"dark",railMode:"expanded",recentWorkspaces:paths,
-      workspaceNames:{[workspaceKey(paths[1])]:actualName,[workspaceKey(paths[2])]:actualName},
-      appFontSize:32,terminalFontSize:12}
+      workspaceNames:{[workspaceKey(paths[1])]:retarget?"Beta":actualName,
+        [workspaceKey(paths[2])]:retarget?"GammaUnique":actualName},
+      appFontSize:retarget?16:32,terminalFontSize:12}
     await writeFile(settings,JSON.stringify(seededSettings),{flag:"wx"})
     phase="native-client"
     host=windows?await winHost(root,env,exe):await linuxHost(root,env,exe,join(fixtureDir,"inert-gtk.py"))
@@ -273,11 +302,13 @@ async function runCase(language,origin,tmp,windowsPrefs){
       width+=1000-q.client[0];height+=650-q.client[1]
       ensure(width>=1000&&width<=1100&&height>=650&&height<=750,"bounded native window correction")
     }
-    await wait("exact-1000x650-32px",q=>q.client[0]===1000&&q.client[1]===650&&q.dpi===1&&q.scale==="32px")
+    await wait("exact-1000x650-scale",q=>q.client[0]===1000&&q.client[1]===650&&q.dpi===1&&q.scale===(retarget?"16px":"32px"))
     await click(".project-rail-resize.is-width [role=separator]")
     await wait("native-separator-focus",q=>q.focus==="separator")
-    await host.key("end")
-    await wait("native-max-rail",q=>q.rail?.[0]===560&&q.rail?.[1]===560)
+    if(!retarget){
+      await host.key("end")
+      await wait("native-max-rail",q=>q.rail?.[0]===560&&q.rail?.[1]===560)
+    }
     phase="real-PTY"
     // At 32px, the deliberately long project heading may be above a
     // scrolled-away New session button. Test the existing owned Ctrl+N route.
@@ -309,9 +340,11 @@ async function runCase(language,origin,tmp,windowsPrefs){
     ensure(await matchInput(Buffer.alloc(0)),"unintended input at launch")
     await click(inputScreen)
     await wait("initial-pty-focus",q=>q.focus==="pty")
-    await host.draft()
-    await bounded("raw-draft-count",()=>matchInput(expectedDraft))
-    await wait("real-draft-displayed",q=>q.rows?.draft)
+    if(!retarget){
+      await host.draft()
+      await bounded("raw-draft-count",()=>matchInput(expectedDraft))
+      await wait("real-draft-displayed",q=>q.rows?.draft)
+    }
     const p=await bounded("wheel-hit",()=>o.hit(inputScreen))
     await host.wheel(p)
     const reading=(await wait("manual-native-reading",q=>q.rows?.manual&&q.rows.anchor>0&&q.rows.ratio[0]<q.rows.ratio[1])).rows
@@ -326,7 +359,7 @@ async function runCase(language,origin,tmp,windowsPrefs){
 
     async function showOriginal(expectedReading=reading){
       await click(tab)
-      const q=await wait("real-pty-reattached",q=>q.rows?.visible&&q.rows.draft)
+      const q=await wait("real-pty-reattached",q=>q.rows?.visible&&(retarget?q.rows.seeded:q.rows.draft))
       ensure(q.rows.domRetained&&await o.bind(),"original xterm instance replaced")
       checkJson(readShape(q.rows),readShape(expectedReading),"reading anchor or grid changed")
       await verifyOwner()
@@ -354,6 +387,151 @@ async function runCase(language,origin,tmp,windowsPrefs){
     await click(".workspace-overview-button")
     await wait("ordinary-Overview-stays-Alpha",q=>same(q.overviewPath,paths[0]))
     await showOriginal()
+    if(retarget){
+      const search=".project-switcher input[type=search]"
+      const seen=()=>host.apply(()=>window.__ompNative31.readProject())
+      const expectProjects=async(at,next)=>{
+        const pathsSeen=await seen()
+        checkJson(pathsSeen.slice(at).map(p=>paths.findIndex(q=>same(q,p))),[0,next],"unexpected native selection sequence")
+      }
+      const justC=q=>q.dialog?.results.length===1&&same(q.dialog.results[0],paths[2])&&
+        same(q.dialog?.cmd?.visiblePath,paths[1])&&q.totalTabs===1
+      const stillA=async(where,focus)=>{
+        const q=await snap(), saved=(await parse(settings)).lastWorkspace
+        if(!justC(q)||!same(q.projectPath,paths[0])||!same(saved,paths[0])||
+          !q.documentFocus||q.focus!==focus||!await matchInput(expectedDraft)){
+          const project=p=>paths.findIndex(x=>same(x,p))
+          console.log("NATIVE_V31_540_STATE_REJECTED",JSON.stringify({
+            where,ui:project(q.projectPath),saved:project(saved),chooser:!!q.dialog,focus:q.focus,bytes:(await ledger()).length
+          }))
+          throw new Error("retarget changed selection, dialog, focus, or PTY")
+        }
+        await verifyOwner()
+      }
+      async function filteredAction(capture){
+        await openChooser()
+        await host.filterText()
+        await wait("single-exact-C-in-search",q=>justC(q)&&q.focus==="search")
+        await stillA("unique-C","search")
+        if(capture&&process.env.OMP_PROOF_CAPTURE_DIR){
+          const folder=resolve(process.env.OMP_PROOF_CAPTURE_DIR)
+          ensure(dirname(folder)===tmp&&join(tmp,"omp540-owned-result")===folder,"invalid chooser screenshot directory")
+          try {
+            const png=await host.chooserPng()
+            if(!png)throw new Error("element PNG unavailable")
+            await stillA("screenshot","search")
+            await mkdir(folder,{mode:0o700})
+            await writeFile(join(folder,"chooser.png"),png,{flag:"wx",mode:0o600})
+            console.log("NATIVE_V31_540_CHOOSER_PNG",JSON.stringify({
+              viewport:[1000,650],scale:16,dialogOnly:true,synthetic:true,sha256:makeActual(png)
+            }))
+          } catch(e){
+            console.log("NATIVE_V31_540_CHOOSER_PNG_UNAVAILABLE",safeErr(e))
+          }
+        }
+        await checkedKey("540-Shift-Tab","shift-tab","search",()=>wait("action-B",q=>justC(q)&&q.focus==="action"))
+        await stillA("shortcut-ready","action")
+      }
+      async function holdOwned(name){
+        const at=await focusBarrier(name+"-clear","app",false,"action")
+        held=true
+        await host.down()
+        await bounded("INCOMPLETE-trusted-action-repeat",async()=>{
+          const keys=mainEvents(await o.events(),at.cursor)
+          return keys.length>=2&&keys.every((e,i)=>genuine(e,"action")&&e.targetActive===true&&
+            e.type==="keydown"&&e.repeat===(i>0))
+        },3000)
+        await stillA(name+"-held","action")
+        const down=await focusBarrier(name+"-held","app",true,"action")
+        return {at,down}
+      }
+
+      phase="540-positive-action-B"
+      await filteredAction(false)
+      const markB=(await seen()).length-1
+      const b=await holdOwned("positive-B")
+      await host.up()
+      held=false
+      await bounded("trusted-matching-B-up",async()=>{
+        const keys=mainEvents(await o.events(),b.at.cursor)
+        const up=keys.at(-1)
+        return keys.length>=3&&up?.type==="keyup"&&genuine(up,"action")&&up.targetActive===true&&!up.repeat&&
+          keys.filter(e=>e.type==="keyup").length===1
+      },2500)
+      await expectOverview()
+      await waitPersist(paths[1])
+      ensure(!await host.returnDown()&&await matchInput(expectedDraft),"B release leaked input")
+      await expectProjects(markB,1)
+      await verifyOwner()
+      await afterNoProfile()
+      console.log("NATIVE_V31_540_POSITIVE_B",JSON.stringify({transition:["A","B"],onRelease:true,bytes:0}))
+
+      phase="540-retarget-action-to-search"
+      await select(paths[0])
+      await waitPersist(paths[0])
+      await showOriginal()
+      await filteredAction(true)
+      const markC=(await seen()).length-1
+      const c=await holdOwned("retarget")
+      await click(search)  // Mouse only: a keyboard Tab can stop X11 Return autorepeat.
+      const native=host.focusState("app")
+      ensure(sameOwner(c.down,native)&&native.returnDown,"physical hold or owner changed during retarget")
+      const trace=await bounded("INCOMPLETE-trusted-repeat-on-search",async()=>{
+        const a=host.focusState("app"), events=await o.events(), z=host.focusState("app")
+        checkJson(a,z,"X11 owner changed during retarget repeat sample")
+        ensure(sameOwner(c.down,z)&&z.returnDown,"missing same held Enter")
+        const keys=mainEvents(events,c.down.cursor)
+        return keys.find(e=>e.type==="keydown"&&e.focus==="search"&&e.repeat===true&&
+          e.targetActive===true&&genuine(e,"search"))
+      },3000)
+      console.log("NATIVE_V31_540_RETARGET_REPEAT",JSON.stringify({event:trace,x11:host.focusState("app")}))
+      const move=c.down.cursor-c.at.cursor
+      await stillA("repeat-at-search","search")
+      await focusBarrier("repeat-at-search","app",true,"search")
+      proveOwnedRetarget((await o.events()).slice(c.at.cursor),move,false)
+      await host.up()
+      held=false
+      await bounded("matching-trusted-search-up",async()=>mainEvents(await o.events(),c.at.cursor).some(e=>e.type==="keyup"),2500)
+      const released=await focusBarrier("released-at-search","app",false,"search")
+      await pause(140)
+      await stillA("release-at-search","search")
+      const rows=(await o.events()).slice(c.at.cursor)
+      ensure(released.cursor-c.at.cursor<=rows.length,"invalid release cursor")
+      const eventProof=proveOwnedRetarget(rows,move,true)
+      checkJson((await seen()).slice(markC).map(p=>paths.findIndex(q=>same(q,p))),[0],"held Enter changed project")
+      await afterNoProfile()
+
+      phase="540-fresh-search-C"
+      await checkedKey("fresh-search-Enter","enter","search",()=>
+        wait("only exact C selected",q=>!q.dialog&&same(q.overviewPath,paths[2])))
+      await waitPersist(paths[2])
+      await expectProjects(markC,2)
+      ensure(await matchInput(expectedDraft),"ordinary C sent PTY input")
+      await showOriginal()
+      await click(inputScreen)
+      await wait("same-B-pty",q=>q.documentFocus&&q.focus==="pty")
+      ensure(await matchInput(expectedDraft)&&!await host.returnDown(),"unsafe deliberate CR control")
+      const beforeCR=await focusBarrier("before-deliberate-CR","app",false,"pty")
+      await checkedKey("deliberate-PTY-Enter","enter","pty")
+      await bounded("one-PTY-CR",()=>matchInput(Buffer.from([13])),2500)
+      await pause(180)
+      const keys=mainEvents(await o.events(),beforeCR.cursor)
+      ensure(keys.length===2&&keys[0].type==="keydown"&&keys[1].type==="keyup"&&
+        keys.every(e=>genuine(e,"pty")&&e.targetActive===true&&e.repeat===false)&&
+        await matchInput(Buffer.from([13]))&&!await host.returnDown()&&(await snap()).findings.length===0,
+        "extra or untrusted input after deliberate CR")
+      await verifyOwner()
+      await expectProjects(markC,2)
+      await afterNoProfile()
+      console.log("NATIVE_V31_540_LINUX_PASS",JSON.stringify({
+        engine:host.engine,appTree:expectedTree,binarySha256:process.env.OMP_PROOF_BINARY_SHA256,
+        before:"A",heldAt:"B-action",retargetedTo:"search",filtered:"C",
+        inference:{"beforeRelease":"A","afterRelease":"A","fresh":"C"},eventProof,
+        samePid:true,unexpectedBytes:0,deliberateCR:1,historyUnchanged:true,
+        runtime:"real-PTY synthetic-receiver",advertisedVersion:"19.7.0",officialCli:false,windows:false
+      }))
+      return
+    }
     const narrow=focusContinuation?null:await openChooser()
     const domFitOffset=(await o.grid()).length
     const ptyFitBefore=await sizeLog()
@@ -625,8 +803,8 @@ async function main(){
     "Only admitted isolated hosted proof branch")
   ensure(process.env.OMP_PROOF_BASE===expectedBase&&process.env.OMP_PROOF_APP_TREE===expectedTree&&
     process.env.OMP_PROOF_PATCH_SHA256===expectedPatch,"wrong exact source admission")
-  ensure(["geometry","native","linux-focus-continuation"].includes(optionalMode)&&
-    (!focusContinuation||process.platform==="linux"),"unsupported proof phase")
+  ensure(optionalMode==="linux-540-retarget"&&process.platform==="linux",
+    "only targeted Linux PR 540 proof")
   const language=process.env.OMP_PROOF_LANGUAGE
   ensure(language in labels,"unsupported test locale")
   const tmp=await realpath(process.env.RUNNER_TEMP)

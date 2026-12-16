@@ -299,6 +299,28 @@ export async function linuxHost(root,env,exe,inertScript) {
       key:k=>{guard();x("key",commands[k]??k)},
       down:()=>{guard();x("keydown","Return")},up:()=>{guard();x("keyup","Return")},
       draft:()=>{guard();x("type","--","v3-draft")},
+      filterText:()=>{
+        ensure(!focusState("app").returnDown,"not safe to type while Return is held")
+        guard();x("type","--","gammaunique")
+      },
+      chooserPng:async()=>{
+        const before=focusState("app")
+        ensure(!before.returnDown,"capture called while Return is held")
+        const found=await tryFetch(prefix+"/element",{using:"css selector",value:".project-switcher"},"POST")
+        const eid=found?.value?.["element-6066-11e4-a52e-4f735466cecf"]
+        if(typeof eid!=="string"||!/^[-\w]{1,120}$/.test(eid))return null
+        const packet=(await tryFetch(prefix+"/element/"+eid+"/screenshot"))?.value
+        if(typeof packet!=="string"||packet.length>180000)return null
+        const png=Buffer.from(packet,"base64")
+        ensure(png.length>24&&png.toString("base64")===packet&&
+          png.subarray(0,8).toString("hex")==="89504e470d0a1a0a"&&
+          png.subarray(12,16).toString()==="IHDR"&&png.readUInt32BE(16)>=100&&
+          png.readUInt32BE(16)<=1100&&png.readUInt32BE(20)>=64&&png.readUInt32BE(20)<=750,
+          "unexpected owned chooser crop")
+        const after=focusState("app")
+        ensure(JSON.stringify(before)===JSON.stringify(after),"owned chooser changed during capture")
+        return png
+      },
       close:async()=>{
         if(session)await tryFetch(prefix,undefined,"DELETE")
         stop(inert);stop(driver)

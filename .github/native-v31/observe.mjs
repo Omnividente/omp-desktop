@@ -34,7 +34,8 @@ export function installProbe(){
       if(e.keyCode!==13&&!['KeyN','Tab','End','Enter','NumpadEnter','Space'].includes(e.code)&&!['Enter','Tab',' ','Escape','End','ArrowDown','ArrowUp'].includes(e.key))return
       events.push({type:e.type,k:e.key,code:e.code,keyCode:e.keyCode,documentFocus:document.hasFocus(),repeat:!!e.repeat,trusted:e.isTrusted,
         shift:!!e.shiftKey,ctrl:!!e.ctrlKey,alt:!!e.altKey,meta:!!e.metaKey,
-        composing:!!e.isComposing,location:e.location,focus:focus(),at:performance.now()})
+        composing:!!e.isComposing,location:e.location,focus:focus(),at:performance.now(),
+        targetActive:e.target===document.activeElement})
     } else {
       events.push({type:e.type,trusted:e.isTrusted,focus:focus(),at:performance.now(),
         target:e.target===window?"window":"element",documentFocus:document.hasFocus()})
@@ -139,6 +140,19 @@ export function installProbe(){
     return {cursor,sample:++samples,at:performance.now(),focus:focus(),documentFocus:document.hasFocus(),
       count:cursor-start,rows:events.slice(start,start+12),findings:[...faults]}
   }
-  window.__ompNative31={bind,snapshot,hit,events,grid,keyboardEvidence}
+  const projects=[]
+  function readProject(){
+    const path=$('.project-item.is-active')?.title.split('\n')[1]??null
+    if(path&&projects.at(-1)!==path){
+      if(projects.length<40)projects.push(path)
+      else if(!faults.includes('project-overflow'))faults.push('project-overflow')
+    }
+    return projects
+  }
+  readProject()
+  new MutationObserver(readProject).observe(document.documentElement,{
+    subtree:true,childList:true,attributes:true,attributeFilter:['class','title']
+  })
+  window.__ompNative31={bind,snapshot,hit,events,grid,keyboardEvidence,readProject}
   return true
 }
