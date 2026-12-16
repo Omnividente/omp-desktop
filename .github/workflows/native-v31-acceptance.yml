@@ -38,11 +38,17 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse "$OMP_PROOF_BASE^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
-          if [[ "$(git show -s --format=%P HEAD)" != "$OMP_PROOF_BASE" ]]; then
-            test "$(git show -s --format=%P HEAD~1)" = "$OMP_PROOF_BASE"
-            test "$(git show -s --format=%P HEAD)" = "$(git rev-parse HEAD~1)"
-            test "$(git rev-parse 'HEAD~1^{tree}')" = "$OMP_PROOF_APP_TREE"
-          fi
+          # One fast-forward correction of the already reviewed, failed proof.
+          previous=0a3e2fdf585b2fecd62d684fa975b8979e7c7fae
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git rev-parse "$previous^{tree}")" = fabb0cb6bf5b497de0e680b2a62fc35cecde7fc0
+          test "$(git show -s --format=%P "$previous")" = "$OMP_PROOF_BASE"
+          test "$(git diff --name-only "$previous" HEAD)" = "$(cat <<'PATHS'
+          .github/native-v31/native-case.mjs
+          .github/native-v31/observe.mjs
+          .github/workflows/native-v31-acceptance.yml
+          PATHS
+          )"
           tmp="$RUNNER_TEMP"
           if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
           here="$(mktemp -d "$tmp/omp-v31-source.XXXXXX")"
@@ -107,10 +113,15 @@ jobs:
           })
           if (!$reports.Count) {throw 'HOST_CAPABILITY: Evergreen WebView2 Runtime not registered'}
           Write-Host "HOST_CAPABILITY: interactive Windows, WebView2 installed versions $($reports -join ','); CDP attachment not yet verified"
-          $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $cscPath=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $sourcePath=Join-Path $env:GITHUB_WORKSPACE '.github\native-v31\omp-receiver.cs'
+          if (!(Test-Path -LiteralPath $cscPath -PathType Leaf) -or !(Test-Path -LiteralPath $sourcePath -PathType Leaf)) {throw 'Owned compiler or receiver source missing'}
+          $csc=(Resolve-Path -LiteralPath $cscPath).ProviderPath
+          $source=(Resolve-Path -LiteralPath $sourcePath).ProviderPath
           $receiver=Join-Path $env:OMP_PROOF_BUILD_ROOT 'omp-receiver.exe'
-          & $csc /nologo /warnaserror /target:exe /platform:x64 /r:System.Drawing.dll /r:System.Windows.Forms.dll ("/out:" + $receiver) .github/native-v31/omp-receiver.cs
-          if($LASTEXITCODE -ne 0){throw 'Owned ConPTY fixture did not compile'}
+          & "$csc" /nologo /warnaserror /target:exe /platform:x64 /r:System.Drawing.dll /r:System.Windows.Forms.dll "/out:$receiver" "$source"
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $receiver -PathType Leaf)) {throw 'Owned ConPTY fixture did not compile'}
+          Write-Host 'NATIVE_V31_WINDOWS_RECEIVER_READY: x64 compiler output verified'
           "OMP_PROOF_WINDOWS_RECEIVER=$receiver" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
       - name: Build exact application once, no packaging
         shell: bash

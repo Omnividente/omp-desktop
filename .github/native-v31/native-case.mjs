@@ -23,6 +23,14 @@ const same=(a,b)=>a!=null&&b!=null&&fold(a)===fold(b)
 // Object order is not state: Rust HashMap serialization can reorder fields.
 // Unlike object properties, array order is meaningful.
 export const checkJson=(actual,expected,code)=>ensure(isDeepStrictEqual(actual,expected),code)
+const proofKeyCodes={"ctrl-n":"KeyN",enter:"Enter",tab:"Tab","shift-tab":"Tab"}
+export function isProofKey(e,input,focus){
+  const code=proofKeyCodes[input]
+  return typeof code==="string"&&e.type==="keydown"&&e.code===code&&e.focus===focus&&
+    e.trusted===true&&!e.repeat&&!e.composing&&!e.alt&&!e.meta&&
+    e.shift===(input==="shift-tab")&&e.ctrl===(input==="ctrl-n")&&
+    (input!=="enter"||e.k==="Enter")
+}
 const safeErr=e=>/^[-\w +/.]{2,130}$/.test(e?.message??"")?e.message:"native tool returned a failure"
 const env0=Object.fromEntries(cleanKeys.filter(k=>process.env[k]).map(k=>[k,process.env[k]]))
 const allowedNames={ru:"Одинаковое длинное название проекта ",en:"Identical very long project name ",zh:"同名且很长的项目名称"}
@@ -125,7 +133,49 @@ async function runCase(language,origin,tmp,windowsPrefs){
     host=windows?await winHost(root,env,exe):await linuxHost(root,env,exe,join(fixtureDir,"inert-gtk.py"))
     const o=await observe(host)
     const snap=()=>o.snapshot()
+    const sample=cursor=>host.apply(v=>window.__ompNative31.keyboardEvidence(v),cursor??null)
+    const installed=await sample()
+    ensure(Number.isSafeInteger(installed.cursor)&&Number.isFinite(installed.at),"missing passive observer barrier")
+    console.log("NATIVE_V31_PASSIVE_READY",JSON.stringify({
+      engine:host.engine,cursor:installed.cursor,rendererMs:Math.round(installed.at),documentFocus:installed.documentFocus
+    }))
     const wait=(tag,f,t)=>bounded(tag,async()=>{const q=await snap();return f(q)&&q},t)
+    async function checkedKey(stage,input,from,settle){
+      // The WebDriver/CDP round trip indexes the passive renderer ledger;
+      // OS ownership is checked again by host.key immediately before injection.
+      const mark=await sample()
+      let obs=mark, delivered, settled, inputMs, markToEventMs, firstSeenMs
+      const started=performance.now()
+      try {
+        ensure(mark.documentFocus&&mark.focus===from&&mark.findings.length===0,"wrong focus before "+stage)
+        await host.key(input)
+        inputMs=Math.round(performance.now()-started)
+        delivered=await bounded("trusted-key-"+stage,async()=>{
+          obs=await sample(mark.cursor)
+          ensure(obs.count>=0&&obs.count<=12&&obs.findings.length===0,"key trace exceeded its bound")
+          const downs=obs.rows.filter(e=>e.type==="keydown"&&e.code===proofKeyCodes[input])
+          if(!downs.length)return false
+          ensure(downs.length===1&&isProofKey(downs[0],input,from),"wrong native key evidence for "+stage)
+          firstSeenMs=Math.round(performance.now()-started)
+          // Both timestamps use the renderer clock; includes bridge and OS work.
+          markToEventMs=Math.round(downs[0].at-mark.at)
+          return downs[0]
+        },2500)
+        settled=settle?await settle():null
+        if(settled)ensure(settled.documentFocus,"document lost focus after "+stage)
+      } finally {
+        const rows=obs===mark?[]:obs.rows.map(({at,...event})=>({
+          ...event,msAfterMark:Math.round(at-mark.at)
+        }))
+        console.log("NATIVE_V31_KEY_TRACE",JSON.stringify({
+          stage,input,expectedCode:proofKeyCodes[input],from,
+          focusBefore:mark.focus,focusAtObservation:obs.focus,focusAfter:settled?.focus??null,
+          documentFocusBefore:mark.documentFocus,documentFocusAtObservation:obs.documentFocus,
+          inputMs,firstSeenMs,rendererMarkToEventMs:markToEventMs,
+          rowCount:obs===mark?0:obs.count,rows,matched:!!delivered
+        }))
+      }
+    }
     const click=async (selector,path)=>{
       const p=await bounded("native-control-hit",()=>o.hit(selector,path))
       await host.click(p)
@@ -139,6 +189,10 @@ async function runCase(language,origin,tmp,windowsPrefs){
     phase="minimum-window-max-sidebar"
     await wait("bootstrap-B",q=>same(q.overviewPath,paths[1])&&q.lang===(language==="zh"?"zh-CN":language),18000)
     await host.activate()
+    const foreground=await sample()
+    console.log("NATIVE_V31_OS_FOREGROUND_READY",JSON.stringify({
+      documentFocus:foreground.documentFocus,focus:foreground.focus
+    }))
     let width=1000,height=650
     for(let i=0;i<3;i++){
       await host.rect(width,height)
@@ -156,12 +210,7 @@ async function runCase(language,origin,tmp,windowsPrefs){
     phase="real-PTY"
     // At 32px, the deliberately long project heading may be above a
     // scrolled-away New session button. Test the existing owned Ctrl+N route.
-    const launchAt=(await o.events()).length
-    await wait("separator-still-owns-Ctrl-N",q=>q.focus==="separator")
-    await host.key("ctrl-n")
-    const launchKeys=(await o.events()).slice(launchAt).filter(e=>e.type==="keydown"&&e.code==="KeyN")
-    ensure(launchKeys.length===1&&launchKeys[0].ctrl&&launchKeys[0].trusted&&
-      !launchKeys[0].repeat&&launchKeys[0].focus==="separator","missing owned trusted Ctrl-N")
+    await checkedKey("separator-Ctrl-N","ctrl-n","separator")
     await bounded("observed-real-xterm-ref",()=>o.bind(),15000)
     await wait("synthetic-prompt-in-native-xterm",q=>q.rows?.visible&&q.rows.seeded,15000)
     const first=await bounded("native-child-identity",async()=>{
@@ -240,22 +289,17 @@ async function runCase(language,origin,tmp,windowsPrefs){
     const ptyFitBefore=await sizeLog()
     const ptyGrid=ptyFitBefore.trim().split(/\r?\n/).at(-1)?.split(" ").map(Number)
     checkJson(ptyGrid,[reading.cols,reading.rows],"native PTY and WebView grids disagree")
-    await host.key("enter")
-    await wait("ordinary-search-Enter-keeps-multi-result",q=>q.focus==="search"&&q.dialog?.results.length===3)
-    const eventAt=(await o.events()).length
-    await host.key("shift-tab")
-    await wait("physical-Shift-Tab-reaches-action",q=>q.focus==="action")
-    await host.key("tab")
-    await wait("physical-Tab-returns-search",q=>q.focus==="search")
-    await host.key("shift-tab")
-    await wait("action-before-Enter",q=>q.focus==="action")
-    await host.key("enter")
-    await expectOverview()
+    console.log("NATIVE_V31_NARROW_MEASUREMENT",JSON.stringify({engine:host.engine,language,shapes,grid:ptyGrid}))
+    await checkedKey("search-Enter","enter","search",()=>
+      wait("ordinary-search-Enter-keeps-multi-result",q=>q.focus==="search"&&q.dialog?.results.length===3))
+    await checkedKey("search-Shift-Tab","shift-tab","search",()=>
+      wait("physical-Shift-Tab-reaches-action",q=>q.focus==="action"))
+    await checkedKey("action-Tab","tab","action",()=>
+      wait("physical-Tab-returns-search",q=>q.focus==="search"))
+    await checkedKey("search-Shift-Tab-again","shift-tab","search",()=>
+      wait("action-before-Enter",q=>q.focus==="action"))
+    await checkedKey("action-Enter","enter","action",expectOverview)
     await waitPersist(paths[1])
-    const keys=(await o.events()).slice(eventAt).filter(e=>e.type==="keydown")
-    ensure(keys.filter(e=>e.k==="Tab"&&e.shift&&e.trusted).length===2 &&
-      keys.some(e=>e.k==="Tab"&&!e.shift&&e.trusted) &&
-      keys.some(e=>e.k==="Enter"&&e.focus==="action"&&e.trusted&&!e.repeat),"native keyboard events not observed")
     ensure(await matchInput(expectedDraft),"native chooser Enter leaked bytes")
     await showOriginal()
     await afterNoProfile()

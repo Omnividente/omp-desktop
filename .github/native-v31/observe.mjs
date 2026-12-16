@@ -29,9 +29,11 @@ export function installProbe(){
   const remember=(e)=>{
     if(events.length>=640){if(!faults.includes('event-overflow'))faults.push('event-overflow');return}
     if(e.type==='keydown'||e.type==='keyup') {
-      if(e.code!=='KeyN'&&!['Enter','Tab',' ','Escape','End','ArrowDown','ArrowUp'].includes(e.key))return
+      // GTK can report ISO_Left_Tab as key 'Unidentified', with code 'Tab'.
+      if(!['KeyN','Tab','End'].includes(e.code)&&!['Enter','Tab',' ','Escape','End','ArrowDown','ArrowUp'].includes(e.key))return
       events.push({type:e.type,k:e.key,code:e.code,repeat:!!e.repeat,trusted:e.isTrusted,
-        shift:!!e.shiftKey,ctrl:!!e.ctrlKey,composing:!!e.isComposing,focus:focus(),at:performance.now()})
+        shift:!!e.shiftKey,ctrl:!!e.ctrlKey,alt:!!e.altKey,meta:!!e.metaKey,
+        composing:!!e.isComposing,focus:focus(),at:performance.now()})
     } else {
       events.push({type:e.type,trusted:e.isTrusted,focus:focus(),at:performance.now()})
     }
@@ -128,6 +130,12 @@ export function installProbe(){
     }
     return null
   }
-  window.__ompNative31={bind,snapshot,hit,events,grid}
+  function keyboardEvidence(since){
+    const cursor=events.length
+    const start=since??cursor
+    return {cursor,at:performance.now(),focus:focus(),documentFocus:document.hasFocus(),
+      count:cursor-start,rows:events.slice(start,start+12),findings:[...faults]}
+  }
+  window.__ompNative31={bind,snapshot,hit,events,grid,keyboardEvidence}
   return true
 }
