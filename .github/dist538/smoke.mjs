@@ -3,7 +3,7 @@ import {readFile,readdir,realpath,mkdir,mkdtemp,writeFile,copyFile,chmod,lstat} 
 import {constants} from "node:fs"
 import {join,dirname} from "node:path"
 import {fileURLToPath} from "node:url"
-import {windows,ensure,bounded,pause,PS,winHost,linuxHost} from "./host.mjs"
+import {windows,ensure,bounded,pause,PS,winHost,linuxHost,ProofFailure,failureRows,finish} from "./host.mjs"
 import {stage,checkSource,checkDist,head,tree,digest,dist} from "./gate.mjs"
 const dir=dirname(fileURLToPath(import.meta.url))
 const absent=p=>lstat(p).then(()=>false,e=>{if(e.code==="ENOENT")return true;throw e})
@@ -19,15 +19,22 @@ function cleanEnv(){
   SMOKE538_MODE:"hosted",HTTP_PROXY:"http://127.0.0.1:1",HTTPS_PROXY:"http://127.0.0.1:1",
   ALL_PROXY:"http://127.0.0.1:1",NO_PROXY:"localhost,127.0.0.1,::1",OMP_OFFLINE:"1",NO_UPDATE_NOTIFIER:"1"}
 }
-async function windowsConfig(env){
- const f=JSON.parse(PS(
+export async function windowsConfig(env,mark,query=PS,missing=absent){
+ mark("startup-win-profile-query")
+ const raw=query(
   "[pscustomobject]@{Roaming=[Environment]::GetFolderPath('ApplicationData');"+
   "Home=[Environment]::GetFolderPath('UserProfile');Local=[Environment]::GetFolderPath('LocalApplicationData');"+
-  "Interactive=[Environment]::UserInteractive;Session=(Get-Process -Id $PID).SessionId}|ConvertTo-Json -Compress",env))
+  "Interactive=[Environment]::UserInteractive;Session=(Get-Process -Id $PID).SessionId}|ConvertTo-Json -Compress",env)
+ mark("startup-win-profile-json")
+ const f=JSON.parse(raw)
+ mark("startup-win-profile-admission")
  ensure(f.Interactive&&f.Session>0&&f.Roaming&&f.Home&&f.Local,"interactive hosted profile required")
  const cfg=join(f.Roaming,"com.ompdesk.desktop")
- for(const path of [cfg,join(f.Local,"com.ompdesk.desktop"),join(f.Home,".omp"),join(f.Local,"omp")])
-   ensure(await absent(path),"existing profile not admitted")
+ for(const [kind,path] of [["roaming",cfg],["local",join(f.Local,"com.ompdesk.desktop")],
+   ["agent",join(f.Home,".omp")],["runtime",join(f.Local,"omp")]]){
+   mark("startup-win-profile-"+kind)
+   ensure(await missing(path),"existing profile not admitted")
+ }
  return cfg
 }
 export function ready(project){
@@ -99,52 +106,81 @@ export function resized(a,b){
  return !!b&&a.id===b.id&&b.count>a.count&&Math.abs(b.width-a.width)>=80&&
    Math.abs(b.cols-a.cols)>=5&&(b.cols-a.cols)*(b.width-a.width)>0
 }
-async function run(){
- const app=stage()
- ensure((windows?"Windows":"Linux")===process.env.RUNNER_OS&&["linux","win32"].includes(process.platform),"wrong platform")
- checkSource(app);checkDist(app)
- const exe=join(app,"src-tauri","target","debug",windows?"omp-desktop.exe":"omp-desktop")
- const sha=digest(exe)
- ensure(sha===process.env.OMP538_BINARY_SHA256,"binary digest changed")
- const env=cleanEnv()
- if(!windows)ensure(env.DISPLAY?.startsWith(":")&&env.XAUTHORITY&&env.DBUS_SESSION_BUS_ADDRESS,"private Xvfb required")
- const temp=await realpath(env.RUNNER_TEMP),root=await realpath(await mkdtemp(join(temp,"dist538-")))
- const cli=join(root,windows?"receiver.exe":"receiver.py")
- const project=join(root,"project"),history=join(root,"history"),log=join(root,"log"),tmp=join(root,"tmp")
- const binary=join(root,"app",windows?"omp-desktop.exe":"omp-desktop")
- const cfg=windows?await windowsConfig(env):join(root,"config","com.ompdesk.desktop")
- for(const p of [project,history,log,tmp,dirname(binary),join(root,"home"),join(root,"agent"),join(root,"config")])
-   await mkdir(p,{mode:0o700})
- await mkdir(cfg,{mode:0o700})
- await copyFile(exe,binary,constants.COPYFILE_EXCL)
- await copyFile(windows?join(dirname(app),"receiver.exe"):join(dir,"receiver.py"),cli,constants.COPYFILE_EXCL)
- ensure(digest(binary)===sha,"binary copy mismatch")
- if(!windows){
-   await chmod(binary,0o700);await chmod(cli,0o700)
-   Object.assign(env,{HOME:join(root,"home"),XDG_CONFIG_HOME:join(root,"config"),
-     XDG_CACHE_HOME:join(root,"cache"),XDG_DATA_HOME:join(root,"data"),XDG_RUNTIME_DIR:tmp,
-     GDK_BACKEND:"x11",LIBGL_ALWAYS_SOFTWARE:"1",WEBKIT_DISABLE_DMABUF_RENDERER:"1"})
+async function run(args){
+ let phase="entry",root,host,receipt,primary,attachAttempted=false,endWritten=false
+ const start=performance.now()
+ const mark=next=>{
+   phase=next
+   console.error("PROOF538_PHASE",JSON.stringify({phase,elapsedMs:Math.round(performance.now()-start)}))
  }
- Object.assign(env,{OMP_EXECUTABLE:cli,PI_CODING_AGENT_DIR:join(root,"agent"),CODEX_HOME:join(root,"no-codex"),
-   TEMP:tmp,TMP:tmp,TMPDIR:tmp,OMP538_ROOT:root})
- await writeFile(join(cfg,"settings.json"),JSON.stringify({ompExecutable:cli,sessionRoot:history,language:"en",
-   desktopTheme:"dark",railMode:"expanded",recentWorkspaces:[project],lastWorkspace:project}),{flag:"wx"})
- let host,phase="attach",receipt
  try{
-   host=windows?await winHost(root,env,binary):await linuxHost(root,env,binary)
+   mark("startup-admission")
+   const app=stage()
+   ensure((windows?"Windows":"Linux")===process.env.RUNNER_OS&&["linux","win32"].includes(process.platform),"wrong platform")
+   const preflight=args.length===1&&args[0]==="--preflight"
+   ensure(args.length===0||preflight&&windows,"unknown proof mode")
+   const env=cleanEnv()
+   if(preflight){
+     await windowsConfig(env,mark)
+     console.error("PREFLIGHT_538_PROFILE_OK")
+     return
+   }
+   mark("startup-source")
+   checkSource(app)
+   mark("startup-dist")
+   checkDist(app)
+   mark("startup-binary")
+   const exe=join(app,"src-tauri","target","debug",windows?"omp-desktop.exe":"omp-desktop")
+   const sha=digest(exe)
+   ensure(sha===process.env.OMP538_BINARY_SHA256,"binary digest changed")
+   mark("startup-display")
+   if(!windows)ensure(env.DISPLAY?.startsWith(":")&&env.XAUTHORITY&&env.DBUS_SESSION_BUS_ADDRESS,"private Xvfb required")
+   // Profile access is intentionally checked before creating or copying any app data.
+   const winCfg=windows?await windowsConfig(env,mark):null
+   mark("startup-fixture-root")
+   const temp=await realpath(env.RUNNER_TEMP)
+   root=await realpath(await mkdtemp(join(temp,"dist538-")))
+   const cli=join(root,windows?"receiver.exe":"receiver.py")
+   const project=join(root,"project"),history=join(root,"history"),log=join(root,"log"),tmp=join(root,"tmp")
+   const binary=join(root,"app",windows?"omp-desktop.exe":"omp-desktop")
+   const cfg=winCfg??join(root,"config","com.ompdesk.desktop")
+   mark("startup-fixture-directories")
+   for(const p of [project,history,log,tmp,dirname(binary),join(root,"home"),join(root,"agent"),join(root,"config")])
+     await mkdir(p,{mode:0o700})
+   await mkdir(cfg,{mode:0o700})
+   mark("startup-binary-copy")
+   await copyFile(exe,binary,constants.COPYFILE_EXCL)
+   mark("startup-receiver-copy")
+   await copyFile(windows?join(dirname(app),"receiver.exe"):join(dir,"receiver.py"),cli,constants.COPYFILE_EXCL)
+   mark("startup-copy-digest")
+   ensure(digest(binary)===sha,"binary copy mismatch")
+   if(!windows){
+     mark("startup-executable-mode")
+     await chmod(binary,0o700);await chmod(cli,0o700)
+     Object.assign(env,{HOME:join(root,"home"),XDG_CONFIG_HOME:join(root,"config"),
+       XDG_CACHE_HOME:join(root,"cache"),XDG_DATA_HOME:join(root,"data"),XDG_RUNTIME_DIR:tmp,
+       GDK_BACKEND:"x11",LIBGL_ALWAYS_SOFTWARE:"1",WEBKIT_DISABLE_DMABUF_RENDERER:"1"})
+   }
+   Object.assign(env,{OMP_EXECUTABLE:cli,PI_CODING_AGENT_DIR:join(root,"agent"),CODEX_HOME:join(root,"no-codex"),
+     TEMP:tmp,TMP:tmp,TMPDIR:tmp,OMP538_ROOT:root})
+   mark("startup-settings-seed")
+   await writeFile(join(cfg,"settings.json"),JSON.stringify({ompExecutable:cli,sessionRoot:history,language:"en",
+     desktopTheme:"dark",railMode:"expanded",recentWorkspaces:[project],lastWorkspace:project}),{flag:"wx"})
+   attachAttempted=true
+   host=windows?await winHost(root,env,binary,mark):await linuxHost(root,env,binary,mark)
    const wait=(tag,fn)=>bounded(tag,()=>host.apply(fn),12000)
-   phase="render"
+   mark("render")
    const startup=await bounded("bootstrap",()=>host.apply(ready,normalize(project)),18000)
    const paths=Object.keys(dist).slice(1).map(s=>"/"+s).sort()
    ensure(startup.entry==="/assets/index-CRU9Em-2.js"&&JSON.stringify(startup.assets)===JSON.stringify(paths),"wrong production assets")
-   phase="settings"
+   mark("settings")
    await click(host,".topbar-settings",true)
    await wait("settings-focus",()=>document.hasFocus()&&document.querySelector(".settings-panel[role=dialog]")?.contains(document.activeElement)&&
      document.querySelector("#settings-title")?.textContent==="Settings"&&!!document.querySelector("#settings-tab-general[aria-selected=true]"))
    await click(host,".settings-header button")
    await wait("focus-restored",()=>document.hasFocus()&&!document.querySelector("[aria-modal=true],.terminal-tab")&&document.activeElement?.matches(".topbar-settings"))
    ensure(!(await readdir(log)).length,"premature terminal")
-   phase="start"
+   mark("start")
    await click(host,".new-session-button")
    const pid=await bounded("one-PTY",async()=>{
      const all=await readdir(log)
@@ -177,17 +213,18 @@ async function run(){
    },16000)
    const first=await settle("UTF8-output",()=>true)
    await owner()
-   phase="resize"
+   mark("resize")
    await host.resize(...(first.width>1210?[1070,710]:[1430,865]))
    const second=await settle("same-PTY-resize",b=>resized(first,b))
    await owner()
-   phase="exit"
+   mark("exit")
    await writeFile(join(root,"end"),"",{flag:"wx"})
+   endWritten=true
    await wait("successful-exit",()=>document.querySelector(".terminal-tab.is-exited > button:first-child")
      ?.getAttribute("aria-label")?.includes("Process completed successfully"))
    if(windows)ensure(PS("if (!(Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"')){'gone'}",env)==="gone","ConPTY still alive")
    else await bounded("Unix-child-gone",()=>absent("/proc/"+pid))
-   phase="close"
+   mark("close")
    await click(host,".terminal-tab.is-exited .tab-close")
    await bounded("overview-return",()=>host.apply(ready,normalize(project)))
    await pause(350)
@@ -196,15 +233,22 @@ async function run(){
    const dimensions=q=>[q.width,q.height,q.cols,q.rows]
    receipt={head,tree,sha,engine:host.engine,entry:startup.entry,focusRestored:true,utf8:true,
      first:dimensions(first),second:dimensions(second),sameChild:true,exited:true,closed:true,syntheticCli:true}
- }catch(e){
-   console.error("INCOMPLETE_538",phase,/^[-\w .]+$/.test(e?.message??"")?e.message.slice(0,100):"guard failed")
-   throw new Error("native route incomplete")
- }finally{
-   await writeFile(join(root,"end"),"",{flag:"wx"}).catch(()=>{})
-   if(host)await host.close()
+ }catch(e){primary=new ProofFailure(phase,e)}
+ if(attachAttempted)mark("cleanup")
+ try{
+   await finish(primary,[
+     ["release-marker",async()=>{
+       if(attachAttempted&&!endWritten)await writeFile(join(root,"end"),"",{flag:"wx"})
+     }],
+     ["host",async()=>{if(host)await host.close()}],
+   ])
+   ensure(receipt,"missing result")
+ }catch(error){
+   for(const row of failureRows(error,phase))console.error("INCOMPLETE_538",JSON.stringify(row))
+   process.exitCode=1
+   console.error("NATIVE_DIST_538_NOT_ACCEPTED")
+   return
  }
- ensure(receipt,"missing result")
  console.log("NATIVE_DIST_538_PASS",JSON.stringify(receipt))
 }
-if(import.meta.main)
- run().catch(()=>{console.error("NATIVE_DIST_538_NOT_ACCEPTED");process.exitCode=1})
+if(import.meta.main)await run(process.argv.slice(2))

@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -29,7 +29,10 @@ jobs:
           head=a3eb4655dca24b98e55cfa81eee55bbfa3d3342e
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$head"
+          previous=c82ba9cd3d5b628cd328ec9cfd072bd42aa9a0a0
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git rev-parse "$previous^{tree}")" = fa735c69505147aa7c011bdc794269935da5e784
+          test "$(git show -s --format=%P "$previous")" = "$head"
           test "$(git rev-parse "$head^{tree}")" = 82e24d826b8fd9aa2be9299ca059720f9d6f93dd
           test "$(git show -s --format=%P "$head")" = 75a734a2b41b06fa4285b868795459386a96d1cc
           test -z "$(git status --porcelain)"
@@ -48,8 +51,36 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
+          test "$(dpkg --print-architecture)" = amd64
+          grep -qx 'VERSION_CODENAME=noble' /etc/os-release
+          test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          apt="$(mktemp -d /tmp/omp538apt.XXXXXXXX)"
+          # _apt must be able to traverse the isolated index/cache parent.
+          chmod 0755 "$apt"
+          mkdir -m0755 "$apt/empty" "$apt/lists" "$apt/archives"
+          cat > "$apt/ubuntu.sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu/
+          Suites: noble noble-updates noble-backports
+          Components: main restricted universe multiverse
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu/
+          Suites: noble-security
+          Components: main restricted universe multiverse
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          apt_args=(
+            -o "Dir::Etc::sourcelist=$apt/ubuntu.sources" -o "Dir::Etc::sourceparts=$apt/empty"
+            -o "Dir::State::lists=$apt/lists" -o "Dir::Cache::archives=$apt/archives"
+            -o Acquire::https::AllowRedirect=false -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowDowngradeToInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false
+          )
+          sudo /usr/bin/apt-get "${apt_args[@]}" --error-on=any update
+          sudo /usr/bin/apt-get "${apt_args[@]}" install -y --no-install-recommends libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver \
             xvfb xauth xdotool dbus-x11 openbox
           test -x /usr/bin/WebKitWebDriver
@@ -59,6 +90,8 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) {throw 'Expected isolated interactive Windows'}
+          node .github/dist538/smoke.mjs --preflight
+          if ($LASTEXITCODE -ne 0) {throw 'Proof preflight failed before build'}
           $csc=(Resolve-Path -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe')).ProviderPath
           $src=(Resolve-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.github\dist538\receiver.cs')).ProviderPath
           $receiver=Join-Path $env:OMP538_STAGE 'receiver.exe'

@@ -10,6 +10,10 @@ export const base="75a734a2b41b06fa4285b868795459386a96d1cc"
 export const before="779a53c06006fb495f90ba00b34be0b9bb828a27"
 export const head="a3eb4655dca24b98e55cfa81eee55bbfa3d3342e"
 export const tree="82e24d826b8fd9aa2be9299ca059720f9d6f93dd"
+export const previous="c82ba9cd3d5b628cd328ec9cfd072bd42aa9a0a0"
+export const previousTree="fa735c69505147aa7c011bdc794269935da5e784"
+export const changes=[".github/dist538/gate.mjs",".github/dist538/host.mjs",
+  ".github/dist538/smoke.mjs",".github/workflows/native-dist-538.yml"]
 export const dist={
  "index.html":"bbd021b4f2088ad5c7327495881ba12ee5796e6080c3476ce94aa472e26f4d5e",
  "assets/index-CRU9Em-2.js":"00df676b236b2db7e4deda3c941c4e2c90181971f4f7bac036ac1540d2e30739",
@@ -31,7 +35,11 @@ export function admit(e,repo){
   assert.equal(e.GITHUB_EVENT_NAME,"push")
   assert.ok(["Linux","Windows"].includes(e.RUNNER_OS))
   assert.equal(e.GITHUB_SHA,repo("rev-parse","HEAD"))
-  assert.equal(repo("show","-s","--format=%P","HEAD"),head)
+  assert.equal(repo("show","-s","--format=%P","HEAD"),previous)
+  assert.equal(repo("rev-parse",previous+"^{tree}"),previousTree)
+  assert.equal(repo("show","-s","--format=%P",previous),head)
+  assert.deepEqual(repo("diff","--name-status","--no-renames",previous,"HEAD").split(/\r?\n/),
+    changes.map(path=>"M\t"+path))
   assert.deepEqual(repo("diff","--name-only",head,"HEAD").split(/\r?\n/),files)
 }
 export function checkSource(app,repo=git){

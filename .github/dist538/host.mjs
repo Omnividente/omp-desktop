@@ -6,7 +6,44 @@ import {join} from "node:path"
 
 export const windows=process.platform==="win32"
 export const pause=ms=>new Promise(r=>setTimeout(r,ms))
-export function ensure(ok, code){if(!ok)throw new Error(code)}
+class ProofGuard extends Error {
+  constructor(check,kind="guard") { super(check); this.kind=kind }
+}
+export class ProofFailure extends Error {
+  constructor(phase,cause) { super(phase,{cause}); this.phase=phase }
+}
+export function ensure(ok,check){if(!ok)throw new ProofGuard(check)}
+
+const faultCodes=new Map([
+  ["ETIMEDOUT","command-timeout"],["ENOENT","missing"],["ENOTDIR","missing"],
+  ["EEXIST","conflict"],["EACCES","permission"],["EPERM","permission"],
+  ["ENOSPC","io"],["EIO","io"],["EBUSY","io"],["EPIPE","io"],
+  ["EADDRINUSE","loopback-conflict"],["ENOBUFS","command-output-limit"],
+  ["ERR_INVALID_ARG_TYPE","invalid-argument"],["ERR_INVALID_ARG_VALUE","invalid-argument"],
+  ["ERR_ASSERTION","assertion"],
+])
+// Never emit Error.message, stdout, stderr, paths, command arguments, or stack
+// from external tools. Only ProofGuard messages are created by this fixture.
+export function failureRows(error,phase){
+  if(error instanceof AggregateError)return error.errors.flatMap(e=>failureRows(e,phase))
+  if(error instanceof ProofFailure)return failureRows(error.cause,error.phase)
+  if(error instanceof ProofGuard)return [{
+    phase,kind:error.kind,check:/^[-\w .:#>[\]=]{1,120}$/.test(error.message)?error.message:"check"
+  }]
+  if(faultCodes.has(error?.code))return [{phase,kind:faultCodes.get(error.code)}]
+  if(error instanceof SyntaxError)return [{phase,kind:"parse"}]
+  if(Number.isInteger(error?.status)&&error.status!==0)return [{phase,kind:"command-exit",status:error.status}]
+  if(["SIGTERM","SIGKILL","SIGINT"].includes(error?.signal))return [{phase,kind:"command-signal",signal:error.signal}]
+  return [{phase,kind:"unexpected"}]
+}
+export async function finish(primary,steps){
+  const errors=primary?[primary]:[]
+  for(const [phase,action] of steps){
+    try{await action()}catch(error){errors.push(new ProofFailure("cleanup-"+phase,error))}
+  }
+  if(errors.length===1)throw errors[0]
+  if(errors.length)throw new AggregateError(errors)
+}
 const localhost="127.0.0.1"
 export const bounded=async (name,fn,ms=8000)=>{
   const limit=Date.now()+ms
@@ -15,7 +52,7 @@ export const bounded=async (name,fn,ms=8000)=>{
     if(v)return v
     await pause(70)
   }while(Date.now()<limit)
-  throw new Error("Unmet-"+name)
+  throw new ProofGuard(name,"wait-expired")
 }
 const ownedCmd=(file,args,env,limit=8000)=>execFileSync(file,args,
   {stdio:["ignore","pipe","pipe"],encoding:"utf8",timeout:limit,windowsHide:true,env}).trim()
@@ -43,23 +80,35 @@ export function ownedPage(href){
   const u=new URL(href)
   return !u.username&&!u.password&&u.origin==="http://tauri.localhost" && ["/","/index.html"].includes(u.pathname)&&!u.search&&!u.hash
 }
-function track(child) {child.once("error",()=>{});return child}
-function alive(child){return child?.pid && child.exitCode===null && child.signalCode===null}
-export function stop(child){
-  if(alive(child)){try{child.kill()}catch{}}
+function started(child){
+  return new Promise((ok,fail)=>{child.once("spawn",ok);child.once("error",fail)})
 }
-export async function winHost(root,env,exe){
+function alive(child){return child?.pid && child.exitCode===null && child.signalCode===null}
+async function stop(child){
+  if(!alive(child))return
+  ensure(child.kill()||!alive(child),"owned stop rejected")
+  await bounded("owned-process-exit",()=>!alive(child),4000)
+}
+export async function winHost(root,env,exe,mark){
+  mark("attach-win-loopback")
   const port=await freePort()
   const url="http://"+localhost+":"+port
   let child,socket
   let id=0
   const queue=new Map()
+  const clean=[
+    ["win-cdp-socket",()=>{if(socket?.readyState===WebSocket.OPEN)socket.close()}],
+    ["win-client",()=>stop(child)],
+  ]
   try{
-    child=track(spawn(exe,[],{cwd:root,env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(root,"wv-data"),
+    mark("attach-win-spawn")
+    child=spawn(exe,[],{cwd:root,env:{...env,WEBVIEW2_USER_DATA_FOLDER:join(root,"wv-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--disable-background-networking --disable-component-update --force-device-scale-factor=1 --remote-debugging-port="+port},
-      stdio:"ignore"}))
+      stdio:"ignore"})
+    await started(child)
     const pid=child.pid
     ensure(Number.isSafeInteger(pid)&&pid>0,"no owned Windows client")
+    mark("attach-win-listener-ownership")
     await bounded("Windows-CDP-listener-ownership",()=>{
       ensure(alive(child),"Windows-app-exited-before-CDP")
       return PS(
@@ -72,6 +121,7 @@ export async function winHost(root,env,exe){
         "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId) };"+
         "if (!$p -or $p.ProcessId -ne "+pid+") {throw 'Unowned CDP'} }; 'owned'",env)==="owned"
     },90000)
+    mark("attach-win-bundled-page")
     const page=await bounded("Windows-CDP-bundled-page",async()=>{
       const rows=await tryFetch(url+"/json/list")
       if(!Array.isArray(rows))return false
@@ -79,6 +129,7 @@ export async function winHost(root,env,exe){
       ensure(matches.length<=1,"multiple CDP targets")
       return matches[0]
     },35000)
+    mark("attach-win-cdp-handshake")
     const ws=new URL(page.webSocketDebuggerUrl)
     ensure(ws.protocol==="ws:"&&!ws.username&&!ws.password&&!ws.search&&!ws.hash&&[localhost,"localhost","[::1]"].includes(ws.hostname)&&
       Number(ws.port)===port&&/^\/devtools\/page\/[-\w]+$/.test(ws.pathname),"unowned CDP socket")
@@ -87,18 +138,18 @@ export async function winHost(root,env,exe){
       const x=JSON.parse(String(e.data)), row=queue.get(x.id)
       if(!row)return
       queue.delete(x.id);clearTimeout(row.timer)
-      if(x.error)row.fail(new Error("Native-observation-CDP-"+row.method))
+      if(x.error)row.fail(new ProofGuard("Native-observation-CDP-"+row.method))
       else row.ok(x.result)
     })
     await new Promise((ok,fail)=>{
-      const timer=setTimeout(()=>fail(new Error("CDP did not open")),5000)
+      const timer=setTimeout(()=>fail(new ProofGuard("CDP did not open","wait-expired")),5000)
       socket.addEventListener("open",()=>{clearTimeout(timer);ok()},{once:true})
-      socket.addEventListener("error",()=>{clearTimeout(timer);fail(new Error("No owned CDP"))},{once:true})
+      socket.addEventListener("error",()=>{clearTimeout(timer);fail(new ProofGuard("No owned CDP"))},{once:true})
     })
     function send(method,params={}){
       return new Promise((ok,fail)=>{
         const n=++id
-        const timer=setTimeout(()=>{queue.delete(n);fail(new Error("CDP timeout "+method))},6000)
+        const timer=setTimeout(()=>{queue.delete(n);fail(new ProofGuard("CDP timeout "+method,"wait-expired"))},6000)
         queue.set(n,{ok,fail,timer,method})
         socket.send(JSON.stringify({id:n,method,params}))
       })
@@ -109,11 +160,13 @@ export async function winHost(root,env,exe){
       ensure(!result.exceptionDetails,"owned WebView evaluation failed")
       return result.result.value
     }
+    mark("attach-win-engine-origin")
     const engine=(await send("Browser.getVersion")).product
     ensure(/^Edg\//.test(engine) || /^Chrome\//.test(engine),"unexpected WebView2 version label")
     ensure(await eval_(()=>location.protocol==="http:"&&location.hostname==="tauri.localhost"),"unexpected WebView origin")
     const setWindow=(w,h)=>ownedCmd(join(root,"receiver.exe"),
       ["--window",String(pid),String(w),String(h)],env)
+    mark("attach-win-window")
     setWindow(0,0)
     await send("Page.bringToFront")
     return {pid,engine:"WebView2 "+engine,apply:eval_,resize:setWindow,
@@ -123,19 +176,30 @@ export async function winHost(root,env,exe){
           await send("Input.dispatchMouseEvent",{type,x,y,button:"left",clickCount:1,
             buttons:type==="mousePressed"?1:0})
       },
-      close:()=>{socket.close();stop(child)}}
-  } catch (e){if(socket?.readyState===WebSocket.OPEN)socket.close();stop(child);throw e}
+      close:()=>finish(null,clean)}
+  } catch(e){await finish(e,clean)}
 }
 
-export async function linuxHost(root,env,exe) {
+export async function linuxHost(root,env,exe,mark) {
+  mark("attach-linux-loopback")
   const port=await freePort()
   const wd="http://"+localhost+":"+port
-  const driver=track(spawn("/usr/bin/WebKitWebDriver",
-    ["--host=127.0.0.1","--port="+port],{cwd:root,env:{...env,TAURI_AUTOMATION:"true",TAURI_WEBVIEW_AUTOMATION:"true"},stdio:"ignore"}))
+  mark("attach-linux-spawn")
+  const driver=spawn("/usr/bin/WebKitWebDriver",
+    ["--host=127.0.0.1","--port="+port],{cwd:root,env:{...env,TAURI_AUTOMATION:"true",TAURI_WEBVIEW_AUTOMATION:"true"},stdio:"ignore"})
   let session
+  const clean=[
+    ["linux-webdriver-session",async()=>{
+      if(session)ensure((await tryFetch(wd+"/session/"+session,undefined,"DELETE"))?.value===null,
+        "WebKitGTK session deletion was not acknowledged")
+    }],
+    ["linux-webdriver-process",()=>stop(driver)],
+  ]
   const x=(...args)=>ownedCmd("/usr/bin/xdotool",args.map(String),env)
   try {
+    await started(driver)
     // Refuse to drive a listener that did not come from this launch.
+    mark("attach-linux-listener-ownership")
     await bounded("Linux-WebKitWebDriver",async()=>{
       ensure(alive(driver),"WebKitWebDriver exited")
       const rows=await readFile("/proc/net/tcp","utf8")
@@ -148,11 +212,13 @@ export async function linuxHost(root,env,exe) {
           return Boolean((await tryFetch(wd+"/status"))?.value)
       return false
     },12000)
+    mark("attach-linux-webdriver-session")
     const response=await tryFetch(wd+"/session",{capabilities:{alwaysMatch:{
       "webkitgtk:browserOptions":{binary:exe,args:[]}
     }}},"POST")
-    session=response?.value?.sessionId
-    ensure(typeof session==="string"&&/^[\w-]{4,80}$/.test(session),"No genuine WebKitGTK session")
+    const id=response?.value?.sessionId
+    ensure(typeof id==="string"&&/^[\w-]{4,80}$/.test(id),"No genuine WebKitGTK session")
+    session=id
     const prefix=wd+"/session/"+session
     const apply=async(fn,arg)=>{
       const p=await tryFetch(prefix+"/execute/sync",
@@ -160,11 +226,13 @@ export async function linuxHost(root,env,exe) {
       ensure(p && "value" in p&&!p.value?.error,"WebKitGTK execute contract unavailable")
       return p.value
     }
+    mark("attach-linux-engine-origin")
     const cap=response.value.capabilities
     ensure(cap?.browserName==="wry"&&cap.browserVersion==="0.58.2","wrong WebKitGTK capabilities")
     await bounded("Linux-native-page",async()=>{
       return await apply(()=>document.title==="OMP Desktop"&&location.protocol==="tauri:"&&location.hostname==="localhost")
     },12000)
+    mark("attach-linux-client-ownership")
     const top=await bounded("Linux-owned-client-pid",async()=>{
       const ps=ownedCmd("/bin/ps",["-eo","pid=,ppid="],env).split("\n").map(x=>x.trim().split(/\s+/).map(Number))
       for(const [pid,p] of ps){
@@ -176,6 +244,7 @@ export async function linuxHost(root,env,exe) {
     ensure(/libwebkit2gtk-4\.1\.so\./.test(maps),"owned executable did not load WebKitGTK")
     const gtkVersion=ownedCmd("/usr/bin/dpkg-query",["-W","-f=${Version}","libwebkit2gtk-4.1-0"],env)
     ensure(/^[-+\.\w:~]{2,100}$/.test(gtkVersion),"invalid platform engine identity")
+    mark("attach-linux-window")
     const candidates=x("search","--all","--onlyvisible","--pid",top,"--name","^OMP Desktop$").split(/\r?\n/).filter(Boolean)
     ensure(candidates.length===1&&/^\d+$/.test(candidates[0])&&x("getwindowpid",candidates[0])===String(top),"unowned Linux client window")
     const wid=candidates[0]
@@ -193,9 +262,6 @@ export async function linuxHost(root,env,exe) {
         const r=await tryFetch(prefix+"/element/"+encodeURIComponent(id)+"/click",{},"POST")
         ensure(r?.value===null,"WebKit click failed")
       },
-      close:async()=>{await tryFetch(prefix,undefined,"DELETE");stop(driver)}}
-  } catch(e) {
-    if(session)await tryFetch(wd+"/session/"+session,undefined,"DELETE")
-    stop(driver);throw e
-  }
+      close:()=>finish(null,clean)}
+  } catch(e){await finish(e,clean)}
 }
