@@ -121,21 +121,24 @@ try {
         'ac3f090cbcfa46547dbd277feca6a8994657d81b4d8de92f7f1745add90fb30a') {
       throw 'WINDOWS_540_RECEIVER_SOURCE_WRONG'
     }
-    $dirs = @(
-      (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)) 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'),
-      (Join-Path $framework 'WPF'), $framework
-    )
-    $refs = @(foreach ($name in @('UIAutomationClient.dll','UIAutomationTypes.dll','WindowsBase.dll','System.Management.dll','System.Web.Extensions.dll')) {
-      $assembly = @($dirs | ForEach-Object { Join-Path $_ $name } |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1)
-      if (!$assembly) { throw 'WINDOWS_540_FRAMEWORK_REFERENCE_MISSING' }
-      "/r:$($assembly[0])"
-    })
+    # The desktop compiler's default csc.rsp imports runtime assemblies that conflict
+    # with explicitly supplied references. Use one .NET Framework 4.8 reference pack.
+    $referenceRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)) 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'
+    $commonNames = @('mscorlib.dll','System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll')
+    $uiaNames = @('UIAutomationClient.dll','UIAutomationTypes.dll','WindowsBase.dll','System.Management.dll','System.Web.Extensions.dll')
+    $pinnedRefs = @{}
+    foreach ($name in ($commonNames + $uiaNames)) {
+      $assembly = Join-Path $referenceRoot $name
+      if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'WINDOWS_540_FRAMEWORK_REFERENCE_MISSING' }
+      $pinnedRefs[$name] = "/r:$assembly"
+    }
+    $receiverRefs = @($commonNames | ForEach-Object { $pinnedRefs[$_] })
+    $nativeRefs = $receiverRefs + @($uiaNames | ForEach-Object { $pinnedRefs[$_] })
     $receiver = Join-Path $root 'omp-receiver.exe'
     $native = Join-Path $root 'windows-uia-540.exe'
-    & $csc /nologo /target:exe /platform:x64 /warnaserror /r:System.Drawing.dll /r:System.Windows.Forms.dll "/out:$receiver" "$receiverSource"
+    & $csc /noconfig /nostdlib+ /nologo /target:exe /platform:x64 /warnaserror @receiverRefs "/out:$receiver" "$receiverSource"
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $receiver -PathType Leaf)) { throw 'WINDOWS_540_RECEIVER_COMPILE' }
-    & $csc /nologo /target:exe /platform:x64 /warnaserror /r:System.Drawing.dll /r:System.Windows.Forms.dll @refs "/out:$native" "$nativeSource"
+    & $csc /noconfig /nostdlib+ /nologo /target:exe /platform:x64 /warnaserror @nativeRefs "/out:$native" "$nativeSource"
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $native -PathType Leaf)) { throw 'WINDOWS_540_UIA_COMPILE' }
     $stage = 'owned-visible-uia-input'
     Invoke-Owned $native '--preflight' 'preflight' 40000
