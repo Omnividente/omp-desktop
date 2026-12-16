@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react"
 import { Icon, type IconName } from "./Icon"
 import { t, type Lang } from "./i18n"
 import { useModalFocus } from "./useModalFocus"
+import { navigationEnterCode, type NavigationEnterCode } from "./navigationEnter"
 
 export type NavigationDestination =
   "workspace" | "tabs" | "dialogue" | "settings" | "resources" | "incidents"
@@ -49,7 +50,7 @@ interface DesktopNavigationProps {
   language: Lang
   available: readonly NavigationDestination[]
   onClose: () => void
-  onNavigate: (destination: NavigationDestination, fromEnter: boolean) => void
+  onNavigate: (destination: NavigationDestination, enterCode?: NavigationEnterCode) => void
 }
 
 export function DesktopNavigation({
@@ -130,8 +131,10 @@ export function DesktopNavigation({
             )
               return
             if (event.key === "Enter" && effective) {
+              const enterCode = navigationEnterCode(event)
+              if (!enterCode) return
               event.preventDefault()
-              if (!event.repeat) onNavigate(effective, true)
+              if (!event.repeat) onNavigate(effective, enterCode)
             } else if (results.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
               const step = event.key === "ArrowDown" ? 1 : -1
               const index = results.findIndex((entry) => entry.id === effective)
@@ -160,7 +163,7 @@ export function DesktopNavigation({
               id={`${resultsId}-${id}`}
               key={id}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => onNavigate(id, false)}
+              onClick={() => onNavigate(id)}
               role="option"
             >
               <Icon name={icon} size={16} />

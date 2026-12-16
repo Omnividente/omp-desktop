@@ -8,7 +8,8 @@ import {constants} from "node:fs"
 import {windows,ensure,bounded,pause,PS,winHost,linuxHost,observe} from "./host.mjs"
 
 const expectedBase="75a734a2b41b06fa4285b868795459386a96d1cc"
-const expectedTree="d2f584552bd6f2ad5706933db12be1cf587e2771"
+const expectedTree="a7007a3502a6937c0baa441008c682ffe2fe9806"
+const expectedPatch="f59f771f56adc48fc640513740853180e7600484833e7866a0a316671ba61ebb"
 const optionalMode=process.env.OMP_PROOF_PHASE || "native"
 const fixtureDir=dirname(fileURLToPath(import.meta.url))
 const cleanKeys=(windows?["SystemRoot","WINDIR","SystemDrive","ComSpec","PATH","APPDATA","LOCALAPPDATA",
@@ -92,7 +93,6 @@ async function runCase(language,origin,tmp,windowsPrefs){
   root=await realpath(root)
   let host,held=false,phase="fixture"
   const expectedDraft=Buffer.from("v3-draft")
-  const positive=Buffer.concat([expectedDraft,Buffer.from("\r")])
   try {
     const paths=[join(root,"Alpha"),join(root,"B","Twin"),join(root,"C","Twin")]
     const home=join(root,"home"),receiver=join(root,"receiver"),sessions=join(root,"history")
@@ -253,11 +253,11 @@ async function runCase(language,origin,tmp,windowsPrefs){
       checkJson(prefs(await parse(settings)),initialPrefs,"non-navigation preference changed")
     }
 
-    async function showOriginal(){
+    async function showOriginal(expectedReading=reading){
       await click(tab)
       const q=await wait("real-pty-reattached",q=>q.rows?.visible&&q.rows.draft)
       ensure(q.rows.domRetained&&await o.bind(),"original xterm instance replaced")
-      checkJson(readShape(q.rows),readShape(reading),"reading anchor or grid changed")
+      checkJson(readShape(q.rows),readShape(expectedReading),"reading anchor or grid changed")
       await verifyOwner()
       return q
     }
@@ -312,65 +312,123 @@ async function runCase(language,origin,tmp,windowsPrefs){
       return
     }
 
-    phase="held-Enter-with-OS-blur"
-    await select(paths[0])
-    await waitPersist(paths[0])
-    await showOriginal()
-    await openChooser()
-    await host.key("shift-tab")
-    await wait("action-before-held-Enter",q=>q.focus==="action")
-    const start=(await o.events()).length
-    held=true
-    await host.down()
-    await expectOverview()
-    await waitPersist(paths[1])
-    await host.away()
-    await wait("observed-Desktop-blur",q=>!q.documentFocus)
-    await host.activate()
-    await wait("observed-Desktop-return",q=>q.documentFocus)
-    await showOriginal()
-    await click(inputScreen)
-    await wait("mouse-reentered-original-PTY",q=>q.focus==="pty")
-    const resumed=(await o.events()).length
-    // Do not release/repress; repeating the same scan down is admissible only
-    // if the renderer itself reports the trusted repeat sequence below.
-    for(let i=0;i<3;i++){await host.down();await pause(75)}
-    await pause(125)
-    const preKey=await o.events()
-    const boundary=preKey.slice(start)
-    const repeats=preKey.slice(resumed).filter(e=>e.type==="keydown"&&e.k==="Enter"&&e.focus==="pty"&&e.trusted&&e.repeat)
-    const accidental=(await ledger()).subarray(expectedDraft.length)
-    const meta={engine:host.engine,language,shapes,grid:ptyGrid,anchor:reading.anchor,
-      samePid:true,trustedPtyRepeats:repeats.length,unexpectedBytes:accidental.length,
-      unexpectedCR:accidental.filter(x=>x===13).length}
-    ensure(boundary.some(e=>e.type==="keydown"&&e.k==="Enter"&&e.focus==="action"&&e.trusted&&!e.repeat),
-      "missing trusted initial held key")
-    ensure(boundary.some(e=>e.type==="blur"&&e.trusted)&&boundary.some(e=>e.type==="focus"&&e.trusted),
-      "missing trusted native blur or return")
-    ensure(!boundary.some(e=>e.type==="keyup"&&e.k==="Enter"),"OS produced early Enter keyup")
-    if(accidental.length){
-      console.log("NATIVE_V31_HELD_INPUT_REJECTED",JSON.stringify(meta))
-      throw new Error("Unintended input before deliberate key release")
+    const isMainEnter=e=>e.code==="Enter"||
+      ((!e.code||e.code==="Unidentified")&&e.k==="Enter"&&e.location===0)
+    const scopedKeys=(events,at,type)=>events.slice(at).filter(e=>e.type===type&&isMainEnter(e))
+    async function expectNoExtraInput(expected,mode,readingState,trustedPtyRepeats){
+      const bytes=await ledger()
+      if(bytes.equals(expected))return
+      const extra=bytes.subarray(expected.length)
+      console.log("NATIVE_V31_HELD_INPUT_REJECTED",JSON.stringify({
+        engine:host.engine,language,mode,samePid:true,anchor:readingState.anchor,trustedPtyRepeats,
+        unexpectedBytes:extra.length,unexpectedCR:extra.filter(x=>x===13).length,
+        prefixPreserved:bytes.subarray(0,expected.length).equals(expected)
+      }))
+      throw new Error("Unintended input outside the deliberate Enter press")
     }
-    ensure(repeats.length>=2,"need trusted actual post-blur repeat before acceptance")
-    await host.up()
-    held=false
-    await bounded("real-keyup-after-hold",async()=>(await o.events()).slice(resumed).some(e=>e.type==="keyup"&&e.k==="Enter"&&e.trusted))
-    await pause(180)
-    ensure(await matchInput(expectedDraft),"key release itself emitted a byte")
-    const deliberateAt=(await o.events()).length
-    await host.key("enter")
-    await bounded("deliberate-CR-positive-control",()=>matchInput(positive))
-    const deliberate=(await o.events()).slice(deliberateAt).filter(e=>e.type==="keydown"&&e.k==="Enter")
-    ensure(deliberate.length===1&&deliberate[0].trusted&&!deliberate[0].repeat&&deliberate[0].focus==="pty",
-      "missing exactly one intentional trusted PTY Enter")
-    await pause(200)
-    ensure(await matchInput(positive),"exact deliberate 0d was not the only added byte")
-    await verifyOwner()
-    await afterNoProfile()
-    await waitPersist(paths[1])
-    ensure((await snap()).findings.length===0,"observer limit reached")
-    console.log("NATIVE_V31_EXACT_ACCEPTANCE",JSON.stringify({...meta,deliberateCR:1,historyUnchanged:true,nonNavigationPreferencesUnchanged:true}))
+    async function heldCase(release,prior,readingState){
+      phase=release==="observed"?"held-Enter-with-OS-blur":"held-Enter-with-keyup-outside"
+      await select(paths[0])
+      await waitPersist(paths[0])
+      await showOriginal(readingState)
+      await openChooser()
+      await host.key("shift-tab")
+      await wait("action-before-held-Enter",q=>q.focus==="action")
+      const start=(await o.events()).length
+      held=true
+      await host.down()
+      await expectOverview()
+      await waitPersist(paths[1])
+      // A repeated scan-down is never accepted just because we requested one.
+      // The WebView must independently witness a trusted repeated main Enter.
+      await host.down()
+      const beforeBlur=await bounded("trusted-repeat-before-OS-blur",async()=>{
+        const rows=await o.events()
+        const downs=scopedKeys(rows,start,"keydown")
+        ensure(scopedKeys(rows,start,"keyup").length===0,"early Enter keyup before blur")
+        ensure(!downs.slice(1).some(e=>!e.repeat),"second fresh Enter before blur")
+        const count=downs.filter(e=>e.trusted&&e.repeat&&e.focus==="overview").length
+        return count&&downs[0]?.trusted&&!downs[0].repeat&&downs[0].focus==="action"&&{count}
+      },2500)
+      await expectNoExtraInput(prior,release,readingState,0)
+      await host.away()
+      await wait("observed-Desktop-blur",q=>!q.documentFocus)
+      if(release==="outside"){
+        // Release only into the still-owned foreground sink, not the WebView.
+        await host.releaseAway()
+        held=false
+        await wait("still-away-after-owned-release",q=>!q.documentFocus)
+      }
+      await host.activate()
+      await wait("observed-Desktop-return",q=>q.documentFocus)
+      await showOriginal(readingState)
+      await click(inputScreen)
+      await wait("mouse-reentered-original-PTY",q=>q.focus==="pty")
+      const resumed=(await o.events()).length
+      if(release==="observed"){
+        for(let i=0;i<3;i++){await host.down();await pause(75)}
+      }
+      await pause(125)
+      const pre=await o.events()
+      const boundary=pre.slice(start)
+      const laterDown=scopedKeys(pre,resumed,"keydown")
+      const repeats=laterDown.filter(e=>e.focus==="pty"&&e.trusted&&e.repeat)
+      const blur=boundary.findIndex(e=>e.type==="blur"&&e.trusted)
+      ensure(blur>=0&&boundary.slice(blur+1).some(e=>e.type==="focus"&&e.trusted),
+        "missing ordered trusted native blur or return")
+      ensure(scopedKeys(pre,start,"keyup").length===0,"Desktop received an early or outside Enter keyup")
+      // Report a genuine leak independently of a missing positive control.
+      await expectNoExtraInput(prior,release,readingState,repeats.length)
+      if(release==="observed"){
+        ensure(repeats.length>=2&&laterDown.every(e=>e.trusted&&e.repeat&&e.focus==="pty"),
+          "need trusted actual post-blur repeat before acceptance")
+        await host.up()
+        held=false
+        await bounded("real-keyup-after-hold",async()=>
+          scopedKeys(await o.events(),resumed,"keyup").some(e=>e.trusted&&e.focus==="pty"))
+      } else {
+        ensure(laterDown.length===0,"unexpected Desktop Enter after release in owned sink")
+      }
+      await pause(180)
+      await expectNoExtraInput(prior,release,readingState,repeats.length)
+      const deliberateAt=(await o.events()).length
+      if(release==="outside")
+        ensure(scopedKeys(await o.events(),start,"keyup").length===0,"Desktop saw the outside keyup before fresh press")
+      const expected=Buffer.concat([prior,Buffer.from("\r")])
+      await host.key("enter")
+      await bounded("deliberate-CR-positive-control",()=>matchInput(expected))
+      const deliberate=scopedKeys(await o.events(),deliberateAt,"keydown")
+      ensure(deliberate.length===1&&deliberate[0].trusted&&!deliberate[0].repeat&&deliberate[0].focus==="pty",
+        "missing exactly one intentional trusted PTY Enter")
+      await pause(200)
+      ensure(await matchInput(expected),"exact deliberate 0d was not the only added byte")
+      await verifyOwner()
+      await afterNoProfile()
+      await waitPersist(paths[1])
+      ensure((await snap()).findings.length===0,"observer limit reached")
+      const receipt={release,anchor:readingState.anchor,samePid:true,trustedPreBlurRepeats:beforeBlur.count,
+        trustedPtyRepeats:repeats.length,unexpectedBytes:0,unexpectedCR:0,
+        desktopObservedKeyup:release==="observed",deliberateCR:1}
+      console.log("NATIVE_V31_RELEASE_CASE",JSON.stringify(receipt))
+      return {expected,receipt}
+    }
+    const observed=await heldCase("observed",expectedDraft,reading)
+    // Deliberate user input can legitimately move xterm to its live tail.
+    // Re-establish a manual reading position if needed before the next case.
+    let nextReading=(await snap()).rows
+    if(!nextReading?.manual||!(nextReading.anchor>0)||nextReading.ratio[0]>=nextReading.ratio[1]){
+      const nextPoint=await bounded("manual-reading-reset-hit",()=>o.hit(inputScreen))
+      await host.wheel(nextPoint)
+      nextReading=(await wait("manual-reading-before-outside-release",q=>
+        q.rows?.manual&&q.rows.anchor>0&&q.rows.ratio[0]<q.rows.ratio[1])).rows
+    }
+    const outside=await heldCase("outside",observed.expected,nextReading)
+    checkJson((await o.grid()).slice(domFitOffset),[],"navigation causes WebView terminal resize")
+    ensure(await sizeLog()===ptyFitBefore,"navigation causes native PTY resize")
+    console.log("NATIVE_V31_EXACT_ACCEPTANCE",JSON.stringify({
+      engine:host.engine,language,appTree:expectedTree,binarySha256:process.env.OMP_PROOF_BINARY_SHA256,shapes,grid:ptyGrid,
+      observed:observed.receipt,outside:outside.receipt,deliberateCRTotal:2,historyUnchanged:true,nonNavigationPreferencesUnchanged:true
+    }))
   } catch(e) {
     console.error("Native V3.1 evidence incomplete at phase "+phase+": "+safeErr(e))
     throw new Error("Owned native V3.1 scenario did not complete")
@@ -386,8 +444,8 @@ async function main(){
     process.env.GITHUB_REPOSITORY==="Omnividente/omp-desktop"&&
     process.env.GITHUB_REF==="refs/heads/dot/proof-v31-native"&&process.env.GITHUB_EVENT_NAME==="push",
     "Only admitted isolated hosted proof branch")
-  ensure(process.env.OMP_PROOF_BASE===expectedBase&&process.env.OMP_PROOF_APP_TREE===expectedTree,
-    "wrong exact source admission")
+  ensure(process.env.OMP_PROOF_BASE===expectedBase&&process.env.OMP_PROOF_APP_TREE===expectedTree&&
+    process.env.OMP_PROOF_PATCH_SHA256===expectedPatch,"wrong exact source admission")
   ensure(["geometry","native"].includes(optionalMode),"unsupported proof phase")
   const language=process.env.OMP_PROOF_LANGUAGE
   ensure(language in labels,"unsupported test locale")

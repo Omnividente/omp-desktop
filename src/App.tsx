@@ -74,6 +74,7 @@ import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
 import { SessionCopyModal } from "./SessionCopyModal"
 import { DesktopNavigation, type NavigationDestination } from "./DesktopNavigation"
+import { navigationEnterCode, type NavigationEnterCode } from "./navigationEnter"
 import { FileReferenceDialog } from "./FileReferenceDialog"
 import { ScheduledSessionsModal } from "./ScheduledSessionsModal"
 import { NativeSessionPinsModal } from "./NativeSessionPinsModal"
@@ -4204,30 +4205,31 @@ function App() {
     ],
   )
 
-  const navigationEnterHeld = useRef(false)
+  const heldNavigationEnterCodes = useRef(new Set<NavigationEnterCode>())
   useEffect(() => {
+    const held = heldNavigationEnterCodes.current
     const stopRepeatedEnter = (event: KeyboardEvent) => {
-      if (!navigationEnterHeld.current || event.key !== "Enter") return
+      const code = navigationEnterCode(event)
+      if (!code || !held.has(code)) return
       if (!event.repeat) {
-        navigationEnterHeld.current = false
+        held.delete(code)
         return
       }
       event.preventDefault()
       event.stopPropagation()
     }
     const releaseEnter = (event: KeyboardEvent) => {
-      if (event.key === "Enter") navigationEnterHeld.current = false
+      const code = navigationEnterCode(event)
+      if (code) held.delete(code)
     }
-    const reset = () => {
-      navigationEnterHeld.current = false
-    }
+    // Losing foreground is not a physical key release. If keyup is missed
+    // outside this window, the next non-repeated press of that key passes.
     window.addEventListener("keydown", stopRepeatedEnter, true)
     window.addEventListener("keyup", releaseEnter, true)
-    window.addEventListener("blur", reset)
     return () => {
+      held.clear()
       window.removeEventListener("keydown", stopRepeatedEnter, true)
       window.removeEventListener("keyup", releaseEnter, true)
-      window.removeEventListener("blur", reset)
     }
   }, [])
 
@@ -4294,7 +4296,7 @@ function App() {
       document.getElementById("workspace-main")?.focus({ preventScroll: true })
     }
   }, [navigationFocusWorkspace])
-  const navigateTo = (where: NavigationDestination, fromEnter: boolean) => {
+  const navigateTo = (where: NavigationDestination, enterCode?: NavigationEnterCode) => {
     if (
       !navigationOpen ||
       !navigationAvailable ||
@@ -4303,7 +4305,7 @@ function App() {
     )
       return
     // A held Enter belongs to the navigation dialog, not the next screen's focused control.
-    navigationEnterHeld.current = fromEnter
+    if (enterCode !== undefined) heldNavigationEnterCodes.current.add(enterCode)
     setNavigationOpen(false)
     if (where === "workspace") {
       if (!selectedWorkspace) return
@@ -4529,7 +4531,11 @@ function App() {
     projectSwitcherTabIntent.current = null
     setProjectSwitcherOpen(false)
   }
-  const selectSwitcherProject = (key: string, fromEnter: boolean, focusPath?: string) => {
+  const selectSwitcherProject = (
+    key: string,
+    enterCode?: NavigationEnterCode,
+    focusPath?: string,
+  ) => {
     if (
       launchingRef.current ||
       isInstallingClientUpdate() ||
@@ -4546,7 +4552,7 @@ function App() {
     setSelectedSessionPath(null)
     setSearch("")
     setActiveTabId(null)
-    navigationEnterHeld.current = fromEnter
+    if (enterCode !== undefined) heldNavigationEnterCodes.current.add(enterCode)
     closeProjectSwitcher()
     if (focusPath) requestWorkspaceFocus(focusPath)
   }
@@ -4657,7 +4663,7 @@ function App() {
               ? {
                   name: tabProject.workspace.name,
                   path: tabProject.workspace.path,
-                  open: (fromEnter) => {
+                  open: (enterCode) => {
                     if (
                       !mountedRef.current ||
                       startupWorkspaceWarningRef.current ||
@@ -4670,7 +4676,7 @@ function App() {
                       return
                     selectSwitcherProject(
                       tabProject.workspace.key,
-                      fromEnter,
+                      enterCode,
                       tabProject.workspace.path,
                     )
                   },

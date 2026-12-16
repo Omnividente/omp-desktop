@@ -164,7 +164,7 @@ class NativeFixture {
   }
   static void Control(string[] args){
     SetProcessDPIAware();
-    bool inert=args[2]=="activate-inert";
+    bool inert=args[2]=="activate-inert" || args[2]=="release-inert";
     var hwnd=Owned(Int32.Parse(args[1]),inert);
     var action=args[2];
     if(action=="activate-app" || action=="activate-inert"){
@@ -188,6 +188,9 @@ class NativeFixture {
       Console.WriteLine(client.Right+" "+client.Bottom);return;
     }
     Require(GetForegroundWindow()==hwnd,"only act on owned foreground");
+    if(action=="release-inert"){
+      SendScan(0x001c,true);return;
+    }
     if(action=="click"||action=="wheel"){
       var p=ToScreen(hwnd,Int32.Parse(args[3]),Int32.Parse(args[4]));
       if(action=="click"){Click(p,hwnd);return;}

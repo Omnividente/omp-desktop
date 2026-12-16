@@ -30,10 +30,10 @@ export function installProbe(){
     if(events.length>=640){if(!faults.includes('event-overflow'))faults.push('event-overflow');return}
     if(e.type==='keydown'||e.type==='keyup') {
       // GTK can report ISO_Left_Tab as key 'Unidentified', with code 'Tab'.
-      if(!['KeyN','Tab','End'].includes(e.code)&&!['Enter','Tab',' ','Escape','End','ArrowDown','ArrowUp'].includes(e.key))return
+      if(!['KeyN','Tab','End','Enter'].includes(e.code)&&!['Enter','Tab',' ','Escape','End','ArrowDown','ArrowUp'].includes(e.key))return
       events.push({type:e.type,k:e.key,code:e.code,repeat:!!e.repeat,trusted:e.isTrusted,
         shift:!!e.shiftKey,ctrl:!!e.ctrlKey,alt:!!e.altKey,meta:!!e.metaKey,
-        composing:!!e.isComposing,focus:focus(),at:performance.now()})
+        composing:!!e.isComposing,location:e.location,focus:focus(),at:performance.now()})
     } else {
       events.push({type:e.type,trusted:e.isTrusted,focus:focus(),at:performance.now()})
     }

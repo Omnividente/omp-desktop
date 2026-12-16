@@ -4182,6 +4182,348 @@ describe("App lifecycle serialization", () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  describe("held navigation Enter across a Desktop window blur", () => {
+    const key = (
+      target: HTMLElement,
+      type: "keydown" | "keyup",
+      value: string,
+      extra: KeyboardEventInit = {},
+    ) => {
+      const event = new KeyboardEvent(type, {
+        key: value,
+        code: value === "Enter" ? "Enter" : "KeyX",
+        bubbles: true,
+        cancelable: true,
+        ...extra,
+      })
+      target.dispatchEvent(event)
+      return event
+    }
+
+    async function prepareLinuxChooser() {
+      const fixture = workspacePayload("Alpha", "Beta")
+      const workspaces = fixture.workspaces.map((item) => ({
+        ...item,
+        key: "/fixture/" + item.name,
+        path: "/fixture/" + item.name,
+        directoryMissing: false,
+        favoriteUnavailable: false,
+      }))
+      const [alpha, beta] = workspaces
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...fixture,
+        runtime: { ...fixture.runtime, platform: "linux", ompExecutable: "/fixture/omp" },
+        settings: { ...fixture.settings, lastWorkspace: beta.path },
+        workspaces,
+        sessions: fixture.sessions.map((session, index) => ({
+          ...session,
+          cwd: workspaces[index].path,
+          projectKey: workspaces[index].key,
+          filePath: "/fixture/sessions/" + index + ".jsonl",
+        })),
+      })
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: beta.path })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".workspace-new").click())
+      await act(async () => terminalReady.get(started.terminalId)!(started.terminalId))
+      const pane = element(".terminal-pane.is-active")
+      const tab = element(".terminal-tab > button:first-child")
+      await act(async () => element('.project-item[title*="' + alpha.path + '"]').click())
+      await act(async () => tab.click())
+      expect(element(".terminal-pane.is-active")).toBe(pane)
+
+      async function open(path: string) {
+        await act(async () => element(".project-switcher-trigger").click())
+        const row = [
+          ...container.querySelectorAll<HTMLButtonElement>(".project-switcher-result"),
+        ].find((item) => item.querySelector("small")?.textContent === path)!
+        await act(async () => row.focus())
+        return row
+      }
+      async function arm(
+        route: "ordinary result" | "active terminal project" | "desktop navigation",
+        code = "Enter",
+      ) {
+        let target: HTMLElement
+        if (route === "desktop navigation") {
+          await act(async () => element(".desktop-navigation-trigger").click())
+          target = element(".desktop-navigation input")
+        } else {
+          const result = await open(beta.path)
+          target = route === "ordinary result" ? result : element(".project-switcher-tab-project")
+        }
+        await act(async () => target.focus())
+        await act(async () => key(target, "keydown", "Enter", { code }))
+        expect(container.querySelector(".project-switcher,.desktop-navigation")).toBeNull()
+        expect(element(".workspace-home h1").textContent).toBe(
+          route === "desktop navigation" ? "Alpha" : "Beta",
+        )
+      }
+      async function awayAndBack() {
+        // Simulates OS foreground loss, not an actual native keyboard event.
+        await act(async () => window.dispatchEvent(new FocusEvent("blur")))
+        await act(async () => window.dispatchEvent(new FocusEvent("focus")))
+      }
+      async function resume() {
+        await act(async () => tab.click())
+        expect(element(".terminal-pane.is-active")).toBe(pane)
+        const sink = document.createElement("textarea")
+        const received = vi.fn<(event: KeyboardEvent) => void>()
+        sink.addEventListener("keydown", received)
+        pane.append(sink)
+        await act(async () => {
+          sink.click()
+          sink.focus()
+        })
+        expect(document.activeElement).toBe(sink)
+        return { sink, received }
+      }
+      return { alpha, beta, open, arm, awayAndBack, resume }
+    }
+
+    it.each([
+      ["ordinary result", "matching keyup"],
+      ["ordinary result", "keyup lost outside Desktop"],
+      ["active terminal project", "matching keyup"],
+      ["active terminal project", "keyup lost outside Desktop"],
+    ] as const)("isolates %s Enter from the same terminal after %s", async (route, release) => {
+      const flow = await prepareLinuxChooser()
+      await flow.arm(route)
+      const beforeBlur = document.activeElement as HTMLElement
+      expect(key(beforeBlur, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true)
+      vi.useFakeTimers()
+      try {
+        await act(async () => vi.advanceTimersByTimeAsync(15_000))
+        expect(key(beforeBlur, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true)
+      } finally {
+        vi.useRealTimers()
+      }
+
+      await flow.awayAndBack()
+      const { sink, received } = await flow.resume()
+      for (let i = 0; i < 3; i++)
+        expect(key(sink, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true)
+      expect(received).not.toHaveBeenCalled()
+
+      expect(key(sink, "keydown", "x").defaultPrevented).toBe(false)
+      expect(received).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: "x" }))
+      received.mockClear()
+      if (release === "matching keyup") {
+        expect(key(sink, "keyup", "Enter").defaultPrevented).toBe(false)
+        expect(received).not.toHaveBeenCalled()
+      }
+      const deliberate = key(sink, "keydown", "Enter")
+      expect(deliberate.defaultPrevented).toBe(false)
+      expect(received).toHaveBeenCalledExactlyOnceWith(deliberate)
+      received.mockClear()
+      expect(key(sink, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(false)
+      expect(received).toHaveBeenCalledTimes(1)
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ["ordinary result", "Enter", "NumpadEnter"],
+      ["desktop navigation", "NumpadEnter", "Enter"],
+    ] as const)("does not cross-clear %s handoff from %s to %s", async (route, held, other) => {
+      const flow = await prepareLinuxChooser()
+      await flow.arm(route, held)
+      await flow.awayAndBack()
+      const { sink, received } = await flow.resume()
+      key(sink, "keyup", "Enter", { code: other })
+      expect(key(sink, "keydown", "Enter", { code: held, repeat: true }).defaultPrevented).toBe(
+        true,
+      )
+      expect(received).not.toHaveBeenCalled()
+      const deliberate = key(sink, "keydown", "Enter", { code: other })
+      expect(deliberate.defaultPrevented).toBe(false)
+      expect(received).toHaveBeenCalledExactlyOnceWith(deliberate)
+      expect(key(sink, "keydown", "Enter", { code: held, repeat: true }).defaultPrevented).toBe(
+        true,
+      )
+      expect(received).toHaveBeenCalledTimes(1)
+      key(sink, "keyup", "Enter", { code: held })
+      expect(key(sink, "keydown", "Enter", { code: held, repeat: true }).defaultPrevented).toBe(
+        false,
+      )
+    })
+
+    it.each([
+      ["Unidentified", "Enter", 0],
+      ["Enter", "", 0],
+      ["Unidentified", "Unidentified", 3],
+    ] as const)(
+      "keeps a held Enter when the renderer reports %s / %s at location %s",
+      async (logical, physical, location) => {
+        const flow = await prepareLinuxChooser()
+        await flow.arm("ordinary result", location === 3 ? "NumpadEnter" : "Enter")
+        await flow.awayAndBack()
+        const { sink, received } = await flow.resume()
+        const alias = { code: physical, location, keyCode: 13 }
+        expect(key(sink, "keydown", logical, { ...alias, repeat: true }).defaultPrevented).toBe(
+          true,
+        )
+        expect(received).not.toHaveBeenCalled()
+
+        // Even if the logical/legacy fields look like Enter, an unrelated
+        // physical code cannot be captured or disarm the actual held key.
+        const other = { code: "KeyX", location, keyCode: 13 }
+        expect(key(sink, "keydown", "Enter", { ...other, repeat: true }).defaultPrevented).toBe(
+          false,
+        )
+        expect(key(sink, "keyup", "Enter", other).defaultPrevented).toBe(false)
+        expect(key(sink, "keydown", logical, { ...alias, repeat: true }).defaultPrevented).toBe(
+          true,
+        )
+        expect(received).toHaveBeenCalledTimes(1)
+        received.mockClear()
+
+        key(sink, "keyup", logical, alias)
+        expect(received).not.toHaveBeenCalled()
+        // A synthetic repeat probes whether the isolated keyup cleared the guard.
+        expect(key(sink, "keydown", logical, { ...alias, repeat: true }).defaultPrevented).toBe(
+          false,
+        )
+        received.mockClear()
+        const deliberate = key(sink, "keydown", logical, alias)
+        expect(deliberate.defaultPrevented).toBe(false)
+        expect(received).toHaveBeenCalledExactlyOnceWith(deliberate)
+        expect(key(sink, "keydown", logical, { ...alias, repeat: true }).defaultPrevented).toBe(
+          false,
+        )
+      },
+    )
+
+    it("arms from legacy Enter identity and preserves the fresh press after a lost release", async () => {
+      const flow = await prepareLinuxChooser()
+      const row = await flow.open(flow.beta.path)
+      const alias = { code: "", location: 3, keyCode: 13 }
+      await act(async () => key(row, "keydown", "Enter", { ...alias, isComposing: true }))
+      expect(container.querySelector(".project-switcher")).not.toBeNull()
+      await act(async () => key(row, "keydown", "Enter", alias))
+      expect(container.querySelector(".project-switcher")).toBeNull()
+      await flow.awayAndBack()
+      const { sink, received } = await flow.resume()
+      expect(
+        key(sink, "keydown", "Enter", { code: "NumpadEnter", repeat: true }).defaultPrevented,
+      ).toBe(true)
+      expect(received).not.toHaveBeenCalled()
+      const fresh = key(sink, "keydown", "Unidentified", alias)
+      expect(fresh.defaultPrevented).toBe(false)
+      expect(received).toHaveBeenCalledExactlyOnceWith(fresh)
+      expect(
+        key(sink, "keydown", "Enter", { code: "NumpadEnter", repeat: true }).defaultPrevented,
+      ).toBe(false)
+    })
+
+    it.each(["pointer", "Space"] as const)(
+      "keeps a held Enter when a reopened chooser is used by %s",
+      async (method) => {
+        const flow = await prepareLinuxChooser()
+        await flow.arm("active terminal project")
+        await flow.awayAndBack()
+        const row = await flow.open(flow.alpha.path)
+        await act(async () => key(row, "keydown", "Enter", { repeat: true }))
+        expect(container.querySelector(".project-switcher")).not.toBeNull()
+        await act(async () => {
+          if (method === "Space") {
+            key(row, "keydown", " ", { code: "Space" })
+            key(row, "keyup", " ", { code: "Space" })
+            // jsdom does not synthesize the button's native Space click.
+          }
+          row.click()
+        })
+        expect(container.querySelector(".project-switcher")).toBeNull()
+        expect(element(".workspace-home h1").textContent).toBe("Alpha")
+        const { sink, received } = await flow.resume()
+        expect(key(sink, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true)
+        expect(received).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each([
+      "active terminal project",
+      "ordinary result",
+      "single search result",
+      "desktop navigation",
+    ] as const)("keeps fresh non-Enter labels out of the %s activation", async (route) => {
+      const flow = await prepareLinuxChooser()
+      let target: HTMLElement
+      if (route === "desktop navigation") {
+        await act(async () => element(".desktop-navigation-trigger").click())
+        target = element(".desktop-navigation input")
+      } else {
+        const row = await flow.open(flow.beta.path)
+        target =
+          route === "active terminal project" ? element(".project-switcher-tab-project") : row
+        if (route === "single search result") {
+          const input = element<HTMLInputElement>(".project-switcher input")
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
+          await act(async () => {
+            setter.call(input, flow.beta.path)
+            input.dispatchEvent(new Event("input", { bubbles: true }))
+          })
+          expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
+          target = input
+        }
+      }
+      await act(async () => target.focus())
+      for (const logical of ["a", "Dead", "Unidentified"]) {
+        await act(async () =>
+          expect(key(target, "keydown", logical, { code: "Enter" }).defaultPrevented).toBe(false),
+        )
+        expect(container.querySelector(".project-switcher,.desktop-navigation")).not.toBeNull()
+      }
+      // An ArrowDown label keeps its established focus behavior, not an
+      // Enter activation, regardless of the conflicting physical code.
+      if (route === "active terminal project") {
+        await act(async () =>
+          expect(key(target, "keydown", "ArrowDown", { code: "Enter" }).defaultPrevented).toBe(
+            false,
+          ),
+        )
+        expect(document.activeElement).toBe(target)
+      } else if (route === "single search result") {
+        await act(async () => key(target, "keydown", "ArrowDown", { code: "Enter" }))
+        expect(document.activeElement).toBe(element(".project-switcher-result"))
+      } else if (route === "desktop navigation") {
+        const before = target.getAttribute("aria-activedescendant")
+        await act(async () => key(target, "keydown", "ArrowDown", { code: "Enter" }))
+        expect(target.getAttribute("aria-activedescendant")).not.toBe(before)
+      }
+      expect(container.querySelector(".project-switcher,.desktop-navigation")).not.toBeNull()
+    })
+
+    it.each(["ordinary result", "single search result"] as const)(
+      "ignores repeat without a prior chooser press on the %s",
+      async (route) => {
+        const flow = await prepareLinuxChooser()
+        let target: HTMLElement = await flow.open(flow.beta.path)
+        if (route === "single search result") {
+          const input = element<HTMLInputElement>(".project-switcher input")
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
+          await act(async () => {
+            input.focus()
+            setter.call(input, flow.beta.path)
+            input.dispatchEvent(new Event("input", { bubbles: true }))
+          })
+          expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
+          target = input
+        }
+        await act(async () => key(target, "keydown", "Enter", { isComposing: true }))
+        expect(container.querySelector(".project-switcher")).not.toBeNull()
+        await act(async () => key(target, "keydown", "Enter", { code: "KeyX", keyCode: 13 }))
+        expect(container.querySelector(".project-switcher")).not.toBeNull()
+        await act(async () =>
+          expect(key(target, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(true),
+        )
+        expect(container.querySelector(".project-switcher")).not.toBeNull()
+        await act(async () => key(target, "keydown", "Enter"))
+        expect(container.querySelector(".project-switcher")).toBeNull()
+        expect(element(".workspace-home h1").textContent).toBe("Beta")
+      },
+    )
+  })
+
   it("keeps the running terminal while keyboard navigation opens another project", async () => {
     const fixture = workspacePayload("Fixture", "Other")
     vi.mocked(api.bootstrap).mockResolvedValue({

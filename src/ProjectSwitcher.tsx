@@ -3,14 +3,15 @@ import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { WorkspaceSummary } from "./types"
 import { useModalFocus } from "./useModalFocus"
+import { navigationEnterCode, type NavigationEnterCode } from "./navigationEnter"
 
 interface Props {
   language: Lang
   projects: WorkspaceSummary[]
   currentKey: string | null
-  activeTabProject?: { name: string; path: string; open: (fromEnter: boolean) => void }
+  activeTabProject?: { name: string; path: string; open: (enterCode?: NavigationEnterCode) => void }
   onClose: () => void
-  onSelect: (key: string, fromEnter: boolean) => void
+  onSelect: (key: string, enterCode?: NavigationEnterCode) => void
 }
 
 function plainKey(event: KeyboardEvent<HTMLElement>) {
@@ -94,13 +95,15 @@ export function ProjectSwitcher({
           <button
             aria-label={tabProjectTitle + " (" + activeTabProject.path + ")"}
             className="button secondary project-switcher-tab-project"
-            onClick={() => activeTabProject.open(false)}
+            onClick={() => activeTabProject.open()}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || event.defaultPrevented) return
+              const enterCode = navigationEnterCode(event)
+              if (!enterCode) return
               const activate = plainKey(event) && !event.repeat
               // Suppress a second native click, including non-activating IME/repeated Enter.
               event.preventDefault()
-              if (activate) activeTabProject.open(true)
+              if (activate) activeTabProject.open(enterCode)
             }}
             title={tabProjectTitle + " (" + activeTabProject.path + ")"}
             type="button"
@@ -125,8 +128,10 @@ export function ProjectSwitcher({
               event.preventDefault()
               first.focus()
             } else if (event.key === "Enter" && results.length === 1) {
+              const enterCode = navigationEnterCode(event)
+              if (!enterCode) return
               event.preventDefault()
-              onSelect(results[0].key, true)
+              if (!event.repeat) onSelect(results[0].key, enterCode)
             }
           }}
           placeholder={t(language, "projectSwitcherSearch")}
@@ -173,11 +178,13 @@ export function ProjectSwitcher({
               aria-current={project.key === currentKey ? "true" : undefined}
               className="project-switcher-result"
               key={project.key}
-              onClick={() => onSelect(project.key, false)}
+              onClick={() => onSelect(project.key)}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" || !plainKey(event)) return
+                const enterCode = navigationEnterCode(event)
+                if (!enterCode) return
                 event.preventDefault()
-                onSelect(project.key, true)
+                if (!event.repeat) onSelect(project.key, enterCode)
               }}
               type="button"
             >

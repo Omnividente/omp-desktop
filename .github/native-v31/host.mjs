@@ -2,7 +2,7 @@
 import {spawn,execFileSync} from "node:child_process"
 import {readFile,readlink,readdir,realpath} from "node:fs/promises"
 import {createServer} from "node:net"
-import {join} from "node:path"
+import {basename,isAbsolute,join} from "node:path"
 import {installProbe} from "./observe.mjs"
 
 export const windows=process.platform==="win32"
@@ -21,9 +21,13 @@ export const bounded=async (name,fn,ms=8000)=>{
 }
 const ownedCmd=(file,args,env,limit=8000)=>execFileSync(file,args,
   {stdio:["ignore","pipe","pipe"],encoding:"utf8",timeout:limit,windowsHide:true,env}).trim()
-export const PS=(script,env)=>ownedCmd("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-Command",
-  "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+script],
-  env,12000)
+export function PS(script,env){
+  const pwsh=process.env.OMP_PROOF_WINDOWS_PWSH
+  ensure(windows&&isAbsolute(pwsh??"")&&basename(pwsh).toLowerCase()==="pwsh.exe","missing verified Windows shell")
+  return ownedCmd(pwsh,["-NoLogo","-NoProfile","-NonInteractive","-Command",
+    "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+script],
+    env,15000)
+}
 async function freePort(){
   const s=createServer()
   await new Promise((ok,fail)=>{s.once("error",fail);s.listen(0,localhost,ok)})
@@ -126,6 +130,7 @@ export async function winHost(root,env,exe){
     return {pid,engine:"WebView2 "+engine,apply:eval_,
       activate:()=>control("activate-app"),
       away:()=>ownedCmd(join(root,"omp-receiver.exe"),["--control",String(inert.pid),"activate-inert"],env),
+      releaseAway:()=>ownedCmd(join(root,"omp-receiver.exe"),["--control",String(inert.pid),"release-inert"],env),
       rect:(w,h)=>control("size",w,h),
       click:pt=>control("click",...pt.physical),wheel:pt=>control("wheel",...pt.physical),
       key:k=>control(k==="shift-tab"||k==="ctrl-n"?k:"press",k),down:()=>control("down","enter"),
@@ -207,6 +212,8 @@ export async function linuxHost(root,env,exe,inertScript) {
     return {pid:appPid,engine:"WebKitGTK "+gtkVersion+" via wry "+cap.browserVersion,apply,
       activate:()=>{x("windowactivate","--sync",wid);guard()},
       away:()=>{x("windowactivate","--sync",inertWindow);ensure(x("getactivewindow")===inertWindow,"Linux inert not foreground")},
+      releaseAway:()=>{ensure(alive(inert)&&x("getactivewindow")===inertWindow&&x("getwindowpid",inertWindow)===String(inert.pid),
+        "Linux outside release lost its owned foreground");x("keyup","Return")},
       rect:async(w,h)=>{const a=await tryFetch(prefix+"/window/rect",{width:w,height:h,x:30,y:85},"POST");ensure(a?.value,"Linux native resize")},
       click:pt=>pick(pt,false),wheel:pt=>pick(pt,true),
       key:k=>{guard();x("key",commands[k]??k)},
