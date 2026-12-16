@@ -1,0 +1,104 @@
+name: Hosted native PR 540 Windows owned UIA retarget
+on:
+  push:
+    branches: [dot/proof-v31-native]
+    paths: ['.github/workflows/native-v31-540-windows.yml']
+permissions:
+  contents: read
+jobs:
+  windows-owned:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-v31-native' && github.event_name == 'push' &&
+          github.run_attempt == '1' && !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '0599a7ddc38785551b06e792970f596fe5194e66' && github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      OMP_PROOF_BASE: 75a734a2b41b06fa4285b868795459386a96d1cc
+      OMP_PROOF_PR_HEAD: 73c10c4e7d2de9c8da6e088e48958c6274217325
+      OMP_PROOF_APP_TREE: 917e6aea38bb3b8d7c4a840f303d2271d817a666
+      OMP_PROOF_PATCH_SHA256: 4f5015dc5944761ac1d3cbbeef519d9df17e702fc7f5868deb6fdbe29883fafd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Admit exact PR, proof ancestry and isolated source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_RUN_ATTEMPT" = github-hosted/Windows/X64/1
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME" = Omnividente/omp-desktop/refs/heads/dot/proof-v31-native/push
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          previous=0599a7ddc38785551b06e792970f596fe5194e66
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git rev-parse "$previous^{tree}")" = 830e20b067d0af2caf3003096f5aa18b8a22ebfc
+          test "$(git rev-parse "$OMP_PROOF_BASE^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'A\t%s\n' \
+            .github/native-v31/windows-uia-540.cs .github/native-v31/windows-uia-540.ps1 \
+            .github/workflows/native-v31-540-windows.yml)"
+          test "$(git ls-remote --heads origin main | cut -f1)" = "$OMP_PROOF_BASE"
+          git fetch --no-tags --depth=3 origin refs/pull/540/head
+          appPrior=12d8e6ace7737fd9e8434a98020686ae9e56bd7a
+          test "$(git rev-parse FETCH_HEAD)" = "$OMP_PROOF_PR_HEAD"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$appPrior"
+          test "$(git rev-parse "$appPrior^{tree}")" = 4583386607c66f0d8dd3796718d392183f5cc488
+          test "$(git show -s --format=%P "$appPrior")" = "$OMP_PROOF_BASE"
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$OMP_PROOF_APP_TREE"
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          here="$(mktemp -d "$tmp/omp540-windows-source.XXXXXX")"
+          git diff --binary --full-index --no-renames "$OMP_PROOF_BASE" HEAD -- . \
+            ':(exclude).github/workflows/native-v31-acceptance.yml' \
+            ':(exclude).github/workflows/native-v31-540-windows.yml' \
+            ':(exclude).github/native-v31/**' > "$here/app.patch"
+          printf '%s  %s\n' "$OMP_PROOF_PATCH_SHA256" "$here/app.patch" | sha256sum --check
+          (
+            export GIT_INDEX_FILE="$here/source.index"
+            git read-tree "$OMP_PROOF_BASE"
+            git apply --cached "$here/app.patch"
+            test "$(git write-tree)" = "$OMP_PROOF_APP_TREE"
+          )
+          mkdir "$here/app"
+          git archive "$OMP_PROOF_APP_TREE" | tar -xf - -C "$here/app"
+          git ls-tree -r --name-only -z "$OMP_PROOF_APP_TREE" > "$here/source-paths.nul"
+          (cd "$here/app"; xargs -0 sha256sum < "$here/source-paths.nul") > "$here/source-files.sha256"
+          test "$(wc -l < "$here/source-files.sha256")" -eq 575
+          printf 'OMP_PROOF_BUILD_ROOT=%s\n' "$(cygpath -w "$here")" >> "$GITHUB_ENV"
+          printf 'APP_CHECKOUT_WINDOWS_540 %s %s %s %s\n' "$OMP_PROOF_BASE" "$OMP_PROOF_PR_HEAD" "$OMP_PROOF_APP_TREE" "$OMP_PROOF_PATCH_SHA256"
+      - name: Gate build on interactive owned Win32 repeat, UIA and registered Evergreen
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./.github/native-v31/windows-uia-540.ps1 -Phase Preflight
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+      - name: Build exact app once after preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          here="$(cygpath -u "$OMP_PROOF_BUILD_ROOT")"
+          cd "$here/app"
+          test "$(node --version)" = v22.22.2
+          npm ci --no-audit --no-fund
+          npm run build
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          sha256sum --check --quiet "$here/source-files.sha256"
+          executable="$here/app/src-tauri/target/debug/omp-desktop.exe"
+          test -f "$executable"
+          digest="$(sha256sum "$executable" | cut -d' ' -f1)"
+          printf 'OMP_PROOF_BINARY=%s\nOMP_PROOF_BINARY_SHA256=%s\n' "$(cygpath -w "$executable")" "$digest" >> "$GITHUB_ENV"
+          printf 'APP_BINARY_SHA256_WINDOWS_540 %s\n' "$digest"
+      - name: Exact app UIA and Win32 retarget with one real ConPTY
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./.github/native-v31/windows-uia-540.ps1 -Phase Behavior
+      - name: Keep only sanitized stage receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr540-windows-owned-behavior-receipts
+          path: ${{ runner.temp }}/omp540-windows-report/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
