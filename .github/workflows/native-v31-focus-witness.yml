@@ -1,0 +1,209 @@
+name: V3.1 WebKitGTK focus witness (diagnostic only)
+on:
+  push:
+    branches: [dot/proof-v31-focus-witness]
+    paths: ['.github/workflows/native-v31-focus-witness.yml']
+permissions:
+  contents: read
+jobs:
+  focus-witness:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-v31-focus-witness' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '75a734a2b41b06fa4285b868795459386a96d1cc' &&
+          github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    env:
+      OMP_WITNESS_BASE: 75a734a2b41b06fa4285b868795459386a96d1cc
+      OMP_WITNESS_APT_VERSION: '2.52.6-0ubuntu0.24.04.2'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the standalone bytes, not an app build
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = \
+            Omnividente/omp-desktop/refs/heads/dot/proof-v31-focus-witness/push/1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$OMP_WITNESS_BASE"
+          test "$(git rev-parse "$OMP_WITNESS_BASE^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
+          packet=.github/native-v31-focus-witness/witness.tar.gz.b64
+          workflow=.github/workflows/native-v31-focus-witness.yml
+          test "$(git diff --name-status --no-renames "$OMP_WITNESS_BASE" HEAD)" = \
+            "$(printf 'A\t%s\n' "$packet" "$workflow")"
+          git diff --exit-code HEAD -- "$packet" "$workflow"
+          test -f "$packet"
+          test ! -L "$packet"
+          root="$(mktemp -d "$RUNNER_TEMP/omp-v31-focus.XXXXXX")"
+          /usr/bin/python3 -I - "$packet" "$root" <<'PY'
+          import base64, hashlib, io, pathlib, sys, tarfile
+          encoded = pathlib.Path(sys.argv[1]).read_bytes()
+          root = pathlib.Path(sys.argv[2]).resolve(strict=True)
+          name = "v31-linux-focus-witness.py"
+          archive_sha = "bc7b34a27cd8dc9c5ec3839791cc64e305abe2ac6cca17dc26a36a54d20a1377"
+          member_sha = "433aecc86a307b06c5960a3bad5b71dcb6fb12c4614cdc9a7cfc55a79d1d379f"
+          def need(ok, reason):
+              if not ok:
+                  raise SystemExit("V31_WITNESS_ADMISSION_REFUSED " + reason)
+          def digest(raw):
+              return hashlib.sha256(raw).hexdigest()
+          packet = base64.b64decode(encoded.rstrip(b"\n"), validate=True)
+          need(base64.b64encode(packet) + b"\n" == encoded, "noncanonical base64")
+          need(len(packet) == 9085 and digest(packet) == archive_sha, "archive bytes")
+          with tarfile.open(fileobj=io.BytesIO(packet), mode="r:gz") as archive:
+              members = archive.getmembers()
+              need(len(members) == 1, "archive member count")
+              row = members[0]
+              need((row.name, row.type, row.mode, row.uid, row.gid, row.mtime, row.size, row.linkname) ==
+                   (name, tarfile.REGTYPE, 0o644, 0, 0, 0, 27432, "") and not row.pax_headers,
+                   "archive member identity")
+              payload = archive.extractfile(row).read()
+          need(digest(payload) == member_sha, "member payload")
+          output = root / name
+          with output.open("xb") as file:
+              file.write(payload)
+          need(digest(output.read_bytes()) == member_sha, "extracted payload")
+          print("V31_STANDALONE_BYTES_ADMITTED", archive_sha, member_sha)
+          PY
+          printf 'OMP_WITNESS_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+      - name: Admit signed Ubuntu packages or stop before the witness
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          . /etc/os-release
+          test "$ID/$VERSION_ID/$(dpkg --print-architecture)" = ubuntu/24.04/amd64
+          test -r /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          apt_root="$(mktemp -d /tmp/omp-v31-focus-apt.XXXXXX)"
+          chmod 0755 "$apt_root"
+          mkdir -m 0755 "$apt_root/empty" "$apt_root/lists" "$apt_root/archives"
+          cat > "$apt_root/ubuntu.sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: noble noble-updates
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu
+          Suites: noble-security
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          cat > "$apt_root/apt.conf" <<CONFIG
+          Dir::Etc::parts "$apt_root/empty";
+          Dir::Etc::main "/dev/null";
+          Dir::Etc::sourcelist "$apt_root/ubuntu.sources";
+          Dir::Etc::sourceparts "$apt_root/empty";
+          Dir::Etc::preferences "/dev/null";
+          Dir::Etc::preferencesparts "$apt_root/empty";
+          Dir::State::lists "$apt_root/lists";
+          Dir::Cache::archives "$apt_root/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          APT::Update::Error-Mode "any";
+          APT::Get::AllowUnauthenticated "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Valid-Until "true";
+          Acquire::https::Verify-Peer "true";
+          Acquire::https::Verify-Host "true";
+          Acquire::https::AllowRedirect "false";
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Dpkg::Use-Pty "0";
+          CONFIG
+          apt_clean() {
+            local phase="$1" log="$OMP_WITNESS_ROOT/apt-$1.log"
+            shift
+            if ! sudo -n env LC_ALL=C DEBIAN_FRONTEND=noninteractive APT_CONFIG="$apt_root/apt.conf" \
+                   /usr/bin/apt-get "$@" 2>&1 | tee "$log" ||
+               grep -Eq '^[[:space:]]*(W:|E:|Err:)' "$log"; then
+              echo "V31_WITNESS_RUNTIME_UNAVAILABLE apt-$phase"
+              return 1
+            fi
+          }
+          apt_clean update update
+          version="$OMP_WITNESS_APT_VERSION"
+          for package in libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1; do
+            index_log="$OMP_WITNESS_ROOT/$package.index.log"
+            if ! APT_CONFIG="$apt_root/apt.conf" /usr/bin/apt-cache madison "$package" > "$index_log" 2>&1 ||
+               grep -Eq '^[[:space:]]*(W:|E:|Err:)' "$index_log" ||
+               ! awk -F '|' -v wanted="$version" '
+                {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)}
+                $2 == wanted && $3 ~ /^[[:space:]]*https:\/\/(archive|security)\.ubuntu\.com\/ubuntu noble(-updates|-security)?\/(main|universe) amd64 Packages[[:space:]]*$/ {found=1; print}
+                END {exit !found}' "$index_log"; then
+              cat "$index_log"
+              echo "V31_WITNESS_RUNTIME_UNAVAILABLE signed-index-pin $package=$version"
+              exit 1
+            fi
+          done
+          apt_clean install install -y --no-install-recommends --no-remove --allow-downgrades \
+            "libwebkit2gtk-4.1-0=$version" "gir1.2-webkit2-4.1=$version" \
+            xvfb xauth xdotool openbox dbus-daemon python3-gi gir1.2-gtk-3.0
+      - name: Check pinned runtime, then run one isolated witness
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          cd "$OMP_WITNESS_ROOT"
+          witness() {
+            local phase="$1" rc=0
+            shift
+            /usr/bin/python3 -I ./v31-linux-focus-witness.py "$@" > "$phase.jsonl" 2> "$phase.stderr" || rc=$?
+            cat "$phase.jsonl"
+            cat "$phase.stderr" >&2
+            if (( rc == 77 )); then
+              echo "V31_WITNESS_RUNTIME_UNAVAILABLE $phase rc=$rc"
+              return 1
+            fi
+            if (( rc != 0 )) || grep -Eiq '(^|[^[:alpha:]])(warnings?|errors?|fatal)([^[:alpha:]]|$)' "$phase.stderr"; then
+              echo "V31_STANDALONE_WITNESS_INCOMPLETE $phase rc=$rc"
+              return 1
+            fi
+            /usr/bin/python3 -I - "$phase" "$OMP_WITNESS_APT_VERSION" <<'PY'
+          import json, pathlib, sys
+          phase, version = sys.argv[1:]
+          def need(ok, reason):
+              if not ok:
+                  raise SystemExit("V31_STANDALONE_WITNESS_INCOMPLETE " + phase + " " + reason)
+          try:
+              rows = [json.loads(line) for line in pathlib.Path(phase + ".jsonl").read_text().splitlines()]
+              kinds = [row["kind"] for row in rows]
+          except (ValueError, KeyError, TypeError):
+              raise SystemExit("V31_STANDALONE_WITNESS_INCOMPLETE " + phase + " malformed receipt") from None
+          pin = {"kind": "RUNTIME_PINNED", "system": ["ubuntu", "24.04"], "loaded": [2, 52, 6],
+                 "installed": {"libwebkit2gtk-4.1-0": version, "gir1.2-webkit2-4.1": version}, "missing": []}
+          if phase == "ready":
+              need(rows == [pin], "runtime receipt")
+          else:
+              cases = ["observed", "blur", "outside"]
+              need(rows[:2] == [pin, pin] and kinds.count("RUNTIME_PINNED") == 2, "runtime receipts")
+              need(rows[-1] == {"kind": "THIN_WITNESS_COMPLETE", "productProof": False}
+                   and kinds.count("THIN_WITNESS_COMPLETE") == 1, "terminal receipt")
+              need(set(kinds) <= {"RUNTIME_PINNED", "BARRIER", "FIRST_FRESH_DOM_DOWN", "ROUTE_COMPLETE",
+                                  "THIN_WITNESS_COMPLETE"}, "unexpected receipt")
+              for kind in ("FIRST_FRESH_DOM_DOWN", "ROUTE_COMPLETE"):
+                  need([row.get("case") for row in rows if row["kind"] == kind] == cases, kind)
+              for row in (row for row in rows if row["kind"] == "ROUTE_COMPLETE"):
+                  outside = row["case"] == "outside"
+                  need(row.get("productProof") is False and row.get("ownedSinkRelease") is outside
+                       and type(row.get("actionRepeatsAtLeast")) is int and row["actionRepeatsAtLeast"] >= 1
+                       and type(row.get("firstFreshRepeat")) is bool and (outside or not row["firstFreshRepeat"]),
+                       "route evidence " + row["case"])
+              print("V31_STANDALONE_WITNESS_COMPLETE productProof=false")
+          PY
+          }
+          witness ready --check-only
+          witness native
