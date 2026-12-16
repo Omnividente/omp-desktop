@@ -3786,6 +3786,352 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  describe("active tab project in the project switcher", () => {
+    const alpha = "C:/fixture/Alpha"
+    const beta = "C:/fixture/B/Twin"
+    const gamma = "C:/fixture/C/Twin"
+    const action = ".project-switcher-tab-project"
+    const pick = (path: string) => element('.project-item[title*="' + path + '"]')
+    const tab = (index: number) =>
+      container.querySelectorAll<HTMLButtonElement>(".terminal-tab > button:first-child")[index]
+
+    const press = (target: HTMLElement, key: string, extra: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...extra,
+      })
+      target.dispatchEvent(event)
+      return event
+    }
+    const changeQuery = (input: HTMLInputElement, text: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+    const openSwitcher = async () => {
+      await act(async () => element(".project-switcher-trigger").click())
+      return element<HTMLInputElement>(".project-switcher input")
+    }
+
+    async function prepare({
+      language = "ru",
+      betaPath = beta,
+      betaName = "Twin",
+      cwd = betaPath === beta ? "C:\\fixture\\B\\Twin" : betaPath,
+      readyBeta = true,
+    }: {
+      language?: BootstrapPayload["settings"]["language"]
+      betaPath?: string
+      betaName?: string
+      cwd?: string
+      readyBeta?: boolean
+    } = {}) {
+      const data = workspacePayload("Alpha", "Beta", "Gamma")
+      data.settings = { ...data.settings, lastWorkspace: alpha, language }
+      data.workspaces = data.workspaces.map((item, index) => {
+        const path = [alpha, betaPath, gamma][index]
+        return {
+          ...item,
+          path,
+          key: path.toLowerCase(),
+          name: ["Alpha", betaName, "Twin"][index],
+          directoryMissing: false,
+          favoriteUnavailable: false,
+        }
+      })
+      data.sessions = data.sessions.map((session, index) => ({
+        ...session,
+        cwd: data.workspaces[index].path,
+        projectKey: data.workspaces[index].key,
+      }))
+      vi.mocked(api.bootstrap).mockResolvedValue(data)
+      vi.mocked(api.startTerminal)
+        .mockResolvedValueOnce({ ...started, terminalId: "tab-beta", cwd })
+        .mockResolvedValueOnce({
+          ...started,
+          terminalId: "tab-gamma",
+          processId: 102,
+          cwd: gamma,
+        })
+      await act(async () => root.render(<App />))
+      await act(async () => pick(betaPath).click())
+      await act(async () => element(".workspace-new").click())
+      if (readyBeta) await act(async () => terminalReady.get("tab-beta")!("tab-beta"))
+      await act(async () => pick(gamma).click())
+      await act(async () => element(".new-tab-button").click())
+      await act(async () => terminalReady.get("tab-gamma")!("tab-gamma"))
+      await act(async () => pick(alpha).click())
+      await act(async () => tab(0).click())
+      expect(element('[data-terminal-id="tab-beta"]').dataset.active).toBe("true")
+      expect(element(".project-item.is-active").title).toContain(alpha)
+      return data
+    }
+
+    const applySnapshot = async (data: BootstrapPayload) => {
+      vi.mocked(api.bootstrap).mockResolvedValue(data)
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.find(
+          ([name]) => name === "single-instance",
+        )![1] as EventCallback<SingleInstanceEvent>
+      await act(async () =>
+        receive({ event: "single-instance", id: 33, payload: { workspace: null, error: null } }),
+      )
+    }
+
+    it.each([
+      ["ru", "Открыть проект активной вкладки: Twin"],
+      ["en", "Open the active tab’s project: Twin"],
+      ["zh", "打开当前标签页的项目：Twin"],
+    ] as const)(
+      "adds one separate exact-project command without changing search or focus in %s",
+      async (language, label) => {
+        await prepare({ language })
+        const toolbar = element(".terminal-tabs").outerHTML
+        const pane = element('[data-terminal-id="tab-beta"]')
+        const input = await openSwitcher()
+        const open = element(action)
+        expect(open.closest(".project-switcher-results")).toBeNull()
+        if (!open.closest(".project-switcher")) throw new Error("Missing dialog action")
+        const controls = Array.from(
+          open.closest(".project-switcher")!.querySelectorAll("button,input"),
+        )
+        expect(controls[controls.indexOf(input) - 1]).toBe(open)
+        expect(open.getAttribute("aria-label")).toBe(label + " (" + beta + ")")
+        expect(open.textContent).toContain(beta)
+        expect(open.title).toBe(label + " (" + beta + ")")
+        expect(document.activeElement).toBe(input)
+        // Interior traversal stays with the WebView: Shift+Tab reaches the
+        // preceding action and Tab from that action goes back to search.
+        // jsdom does not execute the browser's default focus navigation.
+        expect(press(input, "Tab", { shiftKey: true }).defaultPrevented).toBe(false)
+        open.focus()
+        expect(press(open, "Tab").defaultPrevented).toBe(false)
+        input.focus()
+        expect(element(".terminal-tabs").outerHTML).toBe(toolbar)
+        const results = [...container.querySelectorAll(".project-switcher-result")]
+        expect(results.map((result) => result.querySelector("small")?.textContent)).toEqual([
+          alpha,
+          beta,
+          gamma,
+        ])
+        expect(results[0].getAttribute("aria-current")).toBe("true")
+        await act(async () => press(input, "ArrowDown"))
+        expect(document.activeElement).toBe(results[0])
+        await act(async () => press(results[0] as HTMLElement, "ArrowUp"))
+        expect(document.activeElement).toBe(input)
+        await act(async () => press(input, "Enter"))
+        expect(container.querySelector(".project-switcher")).not.toBeNull()
+        await act(async () => changeQuery(input, gamma))
+        expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(1)
+        await act(async () => press(input, "Enter", { isComposing: true }))
+        expect(container.querySelector(".project-switcher")).not.toBeNull()
+        await act(async () => press(input, "Enter"))
+        expect(container.querySelector(".project-switcher")).toBeNull()
+        expect(element(".project-item.is-active").title).toContain(gamma)
+        expect(document.activeElement).toBe(element(".project-switcher-trigger"))
+        expect(element('[data-terminal-id="tab-beta"]')).toBe(pane)
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it.each(["click", "Enter"] as const)(
+      "opens only the terminal's exact project by %s without replacing or writing to either terminal",
+      async (method) => {
+        await prepare()
+        const pane = element('[data-terminal-id="tab-beta"]')
+        const other = element('[data-terminal-id="tab-gamma"]')
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await openSwitcher()
+        const open = element(action)
+        await act(async () => open.focus())
+        if (method === "Enter") {
+          await act(async () => {
+            press(open, "Enter", { repeat: true })
+            press(open, "Enter", { isComposing: true })
+            press(open, "Enter", { keyCode: 229 } as KeyboardEventInit)
+            press(open, "Enter", { ctrlKey: true })
+          })
+          expect(document.activeElement).toBe(open)
+          expect(container.querySelector(".project-switcher")).not.toBeNull()
+          expect(save).not.toHaveBeenCalled()
+          await act(async () => press(open, "Enter"))
+        } else {
+          await act(async () => open.click())
+        }
+        expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+        expect(element(".project-item.is-active").title).toContain(beta)
+        expect(element(".workspace-home h1").textContent).toBe("Twin")
+        const main = element("#workspace-main")
+        expect(document.activeElement).toBe(main)
+        if (method === "Enter") {
+          await act(async () => {
+            expect(press(main, "Enter", { repeat: true }).defaultPrevented).toBe(true)
+            main.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }))
+            expect(press(main, "Enter").defaultPrevented).toBe(false)
+          })
+        }
+        expect(pane.dataset.active).toBe("false")
+        expect(other.dataset.active).toBe("false")
+        expect(container.querySelector(action)).toBeNull()
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+        expect(
+          invokeMock.mock.calls.filter(([name]) =>
+            [
+              "write_terminal",
+              "write_terminal_binary",
+              "close_terminal",
+              "close_saved_terminal",
+            ].includes(name),
+          ),
+        ).toEqual([])
+        await act(async () => tab(0).click())
+        expect(element('[data-terminal-id="tab-beta"]')).toBe(pane)
+        expect(element('[data-terminal-id="tab-gamma"]')).toBe(other)
+        expect(pane.dataset.active).toBe("true")
+        const sameProjectInput = await openSwitcher()
+        expect(container.querySelector(action)).toBeNull()
+        await act(async () => press(sameProjectInput, "Escape"))
+        expect(document.activeElement).toBe(element(".project-switcher-trigger"))
+      },
+    )
+
+    it("exposes the full name and path of a long project via the accessible name and tooltip", async () => {
+      const betaName = "A".repeat(250)
+      const betaPath = "C:/fixture/" + "parent/".repeat(45) + "Twin"
+      await prepare({ language: "en", betaName, betaPath })
+      await openSwitcher()
+      const open = element(action)
+      const label = "Open the active tab’s project: " + betaName + " (" + betaPath + ")"
+      expect(open.getAttribute("aria-label")).toBe(label)
+      expect(open.title).toBe(label)
+      expect(open.querySelector("small")?.textContent).toBe(betaPath)
+      await act(async () => open.click())
+      expect(element(".project-item.is-active").title).toContain(betaPath)
+    })
+
+    it("leaves ordinary Overview and + on the separately selected project", async () => {
+      await prepare()
+      await act(async () => element(".workspace-overview-button").click())
+      expect(element(".workspace-home h1").textContent).toBe("Alpha")
+      await act(async () => tab(0).click())
+      const input = await openSwitcher()
+      expect(element(action).title).toContain(beta)
+      await act(async () => press(input, "Escape"))
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({
+        ...started,
+        terminalId: "new-alpha",
+        cwd: alpha,
+      })
+      await act(async () => element(".new-tab-button").click())
+      expect(vi.mocked(api.startTerminal).mock.lastCall?.[0]).toBe(alpha)
+    })
+
+    it.each(["tab", "workspace", "dismissal"] as const)(
+      "refuses a stale action after newer %s intent before React commits it",
+      async (intent) => {
+        await prepare()
+        const input = await openSwitcher()
+        const old = element(action)
+        await act(async () => old.focus())
+        vi.mocked(api.saveWorkspaceSelection).mockClear()
+        act(() => {
+          if (intent === "tab") tab(1).click()
+          if (intent === "workspace") pick(gamma).click()
+          if (intent === "dismissal") press(old, "Escape")
+          old.click()
+        })
+        expect(old.isConnected).toBe(false)
+        expect(container.querySelector(action)).toBeNull()
+        expect(element(".project-item.is-active").title).toContain(
+          intent === "workspace" ? gamma : alpha,
+        )
+        expect(vi.mocked(api.saveWorkspaceSelection).mock.calls).not.toContainEqual([beta])
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+        if (intent === "tab") {
+          expect(document.activeElement).toBe(input)
+          expect(element('[data-terminal-id="tab-gamma"]').dataset.active).toBe("true")
+          await act(async () => tab(0).click())
+          expect(container.querySelector(action)).toBeNull()
+        }
+      },
+    )
+
+    it("keeps the offered project through a refresh that leaves its exact identity unchanged", async () => {
+      const data = await prepare()
+      await openSwitcher()
+      const open = element(action)
+      open.focus()
+      const workspaces = data.workspaces.map((item) =>
+        item.path === beta ? { ...item, name: "Twin renamed" } : item,
+      )
+      await applySnapshot({ ...data, workspaces })
+      expect(element(action)).toBe(open)
+      expect(document.activeElement).toBe(open)
+      expect(open.title).toContain("Twin renamed (" + beta + ")")
+      await act(async () => open.click())
+      expect(element(".workspace-home h1").textContent).toBe("Twin renamed")
+    })
+
+    it.each(["missing", "offline", "hidden", "case collision", "unready"] as const)(
+      "removes a focused command when the next snapshot makes its exact project %s",
+      async (reason) => {
+        const data = await prepare()
+        const input = await openSwitcher()
+        const open = element(action)
+        open.focus()
+        const settings =
+          reason === "hidden" ? { ...data.settings, hiddenWorkspaces: [beta] } : data.settings
+        const workspaces = data.workspaces.flatMap((item) => {
+          if (item.path !== beta) return [item]
+          if (reason === "hidden") return []
+          return [
+            {
+              ...item,
+              path: reason === "case collision" ? beta.toLowerCase() : item.path,
+              directoryMissing: reason === "unready" ? undefined : reason === "missing",
+              favoriteUnavailable: reason === "offline",
+            },
+          ]
+        })
+        await applySnapshot({ ...data, settings, workspaces })
+        expect(open.isConnected).toBe(false)
+        expect(document.activeElement).toBe(input)
+        expect(container.querySelector(action)).toBeNull()
+        expect(element(".project-item.is-active").title).toContain(alpha)
+        expect(element('[data-terminal-id="tab-beta"]').dataset.active).toBe("true")
+      },
+    )
+
+    it.each([{ cwd: "C:\\fixture\\B\\twin" }, { readyBeta: false }])(
+      "does not offer an unready or case-folded-only terminal (%j)",
+      async (options) => {
+        await prepare(options)
+        await openSwitcher()
+        expect(container.querySelector(action)).toBeNull()
+        expect(container.querySelectorAll(".project-switcher-result")).toHaveLength(3)
+      },
+    )
+
+    it("keeps the existing choice-save order when another project is chosen during the disk write", async () => {
+      await prepare()
+      const save = vi.mocked(api.saveWorkspaceSelection)
+      const held = deferred<void>()
+      save.mockClear().mockReturnValueOnce(held.promise)
+      await openSwitcher()
+      await act(async () => element(action).click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      await act(async () => pick(gamma).click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(beta)
+      expect(element(".project-item.is-active").title).toContain(gamma)
+      await act(async () => held.resolve(undefined))
+      expect(save.mock.calls).toEqual([[beta], [gamma]])
+      expect(element(".project-item.is-active").title).toContain(gamma)
+    })
+  })
+
   it("opens an empty project from the compact rail without launching a terminal", async () => {
     const fixture = workspacePayload("Alpha", "Beta")
     vi.mocked(api.bootstrap).mockResolvedValue({

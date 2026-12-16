@@ -8,6 +8,7 @@ interface Props {
   language: Lang
   projects: WorkspaceSummary[]
   currentKey: string | null
+  activeTabProject?: { name: string; path: string; open: (fromEnter: boolean) => void }
   onClose: () => void
   onSelect: (key: string, fromEnter: boolean) => void
 }
@@ -24,7 +25,14 @@ function plainKey(event: KeyboardEvent<HTMLElement>) {
   )
 }
 
-export function ProjectSwitcher({ language, projects, currentKey, onClose, onSelect }: Props) {
+export function ProjectSwitcher({
+  language,
+  projects,
+  currentKey,
+  activeTabProject,
+  onClose,
+  onSelect,
+}: Props) {
   const titleId = useId()
   const resultsId = useId()
   const keyboardHelpId = useId()
@@ -39,6 +47,18 @@ export function ProjectSwitcher({ language, projects, currentKey, onClose, onSel
   )
   const handleModalKey = useModalFocus(panel, onClose)
   useLayoutEffect(() => input.current?.focus({ preventScroll: true }), [])
+  const hasTabProject = Boolean(activeTabProject)
+  useLayoutEffect(() => {
+    // The modal traps focus on its panel if the focused action disappears.
+    if (!hasTabProject && document.activeElement === panel.current)
+      input.current?.focus({ preventScroll: true })
+  }, [hasTabProject])
+  const tabProjectTitle = activeTabProject
+    ? t(language, "projectSwitcherTabProject").replace(
+        "{project}",
+        () => activeTabProject.name.trim() || activeTabProject.path,
+      )
+    : ""
 
   return (
     <div
@@ -70,6 +90,28 @@ export function ProjectSwitcher({ language, projects, currentKey, onClose, onSel
             <Icon name="close" />
           </button>
         </header>
+        {activeTabProject && (
+          <button
+            aria-label={tabProjectTitle + " (" + activeTabProject.path + ")"}
+            className="button secondary project-switcher-tab-project"
+            onClick={() => activeTabProject.open(false)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.defaultPrevented) return
+              const activate = plainKey(event) && !event.repeat
+              // Suppress a second native click, including non-activating IME/repeated Enter.
+              event.preventDefault()
+              if (activate) activeTabProject.open(true)
+            }}
+            title={tabProjectTitle + " (" + activeTabProject.path + ")"}
+            type="button"
+          >
+            <Icon name="folderOpen" size={16} />
+            <span>
+              <strong>{tabProjectTitle}</strong>
+              <small>{activeTabProject.path}</small>
+            </span>
+          </button>
+        )}
         <input
           aria-controls={resultsId}
           aria-describedby={keyboardHelpId}

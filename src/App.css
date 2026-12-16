@@ -4069,6 +4069,36 @@ button:disabled {
   background: var(--chrome-surface, #101312);
 }
 
+.project-switcher-tab-project {
+  flex-shrink: 0;
+  justify-content: flex-start;
+  min-width: 0;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  text-align: start;
+}
+
+.project-switcher-tab-project > svg {
+  flex: none;
+}
+
+.project-switcher-tab-project > span {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 4px;
+}
+
+.project-switcher-tab-project :is(strong, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-switcher-tab-project small {
+  color: var(--text-soft);
+}
+
 .project-dialogue-workspace {
   overflow-wrap: anywhere;
 }

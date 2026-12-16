@@ -186,6 +186,7 @@ import {
   localeTag,
   mergeSessionIntoPayload,
   normalizedPath,
+  otherTerminalProject,
   replaceTerminalAfterRestart,
   reorderTerminalTabs,
   tabMatchesSession,
@@ -359,6 +360,7 @@ function App() {
   const [dialogueSearchWorkspaceKey, setDialogueSearchWorkspaceKey] = useState<string | null>(null)
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string | null>(null)
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false)
+  const projectSwitcherTabIntent = useRef<{ identity: string } | null>(null)
   const selectedWorkspace = useMemo(() => {
     if (!payload || !selectedWorkspaceKey) return null
     return (
@@ -513,7 +515,12 @@ function App() {
   const launchingRef = useRef(false)
   const [navigationOpen, setNavigationOpen] = useState(false)
   const [navigationTabPickerOpen, setNavigationTabPickerOpen] = useState(false)
-  const [navigationFocusWorkspace, setNavigationFocusWorkspace] = useState(false)
+  const [navigationFocusWorkspace, setNavigationFocusWorkspace] = useState<{
+    path: string
+    workspace: number
+    session: number
+    tab: number
+  } | null>(null)
   const [settingsOpenedAt, setSettingsOpenedAt] = useState<number | null>(null)
   const settingsOpen = settingsOpenedAt !== null
   const settingsSaveGenerationRef = useRef(0)
@@ -4264,10 +4271,28 @@ function App() {
     )
       setNavigationOpen(true)
   }
+  const requestWorkspaceFocus = (path: string) => {
+    setNavigationFocusWorkspace({
+      path,
+      workspace: workspaceSelectionRequestRef.current,
+      session: sessionSelectionRequestRef.current,
+      tab: tabSelectionRequestRef.current,
+    })
+  }
   useLayoutEffect(() => {
-    if (!navigationFocusWorkspace) return
-    setNavigationFocusWorkspace(false)
-    document.getElementById("workspace-main")?.focus({ preventScroll: true })
+    const request = navigationFocusWorkspace
+    if (!request) return
+    setNavigationFocusWorkspace(null)
+    if (
+      request.path === currentWorkspacePathRef.current &&
+      request.workspace === workspaceSelectionRequestRef.current &&
+      request.session === sessionSelectionRequestRef.current &&
+      request.tab === tabSelectionRequestRef.current &&
+      activeTabIdRef.current === null &&
+      !document.querySelector('[aria-modal="true"]')
+    ) {
+      document.getElementById("workspace-main")?.focus({ preventScroll: true })
+    }
   }, [navigationFocusWorkspace])
   const navigateTo = (where: NavigationDestination, fromEnter: boolean) => {
     if (
@@ -4284,7 +4309,7 @@ function App() {
       if (!selectedWorkspace) return
       ++sessionSelectionRequestRef.current
       setActiveTabId(null)
-      setNavigationFocusWorkspace(true)
+      requestWorkspaceFocus(selectedWorkspace.path)
     } else if (where === "tabs") {
       if (tabsRef.current.length) setNavigationTabPickerOpen(true)
     } else if (where === "dialogue") {
@@ -4460,6 +4485,72 @@ function App() {
     ? launchPresetIsAvailable(ompConfig?.models ?? [], savedProjectPreset.model)
     : false
 
+  const readTabProjectShortcut = () => {
+    const tab = tabsRef.current.find(({ id }) => id === activeTabIdRef.current)
+    if (
+      tab?.status !== "running" ||
+      !readyTerminalIdsRef.current.has(tab.id) ||
+      closingSavedTerminalIds.current.has(tab.id) ||
+      restartingTerminalIdsRef.current.has(tab.id) ||
+      !selectedWorkspace ||
+      currentWorkspacePathRef.current !== selectedWorkspace.path
+    )
+      return null
+    const platform = payload.runtime.platform
+    const workspace = otherTerminalProject(tab.cwd, selectedWorkspace, payload.workspaces, platform)
+    if (
+      !workspace ||
+      payload.settings.hiddenWorkspaces.some(
+        (path) => normalizedPath(path, platform) === workspace.key,
+      )
+    )
+      return null
+    return {
+      workspace,
+      identity: JSON.stringify([
+        tab.id,
+        tab.cwd,
+        selectedWorkspace.key,
+        selectedWorkspace.path,
+        workspace.key,
+        workspace.path,
+        workspaceSelectionRequestRef.current,
+        sessionSelectionRequestRef.current,
+        tabSelectionRequestRef.current,
+      ]),
+    }
+  }
+  // A shortcut belongs only to the context in which this chooser opened.
+  // Never reuse it for another tab or project after a background change.
+  const tabIntent = projectSwitcherOpen ? projectSwitcherTabIntent.current : null
+  const tabProject = tabIntent ? readTabProjectShortcut() : null
+  const tabProjectRevision = payloadRevisionRef.current
+  const closeProjectSwitcher = () => {
+    projectSwitcherTabIntent.current = null
+    setProjectSwitcherOpen(false)
+  }
+  const selectSwitcherProject = (key: string, fromEnter: boolean, focusPath?: string) => {
+    if (
+      launchingRef.current ||
+      isInstallingClientUpdate() ||
+      !payload.workspaces.some((project) => project.key === key && !project.favoriteUnavailable)
+    )
+      return
+    ++workspaceSelectionRequestRef.current
+    ++sessionSelectionRequestRef.current
+    ++tabSelectionRequestRef.current
+    for (const [terminalId, pending] of pendingLaunchDiscoveriesRef.current) {
+      pendingLaunchDiscoveriesRef.current.set(terminalId, { ...pending, superseded: true })
+    }
+    setSelectedWorkspaceKey(key)
+    setSelectedSessionPath(null)
+    setSearch("")
+    setActiveTabId(null)
+    navigationEnterHeld.current = fromEnter
+    closeProjectSwitcher()
+    if (focusPath) requestWorkspaceFocus(focusPath)
+  }
+
   return (
     <div
       inert={startupWorkspaceWarning !== null}
@@ -4547,6 +4638,7 @@ function App() {
             return
           // WebView pointer and assistive activation need not focus a clicked button.
           trigger.focus({ preventScroll: true })
+          projectSwitcherTabIntent.current = readTabProjectShortcut()
           setProjectSwitcherOpen(true)
         }}
         selectedWorkspace={selectedWorkspace}
@@ -4558,29 +4650,33 @@ function App() {
           language={lang}
           projects={payload.workspaces.filter((workspace) => !workspace.favoriteUnavailable)}
           currentKey={selectedWorkspace?.key ?? null}
-          onClose={() => setProjectSwitcherOpen(false)}
-          onSelect={(key, fromEnter) => {
-            if (
-              launchingRef.current ||
-              isInstallingClientUpdate() ||
-              !payload.workspaces.some(
-                (project) => project.key === key && !project.favoriteUnavailable,
-              )
-            )
-              return
-            ++workspaceSelectionRequestRef.current
-            ++sessionSelectionRequestRef.current
-            ++tabSelectionRequestRef.current
-            for (const [terminalId, pending] of pendingLaunchDiscoveriesRef.current) {
-              pendingLaunchDiscoveriesRef.current.set(terminalId, { ...pending, superseded: true })
-            }
-            setSelectedWorkspaceKey(key)
-            setSelectedSessionPath(null)
-            setSearch("")
-            setActiveTabId(null)
-            navigationEnterHeld.current = fromEnter
-            setProjectSwitcherOpen(false)
-          }}
+          onClose={closeProjectSwitcher}
+          onSelect={selectSwitcherProject}
+          activeTabProject={
+            tabProject && tabProject.identity === tabIntent?.identity
+              ? {
+                  name: tabProject.workspace.name,
+                  path: tabProject.workspace.path,
+                  open: (fromEnter) => {
+                    if (
+                      !mountedRef.current ||
+                      startupWorkspaceWarningRef.current ||
+                      settingsRecoveryRef.current ||
+                      tabIntent !== projectSwitcherTabIntent.current ||
+                      tabProjectRevision !== payloadRevisionRef.current ||
+                      readTabProjectShortcut()?.identity !== tabIntent.identity ||
+                      document.querySelector('[aria-modal="true"]:not(.project-switcher)')
+                    )
+                      return
+                    selectSwitcherProject(
+                      tabProject.workspace.key,
+                      fromEnter,
+                      tabProject.workspace.path,
+                    )
+                  },
+                }
+              : undefined
+          }
         />
       )}
 
