@@ -3,7 +3,8 @@ import {readFile,readdir,realpath,mkdir,mkdtemp,writeFile,copyFile,chmod,lstat} 
 import {constants} from "node:fs"
 import {join,dirname} from "node:path"
 import {fileURLToPath} from "node:url"
-import {windows,ensure,bounded,pause,PS,winHost,linuxHost,ProofFailure,failureRows,finish} from "./host.mjs"
+import {windows,ensure,bounded,pause,winHost,ProofFailure,failureRows,finish,
+  admitWindowsQuery,winQueryControl,fullyQualifiedWinPath} from "./host.mjs"
 import {stage,checkSource,checkDist,head,tree,digest,dist} from "./gate.mjs"
 const dir=dirname(fileURLToPath(import.meta.url))
 const absent=p=>lstat(p).then(()=>false,e=>{if(e.code==="ENOENT")return true;throw e})
@@ -19,7 +20,8 @@ function cleanEnv(){
   SMOKE538_MODE:"hosted",HTTP_PROXY:"http://127.0.0.1:1",HTTPS_PROXY:"http://127.0.0.1:1",
   ALL_PROXY:"http://127.0.0.1:1",NO_PROXY:"localhost,127.0.0.1,::1",OMP_OFFLINE:"1",NO_UPDATE_NOTIFIER:"1"}
 }
-export async function windowsConfig(env,mark,query=PS,missing=absent){
+export async function windowsConfig(env,mark,query,session,missing=absent,
+  directory=async p=>(await lstat(p)).isDirectory()){
  mark("startup-win-profile-query")
  const raw=query(
   "[pscustomobject]@{Roaming=[Environment]::GetFolderPath('ApplicationData');"+
@@ -28,7 +30,12 @@ export async function windowsConfig(env,mark,query=PS,missing=absent){
  mark("startup-win-profile-json")
  const f=JSON.parse(raw)
  mark("startup-win-profile-admission")
- ensure(f.Interactive&&f.Session>0&&f.Roaming&&f.Home&&f.Local,"interactive hosted profile required")
+ ensure(f?.Interactive===true&&Number.isSafeInteger(session)&&session>0&&f.Session===session,
+   "interactive hosted profile session not confirmed")
+ const folders=[f.Roaming,f.Home,f.Local]
+ ensure(folders.every(fullyQualifiedWinPath)&&new Set(folders.map(p=>p.toLowerCase())).size===3,
+   "known folder paths missing or invalid")
+ for(const path of folders)ensure(await directory(path),"known folder directory not confirmed")
  const cfg=join(f.Roaming,"com.ompdesk.desktop")
  for(const [kind,path] of [["roaming",cfg],["local",join(f.Local,"com.ompdesk.desktop")],
    ["agent",join(f.Home,".omp")],["runtime",join(f.Local,"omp")]]){
@@ -116,13 +123,18 @@ async function run(args){
  try{
    mark("startup-admission")
    const app=stage()
-   ensure((windows?"Windows":"Linux")===process.env.RUNNER_OS&&["linux","win32"].includes(process.platform),"wrong platform")
+   ensure(windows&&process.env.RUNNER_OS==="Windows","exact proof requires hosted Windows")
    const preflight=args.length===1&&args[0]==="--preflight"
-   ensure(args.length===0||preflight&&windows,"unknown proof mode")
+   ensure(args.length===0||preflight,"unknown proof mode")
+   mark("startup-win-owned-shell")
+   const {query,session}=admitWindowsQuery(process.env)
    const env=cleanEnv()
    if(preflight){
-     await windowsConfig(env,mark)
+     await windowsConfig(env,mark,query,session)
      console.error("PREFLIGHT_538_PROFILE_OK")
+     mark("startup-win-cim-loopback")
+     await winQueryControl(query,env,session)
+     console.error("PREFLIGHT_538_CIM_LOOPBACK_OK")
      return
    }
    mark("startup-source")
@@ -133,17 +145,14 @@ async function run(args){
    const exe=join(app,"src-tauri","target","debug",windows?"omp-desktop.exe":"omp-desktop")
    const sha=digest(exe)
    ensure(sha===process.env.OMP538_BINARY_SHA256,"binary digest changed")
-   mark("startup-display")
-   if(!windows)ensure(env.DISPLAY?.startsWith(":")&&env.XAUTHORITY&&env.DBUS_SESSION_BUS_ADDRESS,"private Xvfb required")
    // Profile access is intentionally checked before creating or copying any app data.
-   const winCfg=windows?await windowsConfig(env,mark):null
+   const cfg=await windowsConfig(env,mark,query,session)
    mark("startup-fixture-root")
    const temp=await realpath(env.RUNNER_TEMP)
    root=await realpath(await mkdtemp(join(temp,"dist538-")))
    const cli=join(root,windows?"receiver.exe":"receiver.py")
    const project=join(root,"project"),history=join(root,"history"),log=join(root,"log"),tmp=join(root,"tmp")
    const binary=join(root,"app",windows?"omp-desktop.exe":"omp-desktop")
-   const cfg=winCfg??join(root,"config","com.ompdesk.desktop")
    mark("startup-fixture-directories")
    for(const p of [project,history,log,tmp,dirname(binary),join(root,"home"),join(root,"agent"),join(root,"config")])
      await mkdir(p,{mode:0o700})
@@ -167,7 +176,7 @@ async function run(args){
    await writeFile(join(cfg,"settings.json"),JSON.stringify({ompExecutable:cli,sessionRoot:history,language:"en",
      desktopTheme:"dark",railMode:"expanded",recentWorkspaces:[project],lastWorkspace:project}),{flag:"wx"})
    attachAttempted=true
-   host=windows?await winHost(root,env,binary,mark):await linuxHost(root,env,binary,mark)
+   host=await winHost(root,env,binary,mark,query)
    const wait=(tag,fn)=>bounded(tag,()=>host.apply(fn),12000)
    mark("render")
    const startup=await bounded("bootstrap",()=>host.apply(ready,normalize(project)),18000)
@@ -191,7 +200,7 @@ async function run(args){
    const single=async()=>ensure((await readdir(log)).join(",")===String(pid),"duplicate PTY attempt")
    const owner=async()=>{
      await single()
-     if(windows)ensure(PS("$p=Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+
+     if(windows)ensure(query("$p=Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+
        "'; if ($p -and $p.ParentProcessId -eq "+host.pid+
        " -and $p.ExecutablePath -ieq [IO.Path]::Combine($env:OMP538_ROOT,'receiver.exe')){'owned'}",env)==="owned","unowned ConPTY")
      else ensure(await realpath("/proc/"+pid+"/cwd")===project&&
@@ -222,7 +231,7 @@ async function run(args){
    endWritten=true
    await wait("successful-exit",()=>document.querySelector(".terminal-tab.is-exited > button:first-child")
      ?.getAttribute("aria-label")?.includes("Process completed successfully"))
-   if(windows)ensure(PS("if (!(Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"')){'gone'}",env)==="gone","ConPTY still alive")
+   if(windows)ensure(query("if (!(Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"')){'gone'}",env)==="gone","ConPTY still alive")
    else await bounded("Unix-child-gone",()=>absent("/proc/"+pid))
    mark("close")
    await click(host,".terminal-tab.is-exited .tab-close")

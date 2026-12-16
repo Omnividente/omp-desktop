@@ -1,4 +1,4 @@
-name: Guarded production-dist smoke for 538
+name: Guarded Windows production-dist smoke for 538
 on:
   push:
     branches: [dot/proof-dist-538]
@@ -8,16 +8,12 @@ permissions:
 jobs:
   exact:
     if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-dist-538' && github.event_name == 'push' && !github.event.deleted
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2022]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    runs-on: windows-2022
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -28,11 +24,14 @@ jobs:
           set -euo pipefail
           head=a3eb4655dca24b98e55cfa81eee55bbfa3d3342e
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Windows
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          previous=c82ba9cd3d5b628cd328ec9cfd072bd42aa9a0a0
+          previous=36adc5ea81fb5599a6d3881af70ac9dd5cd8233d
+          earlier=c82ba9cd3d5b628cd328ec9cfd072bd42aa9a0a0
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = fa735c69505147aa7c011bdc794269935da5e784
-          test "$(git show -s --format=%P "$previous")" = "$head"
+          test "$(git rev-parse "$previous^{tree}")" = 072ad1831e179dcc85251214cff9408cfa662244
+          test "$(git show -s --format=%P "$previous")" = "$earlier"
+          test "$(git show -s --format=%P "$earlier")" = "$head"
           test "$(git rev-parse "$head^{tree}")" = 82e24d826b8fd9aa2be9299ca059720f9d6f93dd
           test "$(git show -s --format=%P "$head")" = 75a734a2b41b06fa4285b868795459386a96d1cc
           test -z "$(git status --porcelain)"
@@ -46,50 +45,10 @@ jobs:
           for js in host gate smoke; do node --check ".github/dist538/$js.mjs"; done
           node .github/dist538/gate.mjs source
           printf 'OMP538_STAGE=%s\n' "$stage" >> "$GITHUB_ENV"
-      - name: Check Linux native prerequisites
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(dpkg --print-architecture)" = amd64
-          grep -qx 'VERSION_CODENAME=noble' /etc/os-release
-          test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          apt="$(mktemp -d /tmp/omp538apt.XXXXXXXX)"
-          # _apt must be able to traverse the isolated index/cache parent.
-          chmod 0755 "$apt"
-          mkdir -m0755 "$apt/empty" "$apt/lists" "$apt/archives"
-          cat > "$apt/ubuntu.sources" <<'SOURCES'
-          Types: deb
-          URIs: https://archive.ubuntu.com/ubuntu/
-          Suites: noble noble-updates noble-backports
-          Components: main restricted universe multiverse
-          Architectures: amd64
-          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-
-          Types: deb
-          URIs: https://security.ubuntu.com/ubuntu/
-          Suites: noble-security
-          Components: main restricted universe multiverse
-          Architectures: amd64
-          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          SOURCES
-          apt_args=(
-            -o "Dir::Etc::sourcelist=$apt/ubuntu.sources" -o "Dir::Etc::sourceparts=$apt/empty"
-            -o "Dir::State::lists=$apt/lists" -o "Dir::Cache::archives=$apt/archives"
-            -o Acquire::https::AllowRedirect=false -o Acquire::AllowInsecureRepositories=false
-            -o Acquire::AllowDowngradeToInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false
-          )
-          sudo /usr/bin/apt-get "${apt_args[@]}" --error-on=any update
-          sudo /usr/bin/apt-get "${apt_args[@]}" install -y --no-install-recommends libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver \
-            xvfb xauth xdotool dbus-x11 openbox
-          test -x /usr/bin/WebKitWebDriver
       - name: Check Windows and compile the isolated ConPTY receiver
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ErrorActionPreference='Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) {throw 'Expected isolated interactive Windows'}
+          . (Join-Path $env:GITHUB_WORKSPACE '.github\dist538\windows-env.ps1')
           node .github/dist538/smoke.mjs --preflight
           if ($LASTEXITCODE -ne 0) {throw 'Proof preflight failed before build'}
           $csc=(Resolve-Path -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe')).ProviderPath
@@ -114,23 +73,10 @@ jobs:
           sha="$(sha256sum "$exe" | cut -d' ' -f1)"
           printf 'OMP538_BINARY_SHA256=%s\n' "$sha" >> "$GITHUB_ENV"
           printf 'DEBUG_SHELL_SHA256 %s\n' "$sha"
-      - name: Exercise WebKitGTK with one native PTY
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- bash -euc '
-            openbox >/dev/null 2>&1 &
-            manager=$!
-            trap "kill $manager 2>/dev/null || true" EXIT
-            receipt="$(node .github/dist538/smoke.mjs)"
-            [[ "$receipt" == NATIVE_DIST_538_PASS\ \{*\} ]]
-            printf "%s\\n" "$receipt"
-          '
       - name: Exercise WebView2 with one ConPTY
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          . (Join-Path $env:GITHUB_WORKSPACE '.github\dist538\windows-env.ps1')
           $receipt = @(node .github/dist538/smoke.mjs)
           if ($LASTEXITCODE -ne 0 -or $receipt.Count -ne 1 -or $receipt[0] -notmatch '^NATIVE_DIST_538_PASS \{.+\}$') {throw 'No native receipt'}
           Write-Host $receipt[0]

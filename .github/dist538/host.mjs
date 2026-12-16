@@ -1,8 +1,10 @@
 // Owned WebView2 CDP or WebKitGTK WebDriver. No keyboard helper, IPC mocks or dev server.
 import {spawn,execFileSync} from "node:child_process"
 import {readFile,readlink,readdir,realpath} from "node:fs/promises"
+import {lstatSync,realpathSync} from "node:fs"
+import {digest} from "./gate.mjs"
 import {createServer} from "node:net"
-import {join} from "node:path"
+import {join,win32} from "node:path"
 
 export const windows=process.platform==="win32"
 export const pause=ms=>new Promise(r=>setTimeout(r,ms))
@@ -56,9 +58,50 @@ export const bounded=async (name,fn,ms=8000)=>{
 }
 const ownedCmd=(file,args,env,limit=8000)=>execFileSync(file,args,
   {stdio:["ignore","pipe","pipe"],encoding:"utf8",timeout:limit,windowsHide:true,env}).trim()
-export const PS=(script,env)=>ownedCmd("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-Command",
-  "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+script],
-  env,12000)
+const shellFlags=Object.freeze(["-NoLogo","-NoProfile","-NonInteractive","-Command"])
+const shellPrefix="$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+const pathKey=p=>p.toLowerCase()
+export function fullyQualifiedWinPath(p){
+  return typeof p==="string"&&/^[a-z]:\\[^\\/]/i.test(p)&&
+    !/[<>:"/|?*\x00-\x1f]/.test(p.slice(2))&&win32.normalize(p)===p
+}
+export function admitWindowsQuery(e,inspect={
+  regular:p=>lstatSync(p).isFile(),real:p=>realpathSync.native(p),digest,
+},call=ownedCmd){
+  // The workflow fills these only from its own running, installed 64-bit pwsh 7.
+  const path=e.OMP538_PWSH,hash=e.OMP538_PWSH_SHA256,session=e.OMP538_PWSH_SESSION
+  ensure(fullyQualifiedWinPath(e.ProgramFiles)&&fullyQualifiedWinPath(path),"unverified PowerShell path")
+  const expected=win32.join(e.ProgramFiles,"PowerShell","7","pwsh.exe")
+  ensure(pathKey(path)===pathKey(expected),"unsupported PowerShell path")
+  ensure(/^[a-f0-9]{64}$/.test(hash??"")&&/^[1-9]\d{0,8}$/.test(session??""),"missing PowerShell attestation")
+  ensure(inspect.regular(path),"non regular PowerShell executable")
+  const actual=inspect.real(path)
+  ensure(fullyQualifiedWinPath(actual)&&pathKey(actual)===pathKey(expected),"unowned resolved PowerShell executable")
+  ensure(inspect.digest(actual)===hash,"PowerShell executable digest changed")
+  return {session:Number(session),query:(script,env)=>
+    call(actual,[...shellFlags,shellPrefix+script],env,12000)}
+}
+export async function winQueryControl(query,env,session){
+  ensure(Number.isSafeInteger(session)&&session>0,"missing owned Windows session")
+  const server=createServer(socket=>socket.destroy())
+  let primary, listening=false
+  try{
+    await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,localhost,ok)})
+    listening=true
+    const port=server.address().port
+    ensure(Number.isSafeInteger(port)&&port>0&&port<=65535,"invalid owned loopback port")
+    const pid=process.pid
+    const cmd="$rows=@(Get-NetTCPConnection -State Listen -LocalPort "+port+");"+
+      "if($rows.Count -ne 1 -or $rows[0].LocalAddress -ne '127.0.0.1' -or "+
+      "$rows[0].OwningProcess -ne "+pid+"){throw 'Wrong loopback owner'};"+
+      "$p=Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"';"+
+      "if($p.ProcessId -ne "+pid+" -or $p.SessionId -ne "+session+"){throw 'Wrong CIM owner or session'}; 'owned'"
+    ensure(query(cmd,env)==="owned","owned TCP and CIM preflight failed")
+  }catch(e){primary=e}
+  await finish(primary,[["win-preflight-loopback",async()=>{
+    if(listening)await new Promise((ok,fail)=>server.close(e=>e?fail(e):ok()))
+  }]])
+}
 async function freePort(){
   const s=createServer()
   await new Promise((ok,fail)=>{s.once("error",fail);s.listen(0,localhost,ok)})
@@ -89,7 +132,7 @@ async function stop(child){
   ensure(child.kill()||!alive(child),"owned stop rejected")
   await bounded("owned-process-exit",()=>!alive(child),4000)
 }
-export async function winHost(root,env,exe,mark){
+export async function winHost(root,env,exe,mark,query){
   mark("attach-win-loopback")
   const port=await freePort()
   const url="http://"+localhost+":"+port
@@ -111,7 +154,7 @@ export async function winHost(root,env,exe,mark){
     mark("attach-win-listener-ownership")
     await bounded("Windows-CDP-listener-ownership",()=>{
       ensure(alive(child),"Windows-app-exited-before-CDP")
-      return PS(
+      return query(
         "$c=@(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue);"+
         "if (!$c) {return}; foreach ($row in $c) {"+
         "if ($row.LocalAddress -notin @('127.0.0.1','::1')){throw 'Wrong CDP binding'};"+
