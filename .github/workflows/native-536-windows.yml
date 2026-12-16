@@ -12,14 +12,14 @@ jobs:
     timeout-minutes: 30
     env:
       PROOF_KIND: head
-      PROOF_BASE: a28bbef1fe02871ab1d86c35f9cba954a99ce228
-      PROOF_APP_TREE: 865a88f629c5cee93ef27a2988b48963a4041456
-      PROOF_PARENT: a5444c1a55c310a2ea8dc8638d1e718035e2a9c8
+      PROOF_BASE: d78aa7b8dbcde359a4fd6cfe4685644a8c811ddb
+      PROOF_APP_TREE: 9888c2841af7733542dc43b6c2ef5c6af699aeda
+      PROOF_PARENT: a28bbef1fe02871ab1d86c35f9cba954a99ce228
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ env.PROOF_BASE }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -31,8 +31,13 @@ jobs:
           if ((git rev-parse HEAD).Trim() -ne $env:PROOF_BASE) { throw 'Wrong source revision' }
           if ((git rev-parse 'HEAD^{tree}').Trim() -ne $env:PROOF_APP_TREE) { throw 'Wrong application tree' }
           if ((git show -s --format=%P HEAD).Trim() -cne $env:PROOF_PARENT) { throw 'Unexpected app parent' }
-          if ((git rev-parse 'HEAD~1^{tree}').Trim() -cne '38ebf84551be6d324e0b338cb13777b173403e74') { throw 'Wrong base tree' }
-          if ((@(git diff --name-only HEAD~1 HEAD) -join ',') -cne 'src/TerminalView.test.tsx,src/TerminalView.tsx,src/terminalReading.test.ts,src/terminalReading.ts,src/terminalSelection.ts') { throw 'Unexpected patch scope' }
+          if ((git rev-parse 'HEAD~1^{tree}').Trim() -cne '865a88f629c5cee93ef27a2988b48963a4041456') { throw 'Wrong original parent tree' }
+          if ((git show -s --format=%P HEAD~1).Trim() -cne 'a5444c1a55c310a2ea8dc8638d1e718035e2a9c8') { throw 'Wrong original base commit' }
+          if ((git rev-parse 'HEAD~2^{tree}').Trim() -cne '38ebf84551be6d324e0b338cb13777b173403e74') { throw 'Wrong base tree' }
+          if ((@(git diff --name-only HEAD~1 HEAD) -join ',') -cne 'src/TerminalWorkspace.picker-focus.test.tsx') { throw 'Only the Windows mock test may change' }
+          if ((git rev-parse 'HEAD:src/TerminalWorkspace.picker-focus.test.tsx').Trim() -cne '089b2902c3019ac8b0f6473a173caadb4c341bbf') { throw 'Wrong Windows mock test blob' }
+          if ((@(git diff --name-only HEAD~2 HEAD) -join ',') -cne 'src/TerminalView.test.tsx,src/TerminalView.tsx,src/TerminalWorkspace.picker-focus.test.tsx,src/terminalReading.test.ts,src/terminalReading.ts,src/terminalSelection.ts') { throw 'Unexpected final patch scope' }
+          if ((@(git diff --name-only HEAD~2 HEAD~1) -join ',') -cne 'src/TerminalView.test.tsx,src/TerminalView.tsx,src/terminalReading.test.ts,src/terminalReading.ts,src/terminalSelection.ts') { throw 'Unexpected original patch scope' }
           if ((git rev-parse 'HEAD:src/TerminalView.test.tsx').Trim() -cne '7c5aad4bb139048955854f92045921478f6779ae') { throw 'Unexpected src/TerminalView.test.tsx blob' }
           if ((git rev-parse 'HEAD:src/TerminalView.tsx').Trim() -cne 'bbbc2eb25fce6ad348ca5697a92b04a97eb48864') { throw 'Unexpected src/TerminalView.tsx blob' }
           if ((git rev-parse 'HEAD:src/terminalReading.test.ts').Trim() -cne '953eb7639a8bc73f345ec2ac3922bbc118a9f96c') { throw 'Unexpected src/terminalReading.test.ts blob' }
@@ -87,10 +92,17 @@ jobs:
               while(k-->0){
                 uint read; byte[] b=new byte[20]; check(ReadConsoleInputW(stdin,b,1,out read)&&read==1);
                 if(b[0]==1 || b[0]==2)input++;
-                // INPUT_RECORD on Windows: EventType, then KEY_EVENT_RECORD; count only key-down text.
-                if(b[0]==1 && BitConverter.ToInt32(b,4)!=0) {
+                // Preserve text-bearing Alt-numpad completion (VK_MENU key-up).
+                // Ordinary key-up events must not duplicate text from key-down.
+                if(b[0]==1) {
+                  bool down=BitConverter.ToInt32(b,4)!=0;
+                  bool altCompletion=!down && BitConverter.ToUInt16(b,10)==0x12;
                   char ch=(char)BitConverter.ToUInt16(b,14);
-                  if(ch!='\0')File.AppendAllText(path("input"),new String(ch,Math.Max(1,(int)BitConverter.ToUInt16(b,8))));
+                  if(ch!='\0' && (down||altCompletion)) {
+                    string text=new String(ch,Math.Max(1,(int)BitConverter.ToUInt16(b,8)));
+                    File.AppendAllText(path("input"),text);
+                    if(altCompletion)File.AppendAllText(path("altText"),text);
+                  }
                 }
               }
               int x=Console.WindowWidth,y=Console.WindowHeight;
@@ -131,8 +143,9 @@ jobs:
               var hwnd=app.MainWindowHandle;check(hwnd!=IntPtr.Zero && app.SessionId==Process.GetCurrentProcess().SessionId && app.MainWindowTitle.StartsWith("OMP Desktop"));
               var p=new Point(int.Parse(args[3]),int.Parse(args[4]));
               if(args[2]=="size"){
-                check(p.X>=1000&&p.X<=1480&&p.Y==850);
+                check((p.X==1030||p.X==1480)&&p.Y>=780&&p.Y<=920);
                 check(SetWindowPos(hwnd,IntPtr.Zero,0,0,p.X,p.Y,0x10));
+                Console.WriteLine(geometry(hwnd));
                 return;
               }
               check(ClientToScreen(hwnd,ref p));
@@ -300,14 +313,16 @@ jobs:
             if(!term||!snapshot)throw Error("Missing xterm or trace");
             const screen=elem.querySelector(".xterm-screen"),rows=elem.querySelector(".xterm-rows");
             if(!screen||!rows)throw Error("Expected Windows DOM renderer");
-            const events=[];
+            const events=[],fits=[];
+            term.onResize(({cols,rows})=>fits.push({cols,rows}));
             const id=str=>Number(str?.match(/R(\d{6})\./)?.[1]||0);
             function read(){
               const b=term.buffer.active, at=i=>id(b.getLine(i)?.translateToString(true));
               let end=0;
               const tail=b.baseY+b.cursorY;
               for(let i=tail;i>=Math.max(0,tail-10);i--){end=at(i);if(end)break;}
-              return {cols:term.cols,rows:term.rows,height:innerHeight,width:innerWidth,y:b.viewportY,
+              return {cols:term.cols,rows:term.rows,height:innerHeight,width:innerWidth,dpr:devicePixelRatio,
+                cellHeight:screen.getBoundingClientRect().height/term.rows,y:b.viewportY,
                 base:b.baseY,end,top:at(b.viewportY),button:!!document.querySelector(".terminal-scroll-bottom"),
                 following:snapshot().at(-1)?.following};
             }
@@ -320,7 +335,7 @@ jobs:
             const b=e.target?.closest?.('.content-action-menu button[role="menuitem"]');
             if(b?.textContent.trim()==="Reply")reply.push(e.isTrusted);
           },{capture:true,passive:true});
-          window.proof536={read,events,reply,selection:()=>term.getSelection(),
+          window.proof536={read,events,fits,reply,selection:()=>term.getSelection(),
               wheelPoint:()=>{
                 const r=screen.getBoundingClientRect(), dpr=devicePixelRatio;
                 return {x:Math.round(dpr*(r.x+Math.min(190,r.width*.4))),y:Math.round(dpr*(r.y+100))};
@@ -346,9 +361,49 @@ jobs:
           const digest=async p=>createHash("sha256").update(await readFile(p)).digest("hex");
           const phase=label=>wait(label,async()=>{try{return (await log("pty")).some(a=>a[0]===label)}catch{return false}},15000);
           const hit=async n=>wait("rendered row "+n,async()=>(await snap()).end===n,15000);
-          const waitFit=(s,dir)=>wait("native width-only fit "+dir,async()=>{
-            const q=await snap();return q.height===s.height&&(dir==="wide"?q.cols>s.cols+10:q.cols<s.cols-10)&&q;
-          },7000);
+          const ptyGrid=async()=>{
+            const sizes=(await log("pty")).filter(x=>x[0]==="size");
+            const q=sizes.at(-1);return {cols:+q[3],rows:+q[4]};
+          };
+          async function fit(width,height,expected){
+            const before=await snap();
+            const native=act("size",width,height).toString().trim().split(",").map(Number);
+            assert(native.length===4&&native.every(Number.isFinite)&&native[2]>950&&native[3]>700,"owned native client geometry");
+            const matches=q=>Math.abs(q.width*q.dpr-native[2])<=2&&Math.abs(q.height*q.dpr-native[3])<=2&&
+              (expected? q.cols===expected.cols&&q.rows===expected.rows :
+                Math.abs(before.width*before.dpr-native[2])<=2 || Math.abs(q.cols-before.cols)>10);
+            const b=await wait("settle measured HWND and terminal grid "+width+"x"+height,async()=>{
+              const a=await snap();if(!matches(a))return false;
+              await pause(180);
+              const q=await snap(),r=await ptyGrid();
+              return matches(q)&&q.cols===a.cols&&q.rows===a.rows&&q.cols===r.cols&&q.rows===r.rows&&q;
+            },5000);
+            return {...b,outer:[width,height],client:native.slice(2)};
+          }
+          async function calibrate(){
+            const narrow=await fit(1030,850);
+            const first=await fit(1480,850);
+            assert(first.cols>narrow.cols+10);
+            let wide=first;
+            const attempts=[first];
+            if(first.rows!==narrow.rows){
+              // Top bar wrapping can shift the terminal vertically when the HWND widens.
+              // Compensate only in calibration: the measured xterm and ConPTY grid must
+              // retain actual rows, even if the outer HWND height has to differ.
+              const cell=first.cellHeight*first.dpr;
+              assert(Number.isFinite(cell)&&cell>=8&&cell<=40,"reported terminal cell height");
+              const adjusted=850+Math.round((narrow.rows-first.rows)*cell);
+              for(const trial of [adjusted, adjusted-Math.ceil(cell/3), adjusted+Math.ceil(cell/3)]){
+                if(trial===850 || trial<780 || trial>920)continue;
+                wide=await fit(1480,trial);
+                attempts.push(wide);
+                if(wide.rows===narrow.rows)break;
+              }
+            }
+            console.log("NATIVE_WINDOWS_536_CALIBRATION",JSON.stringify({narrow,attempts}));
+            assert(wide.cols>narrow.cols+10&&wide.rows===narrow.rows,"no stable equal-row pair within three calibrated heights");
+            return {narrow,wide};
+          }
           async function click(selector,label){
             const pos=await run(([s,label])=>{
               const e=[...document.querySelectorAll(s)].find(x=>!x.disabled&&(!label||x.textContent.trim()===label));
@@ -410,23 +465,32 @@ jobs:
             const observed=await run(observe);assert.equal(observed.mode,"none");
             const pids=await pties();assert.equal(pids.length,1);
             assert.equal(ps("$p=Get-CimInstance Win32_Process -Filter 'ProcessId="+pids[0]+"'; if($p.ExecutablePath -ine [IO.Path]::Combine($env:RUNNER_TEMP,'omp-proof.exe') -or $p.ParentProcessId -ne "+child.pid+"){throw 'Wrong PTY child'}; 'owned'"),"owned");
-            const initial=await snap();
-            act("size",1030,850);const narrow=await waitFit(initial,"narrow");
-            act("size",1480,850);const wide=await waitFit(narrow,"wide");
+            const {narrow,wide}=await calibrate();
             const length=Math.min(2*wide.cols,3*narrow.cols)-7;
             assert(length>wide.cols+20&&length>narrow.cols*2+20);
-            act("size",1030,850);const ready=await waitFit(wide,"narrow");
+            const ready=await fit(...narrow.outer,narrow);
             await writeFile(flag("length"),String(length),{flag:"wx"});
             await trigger("warm");await phase("warm");await hit(182);
-            const warm=await snap();assert(warm.cols===ready.cols&&warm.base>180&&warm.y===warm.base&&warm.following&&!warm.button);
+            const warm=await snap();assert(warm.cols===ready.cols&&warm.rows===ready.rows&&warm.base>180&&warm.y===warm.base&&warm.following&&!warm.button);
             await trigger("go");await phase("stream-start");
             await wait("ConPTY burst started",async()=>(await snap()).end>=208);
             const read1=await wheel("trusted native wheel at narrow width");
             assert(read1.result.end<542,"stream ended before width-only test");
-            act("size",1480,850);const fitted=await waitFit(read1.result,"wide");
+            assert.equal(read1.result.cols,narrow.cols);assert.equal(read1.result.rows,narrow.rows);
+            assert.deepEqual(await ptyGrid(),{cols:narrow.cols,rows:narrow.rows});
+            const nativeOffset=(await log("pty")).length;
+            const webviewOffset=await run(()=>proof536.fits.length);
+            const fitted=await fit(...wide.outer,wide);
+            assert(fitted.cols>read1.result.cols+10&&fitted.rows===read1.result.rows);
             assert(fitted.end<542,"widening did not overlap real streamed output");
             const read2=await wheel("trusted native wheel after widening while output is still arriving");
             assert(read2.result.end<542);
+            const webviewFits=await run(n=>proof536.fits.slice(n),webviewOffset);
+            const conptyFits=(await log("pty")).slice(nativeOffset).filter(x=>x[0]==="size").map(x=>({cols:+x[3],rows:+x[4]}));
+            for(const steps of [webviewFits,conptyFits]){
+              assert(steps.some(q=>q.cols===wide.cols&&q.rows===narrow.rows),"missing measured width-only resize in this action");
+              assert(steps.every(q=>q.rows===narrow.rows),"row count changed during measured action");
+            }
             await phase("stream-end");await hit(542);
             await trigger("check");await phase("check");await hit(589);
             const readAfter=await wait("still reading with new output",async()=>{
@@ -443,6 +507,7 @@ jobs:
             await wait("quoted Reply reaching same Windows ConPTY",async()=>(await input()).length>=expected.length,5000);
             await pause(140);
             assert.equal(await input(),expected,"unexpected bytes or submitted Enter");
+            const altText=await readFile(flag("altText"),"utf8").catch(e=>{if(e.code==="ENOENT")return "";throw e});
             assert.deepEqual(await run(()=>proof536.reply),[true],"expected one trusted Reply click");
             assert.equal(await run(()=>proof536.selection()),"");
             await trigger("append");await phase("append");await hit(626);
@@ -452,15 +517,15 @@ jobs:
             assert.deepEqual(await pties(),pids);
             assert.equal(await input(),expected);
             const sizes=(await log("pty")).filter(x=>x[0]==="size").map(x=>[+x[3],+x[4]]);
-            assert(sizes.some(([c])=>c===narrow.cols)&&sizes.some(([c])=>c===wide.cols),"missing native ConPTY resize");
+            assert(sizes.some(([c,r])=>c===narrow.cols&&r===narrow.rows)&&sizes.some(([c,r])=>c===wide.cols&&r===narrow.rows),"missing native ConPTY width-only resize");
             assert.equal(await digest(exe),sha);
             await trigger("finish");await phase("finish");
-            console.log("NATIVE_WINDOWS_536_PASS",JSON.stringify({...meta,sha,edge,pty:pids[0],sizes,length,read1,read2,fitted,readAfter,selection:selected, replyText:expected,tail,scope:"targeted exact-head Windows behavior; not Linux-anchor proof or an A/B measurement"}));
+            console.log("NATIVE_WINDOWS_536_PASS",JSON.stringify({...meta,sha,edge,pty:pids[0],sizes,length,read1,read2,fitted,readAfter,selection:selected, replyText:expected,altText,narrow:narrow.outer,wide:wide.outer,webviewFits,conptyFits,tail,scope:"targeted exact-head Windows behavior; not Linux-anchor proof or an A/B measurement"}));
           }catch(error){
             console.error("Stage:",stage,error.message);
             try{console.error("PTY",JSON.stringify((await log("pty")).slice(-14)),"input",JSON.stringify(await input()))}catch{}
             if(socket?.readyState===WebSocket.OPEN){
-              try{console.error("State",await run(()=>({sample:window.proof536?.read(),events:window.proof536?.events?.slice(-5),
+              try{console.error("State",await run(()=>({sample:window.proof536?.read(),fits:window.proof536?.fits?.slice(-10),events:window.proof536?.events?.slice(-5),
                 width:innerWidth,height:innerHeight,xterm:!!document.querySelector(".xterm"),modal:!!document.querySelector("[role=dialog]")})))}catch{}
             }
             throw error;
