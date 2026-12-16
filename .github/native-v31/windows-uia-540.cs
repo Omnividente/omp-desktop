@@ -67,6 +67,7 @@ static class OwnedUia540 {
 
   [DllImport("user32")] static extern bool SetProcessDPIAware();
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr hwnd);
   [DllImport("user32")] static extern bool IsIconic(IntPtr hwnd);
   [DllImport("user32")] static extern bool ShowWindowAsync(IntPtr hwnd,int cmd);
   [DllImport("user32")] static extern IntPtr GetForegroundWindow();
@@ -76,6 +77,7 @@ static class OwnedUia540 {
   [DllImport("user32")] static extern short GetAsyncKeyState(int key);
   [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread,ref GuiInfo info);
   [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32")] static extern bool GetCursorPos(out Point point);
   [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32")] static extern bool GetClientRect(IntPtr h,out WinRect rect);
   [DllImport("user32")] static extern bool ClientToScreen(IntPtr h,ref Point point);
@@ -200,7 +202,8 @@ static class OwnedUia540 {
           var a=new KeyField("Fixture first",20);
           var b=new KeyField("Fixture second",195);
           form.Controls.Add(a);form.Controls.Add(b);
-          form.Shown+=delegate{WriteNew(At("preflight-window.txt"),form.Handle.ToInt64().ToString());};
+          form.Shown+=delegate{WriteNew(At("preflight-window.txt"),String.Join(":",new[]{
+            form.Handle.ToInt64().ToString(),a.Handle.ToInt64().ToString(),b.Handle.ToInt64().ToString()}));};
           Application.Run(form);
         }
       }catch(Exception e){error=e;}
@@ -214,31 +217,107 @@ static class OwnedUia540 {
     return File.Exists(p)?Text(p,4096).Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries):new string[0];
   }
   static bool Field(Row r,string name){return r.Type==ControlType.Edit&&r.Name==name;}
+  static void LegacyFixtureLookup(string label){
+    // Observe what the previous readiness predicate requires; do not use it to choose the hit.
+    try{
+      var rows=ReadUi();
+      var edits=rows.Where(r=>r.Type==ControlType.Edit).ToArray();
+      var namedEdits=edits.Where(r=>Field(r,label)).ToArray();
+      Report(new{point="fixture-old-uia-lookup",phase=stage,rows=rows.Length,editRows=edits.Length,
+        namedEditRows=namedEdits.Length,disabled=namedEdits.Count(r=>!r.Enabled),
+        offscreen=namedEdits.Count(r=>r.Off),emptyOrSmall=namedEdits.Count(r=>r.Bounds.IsEmpty||r.Bounds.Width<2||r.Bounds.Height<2),
+        admittedOld=namedEdits.Count(r=>r.Clickable()),domProof=false});
+    }catch(ElementNotAvailableException){
+      Report(new{point="fixture-old-uia-lookup",phase=stage,providerUnavailable=true,domProof=false});
+    }
+  }
+  static void OwnFixtureEdit(IntPtr edit,bool foreground){
+    uint thread=Owner(foreground),pid;
+    Need(edit!=IntPtr.Zero&&edit!=window&&GetAncestor(edit,1)==window&&GetAncestor(edit,2)==window&&
+      IsWindowVisible(edit)&&IsWindowEnabled(edit)&&GetWindowThreadProcessId(edit,out pid)==thread&&pid==owned.Id,
+      "fixture-child-hwnd-owner");
+  }
+  static void ClickFixtureEdit(IntPtr edit,bool foreground){
+    OwnFixtureEdit(edit,foreground);
+    WinRect rect;
+    Need(GetClientRect(edit,out rect)&&rect.Left==0&&rect.Top==0&&rect.Right>=2&&rect.Bottom>=2,"fixture-client-rect");
+    var target=new Point(rect.Right/2,rect.Bottom/2);
+    Need(ClientToScreen(edit,ref target),"fixture-client-to-screen");
+    Need(WindowFromPoint(target)==edit,"fixture-hit-before");
+    Need(SetCursorPos(target.X,target.Y),"fixture-cursor-move");
+    Point cursor;
+    Need(GetCursorPos(out cursor)&&cursor==target,"fixture-cursor-position");
+    OwnFixtureEdit(edit,foreground);
+    Need(WindowFromPoint(cursor)==edit,"fixture-hit-after");
+    Report(new{point="fixture-exact-client-hit",phase=stage,ownedEdit=true,domProof=false});
+    Send(new Input{Type=0,Body=new Data{Mouse=new Mouse{Flags=2}}});
+    Send(new Input{Type=0,Body=new Data{Mouse=new Mouse{Flags=4}}});
+    Wait("fixture-foreground-after-click",()=>GetForegroundWindow()==window,1600);
+  }
+  static bool SameUiaHwnd(int handle,IntPtr edit){
+    // UI Automation exposes HWND as Int32 even in an x64 process.
+    return handle!=0&&unchecked((uint)handle)==unchecked((uint)edit.ToInt64());
+  }
+  static void FixtureFocus(IntPtr edit,string label,bool down){
+    bool win32=false,fromHandle=false,ownEdit=false,focusedEdit=false;
+    try{
+      Wait("fixture-uia-focus",delegate{
+        win32=KeyOwner(down)==edit;
+        var source=AutomationElement.FromHandle(edit);
+        var focused=AutomationElement.FocusedElement;
+        fromHandle=source!=null;
+        ownEdit=fromHandle&&source.Current.ProcessId==owned.Id&&source.Current.ControlType==ControlType.Edit&&
+          SameUiaHwnd(source.Current.NativeWindowHandle,edit);
+        focusedEdit=focused!=null&&focused.Current.ProcessId==owned.Id&&focused.Current.ControlType==ControlType.Edit&&
+          SameUiaHwnd(focused.Current.NativeWindowHandle,edit)&&focused.Current.HasKeyboardFocus;
+        return win32&&ownEdit&&focusedEdit&&KeyOwner(down)==edit;
+      },1600);
+    }finally{
+      Report(new{point="fixture-focus-observation",phase=stage,fixture=label,win32,fromHandle,ownEdit,focusedEdit,domProof=false});
+    }
+  }
+  static void FixtureReturn(IntPtr edit,bool wasDown,bool up){
+    Need(KeyOwner(wasDown)==edit,"fixture-key-focus-before");
+    Return(wasDown,up);
+    Need(KeyOwner(!up)==edit,"fixture-key-focus-after");
+  }
   static void Preflight(){
     Step("preflight-own-two-edits");
     var current=Process.GetCurrentProcess().MainModule.FileName;
     owned=Process.Start(new ProcessStartInfo(current,"--sink"){UseShellExecute=false,WorkingDirectory=root});
-    Wait("preflight-shown-hwnd",delegate{
-      var p=At("preflight-window.txt");long id;
-      if(!File.Exists(p)||!Int64.TryParse(Text(p,80),out id)||id<=0)return false;
-      window=new IntPtr(id);return true;
+    IntPtr first=IntPtr.Zero,second=IntPtr.Zero;
+    Wait("preflight-shown-hwnds",delegate{
+      var p=At("preflight-window.txt");
+      if(!File.Exists(p))return false;
+      var fields=Text(p,160).Split(':');
+      long formId,firstId,secondId;
+      if(fields.Length!=3||!Int64.TryParse(fields[0],out formId)||!Int64.TryParse(fields[1],out firstId)||
+         !Int64.TryParse(fields[2],out secondId)||formId<=0||firstId<=0||secondId<=0)return false;
+      window=new IntPtr(formId);first=new IntPtr(firstId);second=new IntPtr(secondId);return true;
     });
-    Need(Same(owned.MainModule.FileName,current),"preflight-binary");
-    Owner(false);
-    SetForegroundWindow(window);
-    Click(r=>Field(r,"Fixture first"),true);
-    Need(One(ReadUi(),r=>Field(r,"Fixture first")&&r.Focus)!=null,"preflight-first-uia-focus");
-    Return(false,false);
+    Need(Same(owned.MainModule.FileName,current)&&first!=second,"preflight-binary-or-overlap");
+    OwnFixtureEdit(first,false);OwnFixtureEdit(second,false);
+    Step("preflight-first-edit-click");
+    LegacyFixtureLookup("Fixture first");
+    ClickFixtureEdit(first,false);
+    Step("preflight-first-edit-focus");
+    FixtureFocus(first,"first",false);
+    Step("preflight-first-edit-return");
+    FixtureReturn(first,false,false);
     Wait("preflight-first-fresh",()=>SinkRows().Contains("Fixture first:fresh"));
-    Return(true,false);
+    FixtureReturn(first,true,false);
     Wait("preflight-first-repeat",()=>SinkRows().Contains("Fixture first:repeat"));
-    Click(r=>Field(r,"Fixture second"));
-    IntPtr focus=KeyOwner(true);
-    Need(One(ReadUi(),r=>Field(r,"Fixture second")&&r.Focus)!=null&&KeyOwner(true)==focus,"preflight-second-uia-focus");
-    Return(true,false);
+    Need(KeyOwner(true)==first,"fixture-off-first-before-retarget");
+    Step("preflight-second-edit-click-held");
+    LegacyFixtureLookup("Fixture second");
+    ClickFixtureEdit(second,true);
+    Step("preflight-second-edit-focus-held");
+    FixtureFocus(second,"second",true);
+    Step("preflight-second-edit-return-held");
+    FixtureReturn(second,true,false);
     Wait("preflight-second-repeat",()=>SinkRows().Contains("Fixture second:repeat"));
     Need(!SinkRows().Any(x=>x.EndsWith(":up")||x=="Fixture second:fresh"),"preflight-early-up-or-fresh");
-    Return(true,true);
+    FixtureReturn(second,true,true);
     Wait("preflight-second-up",()=>SinkRows().Count(x=>x=="Fixture second:up")==1);
     var evidence=SinkRows();
     Need(evidence.Count(x=>x=="Fixture first:fresh")==1&&evidence.Last()=="Fixture second:up"&&
