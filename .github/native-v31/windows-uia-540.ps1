@@ -21,14 +21,14 @@ $stage = 'known-folders'
 function Assert-EmptyProfile {
   $roam = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
   $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
-  $home = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-  foreach ($folder in @($roam,$local,$home)) {
+  $knownUserProfileRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+  foreach ($folder in @($roam,$local,$knownUserProfileRoot)) {
     if (![IO.Path]::IsPathFullyQualified($folder) -or !(Test-Path -LiteralPath $folder -PathType Container)) {
       throw 'WINDOWS_540_KNOWN_FOLDERS'
     }
   }
   $appProfile = Join-Path $roam 'com.ompdesk.desktop'
-  foreach ($item in @($appProfile,(Join-Path $local 'com.ompdesk.desktop'),(Join-Path $home '.omp'))) {
+  foreach ($item in @($appProfile,(Join-Path $local 'com.ompdesk.desktop'),(Join-Path $knownUserProfileRoot '.omp'))) {
     if (Test-Path -LiteralPath $item) { throw 'WINDOWS_540_EXISTING_DEFAULT_PROFILE' }
   }
   $appProfile
@@ -45,6 +45,49 @@ function Invoke-Owned([string]$Exe,[string]$Mode,[string]$Output,[int]$TimeoutMs
   }
   Get-Content -LiteralPath $stdout | ForEach-Object { Write-Host $_ }
   if ($p.ExitCode -ne 0) { throw 'WINDOWS_540_OWNED_PROCESS_FAILED' }
+}
+function New-StageFailure([string]$StageName,[System.Management.Automation.ErrorRecord]$Failure) {
+  # Only emit exact, known constants and a line number. No user text, paths or stack traces.
+  $knownCodes = @(
+    'WINDOWS_540_BEHAVIOR_RECEIPT'
+    'WINDOWS_540_BINARY_MISMATCH'
+    'WINDOWS_540_EVERGREEN_UNAVAILABLE'
+    'WINDOWS_540_EXISTING_DEFAULT_PROFILE'
+    'WINDOWS_540_EXISTING_NATIVE_LOG'
+    'WINDOWS_540_EXISTING_REPORT'
+    'WINDOWS_540_FRAMEWORK_REFERENCE_MISSING'
+    'WINDOWS_540_HOST_REFUSED'
+    'WINDOWS_540_KNOWN_FOLDERS'
+    'WINDOWS_540_MISSING_PREFLIGHT_PIN'
+    'WINDOWS_540_OWNED_PROCESS_FAILED'
+    'WINDOWS_540_OWNED_PROCESS_TIMEOUT'
+    'WINDOWS_540_PREFLIGHT_RECEIPT'
+    'WINDOWS_540_RECEIVER_COMPILE'
+    'WINDOWS_540_RECEIVER_SOURCE_WRONG'
+    'WINDOWS_540_REPORT_MISSING'
+    'WINDOWS_540_STAGED_APP_MISMATCH'
+    'WINDOWS_540_UIA_COMPILE'
+  )
+  $knownTypes = @('SessionStateUnauthorizedAccessException','UnauthorizedAccessException',
+    'ItemNotFoundException','DriveNotFoundException','FileNotFoundException','DirectoryNotFoundException',
+    'IOException','NativeCommandExitException','RuntimeException','InvalidOperationException')
+  $errorCode = 'UnclassifiedError'
+  if ($knownCodes -ccontains $Failure.Exception.Message) {
+    $errorCode = $Failure.Exception.Message
+  } elseif ($knownTypes -ccontains $Failure.Exception.GetType().Name) {
+    $errorCode = $Failure.Exception.GetType().Name
+  }
+  $row = @{result='WINDOWS_540_STAGE_FAILED'; phase=$StageName; code=$errorCode; domProof=$false}
+  $safeIds = @('VariableNotWritable','NativeCommandError','ProgramExitedWithNonZeroCode',
+    'PathNotFound,Microsoft.PowerShell.Commands.ResolvePathCommand')
+  if ($safeIds -ccontains $Failure.FullyQualifiedErrorId) {
+    $row.errorId = $Failure.FullyQualifiedErrorId
+  }
+  $scriptLine = $Failure.InvocationInfo.ScriptLineNumber
+  if ($scriptLine -is [int] -and $scriptLine -gt 0 -and $scriptLine -le 2048) {
+    $row.line = $scriptLine
+  }
+  $row
 }
 try {
   $appProfile = Assert-EmptyProfile
@@ -85,7 +128,7 @@ try {
     $refs = @(foreach ($name in @('UIAutomationClient.dll','UIAutomationTypes.dll','WindowsBase.dll','System.Management.dll','System.Web.Extensions.dll')) {
       $assembly = @($dirs | ForEach-Object { Join-Path $_ $name } |
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1)
-      if (!$assembly) { throw "WINDOWS_540_FRAMEWORK_REFERENCE_MISSING $name" }
+      if (!$assembly) { throw 'WINDOWS_540_FRAMEWORK_REFERENCE_MISSING' }
       "/r:$($assembly[0])"
     })
     $receiver = Join-Path $root 'omp-receiver.exe'
@@ -145,9 +188,9 @@ try {
     }
   }
 } catch {
-  $diagnostic = $_.Exception.Message
-  if ($diagnostic -notmatch '^WINDOWS_540_[A-Z0-9_]+$') { $diagnostic = $_.Exception.GetType().Name }
-  @{result='WINDOWS_540_STAGE_FAILED'; phase=$stage; code=$diagnostic; domProof=$false} |
-    ConvertTo-Json -Compress | Out-File (Join-Path $report 'first-failure.jsonl') -Encoding utf8
-  throw "Windows 540 failed at $stage ($diagnostic)"
+  $stageFailure = New-StageFailure $stage $_
+  $stageJson = $stageFailure | ConvertTo-Json -Compress
+  $stageJson | Out-File (Join-Path $report 'first-failure.jsonl') -Encoding utf8
+  Write-Host $stageJson
+  throw "Windows 540 failed at $stage ($($stageFailure.code))"
 }

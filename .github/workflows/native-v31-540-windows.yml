@@ -11,7 +11,7 @@ jobs:
       ${{ github.repository == 'Omnividente/omp-desktop' &&
           github.ref == 'refs/heads/dot/proof-v31-native' && github.event_name == 'push' &&
           github.run_attempt == '1' && !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == '0599a7ddc38785551b06e792970f596fe5194e66' && github.event.after == github.sha }}
+          github.event.before == '4c6ead82672b4bd10e58b53b2500559869394efe' && github.event.after == github.sha }}
     runs-on: windows-2022
     timeout-minutes: 18
     env:
@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 8
+          fetch-depth: 9
           persist-credentials: false
       - name: Admit exact PR, proof ancestry and isolated source
         shell: bash
@@ -31,13 +31,15 @@ jobs:
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_RUN_ATTEMPT" = github-hosted/Windows/X64/1
           test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME" = Omnividente/omp-desktop/refs/heads/dot/proof-v31-native/push
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          previous=0599a7ddc38785551b06e792970f596fe5194e66
+          previous=4c6ead82672b4bd10e58b53b2500559869394efe
+          linux=0599a7ddc38785551b06e792970f596fe5194e66
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = 830e20b067d0af2caf3003096f5aa18b8a22ebfc
+          test "$(git rev-parse "$previous^{tree}")" = c2e0960721235307b367913a557eaa0f581a0c84
+          test "$(git show -s --format=%P "$previous")" = "$linux"
+          test "$(git rev-parse "$linux^{tree}")" = 830e20b067d0af2caf3003096f5aa18b8a22ebfc
           test "$(git rev-parse "$OMP_PROOF_BASE^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
-          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'A\t%s\n' \
-            .github/native-v31/windows-uia-540.cs .github/native-v31/windows-uia-540.ps1 \
-            .github/workflows/native-v31-540-windows.yml)"
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'M\t%s\n' \
+            .github/native-v31/windows-uia-540.ps1 .github/workflows/native-v31-540-windows.yml)"
           test "$(git ls-remote --heads origin main | cut -f1)" = "$OMP_PROOF_BASE"
           git fetch --no-tags --depth=3 origin refs/pull/540/head
           appPrior=12d8e6ace7737fd9e8434a98020686ae9e56bd7a
