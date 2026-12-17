@@ -552,6 +552,87 @@ def assert_runner():
     return pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
 
 
+VERSION_OUTPUT_LIMIT = 8192
+VERSION_DEADLINE = 15
+
+
+def version_shape(raw, byte_count, version, windows):
+    if byte_count > len(raw):
+        return "too-large", "unexamined"
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        encoding = "utf16-le-bom" if raw.startswith(b"\xff\xfe") else (
+            "utf16-be-bom" if raw.startswith(b"\xfe\xff") else "not-utf8")
+        return "encoding-mismatch", encoding
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return "encoding-mismatch", "utf8-bom"
+    if b"\0" in raw:
+        return "encoding-mismatch", "nul-containing"
+    if not raw:
+        return "empty", "no-output"
+    required = ("omp/" + version).encode("ascii")
+    if raw == required + b"\n" or windows and raw == required + b"\r\n":
+        return "exact-tagged-line", "utf8"
+    if re.fullmatch(rb"omp/\d+\.\d+\.\d+[-+.A-Za-z0-9]*\r?\n", raw):
+        if raw.rstrip(b"\r\n") == required:
+            return "unexpected-line-ending", "utf8"
+        return "other-tagged-version", "utf8"
+    if re.fullmatch(rb"\d+\.\d+\.\d+\r?\n", raw):
+        return "bare-version-line", "utf8"
+    if required in raw:
+        return "extra-output-with-expected-version", "utf8"
+    return "unexpected-shape", "utf8"
+
+
+def version_stderr_shape(sample, byte_count):
+    if byte_count == 0:
+        return "empty"
+    if byte_count > len(sample):
+        return "too-large"
+    sample = sample.lower()
+    kinds = (
+        ("loader-or-runtime", rb"glibc_|ld-linux|cannot open shared object|bun runtime|bun has crashed"),
+        ("sandbox-or-path", rb"permission denied|access is denied|enoent|eacces|not a directory"),
+        ("offline-or-network", rb"network is unreachable|enetunreach|connection refused|econnrefused"),
+        ("synthetic-profile-config", rb"models\.ya?ml|config\.ya?ml|validation failed"),
+    )
+    return next((kind for kind, pattern in kinds if re.search(pattern, sample)), "other-diagnostic")
+
+
+def check_version(cli, f, env, version):
+    # The earlier working native proof used binary capture, not a decoded
+    # whitespace token. Only publish counts, closed categories, and status.
+    start = time.monotonic()
+    with tempfile.TemporaryFile(dir=f.root / "t") as stdout, tempfile.TemporaryFile(dir=f.root / "t") as stderr:
+        code = errno = None
+        try:
+            code = sp.run([cli, "--version"], cwd=f.workspace, env=env, stdin=sp.DEVNULL,
+                          stdout=stdout, stderr=stderr, timeout=VERSION_DEADLINE, check=False,
+                          creationflags=sp.CREATE_NO_WINDOW if os.name == "nt" else 0).returncode
+            status = "signal" if code < 0 else "exit"
+        except sp.TimeoutExpired:
+            status = "timeout"
+        except OSError as e:
+            status, errno = "spawn-error", e.errno
+        stdout_size = os.fstat(stdout.fileno()).st_size
+        stderr_size = os.fstat(stderr.fileno()).st_size
+        stdout.seek(0)
+        stderr.seek(0)
+        shape, encoding = version_shape(stdout.read(VERSION_OUTPUT_LIMIT), stdout_size, version, os.name == "nt")
+        error_shape = version_stderr_shape(stderr.read(VERSION_OUTPUT_LIMIT), stderr_size)
+    emit("OFFICIAL_CLI_VERSION_OBSERVATION", expectedVersion=version,
+         case="continuation" if f.continuation else "fork", execStatus=status,
+         exitCode=code if code is not None and code >= 0 else None,
+         signal=-code if code is not None and code < 0 else None,
+         spawnErrno=errno, elapsedMs=int(1000 * (time.monotonic() - start)),
+         stdoutBytes=stdout_size, stdoutShape=shape, stdoutEncoding=encoding,
+         stderrBytes=stderr_size, stderrShape=error_shape)
+    require(status == "exit", "cli-version-" + status)
+    require(code == 0, "cli-version-exit-nonzero")
+    require(shape == "exact-tagged-line", "cli-version-" + shape)
+
+
 def run_native(version, cli, parent):
     info, asset = version_asset(version, sys.platform)
     host = assert_runner()
@@ -568,10 +649,7 @@ def run_native(version, cli, parent):
             if sys.platform == "linux":
                 require(len(os.fsencode(str(f.daemon / "daemon.sock"))) <= 99, "daemon-unix-path-too-long")
             env = clean_env(f, guard.url)
-            ver = sp.run([cli, "--version"], cwd=f.workspace, env=env, stdin=sp.DEVNULL,
-                         capture_output=True, timeout=15)
-            require(ver.returncode == 0 and ver.stdout.decode("utf-8").split()[:1] == [version],
-                    "wrong-version-banner")
+            check_version(cli, f, env, version)
             (model, level), user_turns = run_rpc(cli, f, env)
             verify_breadcrumb(f)
             append_count = assert_final_journals(f)

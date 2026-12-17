@@ -13,15 +13,13 @@ jobs:
           github.ref == 'refs/heads/dot/proof-544-cli-continuation' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.deleted && !github.event.forced &&
-          github.event.before == '4ec4276454a938434e3e27114276fa80e3d8c647' &&
+          github.event.before == 'e062a494972ae694d5d7b9a4a54c515dd3aa37a2' &&
           github.event.after == github.sha }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, platform: Linux, binary: omp-linux-x64, version: "19.7.0" }
           - { os: ubuntu-24.04, platform: Linux, binary: omp-linux-x64, version: "19.7.1" }
-          - { os: windows-2022, platform: Windows, binary: omp-windows-x64.exe, version: "19.7.0" }
           - { os: windows-2022, platform: Windows, binary: omp-windows-x64.exe, version: "19.7.1" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
@@ -38,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Admit witness and current Draft source identity
         shell: bash
@@ -48,31 +46,48 @@ jobs:
           export LC_ALL=C
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = "github-hosted/$OMP_PROOF_OS/X64"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$OMP_SOURCE_BASE"
+          previous="e062a494972ae694d5d7b9a4a54c515dd3aa37a2"
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git rev-parse "$previous^{tree}")" = d23192d5533d32c9d29da93e5655c85dbae13787
+          test "$(git show -s --format=%P "$previous")" = "$OMP_SOURCE_BASE"
           test "$(git rev-parse "$OMP_SOURCE_BASE^{tree}")" = ae1cb99170733fea4258e696a8d11794f3416452
           proof=.github/native-544-cli-continuation
           flow=.github/workflows/native-544-cli-continuation.yml
           want="$(printf 'A\t%s\n' "$proof/cli-resume.py" "$proof/releases.json" "$proof/stencil-signer.pem" "$flow")"
           test "$(git diff --name-status --no-renames "$OMP_SOURCE_BASE" HEAD)" = "$want"
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = \
+            "$(printf 'M\t%s\n' "$proof/cli-resume.py" "$flow")"
           git diff --exit-code HEAD -- "$proof" "$flow"
           test -z "$(git status --porcelain --untracked-files=all --ignored -- "$proof" "$flow")"
-          printf '%s  %s\n' 4cab8e73bb55365dd325a0db099101fee6d725e82e4a329a9cee25550cea3b5d "$proof/cli-resume.py" \
+          printf '%s  %s\n' 948776891552d2330e4a837ec7662b5f3f1df7541a1303ae0f4d39232e1a7d1d "$proof/cli-resume.py" \
             91c617bd40dacf445e29bc143e2ce0c5ffca699be5cb17eddec9e903ead37a3f "$proof/releases.json" \
             15973b78998a4e396bbccacba313f1124653a9772b909eec53e67d745ef6c749 "$proof/stencil-signer.pem" \
             | sha256sum --check
           test "$(git ls-remote origin refs/heads/main refs/pull/544/head)" = \
             "$(printf '%s\trefs/heads/main\n%s\trefs/pull/544/head' "$OMP_SOURCE_BASE" "$OMP_SOURCE_HEAD")"
-          git fetch --no-tags --depth=2 origin refs/pull/544/head
-          test "$(git rev-parse FETCH_HEAD)" = "$OMP_SOURCE_HEAD"
-          test "$(git show -s --format=%P FETCH_HEAD)" = "$OMP_SOURCE_BASE"
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$OMP_SOURCE_TREE"
-          git diff --binary --full-index --no-renames "$OMP_SOURCE_BASE" "$OMP_SOURCE_HEAD" | \
-            sha256sum | grep -Fx "$OMP_SOURCE_PATCH  -"
+          reject_admission() { printf 'OMP_544_SOURCE_ADMISSION_REJECTED reason=%s\n' "$1"; exit 1; }
+          git fetch --no-tags --depth=2 origin refs/pull/544/head || reject_admission fetch
+          test "$(git rev-parse --verify FETCH_HEAD)" = "$OMP_SOURCE_HEAD" || reject_admission fetched-head
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$OMP_SOURCE_BASE" || reject_admission fetched-parent
+          test "$(git rev-parse --verify 'FETCH_HEAD^{tree}')" = "$OMP_SOURCE_TREE" || reject_admission fetched-tree
+          printf 'OMP_544_FETCHED_SOURCE_IDENTITY_CHECKED\n'
           tmp="$RUNNER_TEMP"
-          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
-          mkdir -m 700 "$tmp/omp544-receipts"
+          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")" || reject_admission temp-path; fi
+          mkdir -m 700 "$tmp/omp544-receipts" || reject_admission receipt-dir
+          source_patch="$(mktemp "$tmp/omp544-source.XXXXXX")" || reject_admission patch-temp-file
+          trap 'rm -f -- "$source_patch"' EXIT
+          git -c core.autocrlf=false -c core.eol=lf diff --binary --full-index --no-renames --no-color \
+            --no-ext-diff --no-textconv --diff-algorithm=myers --indent-heuristic --unified=3 \
+            --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ "$OMP_SOURCE_BASE" "$OMP_SOURCE_HEAD" \
+            > "$source_patch" || reject_admission patch-generate
+          # Raw file bytes only. Do not compare platform-specific sha256sum display separators.
+          hash_line="$(sha256sum --binary < "$source_patch")" || reject_admission patch-hash-read
+          patch_sha="${hash_line%% *}"
+          [[ "$patch_sha" =~ ^[0-9a-f]{64}$ ]] || reject_admission patch-hash-format
+          printf 'OMP_544_SOURCE_PATCH_SHA256 %s\n' "$patch_sha" | tee "$tmp/omp544-receipts/source.txt"
+          test "$patch_sha" = "$OMP_SOURCE_PATCH" || reject_admission patch-sha
           echo "OMP_544_SOURCE_ADMITTED $OMP_SOURCE_HEAD $OMP_SOURCE_TREE $OMP_SOURCE_PATCH" \
-            | tee "$tmp/omp544-receipts/source.txt"
+            | tee -a "$tmp/omp544-receipts/source.txt"
           if [[ "$RUNNER_OS" == Linux ]]; then pyth=/usr/bin/python3; else pyth=python; fi
           "$pyth" -B "$proof/cli-resume.py" self-test | tee "$tmp/omp544-receipts/fixture.jsonl"
       - name: Verify the official signed asset (no GitHub login)
