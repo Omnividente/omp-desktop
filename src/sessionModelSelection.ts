@@ -59,6 +59,10 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
         sessionModelSelection(chatModels, defaultSelector).thinking ??
         ompConfig.defaultThinkingLevel) === "persistent")
   const thinkingUnconfirmed = !!(
+    (tab.requiresLiveSelection &&
+      (scoped?.phase !== "bound" ||
+        scoped.through === undefined ||
+        tab.currentModelRole === "fallback")) ||
     tab.currentThinkingReset ||
     unconfirmedStartupPersistent ||
     resumeUnconfirmed ||
@@ -72,8 +76,11 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
         selectedModel.reasoning === false ||
         !thinkingOptions.includes(currentThinking)))
   )
+  const awaitingLiveSelection = !!tab.requiresLiveSelection && thinkingUnconfirmed
   const currentModel =
-    resumeUnconfirmed || (scoped && (!tab.sessionPath || !tab.currentModel))
+    awaitingLiveSelection ||
+    resumeUnconfirmed ||
+    (scoped && (!tab.sessionPath || !tab.currentModel))
       ? null
       : baseModel || null
   return {
@@ -86,6 +93,7 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
     thinkingUnconfirmed,
     unconfirmedStartupPersistent,
     resumeUnconfirmed,
+    awaitingLiveSelection,
     sourceModel: currentModel,
     sourceThinking: thinkingUnconfirmed ? null : (tab.currentThinking ?? currentThinking),
     sourceConfigured: thinkingUnconfirmed ? null : (reported ?? currentThinking),
@@ -94,11 +102,12 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
 
 export function clearSessionSelection(
   tab: TerminalTab,
-  phase: "fresh" | "bound" | "changing",
+  phase: "fresh" | "bound" | "changing" | "unconfirmed",
 ): TerminalTab {
   return {
     ...tab,
     selection: { phase },
+    requiresLiveSelection: phase === "unconfirmed",
     firstVerifiedSwitch: undefined,
     currentModel: undefined,
     currentModelRole: undefined,
@@ -123,7 +132,30 @@ export function applySessionSelection(tab: TerminalTab, event: PtySelectionEvent
   )
     return tab
   if (event.kind === "invalidated") return clearSessionSelection(tab, "changing")
-  if (event.kind !== "snapshot") return tab
+  if (event.kind === "restored") {
+    const saved = tab.savedSessionIdentity
+    if (
+      !tab.requiresLiveSelection ||
+      tab.selection?.phase !== "unconfirmed" ||
+      tab.selection.saved ||
+      event.state.modelRole === "fallback" ||
+      tab.switching ||
+      !saved ||
+      tab.sessionId !== event.identity.id ||
+      tab.sessionPath !== event.identity.filePath ||
+      saved.id !== event.identity.id ||
+      saved.filePath !== event.identity.filePath ||
+      saved.cwd !== event.identity.cwd ||
+      saved.createdAt !== event.identity.createdAt ||
+      !event.state.model ||
+      !Number.isSafeInteger(event.through) ||
+      event.through <= 0
+    )
+      return tab
+    // Restoring a saved model can fall back silently. Never seed the PTY
+    // command source or advance the live event cursor with archive evidence.
+    return { ...tab, selection: { ...tab.selection, saved: event.state } }
+  }
   if (
     (tab.selection?.phase !== "fresh" &&
       !(tab.selection?.phase === "bound" && tab.firstVerifiedSwitch?.path === event.sessionPath)) ||

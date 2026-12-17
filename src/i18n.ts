@@ -1065,6 +1065,7 @@ export const UI_TEXT = {
     thinkingAuto: "Автоматически",
     sessionModel: "Модель текущей сессии",
     awaitingSessionModel: "Модель не подтверждена",
+    savedSessionModelPreview: "{model} (из истории)",
     requestedSessionThinking: "Запрошен: {level}",
     startupThinkingUnconfirmedHint:
       "Уровень ещё не подтверждён. Задайте его в терминале или в пресете запуска новой сессии.",
@@ -2514,6 +2515,7 @@ export const UI_TEXT = {
     thinkingAuto: "Automatic",
     sessionModel: "Current session model",
     awaitingSessionModel: "Model not confirmed",
+    savedSessionModelPreview: "{model} (saved)",
     requestedSessionThinking: "Requested: {level}",
     startupThinkingUnconfirmedHint:
       "The level is not confirmed yet. Set it in the terminal or in a launch preset for a new session.",
@@ -3912,6 +3914,7 @@ export const UI_TEXT = {
     thinkingAuto: "自动",
     sessionModel: "当前会话模型",
     awaitingSessionModel: "尚未确认模型",
+    savedSessionModelPreview: "{model}（已保存）",
     requestedSessionThinking: "已请求：{level}",
     startupThinkingUnconfirmedHint:
       "推理级别尚未确认。请在终端中设置，或在新会话的启动预设中指定。",

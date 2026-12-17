@@ -228,6 +228,7 @@ type SessionLaunchTarget = Pick<
   | "thinkingLevel"
   | "configuredThinkingLevel"
   | "thinkingReset"
+  | "selectionTruncated"
   | "primaryProviderPinned"
 > & { createdAt?: string }
 
@@ -1601,7 +1602,7 @@ function App() {
       keepAnswerPaths((id, path) => id !== event.terminalId || path === session.filePath)
       const pendingLaunch = unpublishedPresetForEvent(event.terminalId)
       if (selectorBinding === "handoff") earlyRuntime.delete(event.terminalId)
-      if (pendingLaunch?.startupModel && !selectorBinding) {
+      if (pendingLaunch?.startupModel && !selectorBinding && !session.selectionTruncated) {
         rememberStartupAttestation(event.terminalId, {
           requestedStartupModel: pendingLaunch.startupModel,
           currentModel: session.model ?? undefined,
@@ -1628,6 +1629,7 @@ function App() {
         })
       }
       const reset = selectorBinding === "handoff" || selectorBinding === "fresh"
+      const partial = !reset && !!session.selectionTruncated
       if (selectorBinding === "handoff") runtimeModels.delete(event.terminalId)
       const cachedRuntime = runtimeModelsRef.current.get(event.terminalId)
       const verified = cachedRuntime?.firstVerifiedSwitch
@@ -1639,6 +1641,7 @@ function App() {
       if (
         !olderThanVerifiedSwitch(verified) &&
         !reset &&
+        !partial &&
         session.model &&
         !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
         (published || unpublishedTerminalIdsRef.current.has(event.terminalId) || cachedRuntime)
@@ -1703,15 +1706,18 @@ function App() {
             selectorBinding !== "handoff" && olderThanVerifiedSwitch(verified)
           if (reset && !keepVerifiedSwitch) {
             tab = clearSessionSelection(tab, selectorBinding === "fresh" ? "fresh" : "bound")
+          } else if (partial && !keepVerifiedSwitch && tab.resumeModelUnconfirmed === undefined) {
+            tab = clearSessionSelection(tab, "unconfirmed")
           }
           const useSavedEffort =
             !reset &&
+            !partial &&
             !keepVerifiedSwitch &&
             savedEffortKnown &&
             (!sameSession || tab.currentThinkingReset === undefined)
           return settleProjectPresetRequest({
             ...tab,
-            ...(selectorBinding === "restored" && !keepVerifiedSwitch
+            ...(selectorBinding === "restored" && !partial && !keepVerifiedSwitch
               ? { selection: { phase: "bound" as const } }
               : {}),
             firstVerifiedSwitch: keepVerifiedSwitch ? verified : undefined,
@@ -1732,7 +1738,7 @@ function App() {
                 ? tab.savedSessionIdentity
                 : savedSessionIdentity(session),
             currentModel:
-              !reset && !keepVerifiedSwitch && tab.resumeModelUnconfirmed === undefined
+              !reset && !partial && !keepVerifiedSwitch && tab.resumeModelUnconfirmed === undefined
                 ? (session.model ?? tab.currentModel)
                 : tab.currentModel,
             ...(useSavedEffort
@@ -1863,6 +1869,14 @@ function App() {
             currentModelRole: event.state.modelRole,
           })
         else runtimeModels.delete(terminalId)
+      } else if (event.kind === "restored") {
+        // Only a direct resume has a pending saved-state proof. A newer
+        // live selector may still be queued for the next animation frame.
+        if (discovered || earlySelections.get(terminalId)?.kind === "invalidated") return
+        if (pendingRuntimeEvents.some(({ event }) => event.terminalId === terminalId)) {
+          if (runtimeFrame !== null) window.cancelAnimationFrame(runtimeFrame)
+          flushRuntimeEvents()
+        }
       } else if (event.kind === "invalidated") {
         if (discovered) discovered.changing = true
         runtimeModels.delete(terminalId)
@@ -2827,8 +2841,13 @@ function App() {
         const discoveredSession = discoveredSessionsRef.current.get(started.terminalId) ?? null
         const runtimeSession = session ?? discoveredSession
         const binding = discoveredSession?.selectorBinding
-        const scoped = started.scopedSelection && !session
-        const selectorSession = scoped && binding !== "restored" ? null : runtimeSession
+        const restoring = !!(
+          (!binding || binding === "restored") &&
+          (runtimeSession?.selectionTruncated || started.restoringSelection)
+        )
+        const scoped = restoring || (started.scopedSelection && !session)
+        const selectorSession =
+          restoring || (scoped && binding !== "restored") ? null : runtimeSession
         const defaultSelector =
           ompConfig?.roles.find((role) => role.role === "default")?.selector ?? ""
         const initialSelector = sessionModelSelection(
@@ -2869,13 +2888,16 @@ function App() {
           switching: false,
           switchRecovery: null,
           currentModel: initialSelector.base || undefined,
-          selection: !scoped
-            ? undefined
-            : binding
-              ? { phase: binding === "fresh" ? "fresh" : "bound" }
-              : startupModel
-                ? { phase: "requested", requested: startupModel }
-                : { phase: "waiting" },
+          requiresLiveSelection: restoring,
+          selection: restoring
+            ? { phase: "unconfirmed" }
+            : !scoped
+              ? undefined
+              : binding
+                ? { phase: binding === "fresh" ? "fresh" : "bound" }
+                : startupModel
+                  ? { phase: "requested", requested: startupModel }
+                  : { phase: "waiting" },
           requestedStartupModel: binding === "handoff" ? undefined : startupModel,
           resumeModelUnconfirmed:
             resumeModelSelector === undefined
@@ -2900,11 +2922,26 @@ function App() {
           })
         const earlyState = earlyRuntimeRef.current.get(tab.id)
         const { startupPresetAttested, startupPresetAutoSeen, ...early } = earlyState ?? {}
+        const earlyProof =
+          earlyState?.selection?.through !== undefined &&
+          earlyState.selection.scope === tab.toolApprovalScope
+        const earlyRuntime =
+          restoring && !earlyProof
+            ? {
+                activity: earlyState?.activity,
+                completedResponseVersion: earlyState?.completedResponseVersion,
+              }
+            : early
         const pendingSelection = earlySelectionRef.current.get(tab.id)
-        const initial = pendingSelection ? applySessionSelection(tab, pendingSelection) : tab
+        const initial =
+          pendingSelection && !(pendingSelection.kind === "restored" && earlyProof)
+            ? applySessionSelection(tab, pendingSelection)
+            : tab
         const publishedTab = settleProjectPresetRequest({
           ...initial,
-          ...Object.fromEntries(Object.entries(early).filter(([, value]) => value !== undefined)),
+          ...Object.fromEntries(
+            Object.entries(earlyRuntime).filter(([, value]) => value !== undefined),
+          ),
           requestedStartupModel: startupPresetAttested ? undefined : tab.requestedStartupModel,
           startupPresetAutoSeen: startupPresetAttested ? undefined : startupPresetAutoSeen,
         })
@@ -3416,7 +3453,7 @@ function App() {
           source.sourceModel,
           source.sourceThinking,
           source.sourceConfigured,
-          !!tab.currentThinkingReset,
+          !source.awaitingLiveSelection && !!tab.currentThinkingReset,
           tab.toolApprovalScope,
           generation,
         )
@@ -3666,6 +3703,8 @@ function App() {
         tab.sessionPath === null ||
         tab.selection?.phase === "changing" ||
         tab.selection?.phase === "temporary" ||
+        (tab.requiresLiveSelection &&
+          (!ompConfig || sessionControlSelection(tab, ompConfig).awaitingLiveSelection)) ||
         (tab.selection &&
           runtimeModelsRef.current.get(terminalId)?.currentModelRole === "fallback") ||
         differentResumeProfile(
@@ -3716,10 +3755,13 @@ function App() {
         discoveredSessionsRef.current.delete(terminalId)
         const latestTab = tabsRef.current.find((candidate) => candidate.id === terminalId)
         const currentModelEvidence = runtimeModelsRef.current.get(terminalId) ?? latestTab
-        const runtimeModel = currentModelEvidence && {
-          currentModel: currentModelEvidence.currentModel,
-          currentModelRole: currentModelEvidence.currentModelRole,
-        }
+        const runtimeModel =
+          !tab.requiresLiveSelection && currentModelEvidence
+            ? {
+                currentModel: currentModelEvidence.currentModel,
+                currentModelRole: currentModelEvidence.currentModelRole,
+              }
+            : undefined
         runtimeModelsRef.current.delete(terminalId)
         if (runtimeModel) runtimeModelsRef.current.set(started.terminalId, runtimeModel)
         if (discoveredSession) {
@@ -3744,13 +3786,15 @@ function App() {
             candidate.id === terminalId
               ? {
                   ...replaceTerminalAfterRestart(
-                    {
-                      ...candidate,
-                      ...runtimeModel,
-                      resumeModelUnconfirmed: undefined,
-                      selection: candidate.selection && { phase: "bound" },
-                      firstVerifiedSwitch: undefined,
-                    },
+                    candidate.requiresLiveSelection
+                      ? clearSessionSelection(candidate, "unconfirmed")
+                      : {
+                          ...candidate,
+                          ...runtimeModel,
+                          resumeModelUnconfirmed: undefined,
+                          selection: candidate.selection && { phase: "bound" },
+                          firstVerifiedSwitch: undefined,
+                        },
                     terminalId,
                     started,
                     pinned,
@@ -3801,7 +3845,7 @@ function App() {
     [
       changeUpdateSource,
       isInstallingClientUpdate,
-      ompConfig?.resumeProfileScope,
+      ompConfig,
       payload?.runtime.platform,
       readStartedApproval,
       refresh,

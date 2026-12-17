@@ -51,6 +51,8 @@ use windows_sys::Win32::{
         IO::CancelSynchronousIo,
     },
 };
+mod resume_selection;
+
 const MAX_REPLAY_OUTPUT: usize = 2 * 1024 * 1024;
 const PTY_OUTPUT_BATCH_INTERVAL: Duration = Duration::from_millis(5);
 const PTY_EXIT_FINALIZE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1221,6 +1223,8 @@ pub struct TerminalStarted {
     pub terminal_id: String,
     pub tool_approval_scope: u64,
     pub scoped_selection: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub restoring_selection: bool,
     pub process_id: Option<u32>,
     pub cwd: String,
 }
@@ -1717,7 +1721,15 @@ fn start_terminal_blocking(
     if let Some(startup_model) = startup_model {
         startup_model.append_args(&mut args);
     }
-    spawn_terminal_process(
+    let restore = if restartable && resume_model_selector.is_none() {
+        resume_path
+            .as_deref()
+            .zip(request.resume_path.as_deref())
+            .and_then(|(path, original)| resume_selection::Snapshot::capture(path, original))
+    } else {
+        None
+    };
+    let mut started = spawn_terminal_process(
         &app,
         &terminals,
         &omp.executable,
@@ -1735,7 +1747,12 @@ fn start_terminal_blocking(
         scoped_selection,
         request.force_session_lease,
         request.resume_identity.as_ref(),
-    )
+    )?;
+    if let Some(snapshot) = restore {
+        started.restoring_selection = true;
+        snapshot.resolve_for_tab(app.clone(), &started);
+    }
+    Ok(started)
 }
 
 fn supports_scoped_selection(version: &str) -> bool {
@@ -3031,6 +3048,11 @@ fn validate_resume_model_override<'a>(
     if !restartable || resume_path.is_none() {
         return Err("Модель можно указать только при возобновлении сохранённой сессии".to_owned());
     }
+    validate_resume_selector(selector)?;
+    Ok(Some(selector))
+}
+
+fn validate_resume_selector(selector: &str) -> Result<(), String> {
     let Some((provider, model)) = selector.split_once('/') else {
         return Err("Selector модели должен иметь формат provider/model".to_owned());
     };
@@ -3046,7 +3068,7 @@ fn validate_resume_model_override<'a>(
     {
         return Err("Некорректный selector модели для возобновления".to_owned());
     }
-    Ok(Some(selector))
+    Ok(())
 }
 
 fn initial_terminal_args_with_config(
@@ -3363,6 +3385,7 @@ fn spawn_terminal_process(
         terminal_id,
         tool_approval_scope,
         scoped_selection,
+        restoring_selection: false,
         process_id,
         cwd,
     })

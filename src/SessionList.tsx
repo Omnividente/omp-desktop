@@ -780,6 +780,24 @@ function SessionListContent({
               const runningTab = tabs.find(
                 (tab) => tab.status === "running" && tabMatchesSession(tab, session, platform),
               )
+              // Imported IDs and paths can be reused. Overlay only the exact
+              // running journal, never a request, fallback or another branch.
+              const identity = runningTab?.savedSessionIdentity
+              const currentModel =
+                identity &&
+                identity.id === session.id &&
+                identity.filePath === session.filePath &&
+                identity.cwd === session.cwd &&
+                identity.createdAt === session.createdAt &&
+                runningTab?.sessionId === session.id &&
+                runningTab.sessionPath === session.filePath &&
+                !runningTab.resumeModelUnconfirmed &&
+                runningTab.currentModelRole !== "fallback"
+                  ? runningTab.selection?.phase === "bound" &&
+                    runningTab.selection.through !== undefined
+                    ? runningTab.currentModel
+                    : runningTab.selection?.saved?.model
+                  : undefined
               const sessionOpen = Boolean(sessionTab)
               const sessionRunning = Boolean(runningTab)
               const sessionThinking = runningTab?.activity === "thinking"
@@ -894,6 +912,10 @@ function SessionListContent({
                     renaming={renaming}
                     selected={selected}
                     session={session}
+                    currentModel={
+                      currentModel ?? (runningTab?.requiresLiveSelection ? null : undefined)
+                    }
+                    modelIsLive={!!currentModel && runningTab?.selection?.phase === "bound"}
                     sessionOpen={sessionOpen}
                     sessionRunning={sessionRunning}
                     sessionThinking={sessionThinking}
