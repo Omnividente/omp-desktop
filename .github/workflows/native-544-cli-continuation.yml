@@ -13,7 +13,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-544-cli-continuation' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.deleted && !github.event.forced &&
-          github.event.before == 'e062a494972ae694d5d7b9a4a54c515dd3aa37a2' &&
+          github.event.before == 'cc53f5e695e8aa05dd19da11ab14f4e1330c20fd' &&
           github.event.after == github.sha }}
     strategy:
       fail-fast: false
@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Admit witness and current Draft source identity
         shell: bash
@@ -46,10 +46,12 @@ jobs:
           export LC_ALL=C
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = "github-hosted/$OMP_PROOF_OS/X64"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          previous="e062a494972ae694d5d7b9a4a54c515dd3aa37a2"
+          previous="cc53f5e695e8aa05dd19da11ab14f4e1330c20fd"
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = d23192d5533d32c9d29da93e5655c85dbae13787
-          test "$(git show -s --format=%P "$previous")" = "$OMP_SOURCE_BASE"
+          test "$(git rev-parse "$previous^{tree}")" = 46ccd4a09af6aa00c35cab92714b38b2f6c41f1c
+          parent_r3="e062a494972ae694d5d7b9a4a54c515dd3aa37a2"
+          test "$(git show -s --format=%P "$previous")" = "$parent_r3"
+          test "$(git show -s --format=%P "$parent_r3")" = "$OMP_SOURCE_BASE"
           test "$(git rev-parse "$OMP_SOURCE_BASE^{tree}")" = ae1cb99170733fea4258e696a8d11794f3416452
           proof=.github/native-544-cli-continuation
           flow=.github/workflows/native-544-cli-continuation.yml
@@ -59,7 +61,7 @@ jobs:
             "$(printf 'M\t%s\n' "$proof/cli-resume.py" "$flow")"
           git diff --exit-code HEAD -- "$proof" "$flow"
           test -z "$(git status --porcelain --untracked-files=all --ignored -- "$proof" "$flow")"
-          printf '%s  %s\n' 948776891552d2330e4a837ec7662b5f3f1df7541a1303ae0f4d39232e1a7d1d "$proof/cli-resume.py" \
+          printf '%s  %s\n' 9671e947e319e3542d9f4d5889599ca372df3211a6169f4c73c81fa002853c8a "$proof/cli-resume.py" \
             91c617bd40dacf445e29bc143e2ce0c5ffca699be5cb17eddec9e903ead37a3f "$proof/releases.json" \
             15973b78998a4e396bbccacba313f1124653a9772b909eec53e67d745ef6c749 "$proof/stencil-signer.pem" \
             | sha256sum --check
@@ -72,8 +74,15 @@ jobs:
           test "$(git rev-parse --verify 'FETCH_HEAD^{tree}')" = "$OMP_SOURCE_TREE" || reject_admission fetched-tree
           printf 'OMP_544_FETCHED_SOURCE_IDENTITY_CHECKED\n'
           tmp="$RUNNER_TEMP"
-          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")" || reject_admission temp-path; fi
-          mkdir -m 700 "$tmp/omp544-receipts" || reject_admission receipt-dir
+          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -ua "$tmp")" || reject_admission temp-path; fi
+          tmp="$(cd -- "$tmp" && pwd -P)" || reject_admission temp-path
+          # Windows Git Bash cannot apply Unix mkdir's chmod on the hosted temp drive.
+          # The fixed leaf must be created exclusively under this disposable runner temp.
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            mkdir -- "$tmp/omp544-receipts" || reject_admission receipt-dir
+          else
+            mkdir -m 700 -- "$tmp/omp544-receipts" || reject_admission receipt-dir
+          fi
           source_patch="$(mktemp "$tmp/omp544-source.XXXXXX")" || reject_admission patch-temp-file
           trap 'rm -f -- "$source_patch"' EXIT
           git -c core.autocrlf=false -c core.eol=lf diff --binary --full-index --no-renames --no-color \
@@ -96,8 +105,13 @@ jobs:
         run: |
           set -euo pipefail
           tmp="$RUNNER_TEMP"
-          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
-          mkdir -m 700 "$tmp/omp544-bin"
+          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -ua "$tmp")"; fi
+          tmp="$(cd -- "$tmp" && pwd -P)"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            mkdir -- "$tmp/omp544-bin"
+          else
+            mkdir -m 700 -- "$tmp/omp544-bin"
+          fi
           out="$tmp/omp544-bin"
           if [[ "$RUNNER_OS" == Windows ]]; then
             out="$(cygpath -w "$out")"
@@ -114,8 +128,13 @@ jobs:
         run: |
           set -euo pipefail
           tmp="$RUNNER_TEMP"
-          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
-          mkdir -m 700 "$tmp/o544"
+          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -ua "$tmp")"; fi
+          tmp="$(cd -- "$tmp" && pwd -P)"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            mkdir -- "$tmp/o544"
+          else
+            mkdir -m 700 -- "$tmp/o544"
+          fi
           out="$tmp/o544"
           witnesses=.github/native-544-cli-continuation/cli-resume.py
           cli="$tmp/omp544-bin/$OMP_PROOF_CLI"

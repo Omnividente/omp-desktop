@@ -279,6 +279,13 @@ def journal_header(data):
     return journal_rows[1]
 
 
+def mkdir_owned(path):
+    if os.name == "nt":
+        path.mkdir()
+    else:
+        path.mkdir(mode=0o700)
+
+
 def fixture(root, port, continuation):
     require(root.is_dir() and not root.is_symlink() and not any(root.iterdir()), "fresh-case-root-only")
     require(1024 <= port <= 65535, "bad-loopback-port")
@@ -289,7 +296,7 @@ def fixture(root, port, continuation):
     daemon = root / "d"
     for p in (workspace, sessions, agent, daemon, root / "h", root / "t", root / "xdg",
               root / "appdata", root / "appdata-local", agent / "terminal-sessions"):
-        p.mkdir(mode=0o700)
+        mkdir_owned(p)
     new_json(agent / "models.yml", {"providers": dict([
         model_config(OLD, "max", port), model_config(NEW, "medium", port)
     ])})
@@ -397,38 +404,125 @@ def clean_env(f, proxy):
     return env
 
 
+PROXY_LINE_LIMIT = 256
+PROXY_LINE_SECONDS = 0.20
+MAX_OBSERVED_CONNECTIONS = 32
+CATALOG_CONNECT = re.compile(rb"CONNECT catalog\.stencil\.so:443 HTTP/1\.[01]\r\n")
+
+
+def proxy_denial_kind(connection):
+    # The listener is never a forwarder. Read at most the first bounded
+    # request line, do not respond, and retain only a closed outcome enum.
+    deadline = time.monotonic() + PROXY_LINE_SECONDS
+    line = bytearray()
+    while len(line) < PROXY_LINE_LIMIT:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "proxy-line-timeout"
+        try:
+            connection.settimeout(remaining)
+            byte = connection.recv(1)
+        except TimeoutError:
+            return "proxy-line-timeout"
+        except OSError:
+            return "proxy-line-read-error"
+        if not byte:
+            return "proxy-line-missing-or-truncated"
+        line.extend(byte)
+        if byte == b"\n":
+            if CATALOG_CONNECT.fullmatch(line):
+                return "catalog-connect-denied"
+            if re.fullmatch(rb"CONNECT [!-~]+ HTTP/1\.[01]\r\n", line):
+                return "other-connect-denied"
+            return "unexpected-proxy-request-denied"
+    return "proxy-line-overlong"
+
+
 class Trap:
-    """Loopback sink, counts connections, never records payload or headers."""
-    def __init__(self):
+    """Loopback deny sink; never connects out or writes data to its clients."""
+    def __init__(self, *, proxy=False):
         self.socket = socket.socket()
         self.socket.bind(("127.0.0.1", 0))
         self.port = self.socket.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
         self.socket.listen(16)
         self.socket.settimeout(0.10)
+        self.proxy = proxy
         self.stop = threading.Event()
         self.hit_count = 0
+        self.phase = "fixture"
+        self.observed = {}
+        self.lock = threading.Lock()
+        self.drained = False
+        self.finished = False
         self.thread = threading.Thread(target=self._serve, daemon=True)
 
     def __enter__(self):
         self.thread.start()
         return self
 
+    def mark_phase(self, phase):
+        with self.lock:
+            self.phase = phase
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.observed)
+
     def _serve(self):
-        while not self.stop.is_set():
-            try:
-                connection, _ = self.socket.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-            self.hit_count += 1
-            connection.close()
+        try:
+            while self.hit_count < MAX_OBSERVED_CONNECTIONS:
+                # A healthy stop requires a full quiet accept window begun
+                # after the stop signal, not just observing the signal.
+                draining = self.stop.is_set()
+                try:
+                    connection, _ = self.socket.accept()
+                except TimeoutError:
+                    if draining:
+                        self.drained = True
+                        return
+                    continue
+                except OSError:
+                    return
+                with self.lock:
+                    phase = self.phase
+                    self.hit_count += 1
+                with connection:
+                    kind = proxy_denial_kind(connection) if self.proxy else "synthetic-provider-denied"
+                with self.lock:
+                    key = (phase, kind)
+                    self.observed[key] = self.observed.get(key, 0) + 1
+        finally:
+            self.socket.close()
 
     def __exit__(self, *_):
         self.stop.set()
         self.thread.join(1)
-        self.socket.close()
+        # An accept/parse still pending, a listener failure, or hitting the
+        # connection budget must not become a clean zero-observation result.
+        self.finished = not self.thread.is_alive() and self.drained
+        if not self.finished:
+            self.socket.close()
+
+
+def network_observation(provider, proxy):
+    provider_rows, proxy_rows = provider.snapshot(), proxy.snapshot()
+    detail = [dict(phase=phase, outcome=kind, count=count)
+              for rows in (provider_rows, proxy_rows)
+              for (phase, kind), count in sorted(rows.items())]
+    return dict(observersDrained=provider.finished and proxy.finished,
+                syntheticProviderDenied=sum(provider_rows.values()),
+                publicCatalogConnectDenied=sum(n for (phase, kind), n in proxy_rows.items()
+                                               if kind == "catalog-connect-denied" and phase == "rpc"),
+                unexpectedProxyDenied=sum(n for (phase, kind), n in proxy_rows.items()
+                                         if kind != "catalog-connect-denied" or phase != "rpc"),
+                denials=detail)
+
+
+def verify_network_observation(observation):
+    require(observation["observersDrained"], "network-observation-incomplete")
+    require(observation["syntheticProviderDenied"] == 0, "synthetic-provider-contact")
+    require(observation["unexpectedProxyDenied"] == 0, "unexpected-proxy-contact")
 
 
 def same_file(value, expected):
@@ -642,28 +736,44 @@ def run_native(version, cli, parent):
     require(parent.is_dir() and not parent.is_symlink() and not any(parent.iterdir()),
             "fresh-runtime-parent-only")
     for label in ("continuation", "fork"):
-        with Trap() as guard:
-            case = parent / label[0]
-            case.mkdir(mode=0o700)
-            f = fixture(case, guard.port, continuation=label == "continuation")
-            if sys.platform == "linux":
-                require(len(os.fsencode(str(f.daemon / "daemon.sock"))) <= 99, "daemon-unix-path-too-long")
-            env = clean_env(f, guard.url)
-            check_version(cli, f, env, version)
-            (model, level), user_turns = run_rpc(cli, f, env)
-            verify_breadcrumb(f)
-            append_count = assert_final_journals(f)
-            require(guard.hit_count == 0, "loopback-network-attempt")
-            emit("OFFICIAL_CLI_RESUME_PASS", version=version, platform=sys.platform,
-                 case=label, releaseId=info["releaseId"], assetSha256=asset["sha256"], bytes=size,
-                 selected="B" if f.continuation else "A", selectedSessionId=B_ID if f.continuation else A_ID,
-                 originalSha256Before=digest(f.original_bytes),
-                 originalSha256After=file_digest(f.original),
-                 originalUnchanged=f.original.read_bytes() == f.original_bytes,
-                 unopenedUnchanged=True, expectedBreadcrumb=True, preservedPrefixes=True,
-                 userTurns=user_turns, continuationMarkerRead=f.continuation, model=model, effort=level,
-                 appendRecords=append_count, loopbackConnections=guard.hit_count,
-                 promptsSent=0, nativeCli=True, desktopIpc=False)
+        provider, proxy = Trap(), Trap(proxy=True)
+        phase = "fixture"
+        try:
+            with provider, proxy:
+                case = parent / label[0]
+                mkdir_owned(case)
+                # Model URLs can reach only the provider deny sink. The child
+                # proxy variables refer to a different sink for background traffic.
+                f = fixture(case, provider.port, continuation=label == "continuation")
+                if sys.platform == "linux":
+                    require(len(os.fsencode(str(f.daemon / "daemon.sock"))) <= 99, "daemon-unix-path-too-long")
+                env = clean_env(f, proxy.url)
+                phase = "version"
+                provider.mark_phase(phase)
+                proxy.mark_phase(phase)
+                check_version(cli, f, env, version)
+                phase = "rpc"
+                provider.mark_phase(phase)
+                proxy.mark_phase(phase)
+                (model, level), user_turns = run_rpc(cli, f, env)
+        finally:
+            observation = network_observation(provider, proxy)
+            emit("CLI_DENY_SINK_OBSERVATION", case=label, throughPhase=phase, **observation)
+        verify_network_observation(observation)
+        verify_breadcrumb(f)
+        append_count = assert_final_journals(f)
+        emit("OFFICIAL_CLI_RESUME_PASS", version=version, platform=sys.platform,
+             case=label, releaseId=info["releaseId"], assetSha256=asset["sha256"], bytes=size,
+             selected="B" if f.continuation else "A", selectedSessionId=B_ID if f.continuation else A_ID,
+             originalSha256Before=digest(f.original_bytes),
+             originalSha256After=file_digest(f.original),
+             originalUnchanged=f.original.read_bytes() == f.original_bytes,
+             unopenedUnchanged=True, expectedBreadcrumb=True, preservedPrefixes=True,
+             userTurns=user_turns, continuationMarkerRead=f.continuation, model=model, effort=level,
+             appendRecords=append_count, syntheticProviderDenied=observation["syntheticProviderDenied"],
+             publicCatalogConnectDenied=observation["publicCatalogConnectDenied"],
+             unexpectedProxyDenied=observation["unexpectedProxyDenied"],
+             promptsSent=0, nativeCli=True, desktopIpc=False)
 
 
 def expect_rejected(callback, reason):
