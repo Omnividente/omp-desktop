@@ -1,0 +1,73 @@
+name: Hosted Windows PR 541 Microsoft driver identity only
+on:
+  push:
+    branches: [dot/proof-541-windows-driver]
+    paths: ['.github/workflows/native-541-windows-driver.yml']
+permissions:
+  contents: read
+jobs:
+  edge-driver-identity:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-541-windows-driver' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '75a734a2b41b06fa4285b868795459386a96d1cc' &&
+          github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exactly the two proof-only additions
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=75a734a2b41b06fa4285b868795459386a96d1cc
+          probe=.github/native-model-restore-windows-driver/check-driver.ps1
+          workflow=.github/workflows/native-541-windows-driver.yml
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Windows/X64
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-541-windows-driver/push/1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
+          test "$(git diff --name-status --no-renames "$base" HEAD)" = "$(printf 'A\t%s\n' "$probe" "$workflow")"
+          test "$(git rev-parse "HEAD:$probe")" = 68524e6f160f5cbc9b1f256cb011c844607c11ed
+          test "$(git hash-object "$probe")" = 68524e6f160f5cbc9b1f256cb011c844607c11ed
+          git diff --exit-code HEAD -- "$probe" "$workflow"
+      - name: Check Microsoft package identity without running the driver
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $out = Join-Path $env:RUNNER_TEMP 'omp541-driver-identity'
+          $null = New-Item -Path $out -ItemType Directory
+          $receipt = Join-Path $out 'identity.jsonl'
+          [ordered]@{result='DRIVER_ONLY_PREFLIGHT_ADMITTED'; driverExecuted=$false; productProof=$false
+            relatedPrHead='c2c13916eed9b19a862dd6db3dccd56c50b27c6a'
+            relatedPrTree='23e5b5ef75dae8c691393f4e16c9f7d61a61c8e6'
+          } | ConvertTo-Json -Compress | Tee-Object -FilePath $receipt
+          $probe = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver/check-driver.ps1'
+          $shell = Join-Path $PSHOME 'pwsh.exe'
+          & $shell -NoLogo -NoProfile -NonInteractive -File $probe -RuntimePin '131.0.2903.86' |
+            Tee-Object -FilePath $receipt -Append
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { exit $code }
+          $rows = @(Get-Content -LiteralPath $receipt | ConvertFrom-Json)
+          if ($rows.Count -ne 4 -or $rows[1].result -cne 'DRIVER_REGISTERED_RUNTIME_OBSERVED' -or
+              $rows[2].result -cne 'DRIVER_ARCHIVE_METADATA_OBSERVED' -or
+              $rows[3].result -cne 'DRIVER_PACKAGE_IDENTITY_OK_NO_EXECUTION' -or
+              $rows[3].driverExecuted -ne $false -or $rows[3].productProof -ne $false) {
+            throw 'driver-identity-receipt-incomplete'
+          }
+      - name: Retain the sanitized identity receipt only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr541-windows-driver-identity-receipt
+          path: ${{ runner.temp }}/omp541-driver-identity/identity.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
