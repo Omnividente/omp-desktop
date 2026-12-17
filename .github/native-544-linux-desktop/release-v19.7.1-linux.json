@@ -1,0 +1,34 @@
+{
+  "id": 485883782,
+  "tag_name": "v19.7.1",
+  "html_url": "https://github.com/can1357/oh-my-pi/releases/tag/v19.7.1",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-17T05:31:50Z",
+  "assets": [
+    {
+      "name": "SHA256SUMS.txt",
+      "id": 894184883,
+      "size": 844,
+      "digest": "sha256:e578380e7c63c3b064f72612591961dc93edbdbd4f48ec39795f319c4f4a30d5",
+      "browser_download_url": "https://github.com/can1357/oh-my-pi/releases/download/v19.7.1/SHA256SUMS.txt",
+      "state": "uploaded"
+    },
+    {
+      "name": "SHA256SUMS.txt.p7s",
+      "id": 894184882,
+      "size": 10898,
+      "digest": "sha256:b3cd666cb86db9f7f13d6f8d23e1fe8109302bf088e7792bfd94df911fca860b",
+      "browser_download_url": "https://github.com/can1357/oh-my-pi/releases/download/v19.7.1/SHA256SUMS.txt.p7s",
+      "state": "uploaded"
+    },
+    {
+      "name": "omp-linux-x64",
+      "id": 894184875,
+      "size": 332593328,
+      "digest": "sha256:1089af270361ddbd299e1a0720dc5c428cf237529cc991af968eb3c83f930f1d",
+      "browser_download_url": "https://github.com/can1357/oh-my-pi/releases/download/v19.7.1/omp-linux-x64",
+      "state": "uploaded"
+    }
+  ]
+}

@@ -13,7 +13,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-544-linux-desktop' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == 'd86d6f21e2d76a66ea18a5d93981b52dc88f99f9' &&
+          github.event.before == '767138f5a441b74b9bb034c5925f5d242f0967c9' &&
           github.event.after == github.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 22
@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - name: Admit exact proof, fixture bytes and the unmodified Draft product
         timeout-minutes: 2
@@ -37,22 +37,25 @@ jobs:
           set -euo pipefail
           export LC_ALL=C
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Linux/X64
-          parent=d86d6f21e2d76a66ea18a5d93981b52dc88f99f9
+          parent=767138f5a441b74b9bb034c5925f5d242f0967c9
           proof=.github/native-544-linux-desktop
           flow=.github/workflows/native-544-linux-desktop.yml
           shared=.github/native-544-cli-continuation
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$parent"
-          test "$(git rev-parse "$parent^{tree}")" = af2ee2ec69e20f232e4a4c7e5962df4d7eb8b561
+          test "$(git rev-parse "$parent^{tree}")" = e609600bb33bed3bef6b80af28d8cbdbfea143ed
+          cli_proof=d86d6f21e2d76a66ea18a5d93981b52dc88f99f9
+          test "$(git show -s --format=%P "$parent")" = "$cli_proof"
+          test "$(git rev-parse "$cli_proof^{tree}")" = af2ee2ec69e20f232e4a4c7e5962df4d7eb8b561
           test "$(git rev-parse "$OMP_SOURCE_BASE^{tree}")" = ae1cb99170733fea4258e696a8d11794f3416452
-          want="$(printf 'A\t%s\n' "$proof/dom-witness.js" "$proof/linux-offline.sh" \
-            "$proof/native-probe.py" "$proof/startup-witness.mjs" "$flow")"
+          want="$(printf 'M\t%s\nA\t%s\nM\t%s' "$proof/native-probe.py" "$proof/release-v19.7.1-linux.json" "$flow")"
           test "$(git diff --name-status --no-renames "$parent" HEAD)" = "$want"
           git diff --exit-code HEAD -- "$proof" "$flow" "$shared"
           test -z "$(git status --porcelain --untracked-files=all --ignored -- "$proof" "$flow" "$shared")"
           printf '%s  %s\n' \
-            23809d12c009852ac4de663b6c5b8dd6c7061985e14d38a1a6a8cc2cb22cf5b9 "$proof/native-probe.py" 7c3e672d54b0c6a112e64725c8b805aefaa401a5edfa37f7a1ee96ed3e6a3e61 "$proof/dom-witness.js" \
+            7e6bd7c8a4ac1ba8c4c44f8963a4e9de07d90c4fbb782382d4465caafe806120 "$proof/native-probe.py" 7c3e672d54b0c6a112e64725c8b805aefaa401a5edfa37f7a1ee96ed3e6a3e61 "$proof/dom-witness.js" \
             d19c3b9e3e16ccb7640d2a4e6160f4aa02687178d4906991363090575a6991e1 "$proof/startup-witness.mjs" 2fb00cdbf7b7919def26f40023169e780e9e644e9037ea36ba71f79e7b83831f "$proof/linux-offline.sh" \
+            80c059e598805a5249e76c0ddfee1d6dc7752218caddb0cbf114c9460f81928b "$proof/release-v19.7.1-linux.json" \
             9671e947e319e3542d9f4d5889599ca372df3211a6169f4c73c81fa002853c8a "$shared/cli-resume.py" \
             91c617bd40dacf445e29bc143e2ce0c5ffca699be5cb17eddec9e903ead37a3f "$shared/releases.json" \
             15973b78998a4e396bbccacba313f1124653a9772b909eec53e67d745ef6c749 "$shared/stencil-signer.pem" \
@@ -80,7 +83,7 @@ jobs:
           printf 'OMP_544_NATIVE_SOURCE_ADMITTED %s %s %s\n' "$OMP_SOURCE_HEAD" "$OMP_SOURCE_TREE" "$OMP_SOURCE_PATCH" \
             | tee "$RUNNER_TEMP/omp544d-receipts/source.txt"
           /usr/bin/python3 -B "$shared/cli-resume.py" self-test | tee "$RUNNER_TEMP/omp544d-receipts/fixture.jsonl"
-      - name: Acquire the immutable signed official Linux CLI (no auth)
+      - name: Acquire the signed official Linux CLI with preverified public metadata (no auth)
         timeout-minutes: 3
         run: |
           set -euo pipefail

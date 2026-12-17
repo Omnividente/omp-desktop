@@ -25,8 +25,8 @@ PRODUCT_TREE = "2e92de0000b3d7dc72e8272146216b796ba96247"
 VERSION = "19.7.1"
 BRANCH = "refs/heads/dot/proof-544-linux-desktop"
 SHARED_HASH = "9671e947e319e3542d9f4d5889599ca372df3211a6169f4c73c81fa002853c8a"
+PROJECTION_SHA = "80c059e598805a5249e76c0ddfee1d6dc7752218caddb0cbf114c9460f81928b"
 DOWNLOADS = {
-    "release.json": ("release-api", f"https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v{VERSION}"),
     "SHA256SUMS.txt": ("checksums", f"https://github.com/can1357/oh-my-pi/releases/download/v{VERSION}/SHA256SUMS.txt"),
     "SHA256SUMS.txt.p7s": ("cms", f"https://github.com/can1357/oh-my-pi/releases/download/v{VERSION}/SHA256SUMS.txt.p7s"),
     "omp-linux-x64": ("binary", f"https://github.com/can1357/oh-my-pi/releases/download/v{VERSION}/omp-linux-x64"),
@@ -101,16 +101,58 @@ def bounded_download(deadline, url, target, maximum):
     raise ValueError("official-download-attempts-exhausted")
 
 
+def release_projection():
+    path = HERE/"release-v19.7.1-linux.json"
+    SHARE.verify_file(path, PROJECTION_SHA, max_bytes=2048)
+    data = json.loads(path.read_bytes())
+    require(set(data) == {"id", "tag_name", "html_url", "draft", "prerelease", "published_at", "assets"},
+            "unexpected-release-projection-fields")
+    rows = data["assets"]
+    require(isinstance(rows, list) and len(rows) == len(DOWNLOADS) and
+            all(isinstance(row, dict) and set(row) == {"name", "id", "size", "digest", "browser_download_url", "state"}
+                for row in rows), "unexpected-asset-projection-fields")
+    SHARE.trusted_release_metadata(data, VERSION, "linux")
+    require({row["name"] for row in rows} == set(DOWNLOADS) and
+            len({row["id"] for row in rows}) == len(rows) and all(row["id"] > 0 for row in rows),
+            "projected-asset-identities")
+    return data, {row["name"]: row for row in rows}
+
+
 def acquire(args):
     host = owned_runner(offline=False)
     out = args.asset_root.resolve(strict=True)
-    require(out.parent == host and out.name == "omp544d-bin" and not args.asset_root.is_symlink(),
-            "official-download-root-not-owned")
+    require(out.parent == host and out.name == "omp544d-bin" and not args.asset_root.is_symlink() and
+            out.is_dir() and not any(out.iterdir()), "official-download-root-not-owned-or-fresh")
     require(not any(k in os.environ for k in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
                                               "GITHUB_ENTERPRISE_TOKEN")), "download-inherited-token")
+    # Fixed public release metadata was read separately before this workflow.
+    # No release API request, authorization or credential transfer occurs here.
+    release, rows = release_projection()
+    pin, asset = SHARE.version_asset(VERSION, "linux")
+    cert = SHARE.HERE/"stencil-signer.pem"
+    SHARE.verify_file(cert, SHARE.SIGNER_FILE_HASH, max_bytes=4096)
+    emit("UPSTREAM_PUBLIC_RELEASE_PROJECTION_VERIFIED", version=VERSION, releaseId=release["id"],
+         publishedAt=release["published_at"], source="official-github-release-preflight",
+         projectionSha256=PROJECTION_SHA, assetIds={name: row["id"] for name,row in rows.items()})
     deadline = time.monotonic()+145
-    SHARE.curl_download = lambda url, target, maximum: bounded_download(deadline, url, target, maximum)
-    SHARE.acquire(VERSION, out)
+    def obtain(name, expected_hash):
+        row = rows[name]
+        target = out/name
+        bounded_download(deadline, row["browser_download_url"], target, row["size"])
+        SHARE.verify_file(target, expected_hash, max_bytes=row["size"], exact_bytes=row["size"])
+        return target
+    manifest = obtain("SHA256SUMS.txt", pin["checksums"])
+    cms = obtain("SHA256SUMS.txt.p7s", pin["cms"])
+    SHARE.verify_cms(manifest, cms, cert, "/usr/bin/openssl")
+    SHARE.check_manifest(manifest.read_bytes(), asset["name"], asset["sha256"])
+    emit("UPSTREAM_CMS_MANIFEST_VERIFIED", version=VERSION, releaseId=release["id"],
+         sourceCommit=pin["sourceCommit"], manifestSha256=pin["checksums"],
+         signerDerSha256=SHARE.SIGNER_DER_HASH)
+    binary = obtain(asset["name"], asset["sha256"])
+    binary.chmod(0o700)
+    emit("OFFICIAL_CLI_ASSET_VERIFIED", version=VERSION, releaseId=release["id"], tag=release["tag_name"],
+         assetId=rows[asset["name"]]["id"], asset=asset["name"], bytes=rows[asset["name"]]["size"],
+         sha256=asset["sha256"])
 
 
 def emit(result, **fields):
@@ -491,7 +533,9 @@ def native(a):
             re.fullmatch(r"[a-f0-9]{64}", a.desktop_sha) and actual_file_hash(app) == a.desktop_sha,
             "wrong-native-desktop-image")
     _, release = SHARE.version_asset(VERSION, "linux")
-    SHARE.verify_file(cli, release["sha256"], max_bytes=SHARE.MAX_BIN_BYTES, exact_bytes=release.get("bytes"))
+    _, assets = release_projection()
+    size = assets[release["name"]]["size"]
+    SHARE.verify_file(cli, release["sha256"], max_bytes=SHARE.MAX_BIN_BYTES, exact_bytes=size)
     for name in ("c", "f"):
         case = root/name
         case.mkdir(mode=0o700)
