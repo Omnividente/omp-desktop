@@ -12,7 +12,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-541-model-resume' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == 'aeb429311b1b18f125f107a033863e3aaee59b19' &&
+          github.event.before == '70ef0fe24866b25467ae290ae8a2526f8ac2a561' &&
           github.event.after == github.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -24,26 +24,29 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Admit exact proof, product, and synthetic fixture
         timeout-minutes: 2
         run: |
           set -euo pipefail
           base=75a734a2b41b06fa4285b868795459386a96d1cc
-          previous=aeb429311b1b18f125f107a033863e3aaee59b19
+          previous=70ef0fe24866b25467ae290ae8a2526f8ac2a561
+          cli_only=aeb429311b1b18f125f107a033863e3aaee59b19
           original=f8cb9c69ac39b6dac0c6b5435b9e719740982ecd
           workflow=.github/workflows/native-541-model-resume.yml
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Linux/X64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = 5eca1855fa2cf6d078e3775d95da8ade28359b69
-          test "$(git show -s --format=%P "$previous")" = "$original"
+          test "$(git rev-parse "$previous^{tree}")" = 2cb4c1328c66d1d9afe90d02445fd1336e992425
+          test "$(git show -s --format=%P "$previous")" = "$cli_only"
+          test "$(git rev-parse "$cli_only^{tree}")" = 5eca1855fa2cf6d078e3775d95da8ade28359b69
+          test "$(git show -s --format=%P "$cli_only")" = "$original"
           test "$(git rev-parse "$original^{tree}")" = 7a6bac57ebf474af7c396b8816be9213f94af4ab
           test "$(git show -s --format=%P "$original")" = "$base"
           test "$(git rev-parse "$base^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
-          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'M\t%s' "$workflow")"
           proof=.github/native-model-restore
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'M\t%s\n' "$proof/probe.py" "$workflow")"
           git diff --exit-code HEAD -- "$proof" .github/workflows/native-541-model-resume.yml
           mkdir -m 700 "$RUNNER_TEMP/omp541-receipts"
           bash "$proof/admit-source.sh"
@@ -185,6 +188,7 @@ jobs:
           bash "$proof/linux-offline.sh" /usr/bin/python3 -B "$proof/probe.py" \
             --cli "$OMP_541_CLI" --desktop "$OMP_541_DESKTOP" --desktop-sha "$OMP_541_DESKTOP_SHA" \
             --app-tree "$OMP_541_APP_TREE" --native-driver /usr/bin/WebKitWebDriver | tee "$receipt"
+          test "$(grep -c '^{"result":"OMP_541_NATIVE_PROCESS_ANCHORS"' "$receipt")" = 1
           test "$(grep -c '^{"result":"NATIVE_RESTORE_SAVED_VIEW"' "$receipt")" = 1
       - name: Archive only sanitized proof receipts
         if: always()
