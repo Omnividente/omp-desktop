@@ -24,7 +24,7 @@ import uuid
 REF = "refs/heads/dot/proof-541-windows-driver"
 EDGE = "131.0.2903.86"
 EDGE_SHA = "c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665"
-APP_TREE = "23e5b5ef75dae8c691393f4e16c9f7d61a61c8e6"
+APP_TREE = "98259a349d7cc460d99614931582d0933f366bc2"
 
 def require(ok, code):
     if not ok:
