@@ -1,7 +1,7 @@
-name: Hosted native PR 540 Linux held Enter retarget
+name: Native PR 540 on current base - Linux retarget and focus
 on:
   push:
-    branches: [dot/proof-v31-native]
+    branches: [dot/proof-540-combined-linux]
     paths: ['.github/workflows/native-v31-acceptance.yml']
 permissions:
   contents: read
@@ -9,106 +9,96 @@ jobs:
   exact:
     if: >-
       ${{ github.repository == 'Omnividente/omp-desktop' &&
-          github.ref == 'refs/heads/dot/proof-v31-native' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-540-combined-linux' && github.event_name == 'push' &&
           github.run_attempt == '1' && !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == 'c25b1d7e6b76bb5d8085bc0ea72d04bf08d316c1' && github.event.after == github.sha }}
+          github.event.before == '0599a7ddc38785551b06e792970f596fe5194e66' && github.event.after == github.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 23
     env:
-      OMP_PROOF_BASE: 75a734a2b41b06fa4285b868795459386a96d1cc
-      OMP_PROOF_APP_TREE: 917e6aea38bb3b8d7c4a840f303d2271d817a666
-      OMP_PROOF_PATCH_SHA256: 4f5015dc5944761ac1d3cbbeef519d9df17e702fc7f5868deb6fdbe29883fafd
+      OMP_PROOF_BASE: 5410a158e25b986e2082ed74adeeaa8877e4b858
+      OMP_PROOF_HEAD: 96429db73d9868aafca92358fab9510cc9d35c51
+      OMP_PROOF_APP_TREE: ae1cb99170733fea4258e696a8d11794f3416452
+      OMP_PROOF_PATCH_SHA256: e1bc4ca685ce3c03c94f3449de5b910834017ccba4fcda6a88a14090c2d8603c
       OMP_PROOF_LANGUAGE: ru
-      OMP_PROOF_PHASE: linux-540-retarget
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 7
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22.22.2'
-      - name: Admit exact source and isolate application build from fixture
+      - name: Admit current main and PR 540 head, isolate source from older proof checkout
         shell: bash
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_RUN_ATTEMPT" = github-hosted/Linux/X64/1
           test "$GITHUB_REPOSITORY" = Omnividente/omp-desktop
-          test "$GITHUB_REF" = refs/heads/dot/proof-v31-native
+          test "$GITHUB_REF" = refs/heads/dot/proof-540-combined-linux
           test "$GITHUB_EVENT_NAME" = push
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse "$OMP_PROOF_BASE^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
-          # One direct fast-forward from the already passed Linux focus-loss acceptance.
-          previous=c25b1d7e6b76bb5d8085bc0ea72d04bf08d316c1
-          checked=bb6c67debcf09425342776f6d00a3da655960792
-          original=48aa923cf4e17ec63618c4efaa1bafd3a5b1dde7
-          prior=954056cd5a00a6ae88405e047bc8f6de784b6178
-          earlier=0a3e2fdf585b2fecd62d684fa975b8979e7c7fae
+          test "$(node --version)" = v22.22.2
+          previous=0599a7ddc38785551b06e792970f596fe5194e66
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = b7403e0f172d9b0cd247de2991e6f95097ec0005
-          test "$(git show -s --format=%P "$previous")" = "$checked"
-          test "$(git rev-parse "$checked^{tree}")" = 2e37e3f583557554642fb679b6390633b53fbcd9
-          test "$(git show -s --format=%P "$checked")" = "$original"
-          test "$(git rev-parse "$original^{tree}")" = 7a07a31377a0ebbd7bc0157804caa8bce13a2539
-          test "$(git show -s --format=%P "$original")" = "$prior"
-          test "$(git rev-parse "$prior^{tree}")" = 1db03e9cdbdf976974685bf544d45fa26ad51c32
-          test "$(git show -s --format=%P "$prior")" = "$earlier"
-          test "$(git rev-parse "$earlier^{tree}")" = fabb0cb6bf5b497de0e680b2a62fc35cecde7fc0
-          test "$(git show -s --format=%P "$earlier")" = "$OMP_PROOF_BASE"
-          test "$(git diff --name-only --no-renames "$previous" HEAD)" = "$(cat <<'PATHS'
-          .github/native-v31/host.mjs
-          .github/native-v31/native-case.mjs
-          .github/native-v31/observe.mjs
-          .github/workflows/native-v31-acceptance.yml
+          test "$(git rev-parse "$previous^{tree}")" = 830e20b067d0af2caf3003096f5aa18b8a22ebfc
+          test "$(git cat-file commit "$previous" | sed -n 's/^parent //p')" = c25b1d7e6b76bb5d8085bc0ea72d04bf08d316c1
+          files=.github/native-v31
+          flow=.github/workflows/native-v31-acceptance.yml
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = \
+            "$(printf 'M\t%s\nM\t%s' "$files/native-case.mjs" "$flow")"
+          for path in "$files/native-case.mjs" "$flow"; do
+            test "$(git ls-tree HEAD "$path" | cut -d' ' -f1)" = 100644
+            test "$(git hash-object --no-filters "$path")" = "$(git rev-parse "HEAD:$path")"
+          done
+          test "$(git rev-parse "HEAD:$files/native-case.mjs")" = a7119dd9210dd99941793599934cd35865f76440
+          test -z "$(git status --porcelain --untracked-files=all --ignored -- "$files" "$flow")"
+
+          # The workflow checkout is the witness only. Fetch exactly the two live product refs.
+          base="$OMP_PROOF_BASE"
+          head="$OMP_PROOF_HEAD"
+          test "$(git ls-remote origin refs/heads/main refs/pull/540/head)" = \
+            "$(printf '%s\trefs/heads/main\n%s\trefs/pull/540/head' "$base" "$head")"
+          git fetch --no-tags --depth=1 origin refs/heads/main refs/pull/540/head
+          test "$(cut -f1 "$(git rev-parse --git-path FETCH_HEAD)" | LC_ALL=C sort)" = "$(printf '%s\n%s' "$base" "$head")"
+          test "$(git cat-file commit "$head" | sed -n 's/^parent //p')" = \
+            "$(printf '%s\n%s' 73c10c4e7d2de9c8da6e088e48958c6274217325 "$base")"
+          test "$(git rev-parse "$base^{tree}")" = 98259a349d7cc460d99614931582d0933f366bc2
+          test "$(git rev-parse "$head^{tree}")" = "$OMP_PROOF_APP_TREE"
+          test "$(git diff --name-only --no-renames "$base" "$head")" = "$(cat <<'PATHS'
           DESIGN.md
+          src/App.css
           src/App.test.tsx
+          src/App.tsx
           src/ProjectSwitcher.tsx
+          src/i18n.ts
+          src/projectShortcutInput.ts
+          src/uiUtils.test.ts
+          src/uiUtils.ts
           PATHS
           )"
+          git diff --exit-code "$previous" "$head" -- src/ProjectSwitcher.tsx src/projectShortcutInput.ts
+          git diff --exit-code "$base" "$head" -- .github package.json package-lock.json src-tauri
           here="$(mktemp -d "$RUNNER_TEMP/omp-v31-source.XXXXXX")"
-          git diff --binary --full-index --no-renames "$OMP_PROOF_BASE" HEAD -- . \
-            ':(exclude).github/workflows/native-v31-acceptance.yml' \
-            ':(exclude).github/native-v31/**' > "$here/app.patch"
+          git diff --binary --full-index --no-renames "$base" "$head" > "$here/app.patch"
           printf '%s  %s\n' "$OMP_PROOF_PATCH_SHA256" "$here/app.patch" | sha256sum --check
           (
             export GIT_INDEX_FILE="$here/source.index"
-            git read-tree "$OMP_PROOF_BASE"
+            git read-tree "$base"
             git apply --cached "$here/app.patch"
             test "$(git write-tree)" = "$OMP_PROOF_APP_TREE"
           )
-          test "$(git diff --name-only "$previous" "$OMP_PROOF_APP_TREE" -- . \
-            ':(exclude).github/workflows/native-v31-acceptance.yml' \
-            ':(exclude).github/native-v31/**')" = "$(printf '%s\n' DESIGN.md src/App.test.tsx src/ProjectSwitcher.tsx)"
-          # Only the dialog action, its tests and design differ from pre-guard V3.1.
-          test "$(git diff --name-only "$earlier" "$OMP_PROOF_APP_TREE" -- . \
-            ':(exclude).github/workflows/native-v31-acceptance.yml' \
-            ':(exclude).github/native-v31/**')" = "$(printf '%s\n' DESIGN.md src/App.test.tsx src/ProjectSwitcher.tsx src/projectShortcutInput.ts)"
-          git diff --exit-code "$OMP_PROOF_BASE" "$OMP_PROOF_APP_TREE" -- \
-            .github/release-notes/v0.11.6.md package.json package-lock.json \
-            src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
-          test "$(git diff --name-only "$OMP_PROOF_APP_TREE" HEAD)" = "$(cat <<'PATHS'
-          .github/native-v31/host.mjs
-          .github/native-v31/inert-gtk.py
-          .github/native-v31/native-case.mjs
-          .github/native-v31/observe.mjs
-          .github/native-v31/omp-receiver.cs
-          .github/native-v31/omp-receiver.py
-          .github/native-v31/posix-counter-control.py
-          .github/native-v31/windows-launcher-only.mjs
-          .github/native-v31/windows-launcher-same-job.ps1
-          .github/workflows/native-v31-acceptance.yml
-          PATHS
-          )"
+          printf 'LINUX540_ADMISSION productHead=%s proofTree=%s\n' "$head" "$(git rev-parse 'HEAD^{tree}')"
           mkdir "$here/app"
           git archive "$OMP_PROOF_APP_TREE" | tar -xf - -C "$here/app"
+          GIT_INDEX_FILE="$here/source.index" git --work-tree="$here/app" diff --exit-code --no-ext-diff --
           git ls-tree -r --name-only -z "$OMP_PROOF_APP_TREE" > "$here/source-paths.nul"
           (cd "$here/app"; xargs -0 sha256sum < "$here/source-paths.nul") > "$here/source-files.sha256"
           for f in host observe native-case; do node --check ".github/native-v31/$f.mjs"; done
-          /usr/bin/python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/native-v31/inert-gtk.py").read_text())'
+          /usr/bin/python3 -c 'import ast,pathlib; [ast.parse(p.read_text()) for p in pathlib.Path(".github/native-v31").glob("*.py")]'
           printf 'OMP_PROOF_BUILD_ROOT=%s\n' "$here" >> "$GITHUB_ENV"
           printf 'APP_CHECKOUT %s %s %s\n' "$OMP_PROOF_BASE" "$OMP_PROOF_APP_TREE" "$OMP_PROOF_PATCH_SHA256"
       - name: Admit Linux native dependencies and prove raw PTY harness separately
-        timeout-minutes: 4
+        timeout-minutes: 6
         shell: bash
         run: |
           set -euo pipefail
@@ -169,11 +159,15 @@ jobs:
           printf 'APP_BINARY_SHA256 %s\n' "$digest"
       - name: WebKitGTK owned held Enter retarget and real PTY
         shell: bash
+        timeout-minutes: 3
         env:
+          OMP_PROOF_PHASE: linux-540-retarget
           OMP_PROOF_CAPTURE_DIR: ${{ runner.temp }}/omp540-owned-result
         run: |
           set -euo pipefail
           umask 077
+          printf '%s  %s\n' "$OMP_PROOF_BINARY_SHA256" "$OMP_PROOF_BINARY" | sha256sum --check
+          test -z "$(git status --porcelain --untracked-files=all --ignored -- .github/native-v31)"
           OMP_PROOF_X11_DIR="$(realpath "$(mktemp -d "$RUNNER_TEMP/omp-v31-xvfb.XXXXXX")")"
           export OMP_PROOF_X11_DIR
           : > "$OMP_PROOF_X11_DIR/Xauthority"
@@ -183,7 +177,8 @@ jobs:
             manager=$!
             trap "kill $manager 2>/dev/null || true" EXIT
             node .github/native-v31/native-case.mjs
-          '
+          ' | tee "$OMP_PROOF_X11_DIR/witness.log"
+          test "$(grep -c '^NATIVE_V31_540_LINUX_PASS {' "$OMP_PROOF_X11_DIR/witness.log")" = 1
       - name: Keep only a synthetic app chooser crop when available
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -192,3 +187,24 @@ jobs:
           path: ${{ runner.temp }}/omp540-owned-result/chooser.png
           if-no-files-found: ignore
           retention-days: 7
+      - name: WebKitGTK blur and outside release on a separate display, profile and PTY
+        shell: bash
+        timeout-minutes: 3
+        env:
+          OMP_PROOF_PHASE: linux-focus-continuation
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s  %s\n' "$OMP_PROOF_BINARY_SHA256" "$OMP_PROOF_BINARY" | sha256sum --check
+          test -z "$(git status --porcelain --untracked-files=all --ignored -- .github/native-v31)"
+          OMP_PROOF_X11_DIR="$(realpath "$(mktemp -d "$RUNNER_TEMP/omp-v31-xvfb.XXXXXX")")"
+          export OMP_PROOF_X11_DIR
+          : > "$OMP_PROOF_X11_DIR/Xauthority"
+          /usr/bin/xvfb-run -a -f "$OMP_PROOF_X11_DIR/Xauthority" -s '-screen 0 1600x1000x24 -nolisten tcp' \
+            /usr/bin/dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/native-v31/native-case.mjs
+          ' | tee "$OMP_PROOF_X11_DIR/witness.log"
+          test "$(grep -c '^NATIVE_V31_LINUX_FOCUS_CONTINUATION {' "$OMP_PROOF_X11_DIR/witness.log")" = 1

@@ -7,9 +7,10 @@ import {fileURLToPath} from "node:url"
 import {constants} from "node:fs"
 import {windows,ensure,bounded,pause,PS,winHost,linuxHost,observe} from "./host.mjs"
 
-const expectedBase="75a734a2b41b06fa4285b868795459386a96d1cc"
-const expectedTree="917e6aea38bb3b8d7c4a840f303d2271d817a666"
-const expectedPatch="4f5015dc5944761ac1d3cbbeef519d9df17e702fc7f5868deb6fdbe29883fafd"
+const expectedBase="5410a158e25b986e2082ed74adeeaa8877e4b858"
+const expectedHead="96429db73d9868aafca92358fab9510cc9d35c51"
+const expectedTree="ae1cb99170733fea4258e696a8d11794f3416452"
+const expectedPatch="e1bc4ca685ce3c03c94f3449de5b910834017ccba4fcda6a88a14090c2d8603c"
 const optionalMode=process.env.OMP_PROOF_PHASE || "native"
 const focusContinuation=optionalMode==="linux-focus-continuation"
 const retarget=optionalMode==="linux-540-retarget"
@@ -524,7 +525,7 @@ async function runCase(language,origin,tmp,windowsPrefs){
       await expectProjects(markC,2)
       await afterNoProfile()
       console.log("NATIVE_V31_540_LINUX_PASS",JSON.stringify({
-        engine:host.engine,appTree:expectedTree,binarySha256:process.env.OMP_PROOF_BINARY_SHA256,
+        engine:host.engine,appHead:expectedHead,appTree:expectedTree,binarySha256:process.env.OMP_PROOF_BINARY_SHA256,
         before:"A",heldAt:"B-action",retargetedTo:"search",filtered:"C",
         inference:{"beforeRelease":"A","afterRelease":"A","fresh":"C"},eventProof,
         samePid:true,unexpectedBytes:0,deliberateCR:1,historyUnchanged:true,
@@ -771,9 +772,8 @@ async function runCase(language,origin,tmp,windowsPrefs){
     ensure(await sizeLog()===ptyFitBefore,"navigation causes native PTY resize")
     if(focusContinuation){
       console.log("NATIVE_V31_LINUX_FOCUS_CONTINUATION",JSON.stringify({
-        engine:host.engine,language,appTree:expectedTree,binarySha256:process.env.OMP_PROOF_BINARY_SHA256,grid:ptyGrid,
-        priorObserved:{run:49822146755,job:153507163534,reexecuted:false,
-          binarySha256:"7e83db153aa2b8cbf394b98725a53ff64e86495d772fcdf98467be75c16e43e5"},
+        engine:host.engine,language,appHead:expectedHead,appTree:expectedTree,
+        binarySha256:process.env.OMP_PROOF_BINARY_SHA256,grid:ptyGrid,
         runtime:"synthetic-receiver",advertisedVersion:"19.7.0",officialCli:false,windows:false,
         blur:blur.receipt,outside:outside.receipt,deliberateCRTotal:2,
         historyUnchanged:true,nonNavigationPreferencesUnchanged:true
@@ -799,12 +799,13 @@ async function runCase(language,origin,tmp,windowsPrefs){
 async function main(){
   ensure(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github-hosted"&&
     process.env.GITHUB_REPOSITORY==="Omnividente/omp-desktop"&&
-    process.env.GITHUB_REF==="refs/heads/dot/proof-v31-native"&&process.env.GITHUB_EVENT_NAME==="push",
+    process.env.GITHUB_REF==="refs/heads/dot/proof-540-combined-linux"&&process.env.GITHUB_EVENT_NAME==="push",
     "Only admitted isolated hosted proof branch")
-  ensure(process.env.OMP_PROOF_BASE===expectedBase&&process.env.OMP_PROOF_APP_TREE===expectedTree&&
+  ensure(process.env.OMP_PROOF_BASE===expectedBase&&process.env.OMP_PROOF_HEAD===expectedHead&&
+    process.env.OMP_PROOF_APP_TREE===expectedTree&&
     process.env.OMP_PROOF_PATCH_SHA256===expectedPatch,"wrong exact source admission")
-  ensure(optionalMode==="linux-540-retarget"&&process.platform==="linux",
-    "only targeted Linux PR 540 proof")
+  ensure((retarget||focusContinuation)&&process.platform==="linux",
+    "only Linux PR 540 retarget and focus proofs")
   const language=process.env.OMP_PROOF_LANGUAGE
   ensure(language in labels,"unsupported test locale")
   const tmp=await realpath(process.env.RUNNER_TEMP)
