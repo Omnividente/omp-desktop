@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""Windows-specific WebView2 launch and owned-process checks; the DOM and CLI witnesses are shared."""
+import argparse
+import ctypes as C
+from ctypes import wintypes as W
+from contextlib import contextmanager
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import subprocess as sp
+import sys
+import time
+import urllib.error
+import urllib.request as ur
+import uuid
+
+REF = "refs/heads/dot/proof-541-windows-driver"
+EDGE = "131.0.2903.86"
+EDGE_SHA = "c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665"
+APP_TREE = "23e5b5ef75dae8c691393f4e16c9f7d61a61c8e6"
+
+def require(ok, code):
+    if not ok:
+        raise ValueError(code)
+
+def emit(result, **fields):
+    print(json.dumps({"result":result, **fields}, separators=(",",":")), flush=True)
+
+def wait_for(code, fn, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(0.12)
+    raise ValueError(code)
+
+def bind(dll, name, result, *args):
+    method = getattr(dll, name)
+    method.restype, method.argtypes = result, args
+    return method
+
+def listeners_from_table(data, family):
+    fmt = struct.Struct("<IIIIII" if family == 2 else "<16sII16sIIII")
+    n, = struct.unpack_from("<I", data)
+    require(4 + n * fmt.size <= len(data), "tcp-listener-table-malformed")
+    rows = []
+    for i in range(n):
+        row = fmt.unpack_from(data, 4 + i * fmt.size)
+        if family == 2:
+            state, addr, port, _, _, pid = row
+            addr = addr.to_bytes(4,"little")
+        else:
+            addr, _, port, _, _, _, state, pid = row
+        if state == 2:
+            rows.append((ipaddress.ip_address(addr),socket.ntohs(port & 65535),pid))
+    return rows
+
+def owns_local_listener(rows, port, pid):
+    def local(addr):
+        return addr.is_loopback or (getattr(addr,"ipv4_mapped",None) is not None and addr.ipv4_mapped.is_loopback)
+    ours = [(addr,n) for addr,n,owner in rows if owner == pid]
+    require(all(local(addr) for addr,_ in ours), "driver-listening-outside-loopback")
+    require(all(owner == pid for addr,n,owner in rows if n == port and (addr.is_unspecified or local(addr))),
+            "driver-loopback-owner-mismatch")
+    return (ipaddress.ip_address("127.0.0.1"),port) in ours
+
+class ProcessEntry(C.Structure):
+    _fields_ = [
+        ("size",W.DWORD),("usage",W.DWORD),("pid",W.DWORD),("heap",C.c_size_t),
+        ("module",W.DWORD),("threads",W.DWORD),("parent",W.DWORD),
+        ("base_priority",W.LONG),("flags",W.DWORD),("name",W.WCHAR * 260),
+    ]
+
+class Native:
+    def __init__(self):
+        k = C.WinDLL("kernel32",use_last_error=True)
+        self.snapshot = bind(k,"CreateToolhelp32Snapshot",W.HANDLE,W.DWORD,W.DWORD)
+        self.first = bind(k,"Process32FirstW",W.BOOL,W.HANDLE,C.POINTER(ProcessEntry))
+        self.next = bind(k,"Process32NextW",W.BOOL,W.HANDLE,C.POINTER(ProcessEntry))
+        self.close = bind(k,"CloseHandle",W.BOOL,W.HANDLE)
+        self.open = bind(k,"OpenProcess",W.HANDLE,W.DWORD,W.BOOL,W.DWORD)
+        self.image = bind(k,"QueryFullProcessImageNameW",W.BOOL,W.HANDLE,W.DWORD,W.LPWSTR,C.POINTER(W.DWORD))
+        self.times = bind(k,"GetProcessTimes",W.BOOL,W.HANDLE,*([C.POINTER(W.FILETIME)]*4))
+        self.alive = bind(k,"WaitForSingleObject",W.DWORD,W.HANDLE,W.DWORD)
+        ip = C.WinDLL("iphlpapi",use_last_error=True)
+        self.tcp = bind(ip,"GetExtendedTcpTable",W.DWORD,C.c_void_p,C.POINTER(W.DWORD),W.BOOL,W.DWORD,C.c_int,W.DWORD)
+        v = C.WinDLL("version",use_last_error=True)
+        self.vsize = bind(v,"GetFileVersionInfoSizeW",W.DWORD,W.LPCWSTR,C.POINTER(W.DWORD))
+        self.vread = bind(v,"GetFileVersionInfoW",W.BOOL,W.LPCWSTR,W.DWORD,W.DWORD,C.c_void_p)
+        self.vquery = bind(v,"VerQueryValueW",W.BOOL,C.c_void_p,W.LPCWSTR,C.POINTER(C.c_void_p),C.POINTER(W.UINT))
+
+    def processes(self):
+        handle=self.snapshot(2,0)
+        require(handle not in (None,C.c_void_p(-1).value),"process-snapshot-unavailable")
+        try:
+            row=ProcessEntry()
+            row.size=C.sizeof(row)
+            found={}
+            require(self.first(handle,C.byref(row)),"process-snapshot-empty")
+            while True:
+                found[row.pid]=(row.parent,row.name.casefold())
+                if not self.next(handle,C.byref(row)):
+                    break
+            require(C.get_last_error()==18,"process-snapshot-incomplete")
+            return found
+        finally:
+            self.close(handle)
+
+    def anchor(self,pid,parent,role,expected=None):
+        require(type(pid) is int and pid>0,"invalid-"+role+"-pid")
+        before=self.processes().get(pid)
+        require(before and before[0]==parent,role+"-parent-mismatch")
+        handle=self.open(0x00101000,False,pid)
+        require(handle and handle!=C.c_void_p(-1).value,role+"-process-unavailable")
+        try:
+            require(self.alive(handle,0)==258,role+"-process-not-live")
+            cap=W.DWORD(32768)
+            name=C.create_unicode_buffer(cap.value)
+            require(self.image(handle,0,name,C.byref(cap)),role+"-image-unavailable")
+            image=Path(name.value)
+            if expected is not None:
+                require(image.samefile(expected),role+"-exact-image-mismatch")
+            times=[W.FILETIME() for _ in range(4)]
+            require(self.times(handle,*(C.byref(t) for t in times)),role+"-creation-time-unavailable")
+            creation=times[0].dwHighDateTime<<32 | times[0].dwLowDateTime
+            require(creation>0 and self.alive(handle,0)==258 and self.processes().get(pid)==before,
+                    role+"-process-changed")
+            return (pid,creation,image)
+        finally:
+            self.close(handle)
+
+    def webview_product_version(self, module):
+        size=self.vsize(str(module),None)
+        require(0<size<=65536,"webview-version-resource-missing")
+        data=C.create_string_buffer(size)
+        require(self.vread(str(module),0,size,data),"webview-version-resource-unreadable")
+        dest=C.c_void_p()
+        length=W.UINT()
+        require(self.vquery(data,"\\",C.byref(dest),C.byref(length)) and dest.value and length.value>=52,
+                "webview-fixed-version-unreadable")
+        sig,_,_,_,ms,ls=struct.unpack_from("<IIIIII",C.string_at(dest.value,24))
+        require(sig==0xfeef04bd,"webview-fixed-version-invalid")
+        return ".".join(map(str,(ms>>16,ms&65535,ls>>16,ls&65535)))
+
+    def listeners(self):
+        rows=[]
+        for family in (2,23):
+            size=W.DWORD()
+            require(self.tcp(None,C.byref(size),False,family,3,0)==122,"tcp-listener-size-unavailable")
+            for _ in range(4):
+                require(4<=size.value<=1048576,"tcp-listener-table-too-large")
+                data=C.create_string_buffer(size.value)
+                status=self.tcp(data,C.byref(size),False,family,3,0)
+                if status==0:
+                    rows.extend(listeners_from_table(data.raw[:size.value],family))
+                    break
+                require(status==122,"tcp-listener-table-unavailable")
+            else:
+                raise ValueError("tcp-listener-table-changing")
+        return rows
+
+    def owned_app(self,driver,expected):
+        pids=[pid for pid,(parent,name) in self.processes().items()
+              if parent==driver and name==expected.name.casefold()]
+        require(len(pids)<=1,"driver-launched-ambiguous-app")
+        return self.anchor(pids[0],driver,"app",expected) if pids else None
+
+    def owned_browser(self,app,precise_pid=None):
+        pids=[pid for pid,(parent,name) in self.processes().items()
+              if parent==app and name=="msedgewebview2.exe" and (precise_pid is None or pid==precise_pid)]
+        for pid in sorted(pids):
+            row=self.anchor(pid,app,"webview")
+            if row[2].name.casefold()=="msedgewebview2.exe" and self.webview_product_version(row[2])==EDGE:
+                return row
+        return None
+
+class NoRedirect(ur.HTTPRedirectHandler):
+    def redirect_request(self,*_args,**_kwargs):
+        return None
+
+OPENER=ur.build_opener(ur.ProxyHandler({}),NoRedirect())
+
+def w3c(port,method,path,body=None,timeout=4):
+    data=None if body is None else json.dumps(body,separators=(",",":")).encode()
+    req=ur.Request(f"http://127.0.0.1:{port}"+path,method=method,data=data,headers={"Content-Type":"application/json"})
+    try:
+        with OPENER.open(req,timeout=timeout) as response:
+            payload=response.read(65537)
+        require(len(payload)<=65536,"driver-response-too-large")
+        val=json.loads(payload).get("value")
+        require(not (isinstance(val,dict) and val.get("error")),"driver-response-error")
+        return val
+    except urllib.error.HTTPError as ex:
+        try:
+            body=ex.read(4096).lower()
+            family=next((x for x in ("devtoolsactiveport","session not created","user data","disconnected","version",
+                                   "binary","cannot find","timeout") if x.encode() in body),"unknown")
+        except OSError:
+            family="unknown"
+        emit("WIN541_DRIVER_HTTP_INCOMPLETE",httpStatus=ex.code,category=family)
+        raise ValueError("driver-http-status") from None
+
+def caps_for(exe,udf):
+    # Same direct Windows capabilities used by upstream tauri-driver; no attach or debugger address.
+    return {"browserName":"webview2","ms:edgeChromium":True,"ms:edgeOptions":{
+        "binary":str(exe),"args":[],"webviewOptions":{"userDataFolder":str(udf)}}}
+
+@contextmanager
+def webview_session(native,driver,app,root,env,mode,shared):
+    require(shared.actual_file_hash(driver)==EDGE_SHA and driver.stat().st_size==17870408,"driver-recheck-failed")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0))
+        port=sock.getsockname()[1]
+    with (root/"driver.private.log").open("xb") as log, shared.process(
+            [driver,f"--port={port}"],cwd=root,env=env,stdin=sp.DEVNULL,stdout=log,stderr=sp.STDOUT,
+            creationflags=sp.CREATE_NO_WINDOW) as child:
+        def ready():
+            require(child.poll() is None,"driver-exited-before-ready")
+            if not owns_local_listener(native.listeners(),port,child.pid):
+                return False
+            try:
+                status=w3c(port,"GET","/status",timeout=1)
+                return isinstance(status,dict) and status.get("ready") is True
+            except OSError:
+                return False
+        wait_for("owned-driver-not-ready",ready,12)
+        emit("WIN541_DRIVER_LISTENER_OWNED",mode=mode,driverPid=child.pid,loopbackOnly=True)
+        val=w3c(port,"POST","/session",
+                {"capabilities":{"alwaysMatch":caps_for(app,root/"webview2")}},timeout=30)
+        require(isinstance(val,dict),"driver-session-response-invalid")
+        sid=val.get("sessionId")
+        require(isinstance(sid,str) and re.fullmatch(r"[a-zA-Z0-9-]{1,128}",sid),"driver-session-id-unavailable")
+        try:
+            caps=val.get("capabilities")
+            require(isinstance(caps,dict) and caps.get("browserVersion")==EDGE and
+                    str(caps.get("browserName","")).casefold() in ("webview2","microsoftedge"),
+                    "driver-session-runtime-capability-mismatch")
+            snapshot=wait_for("driver-did-not-launch-exact-app",lambda:native.owned_app(child.pid,app),8)
+            emit("WIN541_DRIVER_DIRECT_WEBVIEW_SESSION",mode=mode,driverPid=child.pid,appPid=snapshot[0],
+                 runtime=EDGE,productProof=False)
+            yield port,sid,child.pid,snapshot
+        finally:
+            try: w3c(port,"DELETE",f"/session/{sid}",timeout=4)
+            except (OSError,ValueError): pass
+
+def allowed_host():
+    env=os.environ
+    require(sys.platform=="win32" and struct.calcsize("P")==8 and sys.version_info>=(3,11)
+            and {key:env.get(key) for key in ("GITHUB_ACTIONS","RUNNER_ENVIRONMENT","RUNNER_OS","RUNNER_ARCH",
+                   "GITHUB_REPOSITORY","GITHUB_REF","GITHUB_EVENT_NAME","GITHUB_RUN_ATTEMPT")}=={
+             "GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted","RUNNER_OS":"Windows","RUNNER_ARCH":"X64",
+             "GITHUB_REPOSITORY":"Omnividente/omp-desktop","GITHUB_REF":REF,"GITHUB_EVENT_NAME":"push","GITHUB_RUN_ATTEMPT":"1"},
+            "windows-disposable-host-required")
+    p=Path(env["RUNNER_TEMP"]).resolve(strict=True)
+    require(p.is_dir(),"runner-temp-not-directory")
+    return p
+
+def clean_test_env(root,fixture,cli,guard,shared):
+    # Only operating-system names are inherited; no GitHub tokens, credentials or user provider settings.
+    env=shared.clean_env(root,fixture,cli,guard)
+    for k in ("PATH","DISPLAY","XAUTHORITY"):
+        env.pop(k,None)
+    system=Path(env["SystemRoot"]).resolve(strict=True)
+    env.update(PATH=f"{system / 'System32'};{system}",MSEDGEDRIVER_TELEMETRY_OPTOUT="1",
+               TAURI_AUTOMATION="true",TAURI_WEBVIEW_AUTOMATION="true",
+               OMP_541_OWNED_WEBVIEW=str(root/"webview2"))
+    return env
+
+def smoke(temp,a,native,shared):
+    root=temp/("win541-smoke-"+uuid.uuid4().hex)
+    root.mkdir()
+    host=(temp/"omp541-wv2-smoke"/"OwnedWebView.exe").resolve(strict=True)
+    require(host.is_file() and shared.actual_file_hash(host)==a.application_sha,"wrong-small-host")
+    driver=(temp/"omp541-reviewed-driver"/"msedgedriver.exe").resolve(strict=True)
+    with shared.Trap() as local, shared.Trap() as proxy:
+        fixture=shared.generate(root,local.port,witness=False)
+        env=clean_test_env(root,fixture,host,proxy,shared)
+        env["OMP_541_DRIVER_SMOKE"]="1"
+        with webview_session(native,driver,host,root,env,"smoke",shared) as (port,sid,_,app):
+            script="const p=document.querySelector('#dot-proof'); return p ? [p.textContent,p.dataset.engine,Number(p.dataset.browserPid)] : null"
+            row=wait_for("owned-webview-sentinel-missing",
+                         lambda:w3c(port,"POST",f"/session/{sid}/execute/sync",{"script":script,"args":[]}),8)
+            require(isinstance(row,list) and len(row)==3 and row[:2]==["owned-webview-sentinel",EDGE] and
+                    type(row[2]) is int and row[2]>0,"owned-webview-sentinel-invalid")
+            browser=wait_for("owned-webview-browser-pid-unavailable",lambda:native.owned_browser(app[0],row[2]),8)
+            emit("WIN541_WEBVIEW2_PREFLIGHT_PASS",runtime=EDGE,appPid=app[0],webviewPid=browser[0],
+                 directLaunch=True,nativeDom=True,productProof=False,manualInput=False)
+
+def check_windows_cli(cli, fixture, env, shared):
+    digest=shared.validate_cli(cli)
+    out,status=shared.exec_captured([str(cli),"--version"],fixture,env,12,8192)
+    exact=status["stdoutBytes"]==len(out) and out in (b"omp/19.7.0\n",b"omp/19.7.0\r\n")
+    emit("WIN541_OFFICIAL_CLI_VERSION_OBSERVATION",**status,exactVersion=exact,cliSha256=digest)
+    require(status["execStatus"]=="exit" and status["exitCode"]==0 and exact,
+            "exact-windows-cli-version-not-observed")
+    return digest
+
+def cli_preflight(temp,a,_native,shared):
+    require(a.cli is not None,"native-cli-missing")
+    cli=Path(a.cli).resolve(strict=True)
+    require(cli.is_relative_to(temp),"native-cli-unowned")
+    root=temp/("win541-cli-"+uuid.uuid4().hex)
+    root.mkdir()
+    with shared.Trap() as provider,shared.Trap() as proxy:
+        fixture=shared.generate(root,provider.port,witness=False)
+        env=clean_test_env(root,fixture,cli,proxy,shared)
+        digest=check_windows_cli(cli,fixture,env,shared)
+        shared.get_catalog(cli,fixture,env)
+        require(provider.connections==0,"unexpected-synthetic-provider-contact")
+        emit("WIN541_OFFICIAL_CLI_PREFLIGHT_PASS",cli="19.7.0",cliSha256=digest,
+             syntheticSelectors=2,productProof=False,nativePty=False,osWideEgressProven=False)
+
+def supervised_cli_anchors(native, runtime_pid, app, official_cli):
+    # The pinned 19.7.0 Windows TUI/TTY path uses Bun.spawn with inherited
+    # stdio: Desktop owns the exact CLI supervisor, which owns the exact TUI.
+    require(type(runtime_pid) is int and runtime_pid>0,"invalid-cli-runtime-pid")
+    runtime_process=native.processes().get(runtime_pid)
+    require(runtime_process is not None,"cli-runtime-process-unavailable")
+    launcher_pid=runtime_process[0]
+    require(type(launcher_pid) is int and launcher_pid>0 and
+            len({app[0],launcher_pid,runtime_pid})==3,"cli-supervised-chain-required")
+    launcher=native.anchor(launcher_pid,app[0],"cli-launcher",official_cli)
+    runtime=native.anchor(runtime_pid,launcher_pid,"cli-runtime",official_cli)
+    require(app[1]<=launcher[1]<=runtime[1],"cli-supervised-creation-order-invalid")
+    require(native.anchor(launcher_pid,app[0],"cli-launcher",official_cli)==launcher,
+            "cli-launcher-identity-changed-during-read")
+    return launcher,runtime
+
+def native_product(temp,a,native,shared):
+    root=temp/("win541-product-"+uuid.uuid4().hex)
+    root.mkdir()
+    require(a.cli is not None and a.application is not None and a.app_tree==APP_TREE,"native-inputs-missing")
+    cli=Path(a.cli).resolve(strict=True)
+    app=Path(a.application).resolve(strict=True)
+    require(cli.is_relative_to(temp) and app.is_relative_to(temp) and app.name=="omp-desktop.exe" and
+            shared.actual_file_hash(app)==a.application_sha,"wrong-exact-native-app")
+    driver=(temp/"omp541-reviewed-driver"/"msedgedriver.exe").resolve(strict=True)
+    with shared.Trap() as provider, shared.Trap() as proxy:
+        fixture=shared.generate(root,provider.port,witness=True)
+        env=clean_test_env(root,fixture,cli,proxy,shared)
+        cli_sha=check_windows_cli(cli,fixture,env,shared)
+        shared.desktop_profile(root,fixture,cli)
+        with webview_session(native,driver,app,root,env,"desktop",shared) as (port,sid,driver_pid,first_app):
+            js=(Path(a.shared)/"dom-witness.js").read_text(encoding="utf-8")
+            def dom(phase):
+                v=w3c(port,"POST",f"/session/{sid}/execute/sync",{"script":js,"args":[phase,shared.TITLE]})
+                require(isinstance(v,dict) and not v.get("error"),"desktop-dom-"+phase)
+                return v
+            ready=wait_for("exact-desktop-resume-row-unavailable",lambda:(v if (v:=dom("ready")).get("ready") else None),18)
+            require(ready.get("expectedOrigin") and "AppleWebKit/" in ready.get("ua","") and
+                    "Chrome/" in ready.get("ua",""),"desktop-webview2-origin-or-ua-mismatch")
+            browser=wait_for("desktop-webview2-runtime-image-missing",lambda:native.owned_browser(first_app[0]),8)
+            emit("WIN541_DESKTOP_RESUME_READY",appTree=APP_TREE,appSha256=a.application_sha,
+                 appPid=first_app[0],webviewPid=browser[0],runtime=EDGE)
+            require(dom("resume").get("clicked")==1,"resume-click-not-once")
+            cli_row=wait_for("native-startup-witness-missing",lambda:shared.cli_receipt(root,fixture,cli,app),45)
+            require(cli_row["appPid"]==first_app[0],"desktop-witness-app-mismatch")
+            launcher,runtime=supervised_cli_anchors(native,cli_row["pid"],first_app,cli)
+            emit("WIN541_OWNED_CONPTY_ANCHOR",driverPid=driver_pid,appPid=first_app[0],
+                 cliLauncherPid=launcher[0],cliRuntimePid=runtime[0],appCreation=first_app[1],
+                 cliLauncherCreation=launcher[1],cliRuntimeCreation=runtime[1],
+                 ttyStdin=True,ttyStdout=True,exactVendoredConPty=True,normalWindowsSupervisor=True)
+            act=wait_for("native-activation-append-missing",lambda:shared.read_suffix(fixture),12)
+            require(cli_row["leaf"] in (fixture["originalLeaf"],act["activationId"]),"witness-unexpected-branch-leaf")
+            def saved():
+                v=dom("observe")
+                require(v.get("clickCount")==1,"multiple-resume-clicks")
+                return v["snapshot"] if shared.judge_display(v.get("snapshot"),v.get("states",[]),"candidate") else None
+            first=wait_for("native-saved-view-not-observed",saved,15)
+            time.sleep(0.35)
+            require(saved()==first and shared.cli_receipt(root,fixture,cli,app)==cli_row and
+                    shared.read_suffix(fixture)==act,"startup-state-did-not-stabilize")
+            require(native.anchor(first_app[0],driver_pid,"app",app)==first_app and
+                    supervised_cli_anchors(native,runtime[0],first_app,cli)==(launcher,runtime) and
+                    native.owned_browser(first_app[0],browser[0])==browser,"native-process-identity-did-not-stabilize")
+            require(provider.connections==0,"unexpected-synthetic-provider-contact")
+            emit("WIN541_WINDOWS_RESTORE_PASS",appTree=APP_TREE,appSha256=a.application_sha,cliSha256=cli_sha,
+                 runtime=EDGE,cli="19.7.0",realConPty=True,realWebView2=True,ownedProcesses=True,normalWindowsSupervisor=True,
+                 sameSessionFile=True,oneResumeClick=True,syntheticHistoryBytes=fixture["historyLen"],
+                 model=shared.NEW,effort="high",appHintSavedNotLive=True,sidebarSavedMarker=True,
+                 modelChoiceEnabled=True,providerPinDisabled=True,effortControlDisabled=True,
+                 activationAppended=True,liveSelectorRecords=0,explicitLaunchOverride=False,
+                 syntheticProviderConnections=0,localProxyConnectionAttempts=proxy.connections,
+                 osWideEgressProven=False,manualInput=False)
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--phase",choices=("smoke","cli","product"),required=True)
+    parser.add_argument("--shared",type=Path,required=True)
+    parser.add_argument("--cli",type=Path)
+    parser.add_argument("--application",type=Path)
+    parser.add_argument("--application-sha")
+    parser.add_argument("--app-tree")
+    a=parser.parse_args()
+    stage="host"
+    try:
+        temp=allowed_host()
+        stage="checked-fixture"
+        require(a.shared.resolve(strict=True)==temp/"omp541-linux-witness","unexpected-shared-witness-root")
+        sys.path.insert(0,str(a.shared))
+        import probe as shared
+        stage=a.phase
+        require(a.phase=="cli" or (isinstance(a.application_sha,str) and re.fullmatch(r"[0-9a-f]{64}",a.application_sha)),
+                "invalid-executable-digest")
+        native=Native() if a.phase!="cli" else None
+        {"smoke":smoke,"cli":cli_preflight,"product":native_product}[a.phase](temp,a,native,shared)
+        return 0
+    except Exception as ex:
+        msg=str(ex)
+        code=msg if re.fullmatch(r"[a-z0-9-]{1,72}",msg) else type(ex).__name__
+        emit("WIN541_NATIVE_INCOMPLETE",stage=stage,code=code,productProof=False)
+        return 24
+
+if __name__=="__main__":
+    raise SystemExit(main())

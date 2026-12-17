@@ -4,7 +4,8 @@ param(
     [ValidatePattern('^[0-9]{1,5}(\.[0-9]{1,5}){3}$')]
     [string] $RuntimePin = '131.0.2903.86',
     [ValidatePattern('^([0-9a-f]{64})?$')]
-    [string] $ArchiveSha256 = ''
+    [string] $ArchiveSha256 = '',
+    [switch] $RetainExactForNative
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -12,13 +13,14 @@ $ProgressPreference = 'SilentlyContinue'
 $PSNativeCommandUseErrorActionPreference = $false
 $stage = 'host'
 $owned = $null
+$retained = $null
 $record = [ordered]@{
     scope = 'microsoft-driver-identity-only'; productProof = $false
     driverExecuted = $false; registeredRuntime = $null; bundledDriver = $null
     curlVersion = $null; libcurlVersion = $null; httpStatus = $null; downloaderExit = $null; archiveBytes = $null
     archiveSha256 = $null; driverBytes = $null; driverSha256 = $null
     driverProductVersion = $null; driverFileVersion = $null; authenticodeStatus = $null; microsoftSigner = $false
-    certificateThumbprint = $null
+    certificateThumbprint = $null; retainedExactForNative = $false
 }
 
 function Read-CurlVersionPair([string] $Banner) {
@@ -95,6 +97,11 @@ try {
         [string]::IsNullOrEmpty($env:RUNNER_TEMP) -or -not (Test-Path -LiteralPath $env:RUNNER_TEMP -PathType Container)) {
         throw 'requires-github-hosted-x64'
     }
+    $stage = 'exact-native-retention-pin'
+    if ($RetainExactForNative -and ($RuntimePin -cne '131.0.2903.86' -or
+        $ArchiveSha256 -cne '16ad3ea073e26f0000d1315e0a851eeb44b2754c66d47652e265cce5dea662af')) {
+        throw 'missing-reviewed-native-pin'
+    }
     $stage = 'registered-runtime'
     $versions = @(Read-RuntimeRegistration | Sort-Object -Unique)
     $record.registeredRuntime = $versions
@@ -170,6 +177,22 @@ try {
     $record.driverFileVersion = File-Version $driver
     if ($record.driverProductVersion -cne $RuntimePin) { throw 'not-exact-driver-product-version' }
     $record.driverSha256 = (Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($RetainExactForNative) {
+        $stage = 'exact-native-driver-bytes'
+        if ($record.archiveBytes -ne 9837791 -or $record.driverBytes -ne 17870408 -or
+            $record.driverSha256 -cne 'c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665' -or
+            $record.certificateThumbprint -cne '7920AC8FB05E0FFFE21E8FF4B4F03093BA6AC16E' -or
+            $record.driverFileVersion -cne $RuntimePin) { throw 'native-pin-mismatch' }
+        $target = Join-Path $env:RUNNER_TEMP 'omp541-reviewed-driver'
+        if (Test-Path -LiteralPath $target) { throw 'native-driver-destination-exists' }
+        $retained = (New-Item -Path $target -ItemType Directory).FullName
+        $copy = Join-Path $retained 'msedgedriver.exe'
+        [IO.File]::Copy($driver, $copy, $false)
+        if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.driverSha256) {
+            throw 'retained-copy-hash-mismatch'
+        }
+        $record.retainedExactForNative = $true
+    }
     $stage = 'done'
     $status = 0
 } catch {
@@ -177,6 +200,10 @@ try {
 } finally {
     if ($null -ne $owned) {
         try { Remove-Item -LiteralPath $owned -Recurse -Force }
+        catch { $stage = 'private-cleanup'; $status = 24 }
+    }
+    if ($status -ne 0 -and $null -ne $retained) {
+        try { Remove-Item -LiteralPath $retained -Recurse -Force }
         catch { $stage = 'private-cleanup'; $status = 24 }
     }
 }

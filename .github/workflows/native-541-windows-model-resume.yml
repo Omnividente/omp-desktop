@@ -1,0 +1,189 @@
+name: Hosted Windows PR 541 model restore in native ConPTY
+on:
+  push:
+    branches: [dot/proof-541-windows-driver]
+    paths: ['.github/workflows/native-541-windows-model-resume.yml']
+permissions:
+  contents: read
+jobs:
+  native-webview2-and-conpty:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-541-windows-driver' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'dd2e143935167b16ea6c1debc2a834bc8749e51f' &&
+          github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact proof, previously accepted shared oracle, and unmodified product archive
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          base=75a734a2b41b06fa4285b868795459386a96d1cc
+          previous=dd2e143935167b16ea6c1debc2a834bc8749e51f
+          head=c2c13916eed9b19a862dd6db3dccd56c50b27c6a
+          prior=165d63ee0f4cf3ec937dcc0f2db83f0c70521429
+          tree=23e5b5ef75dae8c691393f4e16c9f7d61a61c8e6
+          witness=a78333760453179ef7080129b2f25d71ae9c9a26
+          files=.github/native-model-restore-windows-driver
+          workflow=.github/workflows/native-541-windows-model-resume.yml
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_ACTIONS" = github-hosted/Windows/X64/true
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-541-windows-driver/push/1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git rev-parse "$previous^{tree}")" = 23c80943595c742d06a0cac5ddf7ddbd57351046
+          test "$(git show -s --format=%P "$previous")" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
+          expected="$(printf 'A\t%s\nM\t%s\nA\t%s\nA\t%s\nA\t%s\n' "$files/OwnedWebView.cs" "$files/check-driver.ps1" "$files/prepare-smoke.ps1" "$files/windows-proof.py" "$workflow")"
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$expected"
+          git diff --exit-code HEAD -- "$files" "$workflow"
+          test "$(git ls-remote --heads origin main | cut -f1)" = "$base"
+          git fetch --no-tags --depth=3 origin refs/pull/541/head
+          test "$(git rev-parse FETCH_HEAD)" = "$head"
+          test "$(git show -s --format=%P "$head")" = "$prior"
+          test "$(git rev-parse "$prior^{tree}")" = 055e83db434f4f265827d8942ccd7b6bab3684e7
+          test "$(git show -s --format=%P "$prior")" = "$base"
+          test "$(git rev-parse "$head^{tree}")" = "$tree"
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          scratch="$(mktemp -d "$tmp/omp541-windows-source.XXXXXX")"
+          mkdir "$scratch/app" "$tmp/omp541-linux-witness" "$tmp/omp541-windows-receipts"
+          git diff --binary --full-index --no-renames "$base" "$head" > "$scratch/source.patch"
+          printf '%s  %s\n' 94785bb1150ca80d8776fc1fd1265790826c650d970d04503840f330dc38652d "$scratch/source.patch" | sha256sum --check
+          git archive "$tree" | tar -xf - -C "$scratch/app"
+          git ls-tree -r --name-only -z "$tree" > "$scratch/source-files.nul"
+          (cd "$scratch/app"; xargs -0 sha256sum < "$scratch/source-files.nul") > "$scratch/source-files.sha256"
+          test "$(wc -l < "$scratch/source-files.sha256")" = 575
+          test ! -e "$scratch/app/.github/native-model-restore"
+          test ! -e "$scratch/app/.github/native-model-restore-windows-driver"
+          grep -Fq 'pub type NativePtySystem = win::conpty::ConPtySystem;' "$scratch/app/src-tauri/vendor/portable-pty/src/lib.rs"
+          grep -Fq '(CONPTY.CreatePseudoConsole)' "$scratch/app/src-tauri/vendor/portable-pty/src/win/psuedocon.rs"
+          grep -Fq 'attrs.set_pty(self.con)?;' "$scratch/app/src-tauri/vendor/portable-pty/src/win/psuedocon.rs"
+          grep -Fq '.spawn_command(command)' "$scratch/app/src-tauri/src/terminal.rs"
+          git fetch --no-tags --depth=1 origin "$witness"
+          test "$(git rev-parse FETCH_HEAD)" = "$witness"
+          test "$(git rev-parse "$witness^{tree}")" = 0a3c7e8476e356e25093ccf4609f4f93675e26fa
+          restore() {
+            local name="$1" blob="$2" src=".github/native-model-restore/$1"
+            test "$(git rev-parse "$witness:$src")" = "$blob"
+            git cat-file blob "$blob" > "$tmp/omp541-linux-witness/$name"
+            test "$(git hash-object --no-filters "$tmp/omp541-linux-witness/$name")" = "$blob"
+          }
+          restore dom-witness.js 006b2970d8fbbda9d783bd2e7882e27d757a100d
+          restore fixture.py ed58f62c2ae0686c1c4c06ed9b82617b110ab8ca
+          restore probe.py f1621be9dddd349a3c9aab1f5e056f085c1afcfb
+          restore startup-witness.mjs 060bbe7104b5d4d780f4e6f32128bc39cad6b811
+          printf 'OMP_541_WIN_SOURCE=%s\nOMP_541_WIN_TREE=%s\n' "$(cygpath -w "$scratch")" "$tree" >> "$GITHUB_ENV"
+          printf 'WIN541_EXACT_PRODUCT_SOURCE %s %s\nWIN541_SHARED_WITNESS_SOURCE %s\n' "$head" "$tree" "$witness"
+      - name: Reverify Microsoft ZIP, driver bytes, and exact Authenticode signer before retention
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp541-windows-receipts/driver.jsonl'
+          $driverCheck = Join-Path $files 'check-driver.ps1'
+          $zip = '16ad3ea073e26f0000d1315e0a851eeb44b2754c66d47652e265cce5dea662af'
+          & (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -NonInteractive -File $driverCheck -RuntimePin '131.0.2903.86' -ArchiveSha256 $zip -RetainExactForNative |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'DRIVER_PACKAGE_IDENTITY_OK_NO_EXECUTION' -or
+              $last.retainedExactForNative -ne $true -or $last.driverExecuted -ne $false -or
+              $last.driverSha256 -cne 'c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665') {
+            throw 'driver-receipt-not-admitted'
+          }
+      - name: Require actual owned WebView2 direct session before downloading CLI or building Desktop
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp541-windows-receipts/webview2.jsonl'
+          & (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -NonInteractive -File (Join-Path $files 'prepare-smoke.ps1') |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $built = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($built.result -cne 'WIN541_SMALL_HOST_BUILT' -or $built.sdkIdentityAndSignature -ne $true) {
+            throw 'sdk-host-receipt-not-admitted'
+          }
+          $shared = Join-Path $env:RUNNER_TEMP 'omp541-linux-witness'
+          & python.exe -B (Join-Path $files 'windows-proof.py') --phase smoke --shared $shared --application-sha $built.hostSha256 |
+            Tee-Object -FilePath $receipt -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'WIN541_WEBVIEW2_PREFLIGHT_PASS' -or $last.productProof -ne $false -or
+              $last.manualInput -ne $false) { throw 'native-webview2-readiness-not-established' }
+      - name: Admit official Windows Oh My Pi and two synthetic selectors before Cargo
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $shared = Join-Path $env:RUNNER_TEMP 'omp541-linux-witness'
+          $cli = Join-Path $env:OMP_541_WIN_SOURCE 'omp-windows-x64.exe'
+          $curl = Join-Path ([Environment]::GetFolderPath('System')) 'curl.exe'
+          $uri = 'https://github.com/can1357/oh-my-pi/releases/download/v19.7.0/omp-windows-x64.exe'
+          & $curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 --location --noproxy '*' --fail --silent --max-time 145 --max-filesize 360000000 --output $cli -- $uri
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash.ToLowerInvariant() -cne
+              '43ab1df0c9280f422036f88ac43d76f5c7e6117727ecc543a2d26c5496907e61') { throw 'wrong-cli-asset-digest' }
+          "OMP_541_WIN_CLI=$cli" >> $env:GITHUB_ENV
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp541-windows-receipts/cli.jsonl'
+          & python.exe -B (Join-Path $files 'windows-proof.py') --phase cli --shared $shared --cli $cli |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'WIN541_OFFICIAL_CLI_PREFLIGHT_PASS' -or $last.nativePty -ne $false) {
+            throw 'official-cli-readiness-not-established'
+          }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+      - name: Build once from the admitted unmodified native Windows source
+        shell: bash
+        timeout-minutes: 16
+        run: |
+          set -euo pipefail
+          scratch="$(cygpath -u "$OMP_541_WIN_SOURCE")"
+          cd "$scratch/app"
+          test "$(node --version)" = v22.22.2
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable --version || rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          sha256sum --check --quiet "$scratch/source-files.sha256"
+          app="$scratch/app/src-tauri/target/debug/omp-desktop.exe"
+          test -f "$app"
+          digest="$(sha256sum "$app" | cut -d' ' -f1)"
+          printf 'OMP_541_WIN_DESKTOP=%s\nOMP_541_WIN_DESKTOP_SHA=%s\n' "$(cygpath -w "$app")" "$digest" >> "$GITHUB_ENV"
+          printf 'WIN541_EXACT_APP_BINARY %s %s\n' "$OMP_541_WIN_TREE" "$digest"
+      - name: Resume once in exact Windows Desktop with official CLI in owned ConPTY
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $shared = Join-Path $env:RUNNER_TEMP 'omp541-linux-witness'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp541-windows-receipts/native.jsonl'
+          & python.exe -B (Join-Path $files 'windows-proof.py') --phase product --shared $shared --cli $env:OMP_541_WIN_CLI --application $env:OMP_541_WIN_DESKTOP --application-sha $env:OMP_541_WIN_DESKTOP_SHA --app-tree $env:OMP_541_WIN_TREE |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'WIN541_WINDOWS_RESTORE_PASS' -or $last.realConPty -ne $true -or
+              $last.realWebView2 -ne $true -or $last.normalWindowsSupervisor -ne $true -or $last.manualInput -ne $false -or $last.osWideEgressProven -ne $false -or
+              $last.syntheticProviderConnections -ne 0) { throw 'actual-windows-restore-not-established' }
+      - name: Retain sanitized result receipts, no profile, binary or driver output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr541-windows-model-restore-receipts
+          path: ${{ runner.temp }}/omp541-windows-receipts/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
