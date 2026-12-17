@@ -1,4 +1,4 @@
-name: Hosted Linux PR 541 model restore (exact native)
+name: Hosted Linux PR 542 model restore (exact native)
 on:
   push:
     branches: [dot/proof-541-model-resume]
@@ -12,7 +12,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-541-model-resume' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == '70ef0fe24866b25467ae290ae8a2526f8ac2a561' &&
+          github.event.before == 'a78333760453179ef7080129b2f25d71ae9c9a26' &&
           github.event.after == github.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -24,29 +24,32 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - name: Admit exact proof, product, and synthetic fixture
         timeout-minutes: 2
         run: |
           set -euo pipefail
           base=75a734a2b41b06fa4285b868795459386a96d1cc
-          previous=70ef0fe24866b25467ae290ae8a2526f8ac2a561
+          previous=a78333760453179ef7080129b2f25d71ae9c9a26
+          native=70ef0fe24866b25467ae290ae8a2526f8ac2a561
           cli_only=aeb429311b1b18f125f107a033863e3aaee59b19
           original=f8cb9c69ac39b6dac0c6b5435b9e719740982ecd
           workflow=.github/workflows/native-541-model-resume.yml
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Linux/X64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = 2cb4c1328c66d1d9afe90d02445fd1336e992425
-          test "$(git show -s --format=%P "$previous")" = "$cli_only"
+          test "$(git rev-parse "$previous^{tree}")" = 0a3c7e8476e356e25093ccf4609f4f93675e26fa
+          test "$(git show -s --format=%P "$previous")" = "$native"
+          test "$(git rev-parse "$native^{tree}")" = 2cb4c1328c66d1d9afe90d02445fd1336e992425
+          test "$(git show -s --format=%P "$native")" = "$cli_only"
           test "$(git rev-parse "$cli_only^{tree}")" = 5eca1855fa2cf6d078e3775d95da8ade28359b69
           test "$(git show -s --format=%P "$cli_only")" = "$original"
           test "$(git rev-parse "$original^{tree}")" = 7a6bac57ebf474af7c396b8816be9213f94af4ab
           test "$(git show -s --format=%P "$original")" = "$base"
           test "$(git rev-parse "$base^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
           proof=.github/native-model-restore
-          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'M\t%s\n' "$proof/probe.py" "$workflow")"
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'M\t%s\n' "$proof/admit-source.sh" "$proof/probe.py" "$workflow")"
           git diff --exit-code HEAD -- "$proof" .github/workflows/native-541-model-resume.yml
           mkdir -m 700 "$RUNNER_TEMP/omp541-receipts"
           bash "$proof/admit-source.sh"
@@ -194,7 +197,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pr541-linux-model-restore-receipts
+          name: pr542-linux-model-restore-receipts
           path: ${{ runner.temp }}/omp541-receipts/*.jsonl
           if-no-files-found: ignore
           retention-days: 7

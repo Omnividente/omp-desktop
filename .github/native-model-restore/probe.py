@@ -467,7 +467,7 @@ def native_desktop(a, root, proof, env, cli):
     app=a.desktop.resolve(strict=True)
     require(not a.desktop.is_symlink() and app.is_file() and actual_file_hash(app)==a.desktop_sha,
             "wrong-exact-native-app")
-    expected_tree="23e5b5ef75dae8c691393f4e16c9f7d61a61c8e6" if a.expect=="candidate" else "779a53c06006fb495f90ba00b34be0b9bb828a27"
+    expected_tree="98259a349d7cc460d99614931582d0933f366bc2" if a.expect=="candidate" else "779a53c06006fb495f90ba00b34be0b9bb828a27"
     require(a.app_tree==expected_tree,"wrong-native-product-tree")
     desktop_profile(root,proof,cli)
     with local_webdriver(a,root,proof,env,app) as (port,session,driver_pid):
