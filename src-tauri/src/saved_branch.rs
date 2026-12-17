@@ -58,7 +58,7 @@ impl<'de> Deserialize<'de> for BranchRecord {
     }
 }
 
-fn is_title_slot(value: &Value, bytes: &[u8]) -> bool {
+pub(crate) fn is_title_slot(value: &Value, bytes: &[u8]) -> bool {
     bytes.len() == TITLE_SLOT_BYTES
         && bytes.last() == Some(&b'\n')
         && value.get("v").and_then(Value::as_u64) == Some(1)

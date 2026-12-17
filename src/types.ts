@@ -175,6 +175,7 @@ export interface SessionSummary {
   thinkingLevel: string | null
   configuredThinkingLevel: string | null
   thinkingReset?: boolean
+  selectionTruncated?: boolean
   source: string
   hasMessages: boolean
   primaryProviderPinned: boolean
@@ -591,6 +592,7 @@ export interface CodexSessionSummary {
 export interface TerminalStarted {
   terminalId: string
   scopedSelection?: boolean
+  restoringSelection?: boolean
   toolApprovalScope?: number
   processId: number | null
   cwd: string
@@ -652,6 +654,15 @@ export type PtySelectionEvent = { terminalId: string; scope: number } & (
         TerminalRuntime,
         "modelRole" | "thinkingLevel" | "configuredThinkingLevel" | "thinkingReset"
       > & { model: string | null }
+    }
+  | {
+      kind: "restored"
+      identity: SavedSessionIdentity
+      through: number
+      state: Pick<
+        TerminalRuntime,
+        "model" | "modelRole" | "thinkingLevel" | "configuredThinkingLevel" | "thinkingReset"
+      >
     }
 )
 
@@ -739,8 +750,11 @@ export interface TerminalTab {
   kind: "agent" | "utility"
   switching: boolean
   switchRecovery: SwitchInputRecoveryMetadata | null
+  requiresLiveSelection?: boolean
   selection?: {
-    phase: "waiting" | "requested" | "fresh" | "bound" | "changing" | "temporary"
+    phase: "waiting" | "requested" | "fresh" | "bound" | "changing" | "temporary" | "unconfirmed"
+    saved?: Extract<PtySelectionEvent, { kind: "restored" }>["state"]
+    scope?: number
     requested?: StartupModelSelection
     through?: number
     generation?: number

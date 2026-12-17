@@ -370,6 +370,12 @@
   border-radius: var(--radius-control, 6px);
 }
 
+/* WebKitGTK can hit-test a 21px overlay scrollbar over the last button's
+   4px inset. Cap against the rail so classic scrollbars don't pay twice. */
+.app-shell.is-linux .workspace-navigation-row {
+  max-inline-size: calc(100cqi - 17px);
+}
+
 .workspace-navigation-row.has-copy-action {
   --session-action-width: 144px;
 }
@@ -438,7 +444,8 @@
   font-size: 0.6875rem;
 }
 
-.workspace-navigation-row:has(.session-pin.is-pinned) .session-copy small {
+/* The pinned resting width must yield when the full action strip opens. */
+.workspace-navigation-row:where(:has(.session-pin.is-pinned)) .session-copy small {
   margin-inline-end: 74px;
 }
 
@@ -461,16 +468,19 @@
   inset-inline-end: 3px;
   inset-block-end: 1px;
   display: flex;
+  pointer-events: none;
 }
 
 .workspace-navigation-row .session-play {
   color: var(--muted);
-  pointer-events: none;
+  /* Metadata reclaims the space immediately, so never fade actions over it. */
+  transition-property: color, background;
 }
 
 .workspace-navigation-row:is(:hover, :focus-within, .is-selected) .session-play,
 .workspace-navigation-row
   :is(.session-transcript, .session-play:last-child, .session-pin.is-pinned) {
+  --session-disabled-opacity: 0.35;
   color: var(--text-soft);
   opacity: 1;
   pointer-events: auto;
@@ -485,8 +495,8 @@
   color: var(--chrome-danger-text, var(--danger));
 }
 
-.workspace-navigation-row .session-play:disabled {
-  opacity: 0.35;
+.workspace-navigation-row button.session-play:disabled {
+  opacity: var(--session-disabled-opacity, 0);
 }
 
 @container workspace-rail (max-width: 14rem) {

@@ -32,7 +32,7 @@ use time::OffsetDateTime;
 pub(crate) const TITLE_SLOT_BYTES: usize = 256;
 const CODEX_DISCOVERY_MAX_LINES: usize = 80;
 const CODEX_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
-const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const SESSION_SUMMARY_REGION_BYTES: usize = 2 * 1024 * 1024;
 // An oversized parent still participates in exact lookups, but is never kept in the cache.
 const MAX_CACHED_CODEX_PARENT_BYTES: usize = 1024;
 const TRANSCRIPT_PREFIX_BYTES: usize = 4 * 1024 * 1024;
@@ -5444,10 +5444,18 @@ fn parse_session_regions(
     let mut thinking_reset = false;
     let mut has_messages = false;
 
-    for line in regions
+    // A selector before a hole is not a restore point. Keep the existing
+    // archive I/O budget; only a selected resume can resolve the missing state.
+    for (selector_region, line) in regions
         .prefix
         .split(|byte| *byte == b'\n')
-        .chain(regions.tail.split(|byte| *byte == b'\n'))
+        .map(|line| (!regions.truncated, line))
+        .chain(
+            regions
+                .tail
+                .split(|byte| *byte == b'\n')
+                .map(|line| (true, line)),
+        )
     {
         if line.is_empty() {
             continue;
@@ -5527,7 +5535,7 @@ fn parse_session_regions(
                     }
                 }
             }
-            "model_change" => {
+            "model_change" if selector_region => {
                 if let Some(model) = value.get("model").and_then(Value::as_str) {
                     let role = value
                         .get("role")
@@ -5538,7 +5546,7 @@ fn parse_session_regions(
                     last_model_role = Some(role);
                 }
             }
-            "thinking_level_change" => {
+            "thinking_level_change" if selector_region => {
                 let effective = value
                     .get("thinkingLevel")
                     .and_then(Value::as_str)
@@ -5603,6 +5611,7 @@ fn parse_session_regions(
         configured_thinking_level,
         thinking_reset,
         runtime_snapshot_end: Some(transcript_snapshot_end(regions)),
+        selection_truncated: regions.truncated,
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
@@ -7365,6 +7374,7 @@ mod tests {
             configured_thinking_level: None,
             thinking_reset: false,
             runtime_snapshot_end: None,
+            selection_truncated: false,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,
@@ -11959,6 +11969,7 @@ mod tests {
             configured_thinking_level: None,
             thinking_reset: false,
             runtime_snapshot_end: None,
+            selection_truncated: false,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,

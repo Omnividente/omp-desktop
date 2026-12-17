@@ -91,6 +91,7 @@ export type PendingRuntimeTab = Pick<TerminalTab, "id"> &
     Pick<
       TerminalTab,
       | "selection"
+      | "requiresLiveSelection"
       | "currentModel"
       | "currentModelRole"
       | "resumeModelUnconfirmed"
@@ -144,6 +145,8 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
   if (
     selectorEvent &&
     (tab.selection?.phase === "changing" ||
+      (tab.requiresLiveSelection &&
+        (event.selectorThrough === undefined || event.toolApprovalScope === undefined)) ||
       (event.toolApprovalScope !== undefined &&
         tab.toolApprovalScope !== undefined &&
         tab.toolApprovalScope !== event.toolApprovalScope) ||
@@ -160,6 +163,16 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
         (event.resolvedModelIsFallback === true || event.modelRole === "fallback")) ||
       (event.kind === "thinkingLevelChange" && tab.selection?.phase === "temporary"))
 
+  // A new journal generation cannot inherit either half of a live pair.
+  // Keep the same rule for scoped events received before publication.
+  const guarded =
+    tab.requiresLiveSelection ||
+    (tab.toolApprovalScope === undefined && event.selectorThrough !== undefined)
+  const changedJournal =
+    guarded &&
+    selectorEvent &&
+    ((tab.selection?.generation ?? 0) !== (event.selectorGeneration ?? 0) ||
+      (tab.selection?.scope !== undefined && tab.selection.scope !== event.toolApprovalScope))
   const thinkingReset =
     event.kind === "thinkingLevelChange" &&
     event.thinkingLevel === null &&
@@ -172,25 +185,34 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
             phase: temporary ? "temporary" : "bound",
             through: event.selectorThrough,
             generation: event.selectorGeneration,
+            scope: event.toolApprovalScope,
           },
         }
       : {}),
-    currentModel: event.model ?? tab.currentModel,
+    currentModel: event.model ?? (changedJournal ? undefined : tab.currentModel),
     ...(event.model && tab.resumeModelUnconfirmed ? { resumeModelUnconfirmed: false } : {}),
     currentModelRole: temporary
       ? "fallback"
       : event.model === null
-        ? tab.currentModelRole
+        ? changedJournal
+          ? undefined
+          : tab.currentModelRole
         : event.kind === "retryFallbackApplied"
           ? (event.fallbackRole ?? event.modelRole ?? tab.currentModelRole)
           : (event.modelRole ?? "default"),
     ...(event.kind === "thinkingLevelChange" ? { currentThinkingReset: thinkingReset } : {}),
-    currentThinking: thinkingReset ? null : (event.thinkingLevel ?? tab.currentThinking),
+    currentThinking: thinkingReset
+      ? null
+      : (event.thinkingLevel ?? (changedJournal ? null : tab.currentThinking)),
     currentThinkingConfigured: thinkingReset
       ? null
-      : (event.configuredThinkingLevel ?? tab.currentThinkingConfigured),
+      : (event.configuredThinkingLevel ?? (changedJournal ? null : tab.currentThinkingConfigured)),
     ...(selectorEvent &&
-    (temporary || (event.kind === "modelChange" && tab.selection?.phase === "temporary"))
+    (temporary ||
+      (event.kind === "modelChange" &&
+        (tab.selection?.phase === "temporary" ||
+          changedJournal ||
+          (guarded && tab.currentModel !== event.model))))
       ? {
           currentThinking: undefined,
           currentThinkingConfigured: undefined,

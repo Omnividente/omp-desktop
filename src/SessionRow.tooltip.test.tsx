@@ -83,6 +83,66 @@ describe("focused session title disclosure", () => {
     container.remove()
   })
 
+  it.each([
+    { pinned: true, copy: true, running: true },
+    { pinned: true, copy: false, running: false },
+    { pinned: false, copy: true, running: true },
+    { pinned: false, copy: false, running: false },
+  ])(
+    "reserves metadata space for visible session actions: %o",
+    async ({ pinned, copy, running }) => {
+      // Match the built stylesheet order. jsdom computes the cascade, not physical layout.
+      const { readFileSync } = await vi.importActual<{
+        readFileSync(path: string, encoding: "utf8"): string
+      }>("node:fs")
+      const style = document.createElement("style")
+      style.textContent = ["src/WorkspaceNavigation.css", "src/App.css"]
+        .map((path) => readFileSync(path, "utf8"))
+        .join("\n")
+      document.head.append(style)
+      try {
+        const fixture = {
+          ...props,
+          session: { ...props.session, pinnedTitle: pinned ? props.session.title : null },
+          sessionOpen: running,
+          sessionRunning: running,
+          onCopyToWorkspace: copy ? vi.fn() : undefined,
+        }
+        const render = (selected: boolean) =>
+          act(() => root.render(<SessionRow {...fixture} selected={selected} />))
+        render(false)
+        const actions = container.querySelector<HTMLElement>(".workspace-session-actions")!
+        const buttons = Array.from(actions.querySelectorAll("button"))
+        const metadata = row().querySelector("small")!
+        const checkActions = (visible: number) => {
+          let width = 0
+          for (const [index, button] of buttons.entries()) {
+            const css = getComputedStyle(button)
+            const shown = index >= buttons.length - visible
+            expect(css.pointerEvents).toBe(shown ? "auto" : "none")
+            expect(Number(css.opacity) > 0).toBe(shown)
+            if (button.disabled) expect(Number(css.opacity)).toBeLessThan(1)
+            if (!shown) expect(css.transitionProperty).not.toMatch(/\b(opacity|all)\b/)
+            if (shown) width += Number.parseFloat(css.width)
+          }
+          expect(Number.parseFloat(getComputedStyle(metadata).marginInlineEnd)).toBe(width + 2)
+        }
+
+        checkActions(pinned ? 3 : 2)
+        expect(getComputedStyle(actions).pointerEvents).toBe("none")
+        act(() => buttons[0].focus())
+        expect(document.activeElement).toBe(buttons[0])
+        checkActions(buttons.length)
+        act(() => buttons[0].blur())
+        checkActions(pinned ? 3 : 2)
+        render(true)
+        checkActions(buttons.length)
+      } finally {
+        style.remove()
+      }
+    },
+  )
+
   it.each(["ru", "en"] as const)("dismisses Escape without moving the %s row focus", (lang) => {
     props = { ...props, lang }
     const parentKey = vi.fn()
@@ -168,6 +228,48 @@ describe("focused session title disclosure", () => {
     act(() => row().dispatchEvent(new MouseEvent("mouseover", { bubbles: true })))
     expect(tooltip()?.textContent).toBe(props.session.title)
   })
+
+  it.each([
+    ["ru", "Сохранённая модель", "Модель текущей сессии", "Модель не подтверждена"],
+    ["en", "Saved model", "Current session model", "Model not confirmed"],
+    ["zh", "已保存模型", "当前会话模型", "尚未确认模型"],
+  ] as const)(
+    "discloses a clipped %s model on focus without repeating the row name",
+    (lang, saved, live, unknown) => {
+      const render = (currentModel?: string, modelIsLive = false) =>
+        act(() =>
+          root.render(
+            <SessionRow
+              {...props}
+              lang={lang}
+              session={{ ...props.session, model: "test/old", selectionTruncated: true }}
+              sessionOpen
+              sessionRunning
+              currentModel={currentModel}
+              modelIsLive={modelIsLive}
+            />,
+          ),
+        )
+      const check = (expected: string) => {
+        const description = document.getElementById(row().getAttribute("aria-describedby")!)
+        expect(tooltip()?.contains(description)).toBe(true)
+        expect(description?.textContent).toBe(expected)
+        expect(row().getAttribute("aria-label")).toBe(props.session.title)
+        expect(tooltip()?.textContent).not.toContain("test/old")
+      }
+      render()
+      act(() => row().focus())
+      check(unknown)
+      render("test/saved")
+      check(`${saved}: test/saved`)
+      render("test/current", true)
+      check(`${live}: test/current`)
+      keydown("Escape")
+      expect(tooltip()).toBeNull()
+      expect(document.activeElement).toBe(row())
+      expect(props.onLaunch).not.toHaveBeenCalled()
+    },
+  )
 
   it("leaves Escape in a rename editor with its existing handler", () => {
     act(() => row().focus())

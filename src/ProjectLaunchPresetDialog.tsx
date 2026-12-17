@@ -93,9 +93,15 @@ export function launchPresetIsAvailable(
 export function savedSessionModelStart(
   models: OmpModelInfo[],
   workspacePath: string,
-  session: Pick<SessionSummary, "cwd" | "source" | "model">,
+  session: Pick<SessionSummary, "cwd" | "source" | "model" | "selectionTruncated">,
 ): StartupModelSelection | null {
-  if (session.source !== "omp" || session.cwd !== workspacePath || !session.model) return null
+  if (
+    session.source !== "omp" ||
+    session.cwd !== workspacePath ||
+    !session.model ||
+    session.selectionTruncated
+  )
+    return null
   const candidates = models.filter((model) => model.selector === session.model)
   const selection = { selector: session.model, thinkingLevel: null }
   return candidates.length === 1 && launchPresetIsAvailable(candidates, selection)
