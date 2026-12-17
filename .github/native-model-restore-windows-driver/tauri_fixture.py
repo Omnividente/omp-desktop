@@ -143,11 +143,27 @@ def record_windows_profile(temp, args, base, shared, native, driver):
     pinned = {p: base.directory_identity(p) for p in (root, root / "home")}
     base.profile_result(witness("discover"), "roaming-owned-default")
     settings = settings_at(root)
-    for p in (settings.parents[2], settings.parents[1], settings.parent):
+    existing_parents = 0
+    for p in (settings.parents[2], settings.parents[1]):
         base.verify_directory_anchors(pinned)
         require(p.parent in pinned, "unanchored-known-folder-parent")
-        p.mkdir(exist_ok=False)
-        pinned[p] = base.directory_identity(p)
+        # A driver-launched WebView may already have created its own AppData/Roaming.
+        # As in the native #542 seed, admit only canonical ordinary parents.
+        try:
+            pinned[p] = base.directory_identity(p)
+        except FileNotFoundError:
+            base.verify_directory_anchors(pinned)
+            p.mkdir(exist_ok=False)
+            pinned[p] = base.directory_identity(p)
+        else:
+            existing_parents += 1
+    base.verify_directory_anchors(pinned)
+    require(settings.parent.parent in pinned, "unanchored-application-namespace")
+    try:
+        settings.parent.mkdir(exist_ok=False)
+    except FileExistsError:
+        raise ValueError("synthetic-app-namespace-already-exists") from None
+    pinned[settings.parent] = base.directory_identity(settings.parent)
     seed = {"ompExecutable":str(receiver), "sessionRoot":str(root / "history"), "lastWorkspace":str(projects["B"]),
             "recentWorkspaces":[str(p) for p in projects.values()], "language":"en", "desktopTheme":"dark",
             "railMode":"expanded", "providerEnv":{}, "providerEnvKeys":[], "appFontSize":16, "terminalFontSize":12}
@@ -162,7 +178,8 @@ def record_windows_profile(temp, args, base, shared, native, driver):
                "directories":anchors, "history":sessions, "hostSha":args.small_host_sha}
     new_file(temp / RECEIPT, encode(receipt))
     base.emit("WIN540_TAURI_PROFILE_VERIFIED", tree=TREE, syntheticProjects=3, normalKnownFolderLookup=True,
-              sameDriverContext=True, exactSeedHash=True, reparsePoints=False, productProof=False)
+              sameDriverContext=True, exactSeedHash=True, reparsePoints=False, freshNamespace=True,
+              existingOrdinaryProfileParents=existing_parents, productProof=False)
 
 
 def read_preparation(temp, base, app):

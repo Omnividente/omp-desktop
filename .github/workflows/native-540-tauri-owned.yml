@@ -12,7 +12,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-540-tauri-owned' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == '53d2eec04d0cb27792c5c194dd8f18b65e74ca6e' &&
+          github.event.before == 'e5184473b8db971a2bcb78714f0a9003911c6cc9' &&
           github.event.after == github.sha }}
     runs-on: windows-2022
     timeout-minutes: 32
@@ -29,17 +29,14 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_ACTIONS" = github-hosted/Windows/X64/true
           test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-540-tauri-owned/push/1
-          prev=53d2eec04d0cb27792c5c194dd8f18b65e74ca6e
+          prev=e5184473b8db971a2bcb78714f0a9003911c6cc9
           files=.github/native-model-restore-windows-driver
           flow=.github/workflows/native-540-tauri-owned.yml
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$prev"
-          test "$(git rev-parse "$prev^{tree}")" = 17ccea8f6028bc079a16d9644362c36e35f74317
-          test "$(git cat-file commit "$prev" | sed -n 's/^parent //p')" = a9014c9e8c0a87075b2accd3f5f669329c473af3
-          paths="$(printf 'M\t%s\nA\t%s\nA\t%s\nM\t%s\nM\t%s\nA\t%s\nA\t%s\nA\t%s\nM\t%s\nA\t%s' \
-            "$files/check-driver.ps1" "$files/desktop_aux.py" "$files/omp-receiver.cs" "$files/owned_input.py" \
-            "$files/prepare-smoke.ps1" "$files/tauri-acceptance.py" "$files/tauri-observer.js" "$files/tauri_fixture.py" \
-            "$files/windows-proof.py" "$flow")"
+          test "$(git rev-parse "$prev^{tree}")" = 2d1b280f2b36ad9a21caebd34c3720fbc5391e9a
+          test "$(git cat-file commit "$prev" | sed -n 's/^parent //p')" = 53d2eec04d0cb27792c5c194dd8f18b65e74ca6e
+          paths="$(printf 'M\t%s\nM\t%s' "$files/tauri_fixture.py" "$flow")"
           test "$(git diff --name-status --no-renames "$prev" HEAD)" = "$paths"
           test "$(git ls-tree HEAD "$flow" | cut -d' ' -f1)" = 100644
           test "$(git hash-object --no-filters "$flow")" = "$(git rev-parse "HEAD:$flow")"
@@ -59,11 +56,8 @@ jobs:
           pin prepare-smoke.ps1 0691a1164ab0e24f392603c29cc58d8bcf367b72
           pin tauri-acceptance.py e14f47e30af2ccfb21556354577121196480c0c8
           pin tauri-observer.js 501fc652134d81500a28779c757267aafef98f89
-          pin tauri_fixture.py 0252345161de7c0a9e0c5b962d78ab8798333058
+          pin tauri_fixture.py f31b18beadb1d0363d2707d9f78b656608dda3ae
           pin windows-proof.py bec72ae39cab337404ef332b6298747ccc06db3f
-          for name in check-driver.ps1 prepare-smoke.ps1 windows-proof.py; do
-            git show "$prev:$files/$name" | sed 's|refs/heads/dot/proof-540-owned-webview|refs/heads/dot/proof-540-tauri-owned|g' | cmp - "$files/$name"
-          done
           test -z "$(git status --porcelain --untracked-files=all --ignored -- "$files" "$flow")"
           base=5410a158e25b986e2082ed74adeeaa8877e4b858
           head=96429db73d9868aafca92358fab9510cc9d35c51
@@ -145,7 +139,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $last = Get-Content -LiteralPath $log -Tail 1 | ConvertFrom-Json
           if ($last.result -cne 'WIN540_TAURI_PROFILE_VERIFIED' -or $last.tree -cne $env:OMP_540_ADMITTED -or
-              $last.exactSeedHash -ne $true -or $last.productProof -ne $false) { throw 'isolated-profile-gate-not-met' }
+              $last.exactSeedHash -ne $true -or $last.freshNamespace -ne $true -or
+              @(0,1,2) -notcontains $last.existingOrdinaryProfileParents -or $last.productProof -ne $false) { throw 'isolated-profile-gate-not-met' }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22.22.2'
