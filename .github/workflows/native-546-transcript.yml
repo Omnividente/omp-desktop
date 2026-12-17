@@ -1,4 +1,4 @@
-name: Hosted Windows PR 546 third clipboard diagnostic
+name: Hosted Windows PR 546 first failed copy diagnostic
 on:
   push:
     branches: [dot/proof-546-transcript]
@@ -12,7 +12,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-546-transcript' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == '9cab2320783fd694f9ec370b127770145380f2ef' &&
+          github.event.before == 'a1199742c0561b4774ae76a256d2c1702f063b90' &&
           github.event.after == github.sha }}
     runs-on: windows-2022
     timeout-minutes: 30
@@ -104,7 +104,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pr546-third-clipboard-Windows
+          name: pr546-first-failed-copy-Windows
           path: ${{ runner.temp }}/omp546-receipts/*.jsonl
           if-no-files-found: ignore
           retention-days: 7

@@ -102,8 +102,8 @@ it("LOCAL_ONLY fixture and DOM oracle agree with the exact app component, not a 
       expect(ask("search-result")).toEqual([query, tag, "1 / 1"])
       expect(ask("copy-block", index)?.getAttribute("aria-label")).toBe("Copy block")
     }
-    expect(ask("copy-rendered")?.getAttribute("aria-label")).toBe("Copy text")
-    expect(ask("copy-markdown")?.getAttribute("aria-label")).toBe("Copy Markdown")
+    expect(ask("copy-rendered", 0)?.getAttribute("aria-label")).toBe("Copy text")
+    expect(ask("copy-markdown", 0)?.getAttribute("aria-label")).toBe("Copy Markdown")
     act(() => ask("source-button").click())
     expect(ask("source-value")).toBe(source)
   } finally {

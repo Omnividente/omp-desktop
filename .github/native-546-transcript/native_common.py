@@ -16,8 +16,8 @@ import time
 import urllib.request as ur
 
 HERE = Path(__file__).resolve().parent
-HEAD = "2267655e415badc74599c3d69c9ed3d13f6a712d"
-TREE = "69dcad2ff69260baccfd1a8a6db6c15fcb7ef703"
+HEAD = "a40fb7c6cdd81894cff8f9ea1a165b554eefc658"
+TREE = "ba96883080e42969fea64385c1b28b6d65def092"
 TITLE = "Native saved transcript 546"
 SESSION = "83cde746-ef76-4fdb-884d-f3e18d082940"
 CREATED = "2026-12-17T14:00:00.000Z"
@@ -264,16 +264,16 @@ class UI:
 def clipboard_matches(observed, expected, encoding):
     return type(observed) is bytes and observed == expected.encode(encoding)
 
-def clipboard_copy(ui, clipboard, phase, index, expect):
+def clipboard_copy(ui, clipboard, phase, index, expect, prior_exact_copies=0):
     sentinel = "Synthetic clipboard sentinel " + secrets.token_hex(16)
     require(sentinel != expect, "clipboard-sentinel-not-distinct")
-    clipboard.seed(sentinel)
-    wait_for("clipboard-sentinel-not-readable",
-             lambda:clipboard_matches(clipboard.read(), sentinel, clipboard.encoding), 3)
-    if phase == "copy-block" and index == 2 and hasattr(clipboard,"diagnostic_state"):
+    if hasattr(clipboard,"diagnostic_state"):
         from clipboard_diagnostic import observe_once
-        observe_once(ui,clipboard,phase,index,expect,sentinel)
+        observe_once(ui,clipboard,phase,index,expect,sentinel,prior_exact_copies)
     else:
+        clipboard.seed(sentinel)
+        wait_for("clipboard-sentinel-not-readable",
+                 lambda:clipboard_matches(clipboard.read(), sentinel, clipboard.encoding), 3)
         ui.click(phase,index)
         wait_for("clipboard-exact-bytes-not-observed-"+phase+"-"+str(index),
                  lambda:clipboard_matches(clipboard.read(), expect, clipboard.encoding), 5)
@@ -288,9 +288,9 @@ def accept_transcript(ui, clipboard):
         require(ui.query("search", query) is True, "search-control-unavailable")
         wait_for("exact-search-not-highlighted-"+str(index),
                  lambda:ui.query("search-result") == [query, tag, "1 / 1"], 6)
-        lengths.append(clipboard_copy(ui,clipboard,"copy-block",index,expected))
-    lengths += [clipboard_copy(ui,clipboard,"copy-rendered",0,RENDERED),
-                clipboard_copy(ui,clipboard,"copy-markdown",0,SOURCE)]
+        lengths.append(clipboard_copy(ui,clipboard,"copy-block",index,expected,len(lengths)))
+    for phase, expected in (("copy-rendered",RENDERED),("copy-markdown",SOURCE)):
+        lengths.append(clipboard_copy(ui,clipboard,phase,0,expected,len(lengths)))
     ui.click("source-button")
     wait_for("source-view-not-byte-exact", lambda:ui.query("source-value") == SOURCE, 6)
     require(ui.query("runtime") is True,"runtime-no-longer-unavailable")

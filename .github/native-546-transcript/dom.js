@@ -1,5 +1,5 @@
 // Test only the existing app controls: no mocked Tauri, clipboard access, or direct IPC.
-const [phase, title, arg] = arguments
+const [phase, title, arg, index] = arguments
 const loc = window.location
 const production = (loc.protocol === "tauri:" && loc.hostname === "localhost" ||
   /^(http|https):$/.test(loc.protocol) && loc.hostname === "tauri.localhost") &&
@@ -47,13 +47,40 @@ if (phase === "search-result") {
   const count = one(modal, '[aria-label="Matches"]')
   return mark && count ? [mark.textContent, mark.closest("pre code,p")?.tagName ?? "", count.textContent.trim()] : null
 }
+const copyTarget = (action, i) => {
+  if (action === "copy-block" && Number.isInteger(i) && i >= 0 && i < 3) {
+    const block = content.querySelectorAll(".markdown-code-block")[i]
+    return block ? one(block, 'button[aria-label="Copy block"]:enabled') : null
+  }
+  if (action === "copy-rendered" && i === 0)
+    return one(article, 'button[aria-label="Copy text"]:enabled')
+  if (action === "copy-markdown" && i === 0)
+    return one(article, 'button[aria-label="Copy Markdown"]:enabled')
+  return null
+}
 if (phase === "copy-diagnostic-arm") {
-  if (arg !== 2 || window.__omp546ClipboardDiagnostic) return false
-  const block = content.querySelectorAll(".markdown-code-block")[arg]
-  const button = block && one(block, 'button[aria-label="Copy block"]:enabled')
+  if (window.__omp546ClipboardDiagnostic) return false
+  const button = copyTarget(arg,index)
   if (!button) return false
+  const scroll = article.closest(".transcript-scroll")
+  const geometry = () => {
+    const rect = button.getBoundingClientRect()
+    const bounds = scroll?.getBoundingClientRect()
+    const x = (rect.left + rect.right) / 2
+    const y = (rect.top + rect.bottom) / 2
+    const inView = rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 &&
+      x < window.innerWidth && y < window.innerHeight &&
+      (!bounds || (x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom))
+    const hit = inView ? document.elementFromPoint?.(x,y) : null
+    // Coordinates are compared in memory only, never included in the receipt.
+    return {key:[x,y,rect.width,rect.height,scroll?.scrollTop ?? 0].map(Math.round).join(":"),
+      inView, hit:!!hit && button.contains(hit)}
+  }
+  const atArm = geometry()
   const stat = {trustedIntendedClicks:0, untrustedIntendedClicks:0, otherTrustedClicks:0, trustedPointerDown:0,
-    sawCopying:false, sawCopied:false, buttonDetached:false, newErrorToast:false, mentionsClipboardBusy:false}
+    sawCopying:false, sawCopied:false, buttonDetached:false, newErrorToast:false, mentionsClipboardBusy:false,
+    insideViewportAtArm:atArm.inView, centerHitAtArm:atArm.hit, trustedInputGeometrySampled:false,
+    hitAtTrustedInput:false, geometryChangedByTrustedInput:false}
   const errorToasts = () => [...document.querySelectorAll(".toast-container .error-toast")]
   const initial = new Set(errorToasts())
   const sample = () => {
@@ -67,10 +94,23 @@ if (phase === "copy-diagnostic-arm") {
       stat.mentionsClipboardBusy ||= /clipboard.*(?:busy|occupied|failed to open|not accessible)/i.test(toast.textContent ?? "")
     }
   }
+  const sampleGeometry = () => {
+    if (stat.trustedInputGeometrySampled) return
+    const now = geometry()
+    stat.trustedInputGeometrySampled = true
+    stat.hitAtTrustedInput = now.hit
+    stat.geometryChangedByTrustedInput = now.key !== atArm.key
+  }
   const add = k => { if (stat[k] < 8) stat[k]++ }
   const listeners = [
-    ["pointerdown", (e) => {if (e.isTrusted && e.composedPath().includes(button)) add("trustedPointerDown")}],
+    ["pointerdown", (e) => {
+      if (e.isTrusted) {
+        sampleGeometry()
+        if (e.composedPath().includes(button)) add("trustedPointerDown")
+      }
+    }],
     ["click", (e) => {
+      if (e.isTrusted) sampleGeometry()
       if (e.composedPath().includes(button)) add(e.isTrusted ? "trustedIntendedClicks" : "untrustedIntendedClicks")
       else if (e.isTrusted) add("otherTrustedClicks")
       sample()
@@ -82,12 +122,8 @@ if (phase === "copy-diagnostic-arm") {
   window.__omp546ClipboardDiagnostic = {stat,observer,listeners,sample}
   return true
 }
-if (phase === "copy-block") {
-  const block = content.querySelectorAll(".markdown-code-block")[arg]
-  return block && one(block, 'button[aria-label="Copy block"]:enabled')
-}
-if (phase === "copy-rendered") return one(article, 'button[aria-label="Copy text"]:enabled')
-if (phase === "copy-markdown") return one(article, 'button[aria-label="Copy Markdown"]:enabled')
+if (phase === "copy-block" || phase === "copy-rendered" || phase === "copy-markdown")
+  return copyTarget(phase,arg)
 if (phase === "source-button") return one(modal, 'button[aria-pressed="false"]', el=>el.textContent === "Source")
 if (phase === "source-value") return article.querySelector("pre.markdown-source")?.textContent ?? null
 return null
