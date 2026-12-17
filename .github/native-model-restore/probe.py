@@ -2,6 +2,7 @@
 """Read-only proof of a real OMP Desktop Resume. Use only a disposable GitHub runner."""
 import argparse
 import ctypes
+import errno
 import os
 import pathlib
 import queue
@@ -10,6 +11,7 @@ import socket
 import subprocess as sp
 import sys
 import threading
+import tempfile
 import time
 import urllib.request
 import uuid
@@ -94,12 +96,91 @@ def clean_env(root, proof, cli, guard):
         OMP_RESTORE_PROOF="1",OMP_RESTORE_ROOT=str(root),OMP_RESTORE_FILE=proof["path"],OMP_RESTORE_CLI=str(cli))
     return env
 
+VERSION_STDOUT = f"omp/{CLI_VERSION}\n".encode("ascii")
+VERSION_LIMIT = 8192
+CATALOG_LIMIT = 1048576
+
+def temp_dir(proof):
+    return pathlib.Path(proof["workspace"]).parent / "tmp"
+
+def describe_stderr(data, total):
+    if total==0: return "empty"
+    if total>len(data): return "too-large"
+    sample=data.lower()
+    patterns=[
+        ("glibc-version", rb"glibc_[0-9.]+|requires glibc"),
+        ("dynamic-loader", rb"error while loading shared libraries|ld-linux|cannot open shared object"),
+        ("bun-runtime", rb"bun runtime must be|bun has crashed|bun panic"),
+        ("cpu-instruction", rb"illegal instruction|unsupported cpu|requires avx"),
+        ("signal-or-crash", rb"segmentation fault|fatal error|stack overflow"),
+        ("network-unavailable", rb"network is unreachable|enetunreach|connection refused|econnrefused"),
+        ("profile-config", rb"models\.ya?ml|config\.ya?ml|validation failed"),
+        ("path-or-permission", rb"enoent|eacces|permission denied|not a directory"),
+        ("out-of-memory", rb"out of memory|allocation failed|cannot allocate memory"),
+        ("terminal-availability", rb"not a tty|inappropriate ioctl|stty"),
+    ]
+    return next((kind for kind,rx in patterns if re.search(rx,sample)), "other-diagnostic")
+
+def shape_version(data,total):
+    if total>len(data): return "too-large"
+    if data==VERSION_STDOUT: return "exact-tagged-omp-line"
+    if data==CLI_VERSION.encode()+b"\n": return "bare-version-line"
+    if not data: return "empty"
+    if re.fullmatch(rb"omp/\d+\.\d+\.\d+[-+A-Za-z0-9.]*\n",data): return "other-tagged-version"
+    if VERSION_STDOUT in data: return "extra-output-with-version"
+    return "unexpected-shape"
+
+def held_output(file,limit):
+    total=os.fstat(file.fileno()).st_size
+    file.seek(0)
+    return file.read(limit),total
+
+def exec_captured(args,proof,env,seconds,limit):
+    started=time.monotonic()
+    with tempfile.TemporaryFile(dir=temp_dir(proof)) as stdout,tempfile.TemporaryFile(dir=temp_dir(proof)) as stderr:
+        code=None; failure=None; err=None
+        try:
+            result=sp.run(args,cwd=proof["workspace"],env=env,stdin=sp.DEVNULL,
+                          stdout=stdout,stderr=stderr,timeout=seconds,check=False)
+            code=result.returncode
+        except sp.TimeoutExpired:
+            failure="timeout"
+        except OSError as ex:
+            failure="spawn-error"
+            err=ex.errno if ex.errno in (errno.ENOENT,errno.ENOEXEC,errno.EACCES,errno.ETXTBSY,errno.ENOMEM,errno.EPERM) else None
+        raw,raw_size=held_output(stdout,limit)
+        diagnostic,stderr_size=held_output(stderr,VERSION_LIMIT)
+    result={"exitCode":code if code is not None and code>=0 else None,
+            "signal":-code if code is not None and code<0 else None,
+            "execStatus":failure or ("exit" if code is not None and code>=0 else "signal"),
+            "spawnErrno":err,"elapsedMs":int((time.monotonic()-started)*1000),
+            "stdoutBytes":raw_size,"stderrBytes":stderr_size,"stderrCategory":describe_stderr(diagnostic,stderr_size)}
+    return raw,result
+
+def check_version(cli,proof,env):
+    data,status=exec_captured([cli,"--version"],proof,env,25,VERSION_LIMIT)
+    shape=shape_version(data,status["stdoutBytes"])
+    digest=None if shape=="too-large" else hashlib.sha256(data).hexdigest()
+    emit("OMP_541_CLI_VERSION_OBSERVATION",**status,stdoutShape=shape,stdoutSha256=digest,
+         exactExpectedSha256=hashlib.sha256(VERSION_STDOUT).hexdigest())
+    require(status["execStatus"]=="exit" and status["exitCode"]==0 and shape=="exact-tagged-omp-line",
+            "wrong-exact-cli-version-line")
+
 def get_catalog(cli, proof, env):
-    v=sp.run([cli,"--version"],cwd=proof["workspace"],env=env,text=True,encoding=ENC,capture_output=True,timeout=25)
-    require(v.returncode == 0 and v.stdout.strip().split()[:1] == [CLI_VERSION], "wrong-cli-version")
-    modelrows=sp.run([cli,"models","--json","--kind","all"],cwd=proof["workspace"],env=env,text=True,encoding=ENC,capture_output=True,timeout=30)
-    require(modelrows.returncode==0,"cli-catalog-request-failed")
-    catalog=json.loads(modelrows.stdout)["models"]
+    data,status=exec_captured([cli,"models","--json","--kind","all"],proof,env,30,CATALOG_LIMIT)
+    catalog=None
+    if status["stdoutBytes"]<=len(data):
+        try:
+            parsed=json.loads(data)
+            if isinstance(parsed,dict) and isinstance(parsed.get("models"),list) and all(isinstance(m,dict) for m in parsed["models"]):
+                catalog=parsed["models"]
+        except (ValueError,TypeError):
+            pass
+    emit("OMP_541_CLI_CATALOG_OBSERVATION",**status,
+         stdoutShape="available-models-array" if catalog is not None else "unavailable-models-array",
+         modelCount=len(catalog) if catalog is not None else None)
+    require(status["execStatus"]=="exit" and status["exitCode"]==0,"cli-catalog-request-failed")
+    require(catalog is not None,"cli-catalog-shape-invalid")
     for sel in (OLD,NEW):
         provider,id_=sel.split("/")
         matches=[m for m in catalog if (m.get("provider"),m.get("id"))==(provider,id_)]
@@ -114,37 +195,65 @@ def get_catalog(cli, proof, env):
 
 def rpc_state(cli, proof, env):
     rows=queue.Queue(128)
-    with process([cli,"--mode","rpc","--no-ui","--resume",proof["path"]],cwd=proof["workspace"],env=env,
-                 stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.DEVNULL,text=True,encoding=ENC) as p:
-        def reader():
-            try:
-                for r in p.stdout:
-                    rows.put(json.loads(r),timeout=1)
-            except Exception:
-                pass
-            finally:
-                try: rows.put(None,timeout=1)
-                except queue.Full: pass
-        threading.Thread(target=reader,daemon=True).start()
-        end=time.monotonic()+35
-        sent=False
-        while time.monotonic()<end:
-            row=rows.get(timeout=max(0.1,end-time.monotonic()))
-            require(row is not None,"rpc-ended-before-activation-evidence")
-            if row.get("type") == "notice":
-                require(row.get("source")!="session-model-restore","rpc-refused-model-restore")
-            if row.get("type")=="ready" and not sent:
-                p.stdin.write('{"type":"get_state","id":"read-state-only"}\n');p.stdin.flush();sent=True
-            if row.get("id")=="read-state-only":
-                require(sent and row.get("success") is True and row.get("command")=="get_state","rpc-get-state-refused")
-                d=row["data"];m=d["model"]
-                require(f'{m.get("provider")}/{m.get("id")}'==NEW and d.get("thinkingLevel")=="high" and
-                        d.get("configuredThinkingLevel")=="high" and same_path(d["sessionFile"],proof["path"]) and
-                        d.get("sessionId")==proof["sessionId"] and d.get("isStreaming") is False,
-                        "rpc-restored-other-selection")
-                receipt=until("rpc-activation-append-missing",lambda:read_suffix(proof),8)
-                return receipt
-        raise ValueError("rpc-startup-deadline")
+    ready=False; sent=False; response=False; matching=False; frame_count=0; observed_code=None
+    notice="none"; failure="none"
+    with tempfile.TemporaryFile(dir=temp_dir(proof)) as stderr:
+        try:
+            with process([cli,"--mode","rpc","--no-ui","--resume",proof["path"]],cwd=proof["workspace"],env=env,
+                         stdin=sp.PIPE,stdout=sp.PIPE,stderr=stderr) as p:
+                def reader():
+                    try:
+                        while raw:=p.stdout.readline(65537):
+                            require(len(raw)<=65536 and raw.endswith(b"\n"),"rpc-frame-too-large-or-truncated")
+                            row=json.loads(raw)
+                            require(isinstance(row,dict),"rpc-frame-not-object")
+                            rows.put(("data",row),timeout=1)
+                    except (ValueError,TypeError):
+                        rows.put(("malformed",None),timeout=1)
+                    finally:
+                        try: rows.put(("eof",None),timeout=1)
+                        except queue.Full: pass
+                threading.Thread(target=reader,daemon=True).start()
+                try:
+                    end=time.monotonic()+35
+                    while time.monotonic()<end:
+                        try: kind,row=rows.get(timeout=max(0.1,end-time.monotonic()))
+                        except queue.Empty: raise ValueError("rpc-startup-deadline") from None
+                        require(kind!="malformed","rpc-malformed-frame")
+                        require(kind!="eof","rpc-ended-before-activation-evidence")
+                        frame_count+=1
+                        if row.get("type") == "notice":
+                            notice="session-model-restore" if row.get("source")=="session-model-restore" else "other-notice"
+                            require(notice!="session-model-restore","rpc-refused-model-restore")
+                        if row.get("type")=="ready" and not sent:
+                            ready=True
+                            p.stdin.write(b'{"type":"get_state","id":"read-state-only"}\n');p.stdin.flush();sent=True
+                        if row.get("id")=="read-state-only":
+                            response=True
+                            require(sent and row.get("success") is True and row.get("command")=="get_state","rpc-get-state-refused")
+                            d=row.get("data");m=d.get("model") if isinstance(d,dict) else None
+                            require(isinstance(m,dict),"rpc-state-missing-model")
+                            require(f'{m.get("provider")}/{m.get("id")}'==NEW and d.get("thinkingLevel")=="high" and
+                                    d.get("configuredThinkingLevel")=="high" and same_path(d.get("sessionFile"),proof["path"]) and
+                                    d.get("sessionId")==proof["sessionId"] and d.get("isStreaming") is False,
+                                    "rpc-restored-other-selection")
+                            matching=True
+                            return until("rpc-activation-append-missing",lambda:read_suffix(proof),8)
+                    raise ValueError("rpc-startup-deadline")
+                finally:
+                    observed_code=p.poll()
+        except ValueError as ex:
+            code=str(ex)
+            failure=code if re.fullmatch(r"[a-z0-9-]{1,60}",code) else "unclassified-rpc-validation"
+            raise
+        except OSError:
+            failure="rpc-process-io-or-spawn"
+            raise
+        finally:
+            diagnostic,size=held_output(stderr,VERSION_LIMIT)
+            emit("OMP_541_CLI_RPC_OBSERVATION",ready=ready,readStateSent=sent,response=response,matchedSelection=matching,
+                 frames=frame_count,notice=notice,exitedBeforeCleanup=observed_code,code=failure,
+                 stderrBytes=size,stderrCategory=describe_stderr(diagnostic,size))
 
 def same_path(a,b):
     if not isinstance(a,str) or not isinstance(b,str): return False
@@ -401,6 +510,8 @@ def main():
         with Trap() as provider, Trap() as proxy:
             proof=generate(root,provider.port,witness=not a.catalog_rpc_only)
             env=clean_env(root,proof,cli,proxy)
+            stage="cli-version"
+            check_version(cli,proof,env)
             stage="cli-catalog"
             get_catalog(cli,proof,env)
             if a.catalog_rpc_only:
