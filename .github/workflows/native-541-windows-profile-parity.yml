@@ -1,0 +1,108 @@
+name: Hosted Windows PR 541 pre-Cargo profile parity (diagnostic only)
+on:
+  push:
+    branches: [dot/proof-541-windows-driver]
+    paths: ['.github/workflows/native-541-windows-profile-parity.yml']
+permissions:
+  contents: read
+jobs:
+  profile-parity:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-541-windows-driver' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '001cf0935b0741d66508c78374ff61821d36893c' &&
+          github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact proof scope and four already-verified fixture witness files
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          previous=001cf0935b0741d66508c78374ff61821d36893c
+          prior=dd2e143935167b16ea6c1debc2a834bc8749e51f
+          witness=a78333760453179ef7080129b2f25d71ae9c9a26
+          files=.github/native-model-restore-windows-driver
+          workflow=.github/workflows/native-541-windows-profile-parity.yml
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_ACTIONS" = github-hosted/Windows/X64/true
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-541-windows-driver/push/1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git rev-parse "$previous^{tree}")" = 2053a4395f1a67f179dc17737bc61b6da76ad389
+          test "$(git show -s --format=%P "$previous")" = "$prior"
+          test "$(git rev-parse "$prior^{tree}")" = 23c80943595c742d06a0cac5ddf7ddbd57351046
+          expected="$(printf 'M\t%s\nA\t%s\nM\t%s\nA\t%s\n' "$files/OwnedWebView.cs" "$files/desktop-dom-diagnostic.js" "$files/windows-proof.py" "$workflow")"
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$expected"
+          git diff --exit-code HEAD -- "$files" "$workflow"
+          test "$(git rev-parse "HEAD:$files/check-driver.ps1")" = 0b54db3b8cc8ed356d74cb158165ee8da8157262
+          test "$(git rev-parse "HEAD:$files/prepare-smoke.ps1")" = e4cb05965383a357fa982c33c743a7f09f268216
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          mkdir "$tmp/omp541-linux-witness" "$tmp/omp541-windows-receipts"
+          git fetch --no-tags --depth=1 origin "$witness"
+          test "$(git rev-parse FETCH_HEAD)" = "$witness"
+          test "$(git rev-parse "$witness^{tree}")" = 0a3c7e8476e356e25093ccf4609f4f93675e26fa
+          restore() {
+            local name="$1" blob="$2" src=".github/native-model-restore/$1"
+            test "$(git rev-parse "$witness:$src")" = "$blob"
+            git cat-file blob "$blob" > "$tmp/omp541-linux-witness/$name"
+            test "$(git hash-object --no-filters "$tmp/omp541-linux-witness/$name")" = "$blob"
+          }
+          restore dom-witness.js 006b2970d8fbbda9d783bd2e7882e27d757a100d
+          restore fixture.py ed58f62c2ae0686c1c4c06ed9b82617b110ab8ca
+          restore probe.py f1621be9dddd349a3c9aab1f5e056f085c1afcfb
+          restore startup-witness.mjs 060bbe7104b5d4d780f4e6f32128bc39cad6b811
+          printf 'WIN541_PROFILE_DIAGNOSTIC_SOURCE %s RELATED_PR %s productProof=false cargoBuilt=false\n' "$witness" c2c13916eed9b19a862dd6db3dccd56c50b27c6a
+      - name: Reverify Microsoft ZIP, driver bytes and exact Authenticode signer before retention
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp541-windows-receipts/driver.jsonl'
+          $driverCheck = Join-Path $files 'check-driver.ps1'
+          $zip = '16ad3ea073e26f0000d1315e0a851eeb44b2754c66d47652e265cce5dea662af'
+          & (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -NonInteractive -File $driverCheck -RuntimePin '131.0.2903.86' -ArchiveSha256 $zip -RetainExactForNative |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'DRIVER_PACKAGE_IDENTITY_OK_NO_EXECUTION' -or
+              $last.retainedExactForNative -ne $true -or $last.driverExecuted -ne $false -or
+              $last.driverSha256 -cne 'c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665') {
+            throw 'driver-receipt-not-admitted'
+          }
+      - name: Compare exact seeder with the actual owned WebView2 launch environment
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp541-windows-receipts/profile-parity.jsonl'
+          & (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -NonInteractive -File (Join-Path $files 'prepare-smoke.ps1') |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $built = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($built.result -cne 'WIN541_SMALL_HOST_BUILT' -or $built.sdkIdentityAndSignature -ne $true) {
+            throw 'sdk-host-receipt-not-admitted'
+          }
+          $shared = Join-Path $env:RUNNER_TEMP 'omp541-linux-witness'
+          & python.exe -B (Join-Path $files 'windows-proof.py') --phase smoke --profile-parity --shared $shared --application-sha $built.hostSha256 |
+            Tee-Object -FilePath $receipt -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'WIN541_PRE_CARGO_SEED_READABILITY_PASS' -or
+              $last.productProof -ne $false -or $last.cargoBuilt -ne $false) { throw 'profile-parity-not-established' }
+      - name: Retain sanitized diagnostics only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr541-windows-profile-parity-receipts
+          path: ${{ runner.temp }}/omp541-windows-receipts/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7

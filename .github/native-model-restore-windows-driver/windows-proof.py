@@ -3,7 +3,7 @@
 import argparse
 import ctypes as C
 from ctypes import wintypes as W
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ipaddress
 import json
 import os
@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import socket
 import struct
+import tempfile
 import subprocess as sp
 import sys
 import time
@@ -271,6 +272,66 @@ def clean_test_env(root,fixture,cli,guard,shared):
                OMP_541_OWNED_WEBVIEW=str(root/"webview2"))
     return env
 
+PROFILE_FIELDS=("roamingMatchesSeeder","localMatchesSeeder","tokenProfileMatchesSeeder",
+                "syntheticUserProfileObserved","appDataNotInherited","localAppDataNotInherited",
+                "syntheticSeedReadable")
+ROUTE_SHAPES={"none","data-url","about-url","other-positional","explicit-workspace"}
+
+@contextmanager
+def profile_seed_probe(root,fixture,env,host,shared):
+    # Reproduce the old seeder's plain runner PowerShell query. Do not write to the real app namespace.
+    powershell=("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "@([Environment]::GetFolderPath('ApplicationData'),[Environment]::GetFolderPath('LocalApplicationData'),"
+                "[Environment]::GetFolderPath('UserProfile')) | ConvertTo-Json -Compress")
+    got=sp.run(["pwsh","-NoProfile","-NonInteractive","-Command",powershell],
+               text=True,encoding="utf-8-sig",capture_output=True,timeout=8,check=True)
+    parsed=json.loads(got.stdout)
+    require(isinstance(parsed,list) and len(parsed)==3 and all(isinstance(v,str) and v for v in parsed),
+            "legacy-seeder-known-folders-invalid")
+    roaming,local,profile=(Path(v).resolve(strict=True) for v in parsed)
+    require(all(v.is_dir() and re.fullmatch(r"[a-zA-Z]:",v.drive) for v in (roaming,local,profile))
+            and roaming.is_relative_to(profile) and roaming!=profile,
+            "legacy-seeder-known-folders-outside-disposable-profile")
+    workspace=Path(fixture["workspace"]).resolve(strict=True)
+    history=Path(fixture["path"]).resolve(strict=True)
+    sessions=Path(fixture["sessionRoot"]).resolve(strict=True)
+    require(workspace.is_dir() and sessions.is_dir() and history.is_file() and
+            workspace.is_relative_to(root) and history.parent.samefile(sessions),
+            "windows-fixture-layout-invalid")
+    with history.open("rb") as f:
+        title=json.loads(f.readline(257)); head=json.loads(f.readline(8192))
+    require(title.get("title")==shared.TITLE and head.get("version")==3 and head.get("id")==fixture["sessionId"] and
+            Path(head.get("cwd","")).samefile(workspace) and shared.actual_file_hash(history)==fixture["sha256"],
+            "windows-fixture-header-or-path-invalid")
+    namespace_absent=all(not v.exists() for v in (roaming/"com.ompdesk.desktop",local/"com.ompdesk.desktop",profile/".omp"))
+    drive_qualified=all(re.fullmatch(r"[a-zA-Z]:",v.drive) is not None for v in (workspace,sessions,history))
+    emit("WIN541_SYNTHETIC_WINDOWS_FIXTURE_METADATA",fixturePrefixHashVerified=True,headerWorkspaceSameFile=True,
+         discoverableJsonlAtSeedRoot=True,driveQualifiedPaths=drive_qualified,
+         appNamespacesAndDefaultAgentAbsent=namespace_absent,productProof=False,nativePty=False)
+    require(namespace_absent and drive_qualified,"legacy-seed-profile-or-fixture-not-fresh-local")
+    with tempfile.TemporaryDirectory(prefix="omp541-profile-",dir=roaming) as scratch:
+        owned=Path(scratch)
+        test_settings=owned/"settings.json"
+        # This is the original seeder's exact settings shape with an owned, never-launched CLI stand-in.
+        shared.exact_json(test_settings,{"ompExecutable":str(host),"sessionRoot":fixture["sessionRoot"],
+            "lastWorkspace":fixture["workspace"],"recentWorkspaces":[fixture["workspace"]],"language":"en",
+            "railMode":"expanded","desktopTheme":"dark","providerEnv":{}})
+        read_back=json.loads(test_settings.read_bytes())
+        require(Path(read_back["sessionRoot"]).samefile(sessions) and Path(read_back["lastWorkspace"]).samefile(workspace)
+                and Path(read_back["ompExecutable"]).samefile(host) and read_back["providerEnv"]=={},
+                "windows-fixture-settings-roundtrip-invalid")
+        env.update(OMP_541_PROFILE_PROBE_NONCE=owned.name,OMP_541_PROFILE_PROBE_SEED_SHA=shared.actual_file_hash(test_settings),
+                   OMP_541_SEED_ROAMING=str(roaming),OMP_541_SEED_LOCAL=str(local),
+                   OMP_541_SEED_TOKEN_PROFILE=str(profile),OMP_541_SEED_SYNTHETIC_HOME=str(root/"home"))
+        yield
+
+def profile_observations(bits,route):
+    require(isinstance(bits,str) and re.fullmatch(r"[01]{7}",bits) and route in ROUTE_SHAPES,
+            "known-folder-profile-sample-invalid")
+    values=dict(zip(PROFILE_FIELDS,[v=="1" for v in bits]))
+    values["syntheticSeedReadable"]=values.pop("syntheticSeedReadable")
+    return {**values,"driverHostStartupRouteShape":route}
+
 def smoke(temp,a,native,shared):
     root=temp/("win541-smoke-"+uuid.uuid4().hex)
     root.mkdir()
@@ -281,15 +342,23 @@ def smoke(temp,a,native,shared):
         fixture=shared.generate(root,local.port,witness=False)
         env=clean_test_env(root,fixture,host,proxy,shared)
         env["OMP_541_DRIVER_SMOKE"]="1"
-        with webview_session(native,driver,host,root,env,"smoke",shared) as (port,sid,_,app):
-            script="const p=document.querySelector('#dot-proof'); return p ? [p.textContent,p.dataset.engine,Number(p.dataset.browserPid)] : null"
+        parity=profile_seed_probe(root,fixture,env,host,shared) if a.profile_parity else nullcontext()
+        with parity,webview_session(native,driver,host,root,env,"smoke",shared) as (port,sid,_,app):
+            script=("const p=document.querySelector('#dot-proof'); return p ? "
+                    "[p.textContent,p.dataset.engine,Number(p.dataset.browserPid),p.dataset.profileBits,p.dataset.routeShape] : null")
             row=wait_for("owned-webview-sentinel-missing",
                          lambda:w3c(port,"POST",f"/session/{sid}/execute/sync",{"script":script,"args":[]}),8)
-            require(isinstance(row,list) and len(row)==3 and row[:2]==["owned-webview-sentinel",EDGE] and
+            require(isinstance(row,list) and len(row)==5 and row[:2]==["owned-webview-sentinel",EDGE] and
                     type(row[2]) is int and row[2]>0,"owned-webview-sentinel-invalid")
             browser=wait_for("owned-webview-browser-pid-unavailable",lambda:native.owned_browser(app[0],row[2]),8)
             emit("WIN541_WEBVIEW2_PREFLIGHT_PASS",runtime=EDGE,appPid=app[0],webviewPid=browser[0],
                  directLaunch=True,nativeDom=True,productProof=False,manualInput=False)
+            if a.profile_parity:
+                obs=profile_observations(row[3],row[4])
+                emit("WIN541_PROFILE_PARITY_OBSERVED",**obs,productProof=False,cargoBuilt=False)
+                require(obs["roamingMatchesSeeder"] and obs["syntheticSeedReadable"],"profile-seed-path-parity-unconfirmed")
+                require(obs["driverHostStartupRouteShape"]=="none","driver-host-has-startup-route")
+                emit("WIN541_PRE_CARGO_SEED_READABILITY_PASS",productProof=False,cargoBuilt=False)
 
 def check_windows_cli(cli, fixture, env, shared):
     digest=shared.validate_cli(cli)
@@ -331,6 +400,27 @@ def supervised_cli_anchors(native, runtime_pid, app, official_cli):
             "cli-launcher-identity-changed-during-read")
     return launcher,runtime
 
+def desktop_not_ready(port,sid,native,app,shared):
+    script=(Path(__file__).with_name("desktop-dom-diagnostic.js")).read_text(encoding="utf-8")
+    known={"blank","tauri","other","loading","interactive","complete"}
+    def bounded(value):
+        if type(value) is bool: return True
+        if type(value) is int: return 0<=value<=100000
+        return type(value) is str and value in known
+    try:
+        tab=w3c(port,"GET",f"/session/{sid}/window/handles",timeout=3)
+        count=min(len(tab),100000) if isinstance(tab,list) else 0
+        browser_owned=native.owned_browser(app[0]) is not None
+        row=w3c(port,"POST",f"/session/{sid}/execute/sync",{"script":script,"args":[shared.TITLE]},timeout=4)
+        require(isinstance(row,dict) and len(row)<=35 and
+                all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]{0,49}",k) and bounded(v) for k,v in row.items()),
+                "startup-diagnostic-response-not-sanitized")
+        emit("WIN541_PRODUCT_DOM_BEFORE_RESUME",**row,windowCount=count,ownedWebViewProcess=browser_owned,
+             productProof=False,nativePty=False)
+    except Exception as exc:
+        # Supplemental telemetry must not suppress or convert the original failure.
+        emit("WIN541_PRODUCT_DIAGNOSTIC_INCOMPLETE",category=type(exc).__name__,productProof=False)
+
 def native_product(temp,a,native,shared):
     root=temp/("win541-product-"+uuid.uuid4().hex)
     root.mkdir()
@@ -351,7 +441,11 @@ def native_product(temp,a,native,shared):
                 v=w3c(port,"POST",f"/session/{sid}/execute/sync",{"script":js,"args":[phase,shared.TITLE]})
                 require(isinstance(v,dict) and not v.get("error"),"desktop-dom-"+phase)
                 return v
-            ready=wait_for("exact-desktop-resume-row-unavailable",lambda:(v if (v:=dom("ready")).get("ready") else None),18)
+            try:
+                ready=wait_for("exact-desktop-resume-row-unavailable",lambda:(v if (v:=dom("ready")).get("ready") else None),18)
+            except Exception:
+                desktop_not_ready(port,sid,native,first_app,shared)
+                raise
             require(ready.get("expectedOrigin") and "AppleWebKit/" in ready.get("ua","") and
                     "Chrome/" in ready.get("ua",""),"desktop-webview2-origin-or-ua-mismatch")
             browser=wait_for("desktop-webview2-runtime-image-missing",lambda:native.owned_browser(first_app[0]),8)
@@ -395,6 +489,7 @@ def main():
     parser.add_argument("--cli",type=Path)
     parser.add_argument("--application",type=Path)
     parser.add_argument("--application-sha")
+    parser.add_argument("--profile-parity",action="store_true")
     parser.add_argument("--app-tree")
     a=parser.parse_args()
     stage="host"
@@ -407,6 +502,7 @@ def main():
         stage=a.phase
         require(a.phase=="cli" or (isinstance(a.application_sha,str) and re.fullmatch(r"[0-9a-f]{64}",a.application_sha)),
                 "invalid-executable-digest")
+        require(not a.profile_parity or a.phase=="smoke","profile-parity-requires-smoke-phase")
         native=Native() if a.phase!="cli" else None
         {"smoke":smoke,"cli":cli_preflight,"product":native_product}[a.phase](temp,a,native,shared)
         return 0
