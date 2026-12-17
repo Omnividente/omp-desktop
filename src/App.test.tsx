@@ -1724,6 +1724,119 @@ describe("App lifecycle serialization", () => {
       },
       state: { ...selected, modelRole: "temporary" },
     } as const
+    const continuation = {
+      ...session,
+      id: "continuation",
+      filePath: "C:/fixture/sessions/continuation.jsonl",
+      title: "Continuation B",
+      createdAt: "2026-09-13T00:01:00Z",
+    }
+    const handoff = { ...binding, selectorBinding: "handoff", session: continuation } as const
+    it.each(["before", "after"])(
+      "reads the continuation and waits for its model when handoff arrives %s resume ACK",
+      async (order) => {
+        const previous = { ...session, model: selected.model, thinkingLevel: "high" }
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [previous] })
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await mountAndResume()
+        if (order === "after") await act(async () => pending.resolve(launch))
+        await emit("pty-session", handoff)
+        if (order === "before") await act(async () => pending.resolve(launch))
+
+        invokeMock.mockImplementation(async (command: string, { path }: { path: string }) => {
+          if (command !== "read_session_transcript") throw new Error(command)
+          const next = path === continuation.filePath
+          const text = next ? "B-only" : "A-only"
+          return {
+            session: next ? continuation : previous,
+            entries: [
+              {
+                id: "marker",
+                timestamp: "",
+                role: "assistant",
+                text,
+                dialogueText: text,
+                category: "dialogue",
+              },
+            ],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          } satisfies SessionTranscript
+        })
+        await act(async () => element(`[title="${t("ru", "transcriptReadHint")}"]`).click())
+        expect(invokeMock).toHaveBeenCalledExactlyOnceWith(
+          "read_session_transcript",
+          { path: continuation.filePath },
+          undefined,
+        )
+        expect(element(".transcript-panel").textContent).toContain("B-only")
+        expect(element(".terminal-tab.is-active").textContent).toContain(continuation.title)
+        expect(pair()).toEqual(["", ""])
+        expect(model().selectedOptions[0].textContent).toBe(t("ru", "awaitingSessionModel"))
+        expect(effort().disabled).toBe(true)
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          previous.cwd,
+          previous.filePath,
+          120,
+          36,
+          null,
+          false,
+        )
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+      },
+    )
+    it("keeps live evidence from an early handoff without borrowing the old archive or effort", async () => {
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [archived] })
+      const pending = deferred<TerminalStarted>()
+      vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+      await mountAndResume()
+      const oldSelection = { ...restored, state: { ...restored.state, model: initialModel } }
+      await emit("pty-selection", oldSelection)
+      await emit("pty-session", handoff)
+      await emit("pty-session", { ...handoff, session, toolApprovalScope: 1 })
+      const scheduler = runtimeScheduler()
+      const send = runtimeInput()
+      await act(async () =>
+        send({
+          kind: "modelChange",
+          activity: null,
+          model: selected.model,
+          toolApprovalScope: 2,
+          selectorThrough: 110,
+        }),
+      )
+      await act(async () => pending.resolve({ ...launch, restoringSelection: true }))
+      await emit("pty-selection", oldSelection)
+      const reportEffort = async (
+        toolApprovalScope: number,
+        selectorThrough: number,
+        level: string,
+      ) =>
+        act(async () => {
+          send({
+            kind: "thinkingLevelChange",
+            activity: null,
+            thinkingLevel: level,
+            configuredThinkingLevel: level,
+            toolApprovalScope,
+            selectorThrough,
+          })
+          scheduler.flush()
+        })
+      await reportEffort(1, 5_000_100, "high")
+      expect(pair()).toEqual([selected.model, ""])
+      expect(effort().disabled).toBe(true)
+      await reportEffort(2, 120, "low")
+      expect(pair()).toEqual([selected.model, "low"])
+      expect(element(".session-item.is-selected .workspace-session-model").textContent).toBe(
+        "Actual",
+      )
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+    })
     const primaryPin = () => element<HTMLButtonElement>(".primary-provider-pin")
     const expectSavedPair = () => {
       expect(pair()).toEqual(["", ""])
