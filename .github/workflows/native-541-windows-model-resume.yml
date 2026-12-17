@@ -12,14 +12,14 @@ jobs:
           github.ref == 'refs/heads/dot/proof-541-windows-driver' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == 'dd2e143935167b16ea6c1debc2a834bc8749e51f' &&
+          github.event.before == '526d7c45cc66fe5e49a394ccb5fb50d7a7fdd534' &&
           github.event.after == github.sha }}
     runs-on: windows-2022
-    timeout-minutes: 27
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3
+          fetch-depth: 5
           persist-credentials: false
       - name: Admit exact proof, previously accepted shared oracle, and unmodified product archive
         shell: bash
@@ -27,7 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           base=75a734a2b41b06fa4285b868795459386a96d1cc
-          previous=dd2e143935167b16ea6c1debc2a834bc8749e51f
+          previous=526d7c45cc66fe5e49a394ccb5fb50d7a7fdd534
+          previous_native=001cf0935b0741d66508c78374ff61821d36893c
+          driver_only=dd2e143935167b16ea6c1debc2a834bc8749e51f
           head=c2c13916eed9b19a862dd6db3dccd56c50b27c6a
           prior=165d63ee0f4cf3ec937dcc0f2db83f0c70521429
           tree=23e5b5ef75dae8c691393f4e16c9f7d61a61c8e6
@@ -38,10 +40,14 @@ jobs:
           test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-541-windows-driver/push/1
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git rev-parse "$previous^{tree}")" = 23c80943595c742d06a0cac5ddf7ddbd57351046
-          test "$(git show -s --format=%P "$previous")" = "$base"
+          test "$(git rev-parse "$previous^{tree}")" = 9d7e44e6680b38544b02c8ad927d84f787c49ea3
+          test "$(git show -s --format=%P "$previous")" = "$previous_native"
+          test "$(git rev-parse "$previous_native^{tree}")" = 2053a4395f1a67f179dc17737bc61b6da76ad389
+          test "$(git show -s --format=%P "$previous_native")" = "$driver_only"
+          test "$(git rev-parse "$driver_only^{tree}")" = 23c80943595c742d06a0cac5ddf7ddbd57351046
+          test "$(git show -s --format=%P "$driver_only")" = "$base"
           test "$(git rev-parse "$base^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
-          expected="$(printf 'A\t%s\nM\t%s\nA\t%s\nA\t%s\nA\t%s\n' "$files/OwnedWebView.cs" "$files/check-driver.ps1" "$files/prepare-smoke.ps1" "$files/windows-proof.py" "$workflow")"
+          expected="$(printf 'M\t%s\nM\t%s\nM\t%s\n' "$files/OwnedWebView.cs" "$files/windows-proof.py" "$workflow")"
           test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$expected"
           git diff --exit-code HEAD -- "$files" "$workflow"
           test "$(git ls-remote --heads origin main | cut -f1)" = "$base"
@@ -99,9 +105,9 @@ jobs:
               $last.driverSha256 -cne 'c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665') {
             throw 'driver-receipt-not-admitted'
           }
-      - name: Require actual owned WebView2 direct session before downloading CLI or building Desktop
+      - name: Discover and reverify the fresh synthetic Desktop seed in real owned WebView2 before Cargo
         shell: pwsh
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
@@ -114,12 +120,13 @@ jobs:
             throw 'sdk-host-receipt-not-admitted'
           }
           $shared = Join-Path $env:RUNNER_TEMP 'omp541-linux-witness'
-          & python.exe -B (Join-Path $files 'windows-proof.py') --phase smoke --shared $shared --application-sha $built.hostSha256 |
+          & python.exe -B (Join-Path $files 'windows-proof.py') --phase seed --shared $shared --application-sha $built.hostSha256 |
             Tee-Object -FilePath $receipt -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
-          if ($last.result -cne 'WIN541_WEBVIEW2_PREFLIGHT_PASS' -or $last.productProof -ne $false -or
-              $last.manualInput -ne $false) { throw 'native-webview2-readiness-not-established' }
+          if ($last.result -cne 'WIN541_PRE_CARGO_EFFECTIVE_SEED_PASS' -or $last.productProof -ne $false -or
+              $last.cargoBuilt -ne $false -or $last.nativePty -ne $false) { throw 'effective-profile-seed-not-established' }
+          "OMP_541_WIN_SMALL_HOST_SHA=$($built.hostSha256)" >> $env:GITHUB_ENV
       - name: Admit official Windows Oh My Pi and two synthetic selectors before Cargo
         shell: pwsh
         timeout-minutes: 4
@@ -164,15 +171,15 @@ jobs:
           digest="$(sha256sum "$app" | cut -d' ' -f1)"
           printf 'OMP_541_WIN_DESKTOP=%s\nOMP_541_WIN_DESKTOP_SHA=%s\n' "$(cygpath -w "$app")" "$digest" >> "$GITHUB_ENV"
           printf 'WIN541_EXACT_APP_BINARY %s %s\n' "$OMP_541_WIN_TREE" "$digest"
-      - name: Resume once in exact Windows Desktop with official CLI in owned ConPTY
+      - name: Verify the final synthetic profile and resume once in exact Windows Desktop with official CLI
         shell: pwsh
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
           $shared = Join-Path $env:RUNNER_TEMP 'omp541-linux-witness'
           $receipt = Join-Path $env:RUNNER_TEMP 'omp541-windows-receipts/native.jsonl'
-          & python.exe -B (Join-Path $files 'windows-proof.py') --phase product --shared $shared --cli $env:OMP_541_WIN_CLI --application $env:OMP_541_WIN_DESKTOP --application-sha $env:OMP_541_WIN_DESKTOP_SHA --app-tree $env:OMP_541_WIN_TREE |
+          & python.exe -B (Join-Path $files 'windows-proof.py') --phase product --shared $shared --cli $env:OMP_541_WIN_CLI --application $env:OMP_541_WIN_DESKTOP --application-sha $env:OMP_541_WIN_DESKTOP_SHA --small-host-sha $env:OMP_541_WIN_SMALL_HOST_SHA --app-tree $env:OMP_541_WIN_TREE |
             Tee-Object -FilePath $receipt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json

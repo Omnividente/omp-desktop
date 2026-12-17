@@ -13,6 +13,7 @@ internal sealed class OwnedWebView : Form
 {
     private readonly WebView2 web = new WebView2();
     private const string ExpectedVersion = "131.0.2903.86";
+    private const string RoamingId = "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D";
 
     private OwnedWebView()
     {
@@ -26,11 +27,11 @@ internal sealed class OwnedWebView : Form
     [DllImport("shell32.dll")]
     private static extern int SHGetKnownFolderPath(ref Guid folderId, uint flags, IntPtr token, out IntPtr path);
 
-    private static string KnownFolder(string id)
+    private static string KnownFolder(string id, uint flags = 0)
     {
         Guid folder = new Guid(id);
         IntPtr path;
-        int status = SHGetKnownFolderPath(ref folder, 0, IntPtr.Zero, out path);
+        int status = SHGetKnownFolderPath(ref folder, flags, IntPtr.Zero, out path);
         try { return status == 0 && path != IntPtr.Zero ? Marshal.PtrToStringUni(path) : null; }
         finally { if (path != IntPtr.Zero) Marshal.FreeCoTaskMem(path); }
     }
@@ -55,7 +56,7 @@ internal sealed class OwnedWebView : Form
         string nonce = Environment.GetEnvironmentVariable("OMP_541_PROFILE_PROBE_NONCE");
         if (String.IsNullOrEmpty(nonce)) return "";
         if (!Regex.IsMatch(nonce, "^omp541-profile-[a-z0-9_]{8,32}$")) throw new InvalidOperationException("profile-probe-nonce");
-        string roaming = KnownFolder("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D");
+        string roaming = KnownFolder(RoamingId);
         string local = KnownFolder("F1B32785-6FBA-4FCF-9D55-7B8E7F157091");
         string profile = KnownFolder("5E6C858F-0E22-4760-9AFE-EA3317B67173");
         bool marker = false;
@@ -85,6 +86,59 @@ internal sealed class OwnedWebView : Form
             Bit(SameFolder(Environment.GetEnvironmentVariable("USERPROFILE"), Environment.GetEnvironmentVariable("OMP_541_SEED_SYNTHETIC_HOME"))) +
             Bit(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("APPDATA"))) +
             Bit(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("LOCALAPPDATA"))) + Bit(marker);
+    }
+
+    private static string EffectiveProfile()
+    {
+        string mode = Environment.GetEnvironmentVariable("OMP_541_EFFECTIVE_PROFILE_MODE");
+        if (String.IsNullOrEmpty(mode)) return "";
+        string root = PathKey(Environment.GetEnvironmentVariable("OMP_RESTORE_ROOT"));
+        string home = PathKey(Environment.GetEnvironmentVariable("USERPROFILE"));
+        if (root == null || home == null || !Regex.IsMatch(Path.GetFileName(root), "^win541-(seed|product)-[a-f0-9]{32}$") ||
+            !SameFolder(home, Path.Combine(root, "home")) || !SameFolder(home, Environment.GetEnvironmentVariable("HOME")) ||
+            Environment.GetEnvironmentVariable("APPDATA") != null || Environment.GetEnvironmentVariable("LOCALAPPDATA") != null ||
+            !OrdinaryDirectory(root) || !OrdinaryDirectory(home))
+            return "profile-isolation-mismatch";
+        if (mode != "discover" && mode != "verify") return "profile-witness-mode-invalid";
+        // Discover before AppData exists using KF_FLAG_DONT_VERIFY, never KF_FLAG_CREATE.
+        // Confirm later using the ordinary existence-verifying call. No path is sent to WebDriver.
+        string roaming = KnownFolder(RoamingId, mode == "discover" ? 0x4000u : 0u);
+        if (String.IsNullOrEmpty(roaming)) return "roaming-unavailable";
+        string expected = Path.Combine(home, "AppData", "Roaming");
+        if (!SameFolder(roaming, expected))
+            return PathKey(roaming).StartsWith(home + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ?
+                "roaming-nonstandard-owned" : "roaming-outside-owned-home";
+        if (mode == "discover") return "roaming-owned-default";
+        string appData = Path.GetDirectoryName(expected);
+        string ns = Path.Combine(expected, "com.ompdesk.desktop");
+        try
+        {
+            if (!OrdinaryDirectory(appData) || !OrdinaryDirectory(expected) || !OrdinaryDirectory(ns))
+                return "verified-roaming-reparse-or-missing";
+            string settings = Path.Combine(ns, "settings.json");
+            if ((File.GetAttributes(settings) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                return "settings-missing-or-reparse";
+            var info = new FileInfo(settings);
+            if (info.Length < 1 || info.Length > 8192) return "seed-size-invalid";
+            using (var file = File.OpenRead(settings))
+            using (var sha = SHA256.Create())
+            {
+                string digest = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+                return digest == Environment.GetEnvironmentVariable("OMP_541_EFFECTIVE_SEED_SHA") ? "seed-readable" : "seed-digest-mismatch";
+            }
+        }
+        catch (IOException) { return "seed-read-io"; }
+        catch (UnauthorizedAccessException) { return "seed-read-permission"; }
+    }
+
+    private static bool OrdinaryDirectory(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     private static bool IsWorkspaceFlag(string flag)
@@ -151,7 +205,8 @@ internal sealed class OwnedWebView : Form
             };
             view.NavigateToString("<!doctype html><meta charset=utf-8><title>Owned WebView2</title><p id=dot-proof data-engine='" +
                 ExpectedVersion + "' data-browser-pid='" + view.BrowserProcessId + "' data-profile-bits='" +
-                ProfileBits() + "' data-route-shape='" + RouteShape() + "'>owned-webview-sentinel</p>");
+                ProfileBits() + "' data-route-shape='" + RouteShape() + "' data-effective-profile='" +
+                EffectiveProfile() + "'>owned-webview-sentinel</p>");
         }
         catch (Exception ex) { Console.Error.WriteLine("OWNED_HOST_" + ex.GetType().Name); Close(); }
     }
