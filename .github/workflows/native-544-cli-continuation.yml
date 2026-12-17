@@ -1,0 +1,254 @@
+name: Hosted official OMP continuation probe (no Tauri)
+on:
+  push:
+    branches: [dot/proof-544-cli-continuation]
+    paths: ['.github/workflows/native-544-cli-continuation.yml']
+permissions:
+  contents: read
+
+jobs:
+  cli-continuation:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-544-cli-continuation' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.deleted && !github.event.forced &&
+          github.event.before == '4ec4276454a938434e3e27114276fa80e3d8c647' &&
+          github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: Linux, binary: omp-linux-x64, version: "19.7.0" }
+          - { os: ubuntu-24.04, platform: Linux, binary: omp-linux-x64, version: "19.7.1" }
+          - { os: windows-2022, platform: Windows, binary: omp-windows-x64.exe, version: "19.7.0" }
+          - { os: windows-2022, platform: Windows, binary: omp-windows-x64.exe, version: "19.7.1" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    env:
+      OMP_PROOF_CLI: ${{ matrix.binary }}
+      OMP_PROOF_VERSION: ${{ matrix.version }}
+      OMP_PROOF_OS: ${{ matrix.platform }}
+      OMP_SOURCE_BASE: 4ec4276454a938434e3e27114276fa80e3d8c647
+      # Admission citation only. No product build or claim about Desktop here.
+      OMP_SOURCE_HEAD: 96be2a86a172668092cced1b01669d3d0cc4b012
+      OMP_SOURCE_TREE: 2e92de0000b3d7dc72e8272146216b796ba96247
+      OMP_SOURCE_PATCH: 11fe665c0bc391532232ded54fc229d891a882a397f8731e9d863cda0a27a076
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit witness and current Draft source identity
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = "github-hosted/$OMP_PROOF_OS/X64"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$OMP_SOURCE_BASE"
+          test "$(git rev-parse "$OMP_SOURCE_BASE^{tree}")" = ae1cb99170733fea4258e696a8d11794f3416452
+          proof=.github/native-544-cli-continuation
+          flow=.github/workflows/native-544-cli-continuation.yml
+          want="$(printf 'A\t%s\n' "$proof/cli-resume.py" "$proof/releases.json" "$proof/stencil-signer.pem" "$flow")"
+          test "$(git diff --name-status --no-renames "$OMP_SOURCE_BASE" HEAD)" = "$want"
+          git diff --exit-code HEAD -- "$proof" "$flow"
+          test -z "$(git status --porcelain --untracked-files=all --ignored -- "$proof" "$flow")"
+          printf '%s  %s\n' 4cab8e73bb55365dd325a0db099101fee6d725e82e4a329a9cee25550cea3b5d "$proof/cli-resume.py" \
+            91c617bd40dacf445e29bc143e2ce0c5ffca699be5cb17eddec9e903ead37a3f "$proof/releases.json" \
+            15973b78998a4e396bbccacba313f1124653a9772b909eec53e67d745ef6c749 "$proof/stencil-signer.pem" \
+            | sha256sum --check
+          test "$(git ls-remote origin refs/heads/main refs/pull/544/head)" = \
+            "$(printf '%s\trefs/heads/main\n%s\trefs/pull/544/head' "$OMP_SOURCE_BASE" "$OMP_SOURCE_HEAD")"
+          git fetch --no-tags --depth=2 origin refs/pull/544/head
+          test "$(git rev-parse FETCH_HEAD)" = "$OMP_SOURCE_HEAD"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$OMP_SOURCE_BASE"
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$OMP_SOURCE_TREE"
+          git diff --binary --full-index --no-renames "$OMP_SOURCE_BASE" "$OMP_SOURCE_HEAD" | \
+            sha256sum | grep -Fx "$OMP_SOURCE_PATCH  -"
+          tmp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
+          mkdir -m 700 "$tmp/omp544-receipts"
+          echo "OMP_544_SOURCE_ADMITTED $OMP_SOURCE_HEAD $OMP_SOURCE_TREE $OMP_SOURCE_PATCH" \
+            | tee "$tmp/omp544-receipts/source.txt"
+          if [[ "$RUNNER_OS" == Linux ]]; then pyth=/usr/bin/python3; else pyth=python; fi
+          "$pyth" -B "$proof/cli-resume.py" self-test | tee "$tmp/omp544-receipts/fixture.jsonl"
+      - name: Verify the official signed asset (no GitHub login)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
+          mkdir -m 700 "$tmp/omp544-bin"
+          out="$tmp/omp544-bin"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            out="$(cygpath -w "$out")"
+            pyth=python
+          else
+            pyth=/usr/bin/python3
+          fi
+          env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
+            "$pyth" -B .github/native-544-cli-continuation/cli-resume.py download "$OMP_PROOF_VERSION" "$out" \
+            | tee "$tmp/omp544-receipts/release.jsonl"
+      - name: Resume verified CLI strictly offline (Unix and Windows)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
+          mkdir -m 700 "$tmp/o544"
+          out="$tmp/o544"
+          witnesses=.github/native-544-cli-continuation/cli-resume.py
+          cli="$tmp/omp544-bin/$OMP_PROOF_CLI"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Reuse the earlier accepted Linux #541 pattern. Root configures
+            # the temporary route-less namespace; the CLI then runs unprivileged.
+            test "$(id -u)" -ne 0
+            user="$(id -un)"
+            sudo -n --preserve-env=RUNNER_TEMP,RUNNER_ENVIRONMENT,RUNNER_OS,RUNNER_ARCH,GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_REF,GITHUB_EVENT_NAME,GITHUB_RUN_ATTEMPT \
+              /usr/bin/unshare --net -- /bin/bash -euo pipefail -c '
+                user="$1"; shift
+                /usr/sbin/ip link set dev lo up
+                test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+                test -z "$(/usr/sbin/ip -o -4 route show default)"
+                test -z "$(/usr/sbin/ip -o -6 route show default)"
+                exec /usr/sbin/runuser --preserve-environment -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+                  HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" \
+                  RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" \
+                  GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" \
+                  GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+                  /usr/bin/python3 -B "$@"
+              ' omp544-proof "$user" "$witnesses" run "$OMP_PROOF_VERSION" "$cli" "$out" \
+              | tee "$tmp/omp544-receipts/cli.jsonl"
+          else
+            # Keep the exact executable's block through disposable-runner
+            # teardown, even if a detached daemon outlives the RPC client or
+            # a witness fails. No other executables or profiles are modified.
+            export OMP_544_BINARY_WIN="$(cygpath -w "$cli")"
+            export OMP_544_ROOT_WIN="$(cygpath -w "$out")"
+            export OMP_544_WITNESS_WIN="$(cygpath -w "$witnesses")"
+            pwsh -NoLogo -NoProfile -NonInteractive -Command '
+              Set-StrictMode -Version Latest
+              $ErrorActionPreference = "Stop"
+              if ($env:RUNNER_ENVIRONMENT -ne "github-hosted" -or $env:RUNNER_OS -ne "Windows" -or
+                  $env:RUNNER_ARCH -ne "X64" -or $env:GITHUB_REPOSITORY -ne "Omnividente/omp-desktop" -or
+                  $env:GITHUB_REF -ne "refs/heads/dot/proof-544-cli-continuation" -or
+                  $env:GITHUB_EVENT_NAME -ne "push" -or $env:GITHUB_RUN_ATTEMPT -ne "1") {
+                throw "Windows proof requires the admitted disposable runner"
+              }
+              $profileNames = @("Domain", "Private", "Public")
+              function Assert-OwnedProfiles([object[]] $profiles) {
+                if ($profiles.Count -ne 3) { throw "Expected exactly three active firewall profiles" }
+                foreach ($name in $profileNames) {
+                  $match = @($profiles | Where-Object { [string]$_.Name -ceq $name })
+                  if ($match.Count -ne 1 -or [string]$match[0].Enabled -cne "True") {
+                    throw "Firewall profile missing, ambiguous or not explicitly enabled"
+                  }
+                  $disabled = @($match[0].DisabledInterfaceAliases | Where-Object { $_ -ne $null -and [string]$_ -ne "NotConfigured" })
+                  if ($disabled.Count -ne 0) { throw "Firewall profile excludes one or more interfaces" }
+                }
+              }
+              function Assert-ExactBlock([object[]] $rules, [object[]] $filters, [string] $expectedProgram) {
+                if ($rules.Count -ne 1 -or $filters.Count -ne 1) {
+                  throw "Expected exactly one ActiveStore rule and application filter"
+                }
+                $r = $rules[0]
+                $state = @($r.EnforcementStatus)
+                $program = @($filters[0].Program)
+                if ([string]$r.Enabled -cne "True" -or [string]$r.Direction -cne "Outbound" -or
+                    [string]$r.Action -cne "Block" -or [string]$r.Profile -cne "Any" -or
+                    $state.Count -ne 1 -or [string]$state[0] -cnotin @("Full", "1") -or
+                    $program.Count -ne 1 -or $program[0] -isnot [string] -or
+                    -not [string]::Equals($program[0], $expectedProgram, [StringComparison]::OrdinalIgnoreCase)) {
+                  throw "Expected fully enforced, exact program-scoped Any-profile outbound block"
+                }
+              }
+              function Assert-Rejected([scriptblock] $body) {
+                $rejected = $false
+                try { & $body } catch { $rejected = $true }
+                if (-not $rejected) { throw "Windows firewall negative control unexpectedly accepted" }
+              }
+              $enabled = @($profileNames | ForEach-Object {
+                [pscustomobject]@{ Name = $_; Enabled = "True"; DisabledInterfaceAliases = @("NotConfigured") }
+              })
+              Assert-OwnedProfiles $enabled
+              Assert-Rejected { Assert-OwnedProfiles @() }
+              Assert-Rejected { Assert-OwnedProfiles @($enabled[0], $enabled[1], $enabled[1]) }
+              Assert-Rejected {
+                Assert-OwnedProfiles @($enabled[0], $enabled[1], [pscustomobject]@{
+                  Name = "Public"; Enabled = "NotConfigured"; DisabledInterfaceAliases = @()
+                })
+              }
+              Assert-Rejected {
+                Assert-OwnedProfiles @($enabled[0], $enabled[1], [pscustomobject]@{
+                  Name = "Public"; Enabled = "True"; DisabledInterfaceAliases = @("Ethernet")
+                })
+              }
+              $syntheticRule = [pscustomobject]@{
+                Enabled = "True"; Direction = "Outbound"; Action = "Block"; Profile = "Any"; EnforcementStatus = @("Full")
+              }
+              $syntheticProgram = "C:\temp\synthetic-exact.exe"
+              $syntheticFilter = [pscustomobject]@{ Program = $syntheticProgram }
+              Assert-ExactBlock @($syntheticRule) @($syntheticFilter) $syntheticProgram
+              Assert-Rejected { Assert-ExactBlock @() @($syntheticFilter) $syntheticProgram }
+              Assert-Rejected { Assert-ExactBlock @($syntheticRule, $syntheticRule) @($syntheticFilter) $syntheticProgram }
+              Assert-Rejected { Assert-ExactBlock @($syntheticRule) @() $syntheticProgram }
+              Assert-Rejected { Assert-ExactBlock @($syntheticRule) @($syntheticFilter, $syntheticFilter) $syntheticProgram }
+              Assert-Rejected { Assert-ExactBlock @($syntheticRule) @($syntheticFilter) "C:\temp\other.exe" }
+              $syntheticRule.EnforcementStatus = @("Full", "InactiveProfile")
+              Assert-Rejected { Assert-ExactBlock @($syntheticRule) @($syntheticFilter) $syntheticProgram }
+              $syntheticRule.EnforcementStatus = @("Full")
+              $syntheticRule.Profile = "Public"
+              Assert-Rejected { Assert-ExactBlock @($syntheticRule) @($syntheticFilter) $syntheticProgram }
+              Write-Output "{""result"":""WINDOWS_WFP_ADMISSION_SELF_TEST_PASS"",""liveFirewallTested"":false}"
+              $program = (Resolve-Path -LiteralPath $env:OMP_544_BINARY_WIN).ProviderPath
+              $bin = Get-Item -LiteralPath $program
+              $parent = (Resolve-Path -LiteralPath (Join-Path $env:RUNNER_TEMP "omp544-bin")).ProviderPath
+              if ($bin.PSIsContainer -or ($bin.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                  $bin.Name -cne "omp-windows-x64.exe" -or
+                  -not [string]::Equals($bin.DirectoryName, $parent, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Expected the admitted ordinary release exe in the owned download directory"
+              }
+              $wantedHash = switch -CaseSensitive ($env:OMP_PROOF_VERSION) {
+                "19.7.0" { "43ab1df0c9280f422036f88ac43d76f5c7e6117727ecc543a2d26c5496907e61" }
+                "19.7.1" { "d5fa0192af0e870dd7b215c5615d02d6826c86224b2325c18f8e9b3dfd8e99f1" }
+                default { throw "Unsupported CLI version" }
+              }
+              function Assert-ExeHash {
+                $actual = (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash
+                if (-not [string]::Equals($actual, $wantedHash, [StringComparison]::OrdinalIgnoreCase)) {
+                  throw "Firewall-target exe does not match the admitted public digest"
+                }
+              }
+              function Assert-ActiveBlock {
+                Assert-OwnedProfiles @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+                $exact = @(Get-NetFirewallRule -Name $ruleName -PolicyStore ActiveStore -ErrorAction Stop)
+                if ($exact.Count -ne 1) { throw "ActiveStore rule missing or ambiguous" }
+                $filters = @($exact[0] | Get-NetFirewallApplicationFilter -ErrorAction Stop)
+                Assert-ExactBlock $exact $filters $program
+                Assert-ExeHash
+              }
+              Assert-OwnedProfiles @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+              Assert-ExeHash
+              $ruleName = "OMP544-" + [guid]::NewGuid().ToString("N")
+              New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -PolicyStore PersistentStore -Enabled True -Profile Any -Direction Outbound -Action Block -Protocol Any -LocalAddress Any -RemoteAddress Any -Program $program -ErrorAction Stop | Out-Null
+              Write-Output "{""result"":""WINDOWS_OWNED_EXE_BLOCK_RETAINED_UNTIL_VM_TEARDOWN""}"
+              Assert-ActiveBlock
+              Write-Output "{""result"":""WINDOWS_EXACT_EXE_BLOCK_ACTIVE""}"
+              python -B $env:OMP_544_WITNESS_WIN run $env:OMP_PROOF_VERSION $program $env:OMP_544_ROOT_WIN
+              if ($LASTEXITCODE -ne 0) { throw "CLI receipt rejected" }
+              Assert-ActiveBlock
+              Write-Output "{""result"":""WINDOWS_EXACT_EXE_BLOCK_RECHECKED""}"
+            ' | tee "$tmp/omp544-receipts/cli.jsonl"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: omp544-cli-${{ matrix.os }}-${{ matrix.version }}
+          path: ${{ runner.temp }}/omp544-receipts/
+          if-no-files-found: warn
+          retention-days: 7
