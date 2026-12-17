@@ -1,0 +1,207 @@
+name: Hosted Windows ActiveStore diagnostic (no application launch)
+on:
+  push:
+    branches: [dot/proof-544-windows-active-store]
+    paths: ['.github/workflows/native-544-windows-active-store.yml']
+permissions: {}
+
+jobs:
+  observe:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-544-windows-active-store' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.forced && !github.event.deleted &&
+          github.event.before == 'd86d6f21e2d76a66ea18a5d93981b52dc88f99f9' &&
+          github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 3
+    steps:
+      - name: Compare original and explicit ActiveStore queries on an inert copy
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $WarningPreference = $ProgressPreference = 'SilentlyContinue'
+
+          # Never serialize provider objects, paths, identifiers, localized messages or errors.
+          function Label($value) {
+            $s = [string]$value
+            if ($s -cin @('True','False','NotConfigured','Inbound','Outbound','Block','Allow','AllowBypass',
+              'Any','Domain','Private','Public','DomainAuthenticated','Local','GroupPolicy','Generated',
+              'Dynamic','Hardcoded','Invalid','Full','InactiveProfile','OptimizedOut','NotApplicable',
+              'LocalFirewallRulesDisallowed','DisabledObject','FirewallOffInProfile','CategoryOff',
+              'ApplicationResolutionEmpty','0','1','2','3','4','5','6','7')) { return $s }
+            if ($null -eq $value) { return 'Missing' }
+            return 'Other'
+          }
+          function Field($item, $key) {
+            try { return ,$item.PSObject.Properties[$key].Value } catch { return $null }
+          }
+          function Raw($item, $key) {
+            try { return ,$item.CimInstanceProperties[$key].Value } catch { return $null }
+          }
+          function Number($item, $key) {
+            $value = Raw $item $key
+            if ($value -is [uint16]) { return [int]$value }
+            return $null
+          }
+          function Rule($r) {
+            $values = Raw $r EnforcementStatus
+            $raw = [ordered]@{
+              Enabled = Number $r Enabled; Direction = Number $r Direction
+              Action = Number $r Action; Profiles = Number $r Profiles
+              EnforcementStatus = if ($values -is [uint16[]]) { ,([int[]]$values) } else { $null }
+            }
+            $projected = [ordered]@{
+              Enabled = Label (Field $r Enabled); Direction = Label (Field $r Direction)
+              Action = Label (Field $r Action); Profile = Label (Field $r Profile)
+              EnforcementStatus = @((Field $r EnforcementStatus) | ForEach-Object { Label $_ })
+            }
+            $rawOK = $raw.Enabled -eq 1 -and $raw.Direction -eq 2 -and $raw.Action -eq 4 -and
+              $raw.Profiles -eq 0 -and $null -ne $raw.EnforcementStatus -and
+              $raw.EnforcementStatus.Count -eq 1 -and $raw.EnforcementStatus[0] -eq 1
+            $projectedOK = $projected.Enabled -ceq 'True' -and $projected.Direction -ceq 'Outbound' -and
+              $projected.Action -ceq 'Block' -and $projected.Profile -ceq 'Any' -and
+              $projected.EnforcementStatus.Count -eq 1 -and $projected.EnforcementStatus[0] -cin @('Full','1')
+            return @{ raw = $raw; projected = $projected; rawOK = $rawOK; projectedOK = $projectedOK }
+          }
+          function PathFacts($value) {
+            $string = $value -is [string]
+            return @{ string = $string; equal = ($string -and
+              [string]::Equals($value, $program, [StringComparison]::OrdinalIgnoreCase)) }
+          }
+          function Application($r, $explicit) {
+            try {
+              if ($explicit) {
+                $filters = @(Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r -PolicyStore ActiveStore)
+              } else {
+                $filters = @($r | Get-NetFirewallApplicationFilter)
+              }
+              if ($filters.Count -ne 1) { return @{ count = $filters.Count; ok = $false } }
+              $raw = PathFacts (Raw $filters[0] AppPath)
+              $projected = PathFacts (Field $filters[0] Program)
+              return @{ count = 1; AppPath = $raw; Program = $projected; ok = ($raw.equal -and $projected.equal) }
+            } catch { return @{ queryError = $true; ok = $false } }
+          }
+          function Context {
+            $result = @{ ok = $false }
+            try {
+              $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+              $result.profileCount = $profiles.Count
+              $ok = $profiles.Count -eq 3
+              foreach ($key in 'Domain','Private','Public') {
+                $found = @($profiles | Where-Object { [string]$_.Name -ceq $key })
+                if ($found.Count -ne 1) { $ok = $false; continue }
+                $p = $found[0]
+                $disabled = @($p.DisabledInterfaceAliases | Where-Object { $null -ne $_ -and [string]$_ -ne 'NotConfigured' })
+                $result[$key] = @{
+                  enabled = Label $p.Enabled; allowLocal = Label $p.AllowLocalFirewallRules
+                  rawEnabled = Number $p Enabled; rawAllowLocal = Number $p AllowLocalFirewallRules
+                  exclusions = $disabled.Count
+                }
+                $ok = $ok -and $result[$key].enabled -ceq 'True' -and $disabled.Count -eq 0 -and
+                  $result[$key].allowLocal -cin @('True','NotConfigured')
+              }
+              $result.categories = @(Get-NetConnectionProfile | ForEach-Object { Label $_.NetworkCategory })
+              $unknown = @($result.categories | Where-Object { $_ -cnotin @('DomainAuthenticated','Private','Public') })
+              $result.ok = $ok -and $result.categories.Count -gt 0 -and $unknown.Count -eq 0
+            } catch { $result.queryError = $true }
+            return $result
+          }
+          function Observe($due) {
+            $s = [ordered]@{ dueMs = $due; startMs = $clock.ElapsedMilliseconds; ok = $false }
+            try {
+              $rules = @(Get-NetFirewallRule -Name $name -PolicyStore ActiveStore)
+              $s.ruleCount = $rules.Count
+              if ($rules.Count -eq 1) {
+                $r = $rules[0]
+                $s.rule = Rule $r
+                $s.pipeline = Application $r $false
+                $s.explicit = Application $r $true
+              }
+            } catch { $s.ruleError = $true }
+            try {
+              $traced = @(Get-NetFirewallRule -Name $name -PolicyStore ActiveStore -TracePolicyStore)
+              $s.traceCount = $traced.Count
+              if ($traced.Count -eq 1) {
+                $s.source = Label (Field $traced[0] PolicyStoreSourceType)
+                $s.rawSource = Number $traced[0] PolicyStoreSourceType
+                $s.trace = Rule $traced[0]
+              }
+            } catch { $s.traceError = $true }
+            $s.context = Context
+            if ($s.Contains('rule') -and $s.Contains('trace') -and $s.Contains('explicit')) {
+              $s.ok = $s.rule.rawOK -and $s.rule.projectedOK -and $s.trace.rawOK -and $s.trace.projectedOK -and
+                $s.pipeline.ok -and $s.explicit.ok -and $s.context.ok -and $s.source -ceq 'Local' -and $null -ne $s.rawSource
+            }
+            return $s
+          }
+
+          $stage = 'host'
+          $created = $copied = $removed = $clean = $false
+          $folder = $null
+          $matched = $true
+          try {
+            if (-not $IsWindows -or [Environment]::OSVersion.Version.Build -ne 20348 -or
+                -not [Environment]::Is64BitProcess -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+                $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+                $env:GITHUB_REPOSITORY -cne 'Omnividente/omp-desktop' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
+                $env:GITHUB_REF -cne 'refs/heads/dot/proof-544-windows-active-store' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+              throw 'host'
+            }
+            $stage = 'push'
+            $push = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json -AsHashtable
+            foreach ($flag in 'created','deleted','forced') {
+              if ($push[$flag] -isnot [bool] -or $push[$flag]) { throw 'push' }
+            }
+            if ($push.before -cne 'd86d6f21e2d76a66ea18a5d93981b52dc88f99f9' -or $push.after -cne $env:GITHUB_SHA -or
+                $push.after -cnotmatch '^[0-9a-f]{40}$' -or $push.ref -cne $env:GITHUB_REF -or $push.before -ceq $push.after) {
+              throw 'push'
+            }
+            $stage = 'copy'
+            $name = 'OMP544-' + [guid]::NewGuid().ToString('N')
+            $temp = Get-Item -LiteralPath $env:RUNNER_TEMP
+            if (-not $temp.PSIsContainer -or $temp.FullName -notmatch '^[A-Za-z]:\\' -or
+                ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'temp' }
+            $folder = New-Item -ItemType Directory -Path (Join-Path $temp.FullName $name)
+            if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'folder' }
+            $program = Join-Path $folder.FullName 'where.exe'
+            [IO.File]::Copy((Join-Path ([Environment]::SystemDirectory) 'where.exe'), $program, $false)
+            $copied = $true
+            $stage = 'create'
+            New-NetFirewallRule -Name $name -DisplayName $name -PolicyStore PersistentStore -Enabled True -Profile Any -Direction Outbound -Action Block -Protocol Any -LocalAddress Any -RemoteAddress Any -Program $program | Out-Null
+            $created = $true
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $stage = 'observe'
+            foreach ($due in 0,750) {
+              while ($clock.ElapsedMilliseconds -lt $due) {
+                Start-Sleep -Milliseconds ([Math]::Max(1L, $due - $clock.ElapsedMilliseconds))
+              }
+              $sample = Observe $due
+              Write-Output ('OMP544_WFP_SAMPLE ' + ($sample | ConvertTo-Json -Depth 7 -Compress))
+              $matched = $matched -and $sample.ok
+            }
+            $stage = 'complete'
+          } catch {
+            $matched = $false
+          } finally {
+            # Only the unique inert-copy rule. A real CLI may leave a daemon and must retain its block.
+            if ($created) {
+              try {
+                Remove-NetFirewallRule -Name $name -PolicyStore PersistentStore -Confirm:$false | Out-Null
+                $removed = $true
+              } catch { $matched = $false }
+            }
+            try {
+              if ($copied) { [IO.File]::Delete($program) }
+              if ($null -ne $folder) { [IO.Directory]::Delete($folder.FullName, $false) }
+              $clean = $true
+            } catch { $matched = $false }
+          }
+          $ok = $matched -and $stage -ceq 'complete' -and $created -and $removed -and $clean
+          Write-Output ('OMP544_WFP_DIAGNOSTIC ' + (@{
+            stage = $stage; created = $created; removeSucceeded = $removed; tempClean = $clean
+            observationsMatch = $ok; applicationLaunched = $false
+          } | ConvertTo-Json -Compress))
+          if (-not $ok) { exit 1 }
