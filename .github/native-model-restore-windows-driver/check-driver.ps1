@@ -92,7 +92,7 @@ try {
         $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or
         $env:GITHUB_REPOSITORY -cne 'Omnividente/omp-desktop' -or
-        $env:GITHUB_REF -cne 'refs/heads/dot/proof-540-tauri-owned' -or
+        $env:GITHUB_REF -cnotin @('refs/heads/dot/proof-540-tauri-owned','refs/heads/dot/proof-544-windows-desktop') -or
         $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
         [string]::IsNullOrEmpty($env:RUNNER_TEMP) -or -not (Test-Path -LiteralPath $env:RUNNER_TEMP -PathType Container)) {
         throw 'requires-github-hosted-x64'

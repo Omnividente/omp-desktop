@@ -1,0 +1,188 @@
+name: Hosted Windows PR 544 synthetic continuation in real ConPTY
+on:
+  push:
+    branches: [dot/proof-544-windows-desktop]
+    paths: ['.github/workflows/native-544-windows-desktop.yml']
+permissions:
+  contents: read
+
+jobs:
+  webview2-conpty:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-544-windows-desktop' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'edb3a60e9d430675f0a716f1740505f8de52804b' &&
+          github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 32
+    env:
+      OMP_APP_BASE: 4ec4276454a938434e3e27114276fa80e3d8c647
+      OMP_APP_HEAD: 96be2a86a172668092cced1b01669d3d0cc4b012
+      OMP_APP_TREE: 2e92de0000b3d7dc72e8272146216b796ba96247
+      OMP_APP_PATCH: 11fe665c0bc391532232ded54fc229d891a882a397f8731e9d863cda0a27a076
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the exact hosted proof and archive the untouched Draft source
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_ACTIONS" = github-hosted/Windows/X64/true
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-544-windows-desktop/push/1
+          previous=edb3a60e9d430675f0a716f1740505f8de52804b
+          files=.github/native-model-restore-windows-driver
+          proof=.github/native-544-windows-desktop
+          flow=.github/workflows/native-544-windows-desktop.yml
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git rev-parse "$previous^{tree}")" = cba2282cd9bf2a0153b5d535096cb3a9f37751b7
+          want="$(printf 'A\t%s\n' "$proof/dom-witness.js" "$proof/native.py" "$proof/omp-receiver.cs"; \
+                  printf 'M\t%s\n' "$files/check-driver.ps1" "$files/prepare-smoke.ps1"; printf 'A\t%s\n' "$flow")"
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$want"
+          git diff --exit-code HEAD -- "$files" "$proof" "$flow"
+          test -z "$(git status --porcelain --untracked-files=all --ignored -- "$files" "$proof" "$flow")"
+          pin() {
+            local path="$1"
+            test "$(git ls-tree HEAD "$path" | cut -d' ' -f1)" = 100644
+            test "$(git rev-parse "HEAD:$path")" = "$2"
+            test "$(git hash-object --no-filters "$path")" = "$2"
+          }
+          pin "$files/OwnedWebView.cs" c2103043cdf4f29d8bcab76c2738258453d7259c
+          pin "$files/enter-preflight.py" 1c9aca45e51d5c060dac320de823aec2e31b778c
+          pin "$files/owned_input.py" 7c3e2b71891d40532b79119d37472a06976d339e
+          pin "$files/tauri_fixture.py" f31b18beadb1d0363d2707d9f78b656608dda3ae
+          pin "$files/windows-proof.py" bec72ae39cab337404ef332b6298747ccc06db3f
+          pin "$files/check-driver.ps1" dea7a4c059f1a5656480734daa1d1ebc6aa0bc23
+          pin "$files/prepare-smoke.ps1" 96c298e428b41d99d767abcb4b9579863375eb46
+          pin "$proof/native.py" b305c0e00bdf625f181e4411c313c9dceebbcbd4
+          pin "$proof/omp-receiver.cs" 7b536d28b97cfff1acb410aee9aa73f2aa8993d8
+          pin "$proof/dom-witness.js" ff2246930ce4fac1607c6b4b2935a8c794f2c71c
+          pin "$flow" "$(git rev-parse "HEAD:$flow")"
+          test "$(git ls-remote origin refs/heads/main refs/pull/544/head)" = \
+            "$(printf '%s\trefs/heads/main\n%s\trefs/pull/544/head' "$OMP_APP_BASE" "$OMP_APP_HEAD")"
+          git fetch --no-tags --depth=2 origin refs/pull/544/head
+          test "$(git rev-parse --verify FETCH_HEAD)" = "$OMP_APP_HEAD"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$OMP_APP_BASE"
+          test "$(git rev-parse "$OMP_APP_BASE^{tree}")" = ae1cb99170733fea4258e696a8d11794f3416452
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$OMP_APP_TREE"
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          scratch="$(mktemp -d "$tmp/omp544-w-source.XXXXXX")"
+          mkdir "$scratch/app" "$tmp/omp544-w-receipts"
+          git -c core.autocrlf=false -c core.eol=lf diff --binary --full-index --no-renames --no-color \
+            --no-ext-diff --no-textconv --diff-algorithm=myers --indent-heuristic --unified=3 \
+            --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ "$OMP_APP_BASE" "$OMP_APP_HEAD" \
+            > "$scratch/source.patch"
+          hash_line="$(sha256sum --binary < "$scratch/source.patch")"
+          test "${hash_line%% *}" = "$OMP_APP_PATCH"
+          git archive "$OMP_APP_TREE" | tar -xf - -C "$scratch/app"
+          git ls-tree -r --name-only -z "$OMP_APP_TREE" > "$scratch/source-files.nul"
+          (cd "$scratch/app"; xargs -0 sha256sum < "$scratch/source-files.nul") > "$scratch/source-files.sha256"
+          test "$(wc -l < "$scratch/source-files.sha256")" = 576
+          test ! -e "$scratch/app/$proof" && test ! -e "$scratch/app/$files"
+          grep -Fq 'pub type NativePtySystem = win::conpty::ConPtySystem;' "$scratch/app/src-tauri/vendor/portable-pty/src/lib.rs"
+          grep -Fq '(CONPTY.CreatePseudoConsole)' "$scratch/app/src-tauri/vendor/portable-pty/src/win/psuedocon.rs"
+          grep -Fq 'attrs.set_pty(self.con)?;' "$scratch/app/src-tauri/vendor/portable-pty/src/win/psuedocon.rs"
+          grep -Fq '.spawn_command(command)' "$scratch/app/src-tauri/src/terminal.rs"
+          printf '{"head":"%s","tree":"%s","patchSha":"%s"}\n' "$OMP_APP_HEAD" "$OMP_APP_TREE" "$OMP_APP_PATCH" > "$scratch/identity.private.json"
+          printf 'OMP_544_SOURCE_ADMITTED=%s\nOMP_544_W_SOURCE=%s\n' "$OMP_APP_TREE" "$(cygpath -w "$scratch")" >> "$GITHUB_ENV"
+          printf 'WIN544_SYNTHETIC_SOURCE_ADMITTED head=%s tree=%s proofTree=%s\n' "$OMP_APP_HEAD" "$OMP_APP_TREE" "$(git rev-parse 'HEAD^{tree}')"
+      - name: Validate the pinned Microsoft-signed driver, SDK and inert receiver source
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $proof = Join-Path $env:GITHUB_WORKSPACE '.github/native-544-windows-desktop'
+          $log = Join-Path $env:RUNNER_TEMP 'omp544-w-receipts/prereqs.jsonl'
+          $pwsh = Join-Path $PSHOME 'pwsh.exe'
+          $zip = '16ad3ea073e26f0000d1315e0a851eeb44b2754c66d47652e265cce5dea662af'
+          & $pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $files 'check-driver.ps1') -RuntimePin '131.0.2903.86' -ArchiveSha256 $zip -RetainExactForNative | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $driver = Get-Content -LiteralPath $log -Tail 1 | ConvertFrom-Json
+          if ($driver.result -cne 'DRIVER_PACKAGE_IDENTITY_OK_NO_EXECUTION' -or
+              $driver.retainedExactForNative -ne $true -or $driver.driverExecuted -ne $false -or
+              $driver.driverSha256 -cne 'c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665') {
+            throw 'driver-receipt-not-admitted'
+          }
+          & $pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $files 'prepare-smoke.ps1') | Tee-Object -FilePath $log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hostResult = Get-Content -LiteralPath $log -Tail 1 | ConvertFrom-Json
+          if ($hostResult.result -cne 'WIN541_SMALL_HOST_BUILT' -or
+              $hostResult.sdkIdentityAndSignature -ne $true -or $hostResult.hostSha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'sdk-host-receipt-not-admitted'
+          }
+          $receiver = Join-Path $env:OMP_544_W_SOURCE 'omp-receiver.exe'
+          $refs = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $core = @('mscorlib.dll','System.dll','System.Core.dll' | ForEach-Object { "/reference:$(Join-Path $refs $_)" })
+          & $csc /noconfig /nologo /nostdlib+ /langversion:5 /warnaserror+ /target:exe /platform:x64 "/out:$receiver" @core (Join-Path $proof 'omp-receiver.cs') *> $null
+          if ($LASTEXITCODE -ne 0) { throw 'synthetic-receiver-compilation-incomplete' }
+          $digest = (Get-FileHash -LiteralPath $receiver -Algorithm SHA256).Hash.ToLowerInvariant()
+          "OMP_544_RECEIVER_SHA=$digest" >> $env:GITHUB_ENV
+          "OMP_544_SMALL_HOST_SHA=$($hostResult.hostSha256)" >> $env:GITHUB_ENV
+          "WIN544_SYNTHETIC_RECEIVER_BUILT $digest"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+      - name: Build once from the exact untouched product archive
+        shell: bash
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          scratch="$(cygpath -u "$OMP_544_W_SOURCE")"
+          (
+            cd "$scratch/app"
+            test "$(node --version)" = v22.22.2
+            sha256sum --check --quiet "$scratch/source-files.sha256"
+            test "$(find . -type f | wc -l)" = 576
+            export npm_config_cache="$(cygpath -w "$scratch/npm-cache")"
+            export CARGO_TARGET_DIR="$(cygpath -w "$scratch/target")"
+            npm ci --no-audit --no-fund
+            npm run build
+            cargo +stable --version
+            cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+            sha256sum --check --quiet "$scratch/source-files.sha256"
+          )
+          mkdir "$scratch/witness"
+          app="$scratch/witness/omp-desktop.exe"
+          cp -- "$scratch/target/debug/omp-desktop.exe" "$app"
+          digest="$(sha256sum "$app" | cut -d' ' -f1)"
+          test "$digest" = "$(sha256sum "$scratch/target/debug/omp-desktop.exe" | cut -d' ' -f1)"
+          printf 'OMP_544_W_DESKTOP=%s\nOMP_544_W_DESKTOP_SHA=%s\n' "$(cygpath -w "$app")" "$digest" >> "$GITHUB_ENV"
+          printf 'WIN544_SYNTHETIC_BINARY_ADMITTED tree=%s appSha256=%s\n' "$OMP_544_SOURCE_ADMITTED" "$digest"
+      - name: Read and refocus real WebView2/ConPTY in both synthetic branches
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $proof = Join-Path $env:GITHUB_WORKSPACE '.github/native-544-windows-desktop'
+          $log = Join-Path $env:RUNNER_TEMP 'omp544-w-receipts/native.jsonl'
+          & python.exe -I -B -S (Join-Path $proof 'native.py') --app $env:OMP_544_W_DESKTOP --app-sha $env:OMP_544_W_DESKTOP_SHA --receiver (Join-Path $env:OMP_544_W_SOURCE 'omp-receiver.exe') --receiver-sha $env:OMP_544_RECEIVER_SHA --host-sha $env:OMP_544_SMALL_HOST_SHA | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rows = @(Get-Content -LiteralPath $log | ConvertFrom-Json | Where-Object { $_.result -ceq 'WIN544_SYNTHETIC_DESKTOP_PASS' })
+          if ($rows.Count -ne 2 -or $rows[0].case -cne 'continuation' -or $rows[0].selected -cne 'B' -or
+              $rows[0].continuationMarker -ne $true -or $rows[0].continuationUnconfirmedModel -ne $true -or
+              $rows[1].case -cne 'parent-only-fork' -or
+              $rows[1].selected -cne 'A' -or $rows[1].continuationMarker -ne $false) {
+            throw 'two-distinct-synthetic-branches-required'
+          }
+          foreach ($r in $rows) {
+            if ($r.appTree -cne $env:OMP_544_SOURCE_ADMITTED -or $r.appSha256 -cne $env:OMP_544_W_DESKTOP_SHA -or
+                $r.renderer -cne 'WebView2' -or $r.engineVersion -cne '131.0.2903.86' -or
+                $r.realConPty -ne $true -or $r.exactResumeA -ne $true -or $r.exactWindowsBreadcrumb -ne $true -or
+                $r.samePtyAndTabOnRefocus -ne $true -or $r.noExtraReceiver -ne $true -or
+                $r.toolbarReadFileAndMarker -ne $true -or $r.journalsByteExact -ne $true -or
+                $r.noObsoleteLiveSelector -ne $true -or $r.syntheticCatalogRendered -ne $true -or
+                $r.bytesReceived -ne 0 -or $r.scriptedDomClicks -ne $true -or
+                $r.receiverExitedCleanly -ne $true -or $r.forcedAckOrdering -ne $false -or
+                $r.synthetic -ne $true -or $r.officialCli -ne $false -or $r.releaseInstaller -ne $false) {
+              throw 'synthetic-native-routing-incomplete'
+            }
+          }
