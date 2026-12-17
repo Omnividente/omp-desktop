@@ -1,0 +1,207 @@
+name: Hosted Windows PR 540 exact Tauri navigation in native ConPTY
+on:
+  push:
+    branches: [dot/proof-540-tauri-owned]
+    paths: ['.github/workflows/native-540-tauri-owned.yml']
+permissions:
+  contents: read
+jobs:
+  tauri-owned-conpty:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-540-tauri-owned' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '53d2eec04d0cb27792c5c194dd8f18b65e74ca6e' &&
+          github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact proof and unmodified product archive
+        id: admit
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_ACTIONS" = github-hosted/Windows/X64/true
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-540-tauri-owned/push/1
+          prev=53d2eec04d0cb27792c5c194dd8f18b65e74ca6e
+          files=.github/native-model-restore-windows-driver
+          flow=.github/workflows/native-540-tauri-owned.yml
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$prev"
+          test "$(git rev-parse "$prev^{tree}")" = 17ccea8f6028bc079a16d9644362c36e35f74317
+          test "$(git cat-file commit "$prev" | sed -n 's/^parent //p')" = a9014c9e8c0a87075b2accd3f5f669329c473af3
+          paths="$(printf 'M\t%s\nA\t%s\nA\t%s\nM\t%s\nM\t%s\nA\t%s\nA\t%s\nA\t%s\nM\t%s\nA\t%s' \
+            "$files/check-driver.ps1" "$files/desktop_aux.py" "$files/omp-receiver.cs" "$files/owned_input.py" \
+            "$files/prepare-smoke.ps1" "$files/tauri-acceptance.py" "$files/tauri-observer.js" "$files/tauri_fixture.py" \
+            "$files/windows-proof.py" "$flow")"
+          test "$(git diff --name-status --no-renames "$prev" HEAD)" = "$paths"
+          test "$(git ls-tree HEAD "$flow" | cut -d' ' -f1)" = 100644
+          test "$(git hash-object --no-filters "$flow")" = "$(git rev-parse "HEAD:$flow")"
+          pin() {
+            local path="$files/$1"
+            test "$(git ls-tree HEAD "$path" | cut -d' ' -f1)" = 100644
+            test "$(git rev-parse "HEAD:$path")" = "$2"
+            test "$(git hash-object --no-filters "$path")" = "$2"
+          }
+          pin OwnedWebView.cs c2103043cdf4f29d8bcab76c2738258453d7259c
+          pin check-driver.ps1 2857ac677ac42f9e786114b2128fbd486cd314e8
+          pin desktop_aux.py 82bbd836d42b2d4fe97b5f8e7b5a75e673d8d33e
+          pin enter-observer.js 9f1919043ba69012ec77fba522698242aad8871d
+          pin enter-preflight.py 1c9aca45e51d5c060dac320de823aec2e31b778c
+          pin omp-receiver.cs ebf0797f53237c48cc19840c5c4adedade58cecb
+          pin owned_input.py 7c3e2b71891d40532b79119d37472a06976d339e
+          pin prepare-smoke.ps1 0691a1164ab0e24f392603c29cc58d8bcf367b72
+          pin tauri-acceptance.py e14f47e30af2ccfb21556354577121196480c0c8
+          pin tauri-observer.js 501fc652134d81500a28779c757267aafef98f89
+          pin tauri_fixture.py 0252345161de7c0a9e0c5b962d78ab8798333058
+          pin windows-proof.py bec72ae39cab337404ef332b6298747ccc06db3f
+          for name in check-driver.ps1 prepare-smoke.ps1 windows-proof.py; do
+            git show "$prev:$files/$name" | sed 's|refs/heads/dot/proof-540-owned-webview|refs/heads/dot/proof-540-tauri-owned|g' | cmp - "$files/$name"
+          done
+          test -z "$(git status --porcelain --untracked-files=all --ignored -- "$files" "$flow")"
+          base=5410a158e25b986e2082ed74adeeaa8877e4b858
+          head=96429db73d9868aafca92358fab9510cc9d35c51
+          tree=ae1cb99170733fea4258e696a8d11794f3416452
+          patch=e1bc4ca685ce3c03c94f3449de5b910834017ccba4fcda6a88a14090c2d8603c
+          test "$(git ls-remote origin refs/heads/main refs/pull/540/head)" = "$(printf '%s\trefs/heads/main\n%s\trefs/pull/540/head' "$base" "$head")"
+          git fetch --no-tags --depth=1 origin refs/heads/main refs/pull/540/head
+          test "$(cut -f1 "$(git rev-parse --git-path FETCH_HEAD)" | sort)" = "$(printf '%s\n%s' "$base" "$head")"
+          test "$(git cat-file commit "$head" | sed -n 's/^parent //p')" = "$(printf '%s\n%s' 73c10c4e7d2de9c8da6e088e48958c6274217325 "$base")"
+          test "$(git rev-parse "$base^{tree}")" = 98259a349d7cc460d99614931582d0933f366bc2
+          test "$(git rev-parse "$head^{tree}")" = "$tree"
+          test "$(git diff --binary --full-index --no-renames "$base" "$head" | sha256sum | cut -d' ' -f1)" = "$patch"
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          scratch="$(mktemp -d "$tmp/omp540-tauri-source.XXXXXX")"
+          mkdir "$scratch/app" "$tmp/omp540-tauri-receipts"
+          git archive "$tree" | tar -xf - -C "$scratch/app"
+          git ls-tree -r --name-only -z "$tree" > "$scratch/source-files.nul"
+          (cd "$scratch/app"; xargs -0 sha256sum < "$scratch/source-files.nul") > "$scratch/source-files.sha256"
+          test "$(wc -l < "$scratch/source-files.sha256")" = 576
+          test ! -e "$scratch/app/$files"
+          grep -Fq 'pub type NativePtySystem = win::conpty::ConPtySystem;' "$scratch/app/src-tauri/vendor/portable-pty/src/lib.rs"
+          grep -Fq '(CONPTY.CreatePseudoConsole)' "$scratch/app/src-tauri/vendor/portable-pty/src/win/psuedocon.rs"
+          grep -Fq 'attrs.set_pty(self.con)?;' "$scratch/app/src-tauri/vendor/portable-pty/src/win/psuedocon.rs"
+          grep -Fq '.spawn_command(command)' "$scratch/app/src-tauri/src/terminal.rs"
+          printf '{"tree":"%s","head":"%s","patchSha":"%s"}\n' "$tree" "$head" "$patch" > "$scratch/win540-exact-app.private.json"
+          printf 'OMP_540_ADMITTED=%s\nOMP_540_SOURCE=%s\n' "$tree" "$(cygpath -w "$scratch")" >> "$GITHUB_ENV"
+          printf 'WIN540_TAURI_SOURCE_ADMITTED head=%s tree=%s proofTree=%s\n' "$head" "$tree" "$(git rev-parse 'HEAD^{tree}')"
+      - name: Verify the exact Microsoft-signed driver and SDK then run the known small witness
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp540-tauri-receipts/preflight.jsonl'
+          $zip = '16ad3ea073e26f0000d1315e0a851eeb44b2754c66d47652e265cce5dea662af'
+          $pwsh = Join-Path $PSHOME 'pwsh.exe'
+          & $pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $files 'check-driver.ps1') -RuntimePin '131.0.2903.86' -ArchiveSha256 $zip -RetainExactForNative |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $driver = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($driver.result -cne 'DRIVER_PACKAGE_IDENTITY_OK_NO_EXECUTION' -or
+              $driver.retainedExactForNative -ne $true -or $driver.driverExecuted -ne $false -or
+              $driver.driverSha256 -cne 'c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665') {
+            throw 'driver-receipt-not-admitted'
+          }
+          & $pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $files 'prepare-smoke.ps1') |
+            Tee-Object -FilePath $receipt -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $built = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($built.result -cne 'WIN541_SMALL_HOST_BUILT' -or $built.sdkIdentityAndSignature -ne $true) {
+            throw 'sdk-host-receipt-not-admitted'
+          }
+          & python.exe -I -B -S (Join-Path $files 'enter-preflight.py') $built.hostSha256 |
+            Tee-Object -FilePath $receipt -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'WIN540_SMALL_INPUT_PREFLIGHT_PASS' -or $last.nextAfterObservedKeyupDomRepeat -ne $false -or
+              $last.sameViewKeyupObserved -ne $true -or $last.releaseInSink -ne $true -or $last.productProof -ne $false -or
+              $last.runtime -cne '131.0.2903.86' -or $last.realWebView2 -ne $true -or $last.sameOwnedHost -ne $true -or
+              $last.trustedRepeat -ne $true -or $last.trustedPointerRecovery -ne $true -or $last.nativePty -ne $false -or
+              $last.cargoBuilt -ne $false -or $last.manualInput -ne $false -or $last.negativeControls -ne 19) { throw 'native-readiness-gate-not-met' }
+          "OMP_540_SMALL_HOST_SHA=$($built.hostSha256)" >> $env:GITHUB_ENV
+      - name: Build only the fixture receiver and establish the synthetic app profile before Cargo
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $receiver = Join-Path $env:OMP_540_SOURCE 'omp-receiver.exe'
+          $refs = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $core = @('mscorlib.dll','System.dll','System.Core.dll' | ForEach-Object { "/reference:$(Join-Path $refs $_)" })
+          & $csc /noconfig /nologo /nostdlib+ /langversion:5 /warnaserror+ /target:exe /platform:x64 "/out:$receiver" @core (Join-Path $files 'omp-receiver.cs')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = (Get-FileHash -LiteralPath $receiver -Algorithm SHA256).Hash.ToLowerInvariant()
+          $log = Join-Path $env:RUNNER_TEMP 'omp540-tauri-receipts/profile.jsonl'
+          & python.exe -I -B -S (Join-Path $files 'tauri-acceptance.py') --phase prepare --receiver $receiver --receiver-sha $sha --small-host-sha $env:OMP_540_SMALL_HOST_SHA |
+            Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $log -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'WIN540_TAURI_PROFILE_VERIFIED' -or $last.tree -cne $env:OMP_540_ADMITTED -or
+              $last.exactSeedHash -ne $true -or $last.productProof -ne $false) { throw 'isolated-profile-gate-not-met' }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+      - name: Build one exact native debug Tauri binary with embedded frontend
+        shell: bash
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          scratch="$(cygpath -u "$OMP_540_SOURCE")"
+          (
+            cd "$scratch/app"
+            test "$(node --version)" = v22.22.2
+            sha256sum --check --quiet "$scratch/source-files.sha256"
+            test "$(find . -type f | wc -l)" = 576
+            export npm_config_cache="$(cygpath -w "$scratch/npm-cache")"
+            export CARGO_TARGET_DIR="$(cygpath -w "$scratch/target")"
+            npm ci --no-audit --no-fund
+            npm run build
+            cargo +stable --version
+            cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+            sha256sum --check --quiet "$scratch/source-files.sha256"
+          )
+          built="$scratch/target/debug/omp-desktop.exe"
+          test -f "$built"
+          digest="$(sha256sum "$built" | cut -d' ' -f1)"
+          mkdir "$scratch/witness"
+          app="$scratch/witness/omp-desktop.exe"
+          # Cargo may link its public output to target/debug/deps. Execute a verified independent copy only.
+          cp -- "$built" "$app"
+          test "$(sha256sum "$app" | cut -d' ' -f1)" = "$digest"
+          printf 'OMP_540_DESKTOP=%s\nOMP_540_DESKTOP_SHA=%s\n' "$(cygpath -w "$app")" "$digest" >> "$GITHUB_ENV"
+          printf 'WIN540_TAURI_BINARY_ADMITTED tree=%s appSha256=%s\n' "$OMP_540_ADMITTED" "$digest"
+      - name: Verify genuine owned input, exact project navigation, and the real ConPTY ledger
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-model-restore-windows-driver'
+          $log = Join-Path $env:RUNNER_TEMP 'omp540-tauri-receipts/native.jsonl'
+          & python.exe -I -B -S (Join-Path $files 'tauri-acceptance.py') --phase proof --application $env:OMP_540_DESKTOP --application-sha $env:OMP_540_DESKTOP_SHA --preflight-host-sha $env:OMP_540_SMALL_HOST_SHA |
+            Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $log -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'WIN540_TAURI_PROJECT_NAVIGATION_PASS' -or $last.productProof -ne $true -or
+              $last.appTree -cne $env:OMP_540_ADMITTED -or $last.appSha256 -cne $env:OMP_540_DESKTOP_SHA -or
+              $last.realWebView2 -ne $true -or $last.realConPty -ne $true -or $last.sameReceiverPid -le 0 -or
+              $last.releaseOnlyAtoB -ne $true -or $last.retargetedRepeatBlocked -ne $true -or
+              $last.freshSearchSelectsCOnce -ne $true -or $last.outsideSinkWmKeyup -ne $true -or
+              $last.trustedSameViewKeyup -ne $true -or $last.nextAfterObservedKeyupDomRepeat -ne $false -or
+              $last.strayBytes -ne 0 -or $last.deliberateBytes -cne '0d' -or $last.officialCli -ne $false -or
+              $last.releaseInstaller -ne $false -or $last.manualInput -ne $false) { throw 'tauri-product-proof-incomplete' }
+      - name: Retain sanitized event rows only
+        if: always() && steps.admit.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr540-owned-tauri-conpty-receipts
+          path: ${{ runner.temp }}/omp540-tauri-receipts/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7

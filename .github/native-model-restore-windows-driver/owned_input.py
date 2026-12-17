@@ -136,8 +136,9 @@ class Win:
 
 class Sink:
     """A second, inert top-level HWND on our own thread. Never observe another process's queue."""
-    def __init__(self, win):
+    def __init__(self, win, *, floating=False):
         self.w, self.hwnd, self.events = win, None, []
+        self.floating = floating
         self.ready, self.failed = threading.Event(), False
         self.thread = threading.Thread(target=self.run, name="owned-sink", daemon=True)
 
@@ -156,9 +157,11 @@ class Sink:
         cls = Class(proc=proc, instance=w.module, brush=6, name=name)
         try:
             require(w.RegisterClassW(C.byref(cls)), "sink-class")
-            self.hwnd = w.CreateWindowExW(0x80, name, "Inert", 0x00C80000, 540, 52, 200, 190,
-                                          None, None, w.module, None)
+            box = (w.width - 130, 12, 118, 132) if self.floating else (540, 52, 200, 190)
+            self.hwnd = w.CreateWindowExW(0x80, name, "Inert", 0x00C80000, *box, None, None, w.module, None)
             require(self.hwnd, "sink-hwnd")
+            if self.floating:
+                require(w.SetWindowPos(self.hwnd, P(-1), 0, 0, 0, 0, 0x13), "sink-topmost")
             w.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
             self.ready.set()
             msg = Message()
@@ -284,11 +287,18 @@ class InputGuard:
                 (owner == self.owners["sink"] if side == "sink" else owner[1] in (pid, self.owners["browser"])),
                 "pointer-not-owned")
 
-    def click(self, source, target, held):
+    def click(self, source, target, held, *, client=None):
         w, r = self.w, Rect()
         window = self.owners[target][0]
         require(w.GetClientRect(window, C.byref(r)) and r.right > 80 and r.bottom > 60, "client-rect")
-        p = Point(r.right // 2, r.bottom // 2)
+        if client is None:
+            p = Point(r.right // 2, r.bottom // 2)
+        else:
+            require(isinstance(client, list) and len(client) == 4 and all(type(i) is int for i in client), "client-point-shape")
+            x, y, width, height = client
+            require(target == "web" and abs(r.right - width) <= 2 and abs(r.bottom - height) <= 2 and
+                    2 <= x < r.right - 2 and 2 <= y < r.bottom - 2, "client-view-mismatch")
+            p = Point(x, y)
         require(w.ClientToScreen(window, C.byref(p)) and 2 <= p.x < w.width - 2 and
                 2 <= p.y < w.height - 2, "client-point")
         self.hit(target, p)
@@ -301,7 +311,8 @@ class InputGuard:
              abs(here.x-p.x) <= 1 and abs(here.y-p.y) <= 1)
         pair = (Input * 2)(*[Input(0, Data(mouse=Mouse(flags=f))) for f in (2, 4)])
         before = self.current(source, held)
-        require(w.GetCursorPos(C.byref(here)), "cursor-missing")
+        require(w.GetCursorPos(C.byref(here)) and abs(here.x-p.x) <= 1 and abs(here.y-p.y) <= 1,
+                "pointer-left-approved-point")
         self.hit(target, here)
         sent = w.SendInput(2, pair, C.sizeof(Input))
         self.partial_click, self.queued_pair = sent == 1, sent == 2
