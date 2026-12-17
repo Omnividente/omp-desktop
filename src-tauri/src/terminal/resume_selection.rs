@@ -96,7 +96,7 @@ impl Snapshot {
                                 && !p.temporary_model
                         })
                 };
-                if let Some((identity, state)) = self.read(&current) {
+                if let Some((identity, state)) = self.read(current) {
                     if current() {
                         let _ = app.emit(
                             "pty-selection",
