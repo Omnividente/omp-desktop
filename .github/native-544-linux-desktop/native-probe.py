@@ -440,17 +440,79 @@ def stable_read(port, session, f):
     return row
 
 
+DENIED_FINGERPRINT = "other-connect-denied-sha256:"
+DNS_LABEL = re.compile(rb"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+CONNECT_AUTHORITY = re.compile(rb"CONNECT ([A-Za-z0-9.-]{1,253}):([1-9][0-9]{0,4}) HTTP/1\.[01]\r\n")
+NATIVE_DENY_PHASES = {"desktop-startup", "actual-resume"}
+
+
+def connect_fingerprint(first_line):
+    match = CONNECT_AUTHORITY.fullmatch(first_line)
+    if not match:
+        return None
+    host = match[1].lower()
+    parts = host.split(b".")
+    if len(parts) < 2 or not all(DNS_LABEL.fullmatch(label) for label in parts) or int(match[2]) > 65535:
+        return None
+    return hashlib.sha256(host+b":"+match[2]).hexdigest()
+
+
+def instrumented_proxy_parser(classify):
+    # Reuse the exact existing bounded reader/closed-socket policy. This
+    # adapter taps only its first-line reads, never accepts a new protocol.
+    class Tap:
+        def __init__(self, source):
+            self.source = source
+            self.first_line = bytearray()
+
+        def settimeout(self, seconds):
+            self.source.settimeout(seconds)
+
+        def recv(self, size):
+            data = self.source.recv(size)
+            if len(self.first_line)+len(data) <= SHARE.PROXY_LINE_LIMIT:
+                self.first_line.extend(data)
+            return data
+
+    def observe(source):
+        tapped = Tap(source)
+        kind = classify(tapped)
+        if kind != "other-connect-denied":
+            return kind
+        fingerprint = connect_fingerprint(tapped.first_line)
+        return DENIED_FINGERPRINT+fingerprint if fingerprint else kind
+
+    return observe
+
+
+def canonical_diagnostic_denials(observation):
+    # These are still policy failures. They only permit the next independently
+    # isolated fixture to run so the diagnostic does not discard its evidence.
+    if not observation["observersDrained"] or observation["syntheticProviderDenied"] != 0:
+        return False
+    count = 0
+    for row in observation["denials"]:
+        kind = row["outcome"]
+        if row["phase"] not in NATIVE_DENY_PHASES:
+            return False
+        if kind == "catalog-connect-denied":
+            continue
+        if not re.fullmatch(re.escape(DENIED_FINGERPRINT)+r"[0-9a-f]{64}", kind):
+            return False
+        count += row["count"]
+    return count > 0 and count == observation["unexpectedProxyDenied"]
+
+
 def native_deny_observation(provider, proxy):
     observation = SHARE.network_observation(provider, proxy)
     # Desktop's own startup may enumerate the local catalog before opening
     # the PTY. Keep the same strict destination and no forwarding in both
     # bounded native phases; no other category is acceptable.
-    allowed = {"desktop-startup", "actual-resume"}
     rows = proxy.snapshot()
     observation["publicCatalogConnectDenied"] = sum(
-        n for (phase, kind), n in rows.items() if phase in allowed and kind == "catalog-connect-denied")
+        n for (phase, kind), n in rows.items() if phase in NATIVE_DENY_PHASES and kind == "catalog-connect-denied")
     observation["unexpectedProxyDenied"] = sum(
-        n for (phase, kind), n in rows.items() if phase not in allowed or kind != "catalog-connect-denied")
+        n for (phase, kind), n in rows.items() if phase not in NATIVE_DENY_PHASES or kind != "catalog-connect-denied")
     return observation
 
 
@@ -502,20 +564,30 @@ def desktop_case(a, case, cli, app, continuation):
                 require(ui.get("unexpectedOldLive") is False, "old-model-or-effort-labelled-live-after-handoff")
                 count = SHARE.assert_final_journals(f)
                 require(count >= 1, "native-session-activation-missing")
+        # Independent functional receipt only after WebDriver teardown
+        # and a journal recheck. This is not a network pass.
+        SHARE.assert_final_journals(f)
+        emit("NATIVE_DESKTOP_FUNCTIONAL_ASSERTIONS_COMPLETE", case=label, renderer="WebKitGTK", appTree=a.app_tree,
+             cliVersion=VERSION, model=row["model"], effort=row["effort"], selected="B" if continuation else "A",
+             readSelectedFile=transcript["sameFile"], selectedMarker=transcript["selectedMarker"],
+             continuationMarker=transcript["continuationMarker"], sameOwnedPtyAfterRefocus=True,
+             actualTty=True, exactImages=True, originalBeforeSha=SHARE.digest(f.original_bytes),
+             originalAfterSha=SHARE.file_digest(f.original), originalUnchanged=f.original.read_bytes() == f.original_bytes,
+             unopenedUnchanged=True, noInsertedMessages=True, selectedUiState=ui["selection"], forcedAckOrdering=False,
+             postDriverTeardownJournalsVerified=True, nativeAcceptance=False)
     finally:
         observation = native_deny_observation(provider, proxy)
         emit("NATIVE_DESKTOP_DENY_SINK_OBSERVATION", case=label, throughPhase=phase, **observation)
-    SHARE.verify_network_observation(observation)
-    SHARE.assert_final_journals(f)
-    emit("NATIVE_DESKTOP_RESUME_READ_PASS", case=label, renderer="WebKitGTK", appTree=a.app_tree,
-         cliVersion=VERSION, model=row["model"], effort=row["effort"], selected="B" if continuation else "A",
-         readSelectedFile=transcript["sameFile"], selectedMarker=transcript["selectedMarker"],
-         continuationMarker=transcript["continuationMarker"], sameOwnedPtyAfterRefocus=True,
-         actualTty=True, exactImages=True, originalBeforeSha=SHARE.digest(f.original_bytes),
-         originalAfterSha=SHARE.file_digest(f.original), originalUnchanged=f.original.read_bytes() == f.original_bytes,
-         unopenedUnchanged=True, noInsertedMessages=True, selectedUiState=ui["selection"], forcedAckOrdering=False,
-         syntheticProviderDenied=observation["syntheticProviderDenied"],
-         deniedCatalogConnects=observation["publicCatalogConnectDenied"])
+    try:
+        SHARE.verify_network_observation(observation)
+    except SHARE.Rejected as err:
+        if str(err) != "unexpected-proxy-contact" or not canonical_diagnostic_denials(observation):
+            raise
+        emit("NATIVE_DESKTOP_CASE_NETWORK_REJECTED", case=label, reason="unexpected-proxy-contact",
+             diagnosticCanContinue=True, nativeAcceptance=False)
+        return False
+    emit("NATIVE_DESKTOP_CASE_NETWORK_OBSERVED_CLEAN", case=label, nativeAcceptance=False)
+    return True
 
 
 def native(a):
@@ -536,12 +608,21 @@ def native(a):
     _, assets = release_projection()
     size = assets[release["name"]]["size"]
     SHARE.verify_file(cli, release["sha256"], max_bytes=SHARE.MAX_BIN_BYTES, exact_bytes=size)
-    for name in ("c", "f"):
-        case = root/name
-        case.mkdir(mode=0o700)
-        desktop_case(a, case, cli, app, continuation=name == "c")
+    original_parser = SHARE.proxy_denial_kind
+    SHARE.proxy_denial_kind = instrumented_proxy_parser(original_parser)
+    outcomes = []
+    try:
+        for name in ("c", "f"):
+            case = root/name
+            case.mkdir(mode=0o700)
+            outcomes.append(desktop_case(a, case, cli, app, continuation=name == "c"))
+    finally:
+        SHARE.proxy_denial_kind = original_parser
     require(actual_file_hash(app) == a.desktop_sha and actual_file_hash(cli) == release["sha256"],
             "native-executable-changed")
+    emit("NATIVE_DESKTOP_DIAGNOSTIC_COMPLETE", testedCases=len(outcomes),
+         networkGuardCleanInBoth=all(outcomes), nativeAcceptance=False)
+    SHARE.require(all(outcomes), "unexpected-proxy-contact")
 
 
 def mini(a):
