@@ -1,0 +1,47 @@
+name: "OMP #541 exact WebView2 layout proof"
+on:
+  push:
+    branches:
+      - dot/proof-541-webview2
+    paths:
+      - .github/workflows/proof-541-webview2.yml
+      - .github/proof-541-webview2/**
+permissions:
+  contents: read
+concurrency:
+  group: proof-541-webview2
+  cancel-in-progress: false
+
+jobs:
+  layout:
+    name: Windows WebView2 sidebar geometry
+    if: github.repository == 'Omnividente/omp-desktop' && github.run_attempt == 1
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Check out proof-only source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Admit exact PR 541 source and regression baseline
+        shell: bash
+        run: bash .github/proof-541-webview2/admit.sh
+      - name: Configure pinned Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Build exact fixture and measure actual WebView2
+        shell: pwsh
+        run: '& ./.github/proof-541-webview2/stage.ps1'
+      - name: Confirm exact source files stayed intact
+        if: always() && env.OMP_541_GEOMETRY_ROOT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(cygpath -u "$OMP_541_GEOMETRY_ROOT")"
+          for side in base candidate; do
+            (cd "$root/$side"; sha256sum --quiet -c "$root/$side.files.sha256")
+          done
+          test "$(git ls-remote --heads origin main | cut -f1)" = 75a734a2b41b06fa4285b868795459386a96d1cc
+          test "$(git ls-remote origin refs/pull/541/head | cut -f1)" = c2c13916eed9b19a862dd6db3dccd56c50b27c6a
