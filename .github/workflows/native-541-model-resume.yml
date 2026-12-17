@@ -1,4 +1,4 @@
-name: Hosted Linux PR 541 official CLI startup diagnostic only
+name: Hosted Linux PR 541 model restore (exact native)
 on:
   push:
     branches: [dot/proof-541-model-resume]
@@ -6,39 +6,44 @@ on:
 permissions:
   contents: read
 jobs:
-  cli-startup:
+  webkit-restore:
     if: >-
       ${{ github.repository == 'Omnividente/omp-desktop' &&
           github.ref == 'refs/heads/dot/proof-541-model-resume' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == 'f8cb9c69ac39b6dac0c6b5435b9e719740982ecd' &&
+          github.event.before == 'aeb429311b1b18f125f107a033863e3aaee59b19' &&
           github.event.after == github.sha }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 18
+    env:
+      OMP_541_WEBKITGTK: '2.52.6-0ubuntu0.24.04.2'
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Admit exact proof, product, and synthetic fixture
         timeout-minutes: 2
         run: |
           set -euo pipefail
           base=75a734a2b41b06fa4285b868795459386a96d1cc
-          previous=f8cb9c69ac39b6dac0c6b5435b9e719740982ecd
+          previous=aeb429311b1b18f125f107a033863e3aaee59b19
+          original=f8cb9c69ac39b6dac0c6b5435b9e719740982ecd
+          workflow=.github/workflows/native-541-model-resume.yml
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Linux/X64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$previous"
-          test "$(git show -s --format=%P "$previous")" = "$base"
-          test "$(git rev-parse "$previous^{tree}")" = 7a6bac57ebf474af7c396b8816be9213f94af4ab
+          test "$(git rev-parse "$previous^{tree}")" = 5eca1855fa2cf6d078e3775d95da8ade28359b69
+          test "$(git show -s --format=%P "$previous")" = "$original"
+          test "$(git rev-parse "$original^{tree}")" = 7a6bac57ebf474af7c396b8816be9213f94af4ab
+          test "$(git show -s --format=%P "$original")" = "$base"
           test "$(git rev-parse "$base^{tree}")" = 779a53c06006fb495f90ba00b34be0b9bb828a27
+          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'M\t%s' "$workflow")"
           proof=.github/native-model-restore
-          test "$(git diff --name-status --no-renames "$previous" HEAD)" = "$(printf 'M\t%s\n' \
-            "$proof/linux-offline.sh" "$proof/probe.py" .github/workflows/native-541-model-resume.yml)"
           git diff --exit-code HEAD -- "$proof" .github/workflows/native-541-model-resume.yml
           mkdir -m 700 "$RUNNER_TEMP/omp541-receipts"
           bash "$proof/admit-source.sh"
@@ -55,20 +60,137 @@ jobs:
           printf '%s  %s\n' 105989583211dddb13a9c56c0e671f380e33f15ab7f7e4a04250e7eaa441a216 "$cli" | sha256sum --check
           chmod 700 "$cli"
           printf 'OMP_541_CLI=%s\n' "$cli" >> "$GITHUB_ENV"
-      - name: Observe one official CLI startup with no GUI or provider egress
+      - name: Admit Ubuntu-signed WebKitGTK, WebDriver and actual MiniBrowser
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          . /etc/os-release
+          test "$ID/$VERSION_ID/$(dpkg --print-architecture)" = ubuntu/24.04/amd64
+          key=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$key"
+          apt_root="$(mktemp -d /tmp/omp541-apt.XXXXXX)"
+          chmod 0755 "$apt_root"
+          mkdir -m 0755 "$apt_root/empty" "$apt_root/lists" "$apt_root/archives"
+          cat > "$apt_root/ubuntu.sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: noble noble-updates
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu
+          Suites: noble-security
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          cat > "$apt_root/apt.conf" <<CONFIG
+          Dir::Etc::parts "$apt_root/empty";
+          Dir::Etc::main "/dev/null";
+          Dir::Etc::sourcelist "$apt_root/ubuntu.sources";
+          Dir::Etc::sourceparts "$apt_root/empty";
+          Dir::Etc::preferences "/dev/null";
+          Dir::Etc::preferencesparts "$apt_root/empty";
+          Dir::State::lists "$apt_root/lists";
+          Dir::Cache::archives "$apt_root/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          APT::Update::Error-Mode "any";
+          APT::Get::AllowUnauthenticated "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Valid-Until "true";
+          Acquire::https::Verify-Peer "true";
+          Acquire::https::Verify-Host "true";
+          Acquire::https::AllowRedirect "false";
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Dpkg::Use-Pty "0";
+          CONFIG
+          apt_clean() {
+            local phase="$1" log="$apt_root/$1.log"
+            shift
+            if ! sudo -n env LC_ALL=C DEBIAN_FRONTEND=noninteractive APT_CONFIG="$apt_root/apt.conf" \
+                   /usr/bin/apt-get "$@" 2>&1 | tee "$log" ||
+               grep -Eq '^[[:space:]]*(W:|E:|Err:)' "$log"; then
+              echo "OMP_541_NATIVE_RUNTIME_UNAVAILABLE apt-$phase"
+              return 1
+            fi
+          }
+          apt_clean update update
+          pinned=()
+          for pkg in libwebkit2gtk-4.1-0 libwebkit2gtk-4.1-dev webkit2gtk-driver; do
+            log="$apt_root/$pkg.index.log"
+            APT_CONFIG="$apt_root/apt.conf" /usr/bin/apt-cache madison "$pkg" > "$log" 2>&1
+            if grep -Eq '^[[:space:]]*(W:|E:|Err:)' "$log" ||
+               ! awk -F '|' -v wanted="$OMP_541_WEBKITGTK" '
+                 {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)}
+                 $2 == wanted && $3 ~ /^[[:space:]]*https:\/\/(archive|security)\.ubuntu\.com\/ubuntu noble(-updates|-security)?\/(main|universe) amd64 Packages[[:space:]]*$/ {found=1}
+                 END {exit !found}' "$log"; then
+              echo "OMP_541_NATIVE_RUNTIME_UNAVAILABLE signed-index-pin $pkg"
+              exit 1
+            fi
+            pinned+=("$pkg=$OMP_541_WEBKITGTK")
+          done
+          apt_clean install install -y --no-install-recommends --no-remove --allow-downgrades \
+            "${pinned[@]}" libayatana-appindicator3-dev librsvg2-dev xvfb xauth
+          for pkg in libwebkit2gtk-4.1-0 libwebkit2gtk-4.1-dev webkit2gtk-driver; do
+            test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$OMP_541_WEBKITGTK"
+          done
+          test -x /usr/bin/WebKitWebDriver
+          test -x /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser
+          printf 'OMP_541_WEBKIT_RUNTIME_ADMITTED %s\n' "$OMP_541_WEBKITGTK"
+      - name: Gate build on offline exact CLI restoration and native WebKit DOM
         timeout-minutes: 3
         run: |
           set -euo pipefail
           proof="$GITHUB_WORKSPACE/.github/native-model-restore"
-          receipt="$RUNNER_TEMP/omp541-receipts/cli-diagnostic.jsonl"
-          bash "$proof/linux-offline.sh" --cli-only /usr/bin/python3 -B "$proof/probe.py" \
-            --cli "$OMP_541_CLI" --catalog-rpc-only | tee "$receipt"
+          receipt="$RUNNER_TEMP/omp541-receipts/readiness.jsonl"
+          bash "$proof/linux-offline.sh" /usr/bin/python3 -B "$proof/probe.py" \
+            --cli "$OMP_541_CLI" --catalog-rpc-only --native-driver /usr/bin/WebKitWebDriver \
+            --mini-browser /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser | tee "$receipt"
+          test "$(grep -c '^{"result":"OMP_541_CLI_VERSION_OBSERVATION"' "$receipt")" = 1
+          test "$(grep -c '^{"result":"OMP_541_CLI_CATALOG_OBSERVATION"' "$receipt")" = 1
+          test "$(grep -c '^{"result":"OMP_541_CLI_RPC_OBSERVATION"' "$receipt")" = 1
           test "$(grep -c '^{"result":"EXACT_CLI_RPC_ONLY"' "$receipt")" = 1
+          test "$(grep -c '^{"result":"UBUNTU_NATIVE_WEBKIT_SMOKE"' "$receipt")" = 1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+      - name: Build once from the unchanged, canonical product archive
+        run: |
+          set -euo pipefail
+          here="$OMP_541_SOURCE_ROOT"
+          cd "$here/app"
+          test "$(node --version)" = v22.22.2
+          npm ci --no-audit --no-fund
+          npm run build
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          sha256sum --check --quiet "$here/source-files.sha256"
+          exe="$here/app/src-tauri/target/debug/omp-desktop"
+          test -f "$exe" && test -x "$exe"
+          digest="$(sha256sum "$exe" | cut -d' ' -f1)"
+          printf 'OMP_541_DESKTOP=%s\nOMP_541_DESKTOP_SHA=%s\n' "$exe" "$digest" >> "$GITHUB_ENV"
+          printf 'OMP_541_EXACT_APP_BINARY %s %s\n' "$OMP_541_APP_TREE" "$digest"
+      - name: Resume once in real WebKitGTK and official OMP in a PTY
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/.github/native-model-restore"
+          receipt="$RUNNER_TEMP/omp541-receipts/native.jsonl"
+          bash "$proof/linux-offline.sh" /usr/bin/python3 -B "$proof/probe.py" \
+            --cli "$OMP_541_CLI" --desktop "$OMP_541_DESKTOP" --desktop-sha "$OMP_541_DESKTOP_SHA" \
+            --app-tree "$OMP_541_APP_TREE" --native-driver /usr/bin/WebKitWebDriver | tee "$receipt"
+          test "$(grep -c '^{"result":"NATIVE_RESTORE_SAVED_VIEW"' "$receipt")" = 1
       - name: Archive only sanitized proof receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pr541-linux-cli-startup-diagnostic-receipts
+          name: pr541-linux-model-restore-receipts
           path: ${{ runner.temp }}/omp541-receipts/*.jsonl
           if-no-files-found: ignore
           retention-days: 7
