@@ -14,7 +14,7 @@ try {
     if (-not $IsWindows -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -cne 'true' -or
         $env:GITHUB_REPOSITORY -cne 'Omnividente/omp-desktop' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-        $env:GITHUB_REF -cne 'refs/heads/dot/proof-541-windows-driver' -or $env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'host' }
+        $env:GITHUB_REF -cne 'refs/heads/dot/proof-540-owned-webview' -or $env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'host' }
     $stage = 'sdk-download'
     $root = Join-Path $env:RUNNER_TEMP 'omp541-wv2-smoke'
     if (Test-Path -LiteralPath $root) { throw 'destination-exists' }
