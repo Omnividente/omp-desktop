@@ -25,6 +25,7 @@ PRODUCT_TREE = "ae1cb99170733fea4258e696a8d11794f3416452"
 HOLD = ("down", "repeat", "up")
 KEY = {
     "down": ("keydown", False),
+    "after-outside-down": ("keydown", None),  # Native new press, engine classification observed, not assumed.
     "repeat": ("keydown", True),
     "up": ("keyup", False),
 }
@@ -71,7 +72,9 @@ def verify_keys(rows, kinds):
     for row, kind in zip(keys, kinds):
         require(row["trusted"] is True, "dom-untrusted-key")
         name, repeat = KEY[kind]
-        require(row["type"] == name and row["repeat"] is repeat and row["key"] == row["code"] == "Enter" and
+        observed = row["repeat"]
+        require(row["type"] == name and type(observed) is bool and (repeat is None or observed is repeat) and
+                row["key"] == row["code"] == "Enter" and
                 row["location"] == 0 and not row["composing"] and not row["modifiers"], "dom-wrong-enter")
         require(row["target"] == row["active"] == "entry" and row["focused"] and
                 row["prevented"] is False, "dom-wrong-target-or-default")
@@ -104,10 +107,10 @@ def verify_change(owners, click, source, target, held):
 
 
 def verify_case(owners, kind, trace):
-    require(kind in ("hold", "return", "outside", "fresh"), "unknown-case")
+    require(kind in ("hold", "return", "outside", "outside-reacquire", "fresh"), "unknown-case")
     outside = kind == "outside"
     crossing = outside or kind == "return"
-    expected = ("down", "up") if kind == "fresh" else HOLD
+    expected = HOLD if kind in ("hold", "return", "outside") else ("down", "up")
     require([s["kind"] for s in trace["sends"]] == list(expected), "physical-enter-order")
     for s in trace["sends"]:
         side = "sink" if outside and s["kind"] == "up" else "web"
@@ -116,7 +119,8 @@ def verify_case(owners, kind, trace):
         verify_focus(owners, side, s["before"], s["kind"] != "down")
         verify_focus(owners, side, s["after"], s["kind"] != "up")
     rows = trace["rows"]
-    keys = verify_keys(rows, expected[:-1] if outside else expected)
+    dom_expected = ("after-outside-down", "up") if kind == "outside-reacquire" else expected[:-1] if outside else expected
+    keys = verify_keys(rows, dom_expected)
     if crossing:
         verify_change(owners, trace["away"], "web", "sink", True)
         verify_change(owners, trace["back"], "sink", "web", not outside)
@@ -131,6 +135,40 @@ def verify_case(owners, kind, trace):
         verify_sink(owners, trace["sink"], trace["sends"][-1]["marker"])
     else:
         require(not trace["sink"], "unexpected-sink-key")
+    return keys
+
+
+def verify_reacquisition(owners, outside, reacquire, fresh=None):
+    """Distinguish OS release before a new press, engine's first label, and later observed release."""
+    verify_case(owners, "outside", outside)
+    first = verify_case(owners, "outside-reacquire", reacquire)
+    require(outside["back"]["after"] == reacquire["sends"][0]["before"], "outside-reacquire-focus-changed")
+    require(outside["rows"][-1]["seq"] + 1 == first[0]["seq"] and first[0]["seq"] + 1 == first[1]["seq"],
+            "outside-reacquire-gap")
+    if fresh is not None:
+        second = verify_case(owners, "fresh", fresh)
+        require(reacquire["sends"][-1]["after"] == fresh["sends"][0]["before"], "fresh-focus-changed")
+        require(first[-1]["seq"] + 1 == second[0]["seq"] and second[0]["seq"] + 1 == second[1]["seq"],
+                "fresh-not-after-observed-release")
+    return first[0]["repeat"]
+
+
+def challenge_reacquisition(owners, outside, reacquire, fresh):
+    cases = (
+        ("os-not-free-before-reacquire", "key-state-or-capture", 0, lambda x: x["sends"][0]["before"].update(held=True)),
+        ("no-dom-keyup", "dom-key-count", 0, lambda x: x["rows"].pop()),
+        ("untrusted-dom-keyup", "dom-untrusted-key", 0, lambda x: x["rows"][-1].update(trusted=False)),
+        ("outside-again", "foreground-owner", 0, lambda x: x["sends"][-1]["before"].update(owner=owners["sink"])),
+        ("not-same-dom-input", "dom-wrong-target-or-default", 0, lambda x: x["rows"][-1].update(target="neighbor")),
+        ("unsupported-repeat-type", "dom-wrong-enter", 0, lambda x: x["rows"][0].update(repeat=1)),
+        ("fresh-before-observed-keyup", "fresh-not-after-observed-release", 1, lambda x: x["rows"][0].update(seq=0)),
+        ("fresh-still-labelled-repeat", "dom-wrong-enter", 1, lambda x: x["rows"][0].update(repeat=True)),
+    )
+    for _, code, phase, change in cases:
+        trial = [deepcopy(reacquire), deepcopy(fresh)]
+        change(trial[phase])
+        refused(code, lambda: verify_reacquisition(owners, outside, *trial))
+    return [row[0] for row in cases]
 
 
 def refused(expected, fn):
@@ -234,8 +272,12 @@ def case(kind, guard, sink, dom):
     count = len(sink.events)
     sends = [guard.key("web", "down")]
     trace = dict(sends=sends)
-    verify_keys(dom.after(start, "keydown"), ["down"])
-    if kind != "fresh":
+    dom_kind = "after-outside-down" if kind == "outside-reacquire" else "down"
+    keys = verify_keys(dom.after(start, "keydown"), [dom_kind])
+    if kind == "outside-reacquire":
+        emit("WIN540_FIRST_POST_SINK_PRESS", osReleasedBefore=sends[0]["before"]["held"] is False,
+             domRepeat=keys[0]["repeat"], trusted=True, seq=keys[0]["seq"], productProof=False)
+    if kind in ("hold", "return", "outside"):
         stage = kind + "-held-repeat"
         offset = len(dom.seen)
         sends.append(guard.key("web", "repeat"))
@@ -263,13 +305,13 @@ def case(kind, guard, sink, dom):
         sends.append(guard.key("web", "up"))
         dom.after(start, "keyup")
     stage = kind + "-validate"
-    time.sleep(0.09)
     guard.current("web", False)
     final = dom.read()
     require(final["focused"] and final["active"] == "entry", "lost-dom-target")
     trace.update(rows=final["rows"][start:], sink=sink.events[count:])
     verify_case(guard.owners, kind, trace)
     emit("WIN540_OWNED_INPUT_ROUTE", route=kind, nativeSends=[s["kind"] for s in sends],
+         osHeldBefore=[s["before"]["held"] for s in sends], osHeldAfter=[s["after"]["held"] for s in sends],
          sinkWmKeyup=len(trace["sink"]), rows=trace["rows"], productProof=False)
     return trace
 
@@ -298,7 +340,15 @@ def exercise(native, app, browser, alive, execute, dom):
             case("return", guard, sink, dom)
             outside = case("outside", guard, sink, dom)
             denied = challenge(owners, outside)
-            case("fresh", guard, sink, dom)
+            reacquire = case("outside-reacquire", guard, sink, dom)
+            first_repeat = verify_reacquisition(owners, outside, reacquire)
+            emit("WIN540_SAME_VIEW_KEYUP_OBSERVED", firstPostSinkDownDomRepeat=first_repeat,
+                 trusted=True, seq=reacquire["rows"][-1]["seq"], productProof=False)
+            fresh = case("fresh", guard, sink, dom)
+            verify_reacquisition(owners, outside, reacquire, fresh)
+            emit("WIN540_NEXT_PRESS_AFTER_OBSERVED_KEYUP", domRepeat=False, trusted=True,
+                 seq=fresh["rows"][0]["seq"], productProof=False)
+            denied += challenge_reacquisition(owners, outside, reacquire, fresh)
             dom.quiet()
             require(len(sink.events) == 1, "late-or-duplicate-sink-key")
             emit("WIN540_MUTATIONS_REJECTED", controls=denied)
@@ -306,6 +356,7 @@ def exercise(native, app, browser, alive, execute, dom):
             guard.cleanup()
             if dom.seen:
                 emit("WIN540_DOM_TAIL", stage=stage, rows=dom.seen[-12:], productProof=False)
+        return first_repeat, len(denied)
 
 
 def run():
@@ -336,10 +387,12 @@ def run():
         require(not any(owner == browser[0] and not addr.is_loopback
                         for addr, _, owner in native.listeners()), "browser-nonlocal-listener")
         with process_pins(native, pid, driver, app, host, browser) as alive:
-            exercise(native, app, browser, alive, execute, Observer(execute))
+            first_repeat, denied = exercise(native, app, browser, alive, execute, Observer(execute))
         stage = "driver-shutdown"
     emit("WIN540_SMALL_INPUT_PREFLIGHT_PASS", realWebView2=True, runtime=base.EDGE, sameOwnedHost=True,
-         releaseInSink=True, trustedRepeat=True, trustedPointerRecovery=True, negativeControls=11,
+         releaseInSink=True, trustedRepeat=True, trustedPointerRecovery=True,
+         firstPostSinkDownDomRepeat=first_repeat, sameViewKeyupObserved=True, nextAfterObservedKeyupDomRepeat=False,
+         negativeControls=denied + 4,
          productProof=False, cargoBuilt=False, nativePty=False, manualInput=False)
 
 

@@ -16,7 +16,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-540-owned-webview' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == '589a136aa93ced945732d13d9ccfea33147709a5' &&
+          github.event.before == 'a9014c9e8c0a87075b2accd3f5f669329c473af3' &&
           github.event.after == github.sha }}
     runs-on: windows-2022
     timeout-minutes: 8
@@ -33,15 +33,13 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_ACTIONS" = github-hosted/Windows/X64/true
           test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-540-owned-webview/push/1
-          prev=589a136aa93ced945732d13d9ccfea33147709a5
+          prev=a9014c9e8c0a87075b2accd3f5f669329c473af3
           files=.github/native-model-restore-windows-driver
           flow=.github/workflows/native-540-owned-webview.yml
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$prev"
-          test "$(git rev-parse "$prev^{tree}")" = 9f11a516e0ef95b8c6523b70e3593567b623743e
-          paths="$(printf 'M\t%s\nA\t%s\nA\t%s\nA\t%s\nM\t%s\nM\t%s\nA\t%s' \
-            "$files/check-driver.ps1" "$files/enter-observer.js" "$files/enter-preflight.py" "$files/owned_input.py" \
-            "$files/prepare-smoke.ps1" "$files/windows-proof.py" "$flow")"
+          test "$(git rev-parse "$prev^{tree}")" = 45f0f3e9b68356a9c50c227c60b6f351be3e6dfa
+          paths="$(printf 'M\t%s\nM\t%s' "$files/enter-preflight.py" "$flow")"
           test "$(git diff --name-status --no-renames "$prev" HEAD)" = "$paths"
           test "$(git ls-tree HEAD "$flow" | cut -d' ' -f1)" = 100644
           test "$(git hash-object --no-filters "$flow")" = "$(git rev-parse "HEAD:$flow")"
@@ -56,11 +54,9 @@ jobs:
           pin prepare-smoke.ps1 de380711d3c947c8a694f284639dfddd6f1280de
           pin windows-proof.py 5de345534a356595f90cc67b97213ccece2c2cdc
           pin enter-observer.js 9f1919043ba69012ec77fba522698242aad8871d
-          pin enter-preflight.py 40ebd31d19a68d9c604b5ec41ef1336c003eb7d5
+          pin enter-preflight.py 1c9aca45e51d5c060dac320de823aec2e31b778c
           pin owned_input.py eb2daf025c54711c75a2e4f99fdfe7a0dca643b7
-          for name in check-driver.ps1 prepare-smoke.ps1 windows-proof.py; do
-            git show "$prev:$files/$name" | sed 's|refs/heads/dot/proof-541-windows-driver|refs/heads/dot/proof-540-owned-webview|g' | cmp - "$files/$name"
-          done
+          test "$(git cat-file commit "$prev" | sed -n 's/^parent //p')" = 589a136aa93ced945732d13d9ccfea33147709a5
           test -z "$(git status --porcelain --untracked-files=all --ignored -- "$files" "$flow")"
           base=5410a158e25b986e2082ed74adeeaa8877e4b858
           head=96429db73d9868aafca92358fab9510cc9d35c51
@@ -112,14 +108,16 @@ jobs:
           $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
           if ($last.result -cne 'WIN540_SMALL_INPUT_PREFLIGHT_PASS' -or $last.realWebView2 -ne $true -or
               $last.runtime -cne '131.0.2903.86' -or $last.sameOwnedHost -ne $true -or $last.releaseInSink -ne $true -or
-              $last.trustedRepeat -ne $true -or $last.trustedPointerRecovery -ne $true -or $last.negativeControls -ne 11 -or
+              $last.trustedRepeat -ne $true -or $last.trustedPointerRecovery -ne $true -or $last.negativeControls -ne 19 -or
+              $last.firstPostSinkDownDomRepeat -isnot [bool] -or $last.sameViewKeyupObserved -ne $true -or
+              $last.nextAfterObservedKeyupDomRepeat -ne $false -or
               $last.productProof -ne $false -or $last.cargoBuilt -ne $false -or $last.nativePty -ne $false -or
               $last.manualInput -ne $false) { throw 'native-input-preflight-incomplete' }
       - name: Retain sanitized event rows and stage only
         if: always() && steps.admit.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pr540-owned-input-receipts
+          name: pr540-owned-input-reacquisition-receipts
           path: ${{ runner.temp }}/omp540-input-receipts/*.jsonl
           if-no-files-found: ignore
           retention-days: 7
