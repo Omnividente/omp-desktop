@@ -126,6 +126,7 @@ export function WorkspaceHome({
   const focusSession = selectedSession ?? latest
   const savedModel =
     focusSession?.source === "omp" &&
+    !focusSession.selectionTruncated &&
     focusSession.cwd === workspace.path &&
     (focusSession.model?.length ?? 0) <= 512
       ? focusSession.model

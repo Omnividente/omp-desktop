@@ -15,6 +15,8 @@ import "./WorkspaceNavigation.css"
 
 interface SessionRowProps {
   session: SessionSummary
+  currentModel?: string | null
+  modelIsLive?: boolean
   lang: Lang
   selected: boolean
   busy: boolean
@@ -47,6 +49,8 @@ interface SessionRowProps {
 
 export function SessionRow({
   session,
+  currentModel,
+  modelIsLive,
   lang,
   selected,
   busy,
@@ -79,6 +83,22 @@ export function SessionRow({
   const titleAnchorRef = useRef<HTMLDivElement>(null)
   const renameFinishedByKeyboardRef = useRef(false)
   const titleTooltipId = useId()
+  const partial = currentModel === null || !!session.selectionTruncated
+  const model = currentModel ?? (partial && sessionRunning ? null : session.model)
+  const shortModel = model?.split("/").at(-1)
+  const modelLabel =
+    currentModel && !modelIsLive && shortModel
+      ? t(lang, "savedSessionModelPreview").replace("{model}", () => shortModel)
+      : (shortModel ?? t(lang, partial ? "awaitingSessionModel" : "noModel"))
+  const modelDescription =
+    session.source !== "omp"
+      ? null
+      : model
+        ? `${t(lang, modelIsLive && currentModel ? "sessionModel" : "sessionDetailsModel")}: ${model}`
+        : partial
+          ? t(lang, "awaitingSessionModel")
+          : null
+  const descriptionId = modelDescription ? `${titleTooltipId}-model` : titleTooltipId
   const [titleTooltipOpen, setTitleTooltipOpen] = useState(false)
   const [titleTooltipPosition, setTitleTooltipPosition] = useState({
     left: 0,
@@ -162,7 +182,7 @@ export function SessionRow({
 
         <div
           aria-pressed={renaming ? undefined : selected}
-          aria-describedby={titleTooltipOpen && !renaming ? titleTooltipId : undefined}
+          aria-describedby={titleTooltipOpen && !renaming ? descriptionId : undefined}
           aria-label={renaming ? undefined : session.title}
           className="session-select"
           onBlur={() => setTitleTooltipOpen(false)}
@@ -237,9 +257,7 @@ export function SessionRow({
               )}
               <span>{formatRelative(session.updatedAt, lang)}</span>
               <i>·</i>
-              <span className="workspace-session-model">
-                {session.model?.split("/").at(-1) ?? t(lang, "noModel")}
-              </span>
+              <span className="workspace-session-model">{modelLabel}</span>
               {session.source !== "omp" ? <i>· {session.source}</i> : null}
             </small>
           </span>
@@ -322,6 +340,7 @@ export function SessionRow({
               transform: titleTooltipPosition.above ? "translateY(-100%)" : undefined,
             }}
           >
+            {modelDescription && <div id={descriptionId}>{modelDescription}</div>}
             {session.title}
           </div>,
           document.body,

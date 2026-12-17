@@ -100,14 +100,26 @@ export function SessionControls({
     thinkingUnconfirmed,
     unconfirmedStartupPersistent,
     resumeUnconfirmed,
+    awaitingLiveSelection,
   } = sessionControlSelection(tab, ompConfig)
+  const saved = tab.selection?.saved
+  const savedModel =
+    saved && (chatModels.find((model) => model.selector === saved.model)?.name ?? saved.model)
+  const savedLevel = saved?.configuredThinkingLevel ?? saved?.thinkingLevel
   const modelUnconfirmed =
     resumeUnconfirmed ||
     unconfirmedStartupPersistent ||
     ((requested || tab.selection?.requested) && !tab.currentModel)
   const modelLabel = (name: string) =>
     modelUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
-  const modelTitle = t(lang, modelUnconfirmed ? "requestedSessionModelHint" : "sessionModel")
+  const modelTitle = t(
+    lang,
+    modelUnconfirmed
+      ? "requestedSessionModelHint"
+      : savedModel
+        ? "sessionDetailsModel"
+        : "sessionModel",
+  )
   const requestedLevel = tab.selection?.requested?.thinkingLevel
   const scopedUnconfirmed = !!tab.selection && thinkingUnconfirmed
 
@@ -193,13 +205,15 @@ export function SessionControls({
   const startupEvidence = projectPresetEvidence(tab)
   const providerPinTitle = startupEvidence.pending
     ? t(lang, "projectLaunchPresetPinPending")
-    : resumeUnconfirmed
-      ? t(lang, "requestedSessionModelHint")
-      : tab.sessionPath
-        ? tab.activity === "thinking"
-          ? t(lang, "primaryProviderPinBusy")
-          : providerPinAction
-        : t(lang, "primaryProviderPinNotReady")
+    : awaitingLiveSelection
+      ? t(lang, "awaitingSessionModel")
+      : resumeUnconfirmed
+        ? t(lang, "requestedSessionModelHint")
+        : tab.sessionPath
+          ? tab.activity === "thinking"
+            ? t(lang, "primaryProviderPinBusy")
+            : providerPinAction
+          : t(lang, "primaryProviderPinNotReady")
 
   const showFallback =
     runtimeStatus === "fallback" && !tab.switching && !tab.primaryProviderPinPending
@@ -291,7 +305,9 @@ export function SessionControls({
             >
               {tab.selection && !baseModel && (
                 <option disabled value="">
-                  {t(lang, "awaitingSessionModel")}
+                  {savedModel
+                    ? t(lang, "savedSessionModelPreview").replace("{model}", () => savedModel)
+                    : t(lang, "awaitingSessionModel")}
                 </option>
               )}
               {baseModel && (!selectedModel || !matchingModels.includes(selectedModel)) && (
@@ -348,21 +364,25 @@ export function SessionControls({
           onChange={handleThinkingChange}
           title={t(
             lang,
-            scopedUnconfirmed
-              ? "startupThinkingUnconfirmedHint"
-              : thinkingUnconfirmed && thinkingOptions.length > 0
-                ? "thinkingUnconfirmedHint"
-                : "sessionThinking",
+            savedLevel
+              ? "recordedModelsConfigured"
+              : scopedUnconfirmed
+                ? "startupThinkingUnconfirmedHint"
+                : thinkingUnconfirmed && thinkingOptions.length > 0
+                  ? "thinkingUnconfirmedHint"
+                  : "sessionThinking",
           )}
           value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
         >
           {scopedUnconfirmed ? (
             <option value="">
-              {requestedLevel
-                ? t(lang, "requestedSessionThinking").replace("{level}", () =>
-                    thinkingLevelLabel(lang, requestedLevel),
-                  )
-                : t(lang, "thinkingUnconfirmed")}
+              {savedLevel
+                ? thinkingLevelLabel(lang, savedLevel)
+                : requestedLevel
+                  ? t(lang, "requestedSessionThinking").replace("{level}", () =>
+                      thinkingLevelLabel(lang, requestedLevel),
+                    )
+                  : t(lang, "thinkingUnconfirmed")}
             </option>
           ) : thinkingOptions.length === 0 ? (
             <option value="">{t(lang, "thinkingUnavailable")}</option>
@@ -385,6 +405,7 @@ export function SessionControls({
             installingDesktopUpdate ||
             tab.selection?.phase === "changing" ||
             tab.selection?.phase === "temporary" ||
+            awaitingLiveSelection ||
             startupEvidence.pending ||
             tab.sessionPath === null ||
             tab.activity === "thinking" ||
