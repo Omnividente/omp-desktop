@@ -1,5 +1,6 @@
 """One observation per Windows copy. The first failed original oracle emits bounded metadata."""
-from native_common import BODIES, RENDERED, SOURCE, clipboard_matches, emit, wait_for
+from native_common import BODIES, RENDERED, SOURCE, clipboard_matches, emit, require, wait_for
+from passive_clipboard import passive_exact
 
 DOM_COUNTS = {"trustedIntendedClicks","untrustedIntendedClicks","otherTrustedClicks","trustedPointerDown"}
 DOM_FLAGS = {"sawCopying","sawCopied","buttonDetached","newErrorToast","mentionsClipboardBusy",
@@ -40,9 +41,10 @@ def sanitize_dom(row):
 def observe_once(ui, clipboard, phase, index, expect, sentinel, prior_exact_copies):
     baseline, armed, click_response = None, False, False
     stage = "sentinel-write"
-    meta = {"sentinelPolls":0, "sampleCount":0, "missingReads":0, "seenSequenceChange":False,
-            "lastOwner":"unknown", "openerKinds":[], "seenUnicodeFormat":False,
-            "distinctPayloadShapes":[],"observationIncomplete":False}
+    meta = {"sentinelPolls":0, "passiveSamples":0, "sequenceUnavailable":0, "sequenceChanges":0,
+            "exactReads":0, "lastOwner":"unknown", "openerKinds":[], "seenUnicodeFormat":False,
+            "distinctPayloadShapes":[],"readOutcomes":[],"observationIncomplete":False}
+    prev_seq = 0
     def metadata():
         try:
             seq, owner, opener, available = clipboard.diagnostic_state()
@@ -56,31 +58,44 @@ def observe_once(ui, clipboard, phase, index, expect, sentinel, prior_exact_copi
         except Exception:
             meta["observationIncomplete"] = True
             return 0,"unknown"
+    def peek():
+        nonlocal prev_seq
+        seq,_ = metadata()
+        meta["passiveSamples"] += 1
+        meta["sequenceUnavailable"] += int(not seq)
+        if seq and prev_seq and seq!=prev_seq:
+            meta["sequenceChanges"] += 1
+        if seq:
+            prev_seq = seq
+        return seq
+    def read_at(trigger, budget):
+        outcome=clipboard.observe_read(budget)
+        if trigger!="sentinel":
+            meta["exactReads"] += 1
+        row=dict(trigger=trigger,result=outcome.status,winError=outcome.error,
+                 closeError=outcome.close_error,elapsedMs=outcome.elapsed_ms)
+        meta["lastReadOutcome"]=row
+        if len(meta["readOutcomes"])<12:
+            meta["readOutcomes"].append(row)
+        require(outcome.close_error is None,"clipboard-close-failed")
+        require(outcome.status not in ("read-timeout","read-abandoned"),"clipboard-read-timeout")
+        return outcome.payload if outcome.status=="bytes" else None
     def sentinel_sample():
         meta["sentinelPolls"] += 1
-        data = clipboard.read()
-        return clipboard_matches(data,sentinel,clipboard.encoding)
-    def sample():
-        # No additional native read; precisely the original oracle's read and byte comparison.
-        meta["sampleCount"] += 1
-        data = clipboard.read()
-        match = clipboard_matches(data,expect,clipboard.encoding)
-        try:
-            seq,_ = metadata()
-            meta["missingReads"] += int(data is None)
-            meta["seenSequenceChange"] |= bool(baseline and baseline[0] and seq and baseline[0]!=seq)
-            shape = payload_shape(data,expect,sentinel,clipboard.encoding)
-            meta["lastPayloadShape"] = shape
-            if len(meta["distinctPayloadShapes"])<6 and shape not in meta["distinctPayloadShapes"]:
-                meta["distinctPayloadShapes"].append(shape)
-        except Exception:
-            meta["observationIncomplete"] = True
-        return match
+        return clipboard_matches(read_at("sentinel",.25),sentinel,clipboard.encoding)
+    def sample(trigger, budget):
+        data=read_at(trigger,budget)
+        shape=payload_shape(data,expect,sentinel,clipboard.encoding)
+        meta["lastPayloadShape"]=shape
+        if len(meta["distinctPayloadShapes"])<6 and shape not in meta["distinctPayloadShapes"]:
+            meta["distinctPayloadShapes"].append(shape)
+        return None if data is None else clipboard_matches(data,expect,clipboard.encoding)
     try:
         clipboard.seed(sentinel)
         stage = "sentinel-verify"
         wait_for("clipboard-sentinel-not-readable",sentinel_sample,3)
         baseline = metadata()
+        prev_seq=baseline[0]
         try:
             armed = ui.query("copy-diagnostic-arm",phase,index) is True
         except Exception:
@@ -89,7 +104,7 @@ def observe_once(ui, clipboard, phase, index, expect, sentinel, prior_exact_copi
         ui.click(phase,index)
         click_response = True
         stage = "exact-byte-poll"
-        wait_for("clipboard-exact-bytes-not-observed-"+phase+"-"+str(index),sample,5)
+        require(passive_exact(baseline[0],peek,sample),"clipboard-exact-bytes-not-observed-"+phase+"-"+str(index))
         stage = "pass"
     finally:
         try:
@@ -102,4 +117,4 @@ def observe_once(ui, clipboard, phase, index, expect, sentinel, prior_exact_copi
                  failedStage=stage,expectedBytes=len(expect.encode(clipboard.encoding)),
                  sentinelVerified=baseline is not None,sentinelSequenceKnown=bool(baseline and baseline[0]),
                  sentinelOwner=baseline[1] if baseline else "unknown",domArmed=armed,
-                 w3cClickReturned=click_response,dom=dom,**meta)
+                 w3cClickReturned=click_response,dom=dom,seedIo=getattr(clipboard,"last_seed_io",None),**meta)

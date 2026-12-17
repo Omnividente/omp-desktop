@@ -5,6 +5,7 @@ import json
 
 import clipboard_diagnostic as d
 import native_common as c
+from passive_clipboard import NativeRead, passive_exact
 
 CODEC = "utf-16-le"
 COPS = [("copy-block",i,body) for i,body in enumerate(c.BODIES)] + [
@@ -29,9 +30,10 @@ class FakeClipboard:
         self.sentinel = s
         self.data = None if self.fail_mode=="seed-verify" else s
 
-    def read(self):
+    def observe_read(self, budget):
+        assert 0<budget<=.25
         self.reads += 1
-        return None if self.data is None else self.data.encode(self.encoding)
+        return NativeRead("get-null",error=0) if self.data is None else NativeRead("bytes",self.data.encode(self.encoding))
 
     def diagnostic_state(self):
         wrote = self.data is not None and self.data!=self.sentinel
@@ -80,7 +82,10 @@ class FakeUI:
 def control(ordinal=None, mode=None, dom=DOM):
     clip=FakeClipboard(mode)
     ui=FakeUI(clip,ordinal,mode,dom)
-    saved=(c.wait_for,d.wait_for)
+    saved=(c.wait_for,d.wait_for,d.passive_exact)
+    fake_time=[0.0]
+    def delay(dt): fake_time[0]+=dt
+    d.passive_exact=lambda baseline,peek,read:passive_exact(baseline,peek,read,clock=lambda:fake_time[0],delay=delay)
     def once_original(tag,check,seconds):
         if tag=="clipboard-sentinel-not-readable": assert seconds==3
         if tag.startswith("clipboard-exact-bytes-not-observed-"): assert seconds==5
@@ -95,7 +100,7 @@ def control(ordinal=None, mode=None, dom=DOM):
             except ValueError as exc:
                 result=str(exc)
     finally:
-        c.wait_for,d.wait_for=saved
+        c.wait_for,d.wait_for,d.passive_exact=saved
     wire=out.getvalue()
     assert "left-paragraph" not in wire and "right-paragraph" not in wire and "UNEXPECTED-CONTENTS" not in wire
     rows=[json.loads(line) for line in wire.splitlines()]
@@ -124,7 +129,7 @@ control()
 for ordinal in range(5):
     row=control(ordinal,"stale")
     assert row["dom"]==DOM and row["failedStage"]=="exact-byte-poll"
-    assert row["lastPayloadShape"]["sentinel"] is True and not row["seenSequenceChange"]
+    assert row["lastPayloadShape"]["sentinel"] is True and row["sequenceChanges"]==0 and row["exactReads"]==1
 for mode,stage in [("seed-write","sentinel-write"),("seed-verify","sentinel-verify"),("w3c","w3c-click")]:
     row=control(0,mode)
     assert row["failedStage"]==stage and not row["w3cClickReturned"]

@@ -7,9 +7,10 @@ base_tree=4cd9a8422449821a0e73c5d89f2c73979e5b50c1
 tree=ba96883080e42969fea64385c1b28b6d65def092
 patch_sha=c8506d04babd03cde9c646e57c273b0e0f3a99703106fc4596971b556f2e20b1
 archive_sha=0410c5576eab11d4bfdee4d4b9ed5585f651fdf6b50a712e856990dbb5856fc9
-previous=a1199742c0561b4774ae76a256d2c1702f063b90
-previous_tree=f1765996c43fb3a923b7897055f89c4ed198e3e1
-earlier_proof=9cab2320783fd694f9ec370b127770145380f2ef
+previous=d180af8c7f09d929c5b68787dc0a09e1886010b8
+previous_tree=470b48cb380cb847cddaf7710b36cefc127574c0
+earlier_proof=a1199742c0561b4774ae76a256d2c1702f063b90
+initial_proof=9cab2320783fd694f9ec370b127770145380f2ef
 old_product=2267655e415badc74599c3d69c9ed3d13f6a712d
 workflow=.github/workflows/native-546-transcript.yml
 proof=.github/native-546-transcript
@@ -21,13 +22,14 @@ test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test "$(git show -s --format=%P HEAD)" = "$previous"
 test "$(git rev-parse "$previous^{tree}")" = "$previous_tree"
 test "$(git show -s --format=%P "$previous")" = "$earlier_proof"
-test "$(git show -s --format=%P "$earlier_proof")" = "$old_product"
+test "$(git show -s --format=%P "$earlier_proof")" = "$initial_proof"
+test "$(git show -s --format=%P "$initial_proof")" = "$old_product"
 git diff --exit-code HEAD -- "$workflow" "$proof"
 while IFS=$'\t' read -r status path; do
   case "$status/$path" in
-    "M/$workflow" | "M/$proof/admit-source.sh" | "M/$proof/native_common.py" | \
-    "M/$proof/dom.js" | "M/$proof/clipboard_diagnostic.py" | "M/$proof/diagnostic_controls.py" | \
-    "M/$proof/frontend-control.test.tsx" | "M/$proof/README.md") ;;
+    "M/$workflow" | "M/$proof/admit-source.sh" | "M/$proof/clipboard_diagnostic.py" | \
+    "M/$proof/diagnostic_controls.py" | "M/$proof/win_clipboard.py" | "M/$proof/README.md" | \
+    "A/$proof/passive_clipboard.py" | "A/$proof/passive_controls.py" | "A/$proof/review_controls.py") ;;
     *) exit 21;;
   esac
 done < <(git diff --name-status --no-renames "$previous" HEAD)

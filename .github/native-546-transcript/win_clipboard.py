@@ -3,8 +3,10 @@ import ctypes as C
 from ctypes import wintypes as W
 from contextlib import contextmanager
 import time
+from threading import Event, Thread
 
-from native_common import require
+from native_common import emit, require
+from passive_clipboard import NativeRead
 
 def fn(lib, name, result, *argtypes):
     call = getattr(lib, name)
@@ -18,6 +20,8 @@ class WinClipboard:
 
     def __init__(self, owned_pids):
         self.owned_pids = owned_pids
+        self.reader_abandoned = False
+        self.last_seed_io = None
         u, k = C.WinDLL("user32", use_last_error=True), C.WinDLL("kernel32", use_last_error=True)
         create = fn(u,"CreateWindowExW",W.HWND,W.DWORD,W.LPCWSTR,W.LPCWSTR,W.DWORD,
                     C.c_int,C.c_int,C.c_int,C.c_int,W.HWND,W.HMENU,W.HINSTANCE,C.c_void_p)
@@ -56,6 +60,7 @@ class WinClipboard:
         return "other"
 
     def diagnostic_state(self):
+        require(not self.reader_abandoned,"clipboard-reader-abandoned")
         # Read Win32 metadata only; no extra clipboard lock and no external PID, title or path recorded.
         return (int(self.seq()), self.classify_window(self.clip_owner()),
                 self.classify_window(self.clip_open()), bool(self.unicode_available(CF_UNICODETEXT)))
@@ -63,27 +68,58 @@ class WinClipboard:
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
-        # The runner clipboard was seeded by this probe; never read/save/restore pre-test contents.
+    def _checked_bool(self, call, *args):
+        C.set_last_error(0)
+        return None if call(*args) else C.get_last_error()
+
+    def _close_or_quarantine(self):
+        try:
+            error=self._checked_bool(self.close)
+        except Exception as exc:
+            value=getattr(exc,"winerror",None)
+            error=value if type(value) is int else 0
+        if error is not None:
+            self.reader_abandoned=True
+        return error
+
+    def __exit__(self, exc_type, *_):
+        # Never race a stuck read or an unresolved failed close with a new open, empty
+        # or HWND destroy. Leave the owned process/window to its bounded hosted teardown.
+        if self.reader_abandoned:
+            return
         try:
             with self.opened() as ok:
                 require(ok and self.empty(),"clipboard-cleanup-failed")
+        except Exception:
+            emit("WIN546_CLIPBOARD_CLEANUP_INCOMPLETE",productProof=False,
+                 closeFailure=self.last_seed_io)
+            if exc_type is None:
+                raise
         finally:
-            self.destroy(self.owner)
+            if not self.reader_abandoned:
+                self.destroy(self.owner)
 
     @contextmanager
     def opened(self):
+        require(not self.reader_abandoned,"clipboard-reader-abandoned")
         for _ in range(10):
-            if self.open(self.owner):
+            error=self._checked_bool(self.open,self.owner)
+            if error is None:
                 try:
                     yield True
                 finally:
-                    self.close()
+                    error=self._close_or_quarantine()
+                    if error is not None:
+                        self.last_seed_io={"stage":"close","winError":error}
+                        raise ValueError("clipboard-close-failed")
                 return
             time.sleep(.025)
+        self.last_seed_io={"stage":"open","winError":error}
         yield False
 
     def seed(self, text):
+        require(not self.reader_abandoned,"clipboard-reader-abandoned")
+        self.last_seed_io=None
         data = text.encode(self.encoding) + b"\x00\x00"
         handle = self.alloc(2, len(data))
         require(handle,"clipboard-sentinel-allocate")
@@ -95,30 +131,74 @@ class WinClipboard:
             finally:
                 self.unlock(handle)
             with self.opened() as ok:
-                require(ok and self.empty(),"clipboard-sentinel-open")
-                require(self.set(CF_UNICODETEXT, handle),"clipboard-sentinel-write")
+                require(ok,"clipboard-sentinel-open")
+                error=self._checked_bool(self.empty)
+                if error is not None:
+                    self.last_seed_io={"stage":"empty","winError":error}
+                    raise ValueError("clipboard-sentinel-empty")
+                error=self._checked_bool(self.set,CF_UNICODETEXT,handle)
+                if error is not None:
+                    self.last_seed_io={"stage":"set","winError":error}
+                    raise ValueError("clipboard-sentinel-write")
                 handle = None  # Ownership transfers to the clipboard.
         finally:
             if handle:
                 self.free(handle)
 
-    def read(self):
-        with self.opened() as ok:
-            handle = self.get(CF_UNICODETEXT) if ok else None
-            if not handle:
-                return None
-            count = self.size(handle)
-            require(2 <= count <= 16384,"clipboard-unicode-size-out-of-bounds")
-            ptr = self.lock(handle)
-            require(ptr,"clipboard-unicode-lock")
-            try:
-                data = C.string_at(ptr,count)
-            finally:
-                self.unlock(handle)
+    def _unicode_payload(self):
+        C.set_last_error(0)
+        handle=self.get(CF_UNICODETEXT)
+        if not handle:
+            return "get-null",None,C.get_last_error()
+        count=self.size(handle)
+        if not 2 <= count <= 16384:
+            return "size-invalid",None,None
+        C.set_last_error(0)
+        ptr=self.lock(handle)
+        if not ptr:
+            return "global-lock-failed",None,C.get_last_error()
+        try:
+            data=C.string_at(ptr,count)
+        finally:
+            self.unlock(handle)
         for i in range(0,len(data)-1,2):
-            if data[i:i+2] == b"\x00\x00":
-                return data[:i]
-        return None
+            if data[i:i+2]==b"\x00\x00":
+                return "bytes",data[:i],None
+        return "terminator-missing",None,None
+
+    def _read_single(self):
+        started=time.monotonic()
+        opened=self._checked_bool(self.open,self.owner)
+        if opened is not None:
+            return NativeRead("open-failed",error=opened,elapsed_ms=round((time.monotonic()-started)*1000))
+        try:
+            status,data,error=self._unicode_payload()
+        except Exception:
+            status,data,error="reader-exception",None,None
+        finally:
+            close_error=self._close_or_quarantine()
+        return NativeRead(status,data,error,close_error,round((time.monotonic()-started)*1000))
+
+    def observe_read(self, budget):
+        # The same operation verifies the sentinel and reads the product result.
+        # Both Win32 open and close are performed by its own single thread.
+        if self.reader_abandoned:
+            return NativeRead("read-abandoned")
+        result=[]
+        done=Event()
+        def run():
+            try: result.append(self._read_single())
+            except Exception: result.append(NativeRead("reader-exception"))
+            finally: done.set()
+        worker=Thread(target=run,daemon=True)
+        started=time.monotonic()
+        worker.start()
+        if not done.wait(max(0,budget-(time.monotonic()-started))):
+            self.reader_abandoned=True
+            return NativeRead("read-timeout",elapsed_ms=round((time.monotonic()-started)*1000))
+        if result[0].close_error is not None:
+            self.reader_abandoned=True
+        return result[0]
 
 class _Basic(C.Structure):
     _fields_ = [("processTime",C.c_int64),("jobTime",C.c_int64),("flags",W.DWORD),

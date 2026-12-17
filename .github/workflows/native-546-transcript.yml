@@ -1,4 +1,4 @@
-name: Hosted Windows PR 546 first failed copy diagnostic
+name: Hosted Windows PR 546 passive clipboard observation
 on:
   push:
     branches: [dot/proof-546-transcript]
@@ -12,7 +12,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-546-transcript' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == 'a1199742c0561b4774ae76a256d2c1702f063b90' &&
+          github.event.before == 'd180af8c7f09d929c5b68787dc0a09e1886010b8' &&
           github.event.after == github.sha }}
     runs-on: windows-2022
     timeout-minutes: 30
@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Admit immutable product source and separate proof
         timeout-minutes: 2
@@ -104,7 +104,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pr546-first-failed-copy-Windows
+          name: pr546-passive-copy-Windows
           path: ${{ runner.temp }}/omp546-receipts/*.jsonl
           if-no-files-found: ignore
           retention-days: 7
