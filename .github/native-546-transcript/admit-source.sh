@@ -7,22 +7,28 @@ base_tree=ae1cb99170733fea4258e696a8d11794f3416452
 tree=69dcad2ff69260baccfd1a8a6db6c15fcb7ef703
 patch_sha=c8506d04babd03cde9c646e57c273b0e0f3a99703106fc4596971b556f2e20b1
 archive_sha=f6e73a375b5b3af825e2846dfd717d7d4a5f3d314184e356325ea3e9f14624e8
+previous=9cab2320783fd694f9ec370b127770145380f2ef
+previous_tree=2cc2dc673317d2af6998ee1c6cc6fe857657c100
 workflow=.github/workflows/native-546-transcript.yml
 proof=.github/native-546-transcript
 test "${RUNNER_ENVIRONMENT:-}/${RUNNER_ARCH:-}/${GITHUB_ACTIONS:-}" = github-hosted/X64/true
 test "${GITHUB_REPOSITORY:-}/${GITHUB_REF:-}/${GITHUB_EVENT_NAME:-}/${GITHUB_RUN_ATTEMPT:-}" = Omnividente/omp-desktop/refs/heads/dot/proof-546-transcript/push/1
-case "${RUNNER_OS:-}" in
-  Linux) tmp="$RUNNER_TEMP";;
-  Windows) tmp="$(cygpath -u "$RUNNER_TEMP")";;
-  *) exit 18;;
-esac
+test "${RUNNER_OS:-}" = Windows
+tmp="$(cygpath -u "$RUNNER_TEMP")"
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-test "$(git show -s --format=%P HEAD)" = "$head"
+test "$(git show -s --format=%P HEAD)" = "$previous"
+test "$(git rev-parse "$previous^{tree}")" = "$previous_tree"
+test "$(git show -s --format=%P "$previous")" = "$head"
 git diff --exit-code HEAD -- "$workflow" "$proof"
 while IFS=$'\t' read -r status path; do
-  test "$status" = A
-  case "$path" in "$workflow"|"$proof"/*) ;; *) exit 21;; esac
-done < <(git diff --name-status --no-renames "$head" HEAD)
+  case "$status/$path" in
+    "M/$workflow" | "M/$proof/admit-source.sh" | "M/$proof/native_common.py" | \
+    "M/$proof/probe.py" | "M/$proof/win_clipboard.py" | "M/$proof/dom.js" | \
+    "A/$proof/clipboard_diagnostic.py" | "A/$proof/diagnostic_controls.py" | \
+    "M/$proof/README.md") ;;
+    *) exit 21;;
+  esac
+done < <(git diff --name-status --no-renames "$previous" HEAD)
 test "$(git ls-remote --heads origin main | cut -f1)" = "$base"
 git fetch --no-tags --depth=2 origin refs/pull/546/head
 test "$(git rev-parse FETCH_HEAD)" = "$head"

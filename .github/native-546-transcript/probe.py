@@ -167,7 +167,9 @@ def windows_session(root, env, driver, native, exe):
         def recheck():
             require(native.anchor(app[0],pid,"app",exe)==app and native.owned_browser(app[0],browser[0])==browser,
                     "owned-webview2-identity-changed")
-        yield UI(port,sid), recheck
+        ui = UI(port,sid)
+        ui.owned_pids = (app[0],browser[0])
+        yield ui, recheck
 
 def main():
     parser = argparse.ArgumentParser()
@@ -218,7 +220,7 @@ def main():
                 require(isinstance(ready,dict) and valid_ua(ready.get("ua"),win),"native-renderer-not-observed")
                 recheck()
                 stage = "saved-transcript-oracles"
-                with (WinClipboard() if win else XClipboard(root,env)) as clipboard:
+                with (WinClipboard(ui.owned_pids) if win else XClipboard(root,env)) as clipboard:
                     accept_transcript(ui,clipboard)
                 recheck()
                 no_cli(root,app,env)

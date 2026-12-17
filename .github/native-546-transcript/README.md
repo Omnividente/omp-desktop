@@ -10,3 +10,9 @@ The workflow is inert locally; local controls label themselves `LOCAL_ONLY`. If 
 
 Local controls: `python3 -B .github/native-546-transcript/controls.py`.
 Local frontend control (with locked npm dependencies): `npx vitest run --config .github/native-546-transcript/frontend-control.config.mjs`.
+
+## Windows diagnostic after the initial hosted run
+
+Original proof `9cab2320783fd694f9ec370b127770145380f2ef`, run 50148169090: WebKitGTK passed; Windows failed the third code block's unchanged exact-byte oracle, after the first two exact copies and exact rendered/search checks. The archived Windows receipt has no offending bytes or click-delivery/owner information. The pinned Windows producer passes the string via Win32 UTF-8-to-UTF-16 conversion directly to CF_UNICODETEXT; this provides no evidence of intentional LF or paragraph-separator normalization.
+
+One separately authorized, non-forced push atop **that** proof commit could run only Windows, without retesting or invalidating Linux. This diagnostic adds an observer only during the third existing copy. It does not inject a click, retry the click, weaken the five-second byte comparison, change the fixture or product, or treat a receipt as a substitute for the original oracle. The recorder distinguishes (a) a successful WebDriver command from a trusted event dispatched to the intended control and the app's Copying/Copied status; (b) attempted clipboard writes and probe/owned/other/no-window owner classes; and (c) stale sentinel, an unexpected earlier block, or altered line/paragraph markers. Only counts, fixed classes and flags leave the private process, never raw clipboard contents or a clipboard payload hash. A null owner is not proof of no write; a sequence change alone is not proof of the correct payload. No new native evidence exists until a properly authorized hosted run.

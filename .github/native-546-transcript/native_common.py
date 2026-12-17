@@ -270,9 +270,13 @@ def clipboard_copy(ui, clipboard, phase, index, expect):
     clipboard.seed(sentinel)
     wait_for("clipboard-sentinel-not-readable",
              lambda:clipboard_matches(clipboard.read(), sentinel, clipboard.encoding), 3)
-    ui.click(phase,index)
-    wait_for("clipboard-exact-bytes-not-observed-"+phase+"-"+str(index),
-             lambda:clipboard_matches(clipboard.read(), expect, clipboard.encoding), 5)
+    if phase == "copy-block" and index == 2 and hasattr(clipboard,"diagnostic_state"):
+        from clipboard_diagnostic import observe_once
+        observe_once(ui,clipboard,phase,index,expect,sentinel)
+    else:
+        ui.click(phase,index)
+        wait_for("clipboard-exact-bytes-not-observed-"+phase+"-"+str(index),
+                 lambda:clipboard_matches(clipboard.read(), expect, clipboard.encoding), 5)
     return len(expect.encode(clipboard.encoding))
 
 def accept_transcript(ui, clipboard):

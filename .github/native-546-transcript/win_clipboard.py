@@ -16,7 +16,8 @@ CF_UNICODETEXT = 13
 class WinClipboard:
     encoding = "utf-16-le"
 
-    def __init__(self):
+    def __init__(self, owned_pids):
+        self.owned_pids = owned_pids
         u, k = C.WinDLL("user32", use_last_error=True), C.WinDLL("kernel32", use_last_error=True)
         create = fn(u,"CreateWindowExW",W.HWND,W.DWORD,W.LPCWSTR,W.LPCWSTR,W.DWORD,
                     C.c_int,C.c_int,C.c_int,C.c_int,W.HWND,W.HMENU,W.HINSTANCE,C.c_void_p)
@@ -33,6 +34,31 @@ class WinClipboard:
         self.lock = fn(k,"GlobalLock",C.c_void_p,W.HGLOBAL)
         self.unlock = fn(k,"GlobalUnlock",W.BOOL,W.HGLOBAL)
         self.size = fn(k,"GlobalSize",C.c_size_t,W.HGLOBAL)
+
+        self.seq = fn(u,"GetClipboardSequenceNumber",W.DWORD)
+        self.clip_owner = fn(u,"GetClipboardOwner",W.HWND)
+        self.clip_open = fn(u,"GetOpenClipboardWindow",W.HWND)
+        self.unicode_available = fn(u,"IsClipboardFormatAvailable",W.BOOL,W.UINT)
+        self.window_pid = fn(u,"GetWindowThreadProcessId",W.DWORD,W.HWND,C.POINTER(W.DWORD))
+
+    def classify_window(self, window):
+        if not window:
+            return "none"
+        if window == self.owner:
+            return "probe"
+        pid = W.DWORD()
+        if not self.window_pid(window,C.byref(pid)):
+            return "unknown"
+        if pid.value == self.owned_pids[0]:
+            return "desktop"
+        if pid.value == self.owned_pids[1]:
+            return "webview"
+        return "other"
+
+    def diagnostic_state(self):
+        # Read Win32 metadata only; no extra clipboard lock and no external PID, title or path recorded.
+        return (int(self.seq()), self.classify_window(self.clip_owner()),
+                self.classify_window(self.clip_open()), bool(self.unicode_available(CF_UNICODETEXT)))
 
     def __enter__(self):
         return self
