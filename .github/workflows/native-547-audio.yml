@@ -1,0 +1,220 @@
+name: Hosted native PR 547 audio history
+on:
+  push:
+    branches: [dot/proof-547-audio]
+    paths: ['.github/workflows/native-547-audio.yml']
+permissions:
+  contents: read
+jobs:
+  native-transcript:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.ref == 'refs/heads/dot/proof-547-audio' &&
+          github.event_name == 'push' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '3b68d291aae4fa4ea37b96c6fa3afb4e7d1d876d' &&
+          github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      OMP_547_WEBKITGTK: '2.52.6-0ubuntu0.24.04.2'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit immutable product source and separate proof
+        timeout-minutes: 2
+        run: bash .github/native-547-audio/admit-source.sh
+      - name: Admit Ubuntu-signed WebKitGTK, WebDriver and actual MiniBrowser
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          . /etc/os-release
+          test "$ID/$VERSION_ID/$(dpkg --print-architecture)" = ubuntu/24.04/amd64
+          key=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$key"
+          apt_root="$(mktemp -d /tmp/omp547-apt.XXXXXX)"
+          chmod 0755 "$apt_root"
+          mkdir -m 0755 "$apt_root/empty" "$apt_root/lists" "$apt_root/archives"
+          cat > "$apt_root/ubuntu.sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: noble noble-updates
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu
+          Suites: noble-security
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          cat > "$apt_root/apt.conf" <<CONFIG
+          Dir::Etc::parts "$apt_root/empty";
+          Dir::Etc::main "/dev/null";
+          Dir::Etc::sourcelist "$apt_root/ubuntu.sources";
+          Dir::Etc::sourceparts "$apt_root/empty";
+          Dir::Etc::preferences "/dev/null";
+          Dir::Etc::preferencesparts "$apt_root/empty";
+          Dir::State::lists "$apt_root/lists";
+          Dir::Cache::archives "$apt_root/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          APT::Update::Error-Mode "any";
+          APT::Get::AllowUnauthenticated "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Valid-Until "true";
+          Acquire::https::Verify-Peer "true";
+          Acquire::https::Verify-Host "true";
+          Acquire::https::AllowRedirect "false";
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Dpkg::Use-Pty "0";
+          CONFIG
+          apt_clean() {
+            local phase="$1" log="$apt_root/$1.log"
+            shift
+            if ! sudo -n env LC_ALL=C DEBIAN_FRONTEND=noninteractive APT_CONFIG="$apt_root/apt.conf" \
+                   /usr/bin/apt-get "$@" 2>&1 | tee "$log" ||
+               grep -Eq '^[[:space:]]*(W:|E:|Err:)' "$log"; then
+              echo "OMP_547_NATIVE_RUNTIME_UNAVAILABLE apt-$phase"
+              return 1
+            fi
+          }
+          apt_clean update update
+          pinned=()
+          for pkg in libwebkit2gtk-4.1-0 libwebkit2gtk-4.1-dev webkit2gtk-driver; do
+            log="$apt_root/$pkg.index.log"
+            APT_CONFIG="$apt_root/apt.conf" /usr/bin/apt-cache madison "$pkg" > "$log" 2>&1
+            if grep -Eq '^[[:space:]]*(W:|E:|Err:)' "$log" ||
+               ! awk -F '|' -v wanted="$OMP_547_WEBKITGTK" '
+                 {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)}
+                 $2 == wanted && $3 ~ /^[[:space:]]*https:\/\/(archive|security)\.ubuntu\.com\/ubuntu noble(-updates|-security)?\/(main|universe) amd64 Packages[[:space:]]*$/ {found=1}
+                 END {exit !found}' "$log"; then
+              echo "OMP_547_NATIVE_RUNTIME_UNAVAILABLE signed-index-pin $pkg"
+              exit 1
+            fi
+            pinned+=("$pkg=$OMP_547_WEBKITGTK")
+          done
+          apt_clean install install -y --no-install-recommends --no-remove --allow-downgrades \
+            "${pinned[@]}" libayatana-appindicator3-dev librsvg2-dev xvfb xauth dbus-daemon iproute2
+          for pkg in libwebkit2gtk-4.1-0 libwebkit2gtk-4.1-dev webkit2gtk-driver; do
+            test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$OMP_547_WEBKITGTK"
+          done
+          test -x /usr/bin/WebKitWebDriver
+          test -x /usr/bin/dbus-run-session
+          test -x /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser
+          printf 'OMP_547_WEBKIT_RUNTIME_ADMITTED %s\n' "$OMP_547_WEBKITGTK"
+      - name: Prove offline Ubuntu native automation before compiling Desktop
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/.github/native-547-audio"
+          bash "$proof/linux-offline.sh" /usr/bin/python3 -B "$proof/probe.py" --preflight |
+            tee "$RUNNER_TEMP/omp547-receipts/preflight.jsonl"
+      - name: Admit exact Microsoft driver and signed SDK host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-547-audio'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp547-receipts/driver.jsonl'
+          & (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -NonInteractive -File (Join-Path $files 'check-driver.ps1') `
+            -RuntimePin '131.0.2903.86' -ArchiveSha256 '16ad3ea073e26f0000d1315e0a851eeb44b2754c66d47652e265cce5dea662af' -RetainExactForNative |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $last = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($last.result -cne 'DRIVER_PACKAGE_IDENTITY_OK_NO_EXECUTION' -or
+              $last.retainedExactForNative -ne $true -or $last.driverExecuted -ne $false -or
+              $last.driverSha256 -cne 'c34a6b22814a18599f2a67bef922ba879ae44158f216d4d2df797d293f545665') {
+            throw 'driver-receipt-not-admitted'
+          }
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp547-receipts/sdk.jsonl'
+          & (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -NonInteractive -File (Join-Path $files 'prepare-smoke.ps1') |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $built = Get-Content -LiteralPath $receipt -Tail 1 | ConvertFrom-Json
+          if ($built.result -cne 'WIN541_SMALL_HOST_BUILT' -or $built.sdkIdentityAndSignature -ne $true) {
+            throw 'sdk-host-receipt-not-admitted'
+          }
+          "OMP_547_HOST_SHA=$($built.hostSha256)" >> $env:GITHUB_ENV
+      - name: Prove effective Windows KnownFolder and owned WebView2 before Cargo
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-547-audio'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp547-receipts/preflight.jsonl'
+          & python.exe -B (Join-Path $files 'probe.py') --preflight --small-host-sha $env:OMP_547_HOST_SHA |
+            Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+      - name: Build once from the unchanged, exact product source
+        timeout-minutes: 16
+        run: |
+          set -euo pipefail
+          scratch="$OMP_547_SOURCE_ROOT"
+          if [[ "$RUNNER_OS" == Windows ]]; then scratch="$(cygpath -u "$scratch")"; fi
+          cd "$scratch/app"
+          test "$(node --version)" = v22.22.2
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable --version || rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          sha256sum --check --quiet "$scratch/source-files.sha256"
+          app="$scratch/app/src-tauri/target/debug/omp-desktop"
+          if [[ "$RUNNER_OS" == Windows ]]; then app="$app.exe"; fi
+          test -f "$app"
+          digest="$(sha256sum "$app" | cut -d' ' -f1)"
+          if [[ "$RUNNER_OS" == Windows ]]; then app="$(cygpath -w "$app")"; fi
+          printf 'OMP_547_APP=%s\nOMP_547_APP_SHA=%s\n' "$app" "$digest" >> "$GITHUB_ENV"
+          printf 'OMP_547_BUILD_ARTIFACT %s %s\n' "$OMP_547_SOURCE_ARCHIVE_SHA" "$digest"
+      - name: Read synthetic audio history in real WebKitGTK
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/.github/native-547-audio"
+          receipt="$RUNNER_TEMP/omp547-receipts/native.jsonl"
+          bash "$proof/linux-offline.sh" /usr/bin/python3 -B "$proof/probe.py" \
+            --application "$OMP_547_APP" --application-sha "$OMP_547_APP_SHA" \
+            --archive-sha "$OMP_547_SOURCE_ARCHIVE_SHA" | tee "$receipt"
+          python3 -B "$proof/check_result.py" "$receipt" WebKitGTK "$OMP_547_APP_SHA" "$OMP_547_SOURCE_ARCHIVE_SHA"
+      - name: Read synthetic audio history in real WebView2
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $files = Join-Path $env:GITHUB_WORKSPACE '.github/native-547-audio'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp547-receipts/native.jsonl'
+          & python.exe -B (Join-Path $files 'probe.py') --application $env:OMP_547_APP `
+            --application-sha $env:OMP_547_APP_SHA --archive-sha $env:OMP_547_SOURCE_ARCHIVE_SHA `
+            --small-host-sha $env:OMP_547_HOST_SHA | Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python.exe -B (Join-Path $files 'check_result.py') $receipt WebView2 $env:OMP_547_APP_SHA $env:OMP_547_SOURCE_ARCHIVE_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain sanitized result receipts only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr547-native-audio-${{ runner.os }}
+          path: ${{ runner.temp }}/omp547-receipts/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
