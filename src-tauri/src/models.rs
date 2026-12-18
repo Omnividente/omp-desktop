@@ -1085,6 +1085,8 @@ pub struct TranscriptEntry {
     pub role: String,
     pub text: String,
     pub dialogue_text: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_audio: bool,
     pub category: TranscriptEntryCategory,
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
