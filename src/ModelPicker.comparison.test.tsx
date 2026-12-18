@@ -121,6 +121,59 @@ it("compares a candidate with the selected model without changing the role draft
   expect(changes).not.toHaveBeenCalled()
 })
 
+it.each([
+  [
+    "en",
+    "Pricing status",
+    "Fixed catalog rate",
+    "Included",
+    "Input",
+    "whether your plan covers usage",
+  ],
+  [
+    "ru",
+    "Статус тарифа",
+    "Фиксированная ставка в каталоге",
+    "Включено",
+    "Входной токен",
+    "входит ли использование модели в ваш тариф",
+  ],
+  [
+    "zh",
+    "计费状态",
+    "目录中的固定费率",
+    "已包含",
+    "输入",
+    "无法判断使用该模型是否包含在你的套餐内",
+  ],
+] as const)(
+  "shows catalog rates without implying account coverage in both %s views",
+  (language, status, fixed, included, input, caveat) => {
+    const models = [
+      { ...catalog[0], pricingStatus: "fixed", cost: { input: 1.25, output: 5 } },
+      { ...catalog[1], pricingStatus: "included" },
+    ]
+    act(() => root.render(<Picker language={language} models={models} />))
+    const passport = container.querySelector<HTMLDetailsElement>(".model-passport")!
+    act(() => passport.querySelector("summary")!.click())
+    act(() => comparison().querySelector("summary")!.click())
+    hover(options()[1])
+
+    const passportValue = (label: string) =>
+      [...passport.querySelectorAll("dt")].find((item) => item.textContent === label)
+        ?.nextElementSibling?.textContent
+    expect(passportValue(status)).toBe(fixed)
+    expect(passportValue(input)).toBe("1.25")
+    expect(row(status)).toEqual([fixed, included])
+    expect(row(input)).toEqual(["1.25", "0"])
+    for (const view of [passport, comparison()]) {
+      expect(view.open).toBe(true)
+      expect(view.textContent).toContain(caveat)
+    }
+    expect(changes).not.toHaveBeenCalled()
+  },
+)
+
 it("previews the keyboard target, ignores competing hover, and still chooses only on Enter", () => {
   key(search(), "ArrowDown")
   key(options()[0], "ArrowDown")
