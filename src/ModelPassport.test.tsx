@@ -55,7 +55,7 @@ it("replaces the whole displayed passport on refresh and keeps legacy fields unk
 })
 
 it.each([
-  ["fixed", "Fixed rate"],
+  ["fixed", "Fixed catalog rate"],
   ["free", "Free"],
   ["included", "Included"],
   ["variable", "Variable rate"],

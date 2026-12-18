@@ -100,7 +100,7 @@ export const UI_TEXT = {
       "Наведите указатель на строку или перейдите к ней стрелками в списке. Сравнение не меняет выбор и черновик. Нажатие на строку или Enter выбирает модель.",
     modelPassportSelector: "Запись каталога",
     modelPassportUnknown: "Неизвестно",
-    modelPassportFixed: "Фиксированный тариф",
+    modelPassportFixed: "Фиксированная ставка в каталоге",
     modelPassportFree: "Бесплатно",
     modelPassportIncluded: "Включено",
     modelPassportVariable: "Переменный тариф",
@@ -112,7 +112,7 @@ export const UI_TEXT = {
     modelPassportInput: "Заявленный ввод",
     modelPassportPricing: "Статус тарифа",
     modelPassportHelp:
-      "Метаданные каталога OMP. Ставки указаны за 1 млн токенов; валюта не передаётся. Это не расчёт счёта: пороги контекста и временные тарифы могут менять стоимость. Заявленный ввод не гарантирует поддержку транспортом.",
+      "В каталоге OMP ставки приведены за 1 млн токенов, валюта не указана. Ставка не означает списания и не показывает, входит ли использование модели в ваш тариф. Стоимость может зависеть от порогов длины контекста и действующих в этот момент ставок. Заявленный ввод не гарантирует поддержку транспортом.",
     agentPassportTitle: "Паспорт определения",
     agentPassportHelp:
       "Снимок декларации, прочитанный Desktop. Это не действующие разрешения сессии. Изменения ниже не меняют этот снимок. Показаны только именованные поля, без алиасов и значений runtime по умолчанию. Имя файла не является уникальным путём.",
@@ -1554,7 +1554,7 @@ export const UI_TEXT = {
       "Hover a row or navigate to it with arrow keys in the list. Comparing does not change the selection or draft. Clicking a row or pressing Enter selects the model.",
     modelPassportSelector: "Catalog entry",
     modelPassportUnknown: "Unknown",
-    modelPassportFixed: "Fixed rate",
+    modelPassportFixed: "Fixed catalog rate",
     modelPassportFree: "Free",
     modelPassportIncluded: "Included",
     modelPassportVariable: "Variable rate",
@@ -1566,7 +1566,7 @@ export const UI_TEXT = {
     modelPassportInput: "Declared input",
     modelPassportPricing: "Pricing status",
     modelPassportHelp:
-      "OMP catalog metadata. Rates are per 1M tokens; currency is not supplied. This is not a bill estimate: context thresholds and time-based rates may change cost. Declared input does not guarantee transport support.",
+      "OMP catalog rates are per 1M tokens; no currency is supplied. A listed rate is not a charge and does not tell you whether your plan covers usage. Context thresholds and time-based rates can affect actual charges. Declared input does not guarantee transport support.",
     agentPassportTitle: "Definition passport",
     agentPassportHelp:
       "Declaration snapshot read by Desktop. This is not the session’s effective permissions. Edits below do not change this snapshot. Only the named fields are shown, without aliases or runtime defaults. The filename is not a unique path.",
@@ -3042,7 +3042,7 @@ export const UI_TEXT = {
     modelPassportTitle: "所选模型的档案",
     modelPassportSelector: "目录条目",
     modelPassportUnknown: "未知",
-    modelPassportFixed: "固定费率",
+    modelPassportFixed: "目录中的固定费率",
     modelPassportFree: "免费",
     modelPassportIncluded: "已包含",
     modelPassportVariable: "可变费率",
@@ -3054,7 +3054,7 @@ export const UI_TEXT = {
     modelPassportInput: "声明输入",
     modelPassportPricing: "计费状态",
     modelPassportHelp:
-      "OMP 目录元数据。费率为每 100 万 token 的价格；不提供货币单位。这不是账单估算：上下文阈值和分时费率可能改变费用。声明的输入不保证传输层支持。",
+      "OMP 目录中的费率以每 100 万 token 为单位，未注明币种。目录费率不等于实际扣费，仅凭费率无法判断使用该模型是否包含在你的套餐内。实际费用可能受上下文阈值和分时费率影响。声明的输入不保证传输层支持。",
     agentPassportTitle: "定义档案",
     agentPassportHelp:
       "Desktop 读取的声明快照。这不是会话的有效权限。下方的修改不会改变此快照。仅显示具名字段，不含别名或 runtime 默认值。文件名不是唯一路径。",
