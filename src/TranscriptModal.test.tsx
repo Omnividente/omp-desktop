@@ -375,6 +375,54 @@ it.each(["en", "ru"] as const)(
   },
 )
 
+it.each(["ru", "en", "zh"] as const)(
+  "shows the audio label only in full history, outside text search and message copy (%s)",
+  async (lang) => {
+    const marker = t(lang, "transcriptAudioAttachment")
+    const caption = "Fixture caption"
+    vi.mocked(readSessionTranscript).mockResolvedValue({
+      ...transcript,
+      entries: [
+        {
+          id: "audio",
+          role: "toolResult",
+          timestamp: "",
+          text: "",
+          dialogueText: null,
+          category: "service",
+          hasAudio: true,
+        },
+        {
+          id: "mixed",
+          role: "user",
+          timestamp: "",
+          text: caption,
+          dialogueText: caption,
+          category: "dialogue",
+          hasAudio: true,
+        },
+      ],
+    })
+    await act(async () => root.render(<Harness lang={lang} />))
+    await click("Open transcript")
+    const articles = () => Array.from(container.querySelectorAll("article"))
+    expect(articles()).toHaveLength(2)
+    for (const article of articles()) expect(article.textContent).toContain(marker)
+    expect(articles()[0].querySelector("button")).toBeNull()
+    await click(t(lang, "copyMarkdown"))
+    expect(writeText).toHaveBeenLastCalledWith(caption)
+    await searchFor(marker)
+    expect(currentOccurrence()).toBeNull()
+    await searchFor(caption)
+    expect(currentOccurrence()?.closest("article")?.dataset.role).toBe("user")
+    await searchFor("")
+    await click(t(lang, "transcriptDialogueOnly"))
+    expect(articles()).toHaveLength(1)
+    expect(articles()[0].textContent).toContain(caption)
+    expect(articles()[0].textContent).not.toContain(marker)
+  },
+)
+
 it("jumps to the last loaded compaction without searching or copying its metadata", async () => {
   const records: SessionTranscript["entries"] = [
     ...transcript.entries.slice(0, 40),

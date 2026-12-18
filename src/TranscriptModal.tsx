@@ -1579,6 +1579,7 @@ export function TranscriptModal({
             >
               {virtualItems.map((vi) => {
                 const entry = vi.item
+                const copyable = entry.category !== "compaction" && !(entry.hasAudio && !entry.text)
                 return (
                   <article
                     key={transcriptEntryKey(entry, vi.index)}
@@ -1616,6 +1617,9 @@ export function TranscriptModal({
                         <SavedAnswerOutcome outcome={entry.answerOutcome} lang={lang} />
                       </div>
                       <div className="transcript-entry-meta">
+                        {transcriptMode === "all" && entry.hasAudio && (
+                          <span>{t(lang, "transcriptAudioAttachment")}</span>
+                        )}
                         {entry.kind && <span title={entry.kind}>{entry.kind}</span>}
                         {entry.model && <span title={entry.model}>{entry.model}</span>}
                         <time dateTime={entry.timestamp}>
@@ -1660,7 +1664,7 @@ export function TranscriptModal({
                             onChange={() => toggleExcerptEntry(entry)}
                           />
                         )}
-                        {entry.category !== "compaction" && !sourceMode && (
+                        {copyable && !sourceMode && (
                           <CopyButton
                             text={contents[vi.index].text}
                             label={t(lang, "copyMessage")}
@@ -1668,7 +1672,7 @@ export function TranscriptModal({
                             onError={onError}
                           />
                         )}
-                        {entry.category !== "compaction" && (
+                        {copyable && (
                           <CopyButton
                             text={
                               (transcriptMode === "all" ? entry.text : entry.dialogueText) ?? ""
