@@ -206,6 +206,7 @@ export interface TranscriptEntry {
   role: string
   text: string
   dialogueText: string | null
+  hasAudio?: boolean
   category: "dialogue" | "service" | "compaction"
   contextTokensBefore?: number
   contextTokensAfter?: number

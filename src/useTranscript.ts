@@ -424,7 +424,7 @@ export function useTranscript(language: Lang): TranscriptState {
       (transcript?.entries ?? []).filter((entry) =>
         transcriptMode !== "all"
           ? Boolean(entry.dialogueText)
-          : entry.category === "compaction" || Boolean(entry.text),
+          : entry.category === "compaction" || entry.hasAudio || Boolean(entry.text),
       ),
     [transcript, transcriptMode],
   )
