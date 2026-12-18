@@ -1660,7 +1660,7 @@ fn recent_dialogue_match(
         else {
             continue;
         };
-        let (_, dialogue) = transcript_content_texts(message.get("content"));
+        let (_, dialogue, _) = transcript_content_texts(message.get("content"));
         if let Some(excerpt) = project_dialogue_excerpt(&dialogue, query) {
             return Some(ProjectDialogueHit {
                 path: path.to_owned(),
@@ -3496,7 +3496,9 @@ fn transcript_entry_with_timing(
         "message" => {
             let message = value.get("message").unwrap_or(value);
             let role = message.get("role").and_then(Value::as_str)?.to_owned();
-            let (mut text, mut dialogue_text) = transcript_content_texts(message.get("content"));
+            let (mut text, mut dialogue_text, audio_block) =
+                transcript_content_texts(message.get("content"));
+            let has_audio = audio_block && matches!(role.as_str(), "user" | "toolResult");
             if !matches!(
                 role.trim().to_ascii_lowercase().as_str(),
                 "user" | "assistant"
@@ -3509,7 +3511,10 @@ fn transcript_entry_with_timing(
                 }
             }
             if text.trim().is_empty() {
-                return None;
+                if !has_audio {
+                    return None;
+                }
+                text.clear();
             }
             let dialogue_text = (!dialogue_text.trim().is_empty()).then_some(dialogue_text);
             let category = if dialogue_text.is_some() {
@@ -3525,6 +3530,7 @@ fn transcript_entry_with_timing(
                 role,
                 text,
                 dialogue_text,
+                has_audio,
                 category,
                 kind: Some(event_type.to_owned()),
                 context_tokens_before: None,
@@ -3556,6 +3562,7 @@ fn transcript_entry_with_timing(
                 role: "system".to_owned(),
                 text: format!("Модель: {model}"),
                 dialogue_text: None,
+                has_audio: false,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(event_type.to_owned()),
                 context_tokens_before: None,
@@ -3586,6 +3593,7 @@ fn transcript_entry_with_timing(
                 role: "system".to_owned(),
                 text: String::new(),
                 dialogue_text: None,
+                has_audio: false,
                 category: TranscriptEntryCategory::Compaction,
                 kind: None,
                 recorded_model_event: None,
@@ -3616,6 +3624,7 @@ fn transcript_entry_with_timing(
                 role: "system".to_owned(),
                 text: format!("Уровень рассуждений: {level}"),
                 dialogue_text: None,
+                has_audio: false,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(event_type.to_owned()),
                 context_tokens_before: None,
@@ -3663,6 +3672,7 @@ fn transcript_entry_with_timing(
                 role: "event".to_owned(),
                 text,
                 dialogue_text: None,
+                has_audio: false,
                 category: TranscriptEntryCategory::Service,
                 kind: Some(custom_type.to_owned()),
                 context_tokens_before: None,
@@ -3677,16 +3687,17 @@ fn transcript_entry_with_timing(
     }
 }
 
-fn transcript_content_texts(content: Option<&Value>) -> (String, String) {
+fn transcript_content_texts(content: Option<&Value>) -> (String, String, bool) {
     let Some(content) = content else {
-        return (String::new(), String::new());
+        return (String::new(), String::new(), false);
     };
     if let Some(text) = content.as_str() {
-        return (text.to_owned(), text.to_owned());
+        return (text.to_owned(), text.to_owned(), false);
     }
     let Some(items) = content.as_array() else {
-        return (String::new(), String::new());
+        return (String::new(), String::new(), false);
     };
+    let mut has_audio = false;
     let mut parts = Vec::new();
     let mut dialogue_parts = Vec::new();
     for item in items {
@@ -3703,6 +3714,18 @@ fn transcript_content_texts(content: Option<&Value>) -> (String, String) {
                     parts.push(text.to_owned());
                     dialogue_parts.push(text.to_owned());
                 }
+            }
+            "audio" => {
+                // Both inline data and blob references stay opaque: the reader records only presence.
+                has_audio |= item
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                    && item
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .and_then(|mime| mime.strip_prefix("audio/"))
+                        .is_some_and(|subtype| !subtype.is_empty());
             }
             "thinking" => {
                 if let Some(text) = item
@@ -3733,7 +3756,7 @@ fn transcript_content_texts(content: Option<&Value>) -> (String, String) {
             }
         }
     }
-    (parts.join("\n\n"), dialogue_parts.join("\n\n"))
+    (parts.join("\n\n"), dialogue_parts.join("\n\n"), has_audio)
 }
 
 fn value_to_string(value: &Value) -> Option<String> {
@@ -5831,6 +5854,7 @@ fn extract_text_content(content: Option<&Value>) -> String {
     };
     items
         .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) != Some("audio"))
         .filter_map(|item| {
             item.get("text")
                 .and_then(Value::as_str)
@@ -8938,6 +8962,76 @@ mod tests {
             assert!(!wire.to_string().contains("PRIVATE_UNSENT"));
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn transcript_keeps_declared_audio_separate_from_text() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.jsonl");
+        let mut rows = vec![
+            json!({"type":"session","id":"audio","cwd":"/test","timestamp":"2026-01-01T00:00:00Z"}),
+        ];
+        let caption = json!({"type":"text","text":"Fixture caption"});
+        let blob = format!("blob:sha256:{}", "a".repeat(64));
+        for role in ["user", "toolResult"] {
+            for data in ["YXVkaW8=", blob.as_str()] {
+                let audio = json!({
+                    "type":"audio", "mimeType":"audio/wav", "data":data,
+                    "sourcePath":"local://PRIVATE_AUDIO_PATH", "text":"PRIVATE_AUDIO_TEXT",
+                    "input_text":"PRIVATE_AUDIO_ALIAS", "durationSeconds":3
+                });
+                for content in [json!([audio]), json!([caption, audio])] {
+                    rows.push(json!({"type":"message","message":{"role":role,"content":content}}));
+                }
+            }
+        }
+        for block in [
+            json!({"type":"audio","mimeType":"audio/wav","text":"PRIVATE_AUDIO_MISSING"}),
+            json!({"type":"audio","data":false,"mimeType":"audio/wav"}),
+            json!({"type":"audio","data":"","mimeType":"audio/wav"}),
+            json!({"type":"audio","data":"abc","mimeType":"image/png"}),
+            json!({"type":"audio","data":"abc","mimeType":"audio/"}),
+            json!({"type":"audio","data":"abc"}),
+            json!({"type":"unknown","data":"PRIVATE_AUDIO_UNKNOWN"}),
+            json!({"type":"image","mimeType":"image/png","data":"PRIVATE_IMAGE_DATA"}),
+        ] {
+            rows.push(json!({"type":"message","message":{"role":"user","content":[block]}}));
+        }
+        rows.push(json!({"type":"message","message":{"role":"assistant","content":[{"type":"audio","mimeType":"audio/wav","data":"PRIVATE_AUDIO_UNSUPPORTED_ROLE"}]}}));
+        rows.push(json!({"type":"message","message":{"role":"user","content":[caption]}}));
+        fs::write(
+            &path,
+            rows.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let result = read_session_transcript(path.to_str().unwrap(), dir.path()).unwrap();
+        assert_eq!(result.entries.len(), 9);
+        let wire = serde_json::to_value(&result).unwrap();
+        let rendered = wire.to_string();
+        for omitted in ["PRIVATE_", "YXVkaW8=", "blob:sha256:", "audio/wav"] {
+            assert!(!rendered.contains(omitted), "{omitted} escaped audio block");
+        }
+        for (index, row) in result.entries[..8].iter().enumerate() {
+            let mixed = index % 2 == 1;
+            let user = index < 4;
+            assert_eq!(wire["entries"][index]["hasAudio"], true);
+            assert_eq!(row.text, if mixed { "Fixture caption" } else { "" });
+            assert_eq!(
+                row.dialogue_text.as_deref(),
+                (user && mixed).then_some("Fixture caption")
+            );
+            assert_eq!(
+                row.category == TranscriptEntryCategory::Dialogue,
+                user && mixed
+            );
+        }
+        assert!(wire["entries"][8].get("hasAudio").is_none());
+        assert_eq!(result.entries[8].text, "Fixture caption");
     }
 
     #[test]
