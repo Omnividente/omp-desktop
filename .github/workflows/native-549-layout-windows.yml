@@ -1,0 +1,82 @@
+name: Hosted WebView2 model rates viewport follow-up
+on:
+  push:
+    branches: [dot/proof-549-layout-windows]
+    paths: ['.github/workflows/native-549-layout-windows.yml']
+permissions: {contents: read}
+jobs:
+  layout:
+    if: >-
+      github.repository == 'Omnividente/omp-desktop' &&
+      github.ref == 'refs/heads/dot/proof-549-layout-windows' &&
+      github.event_name == 'push' && github.run_attempt == '1' &&
+      !github.event.created && !github.event.forced && !github.event.deleted &&
+      github.event.before == 'e66eba9d1cf57da3e22c56043760292d67f1c0f4' &&
+      github.event.after == github.sha
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 4, persist-credentials: false}
+      - name: Admit exact product and unchanged Linux-passing probe
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH/$GITHUB_ACTIONS" = github-hosted/Windows/X64/true ]]
+          prior=e66eba9d1cf57da3e22c56043760292d67f1c0f4
+          head=b39ec6a733be1700d93bc963d2ef8433a4ec1253
+          base=a832053901dfad590ee96988ace994d237424dcc
+          tree=0dcaf5f81cf7d57d41482687e20014dbb0ac622a
+          dir=.github/native-549-layout
+          wf=.github/workflows/native-549-layout-windows.yml
+          [[ "$(git rev-parse HEAD)" = "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" = "$prior" ]]
+          [[ "$(git show -s --format=%P "$prior")" = "$head" && "$(git show -s --format=%P "$head")" = "$base" ]]
+          [[ "$(git rev-parse "$head^{tree}")" = "$tree" && "$(git rev-parse "$base^{tree}")" = 051ca48d4c8227b357c57f481a2f5738757e1ea8 ]]
+          [[ "$(git diff --binary --full-index --no-renames "$base" "$head" | sha256sum | cut -d' ' -f1)" = cddcf5b41e03e87ed4837c3b565c6bd9c62f46cb78969521746f6e3b25ba24ce ]]
+          [[ "$(git ls-remote origin refs/pull/549/head | cut -f1)" = "$head" ]]
+          [[ "$(git ls-remote --heads origin main | cut -f1)" = "$base" ]]
+          expected=$(printf "A\t%s\nA\t%s\nM\t%s\nM\t%s\n" "$wf" "$dir/windows-receipt.mjs" "$dir/Layout.cs" "$dir/windows.ps1" | LC_ALL=C sort)
+          [[ "$(git diff --name-status --no-renames "$prior" HEAD | LC_ALL=C sort)" = "$expected" ]]
+          s=$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/omp549-win.XXXXXXXX")
+          mkdir "$s/app" "$s/results"
+          git archive --format=tar "$tree" | tar -xf - -C "$s/app"
+          printf 'RATES_SCRATCH=%s\n' "$(cygpath -w "$s")" >> "$GITHUB_ENV"
+          printf 'SOURCE %s TREE %s, matching proof ancestor %s\n' "$head" "$tree" "$prior"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: {node-version: '22.22.2'}
+      - name: Reproduce exact same HTML bytes as the published Linux proof
+        run: |
+          set -euo pipefail
+          s=$(cygpath -u "$RATES_SCRATCH")
+          here=$PWD/.github/native-549-layout
+          ( cd "$s/app"; npm ci --no-audit --no-fund )
+          node "$here/build.mjs" "$s/app" "$s/geometry.html"
+          echo "9fc026002a757be39e3694e3b0f3d7248fd4b3cfe89bf0662c0b162d080182a0  $s/geometry.html" | sha256sum --check
+          for width in 340 780; do mkdir "$s/$width"; cp "$s/geometry.html" "$s/$width/"; done
+      - name: Probe actual HWND and CSS viewports at two widths
+        run: |
+          set -euo pipefail
+          here="$PWD/.github/native-549-layout"; s=$(cygpath -u "$RATES_SCRATCH")
+          failed=0
+          for w in 340 780; do
+            (
+              cd "$s/$w" || exit 1
+              cp "$here/Layout.cs" . || exit 1
+              export RATES_WIDTH="$w"
+              pwsh -NoLogo -NoProfile -File "$here/windows.ps1" | tee native.log
+            ) || failed=1
+          done
+          exit "$failed"
+      - name: Validate unchanged layout assertions and both independent native dimensions
+        run: |
+          set -euo pipefail
+          node .github/native-549-layout/verify.mjs "$RATES_SCRATCH"
+          node .github/native-549-layout/windows-receipt.mjs "$RATES_SCRATCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rates-layout-Windows
+          path: ${{ env.RATES_SCRATCH }}/results/native-layout.json
+          if-no-files-found: error
+          retention-days: 10
