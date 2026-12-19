@@ -23,6 +23,7 @@ jobs:
     permissions:
       contents: write
       statuses: read
+      actions: read
     environment: production-release
     steps:
       - name: Bind environment approval to the promoted tag
@@ -170,25 +171,22 @@ jobs:
           RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_TAG="$RELEASE_TAG" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --verify-candidate-prerelease release-assets
 
-          future_gate=$(RELEASE_SHA="$expected_tag_sha" EXPECTED_RELEASE_ID="$release_id" LIVE_C_TAG_OBJECT="$direct_sha" \
+          summary=$(RELEASE_SHA="$expected_tag_sha" EXPECTED_RELEASE_ID="$release_id" LIVE_C_TAG_OBJECT="$direct_sha" \
             node .github/scripts/future-stable-promotion.mjs)
-          case "$future_gate" in
-            legacy) ;;
-            future-verified)
-              updater_e2e=$(gh api "repos/$GITHUB_REPOSITORY/commits/$expected_tag_sha/status" \
-                --jq '[.statuses[] | select(.context == "Updater Upgrade E2E")][0].state // "missing"')
-              if [[ "$updater_e2e" != "success" ]]; then
-                echo "Updater Upgrade E2E changed before future Stable promotion." >&2
-                exit 1
-              fi
-              ;;
-            *) exit 1 ;;
-          esac
+          notes=$(jq -er '.body | select(type == "string" and length > 0)' "$metadata")
+          [[ -n "$summary" ]]
+          updater_e2e=$(gh api "repos/$GITHUB_REPOSITORY/commits/$expected_tag_sha/status" \
+            --jq '[.statuses[] | select(.context == "Updater Upgrade E2E")][0].state // "missing"')
+          if [[ "$updater_e2e" != "success" ]]; then
+            echo "Updater Upgrade E2E changed before Stable promotion." >&2
+            exit 1
+          fi
 
           gh api --method PATCH \
             "repos/$GITHUB_REPOSITORY/releases/$release_id" \
             --field draft=false \
             --field prerelease=false \
+            --raw-field body="$notes"$'\n\n'"$summary" \
             --raw-field make_latest=true \
             --silent
 

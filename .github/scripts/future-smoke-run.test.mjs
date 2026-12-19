@@ -125,7 +125,8 @@ test("only an independent reader plus exact H -> C pin yields usable published i
   assert.equal(a.target.tagObjectSha, "3".repeat(40))
   assert.equal(productionReceiptDays(undefined, undefined), 3)
   assert.equal(productionReceiptDays(a, "7"), 7)
-  assert.equal(productionReceiptDays(a, "30"), 14)
+  assert.equal(productionReceiptDays(a, "30"), 30)
+  assert.equal(productionReceiptDays(a, "180"), 90)
   assert.throws(() => productionReceiptDays(a, "0"), /cap/)
   await assert.rejects(() => admitFutureSmoke(repository, tag, env), /protected acceptance adapter/)
   await assert.rejects(

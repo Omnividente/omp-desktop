@@ -39,5 +39,11 @@
     "tag": "v0.11.0",
     "kind": "orphan-tag",
     "reason": "Installer builds stopped before uploading assets because the Rust and npm Tauri versions differed. The signed tag and empty draft preserve the failed build record."
+  },
+  {
+    "tag": "v0.11.6",
+    "kind": "opt-in-prerelease",
+    "releaseId": 484406887,
+    "reason": "Keep this immutable preview off Stable: the two production acceptance runs are missing. The next release must qualify directly from v0.11.5."
   }
 ]

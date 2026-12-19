@@ -60,9 +60,15 @@ The PROBE requires the pinned source and release identities, a new marker and a 
 
 After the PROBE starts, only the SDK and its installer write to the installation and launch the first candidate process. Windows UI Automation and Linux AT-SPI/X11 verify the new PID, rendered version, preferences, synthetic workspace and transcript, and exact image or PE bytes. The next ordinary restart must preserve the state. Native children receive an environment without credentials. Uploaded receipts contain bounded public identities, synthetic state and screenshots.
 
-## Future candidate publication opt-in
+## Required production acceptance
 
-An unchanged tag without `.github/production-acceptance/<tag>.json` does not use this path. For a separately authorized future candidate only, finish independent review of the exact harness **H** and candidate **C** and confirm the permitted full H ref. Follow the normal signed-tag and protected release process. At the first approval for the existing `production-release` environment, the repository owner must post **one exact line** in the existing approval dialog:
+A new tag without `.github/production-acceptance/<tag>.json` cannot publish or promote. Historical tags keep the workflows from their own commits. The immutable v0.11.6 preview is not a Stable candidate: it lacks production installer and updater evidence. Qualify its successor directly from the actual Latest release.
+
+1. Prepare and independently review the signed harness **H**, including all application changes, version files, notes and workflows. Publish it at `release/<tag>-harness` and protect that ref from updates and deletion. Check that the same name does not exist as a tag.
+2. In a clean checkout of H, run `node .github/scripts/prepare-release-pin.mjs` to preview the canonical record from the live signed H and immutable Latest **B**. Repeat with `--write` to create it without overwriting an existing file. **C** must differ from H only by that record. If B changes or any source changes, prepare and review a new pair before tagging.
+3. Run the pre-release checks below, including independent review of C. Integrate with a merge commit that preserves the reviewed SHA; confirm C is reachable from main. Do not tag an unmerged, squashed-away or unreviewed head. Check the release-specific pin before creating an immutable tag.
+
+At the first approval for the existing `production-release` environment, the repository owner must post **one exact line** in the existing approval dialog:
 
 ```text
 OMP_FUTURE_RELEASE_V1 C=<candidate-tag>@<C-SHA> H=<full-H-ref>@<H-SHA> B=<latest-stable-tag>@<B-SHA>:<B-tag-object-SHA>:<B-release-ID>
@@ -70,9 +76,9 @@ OMP_FUTURE_RELEASE_V1 C=<candidate-tag>@<C-SHA> H=<full-H-ref>@<H-SHA> B=<latest
 
 This comment goes in the GitHub review history, not in the pin, commit message or dispatch inputs. Fill in all identifiers from independently checked sources; use `refs/heads/…` or `refs/tags/…` for H. Do not copy the comment to later approvals of other jobs in the same run. A missing/mismatched/repeated authorization comment, wrong owner/environment, rejection, changed Latest or ref, or any rerun blocks this future path. Keep H's independently verified approval and ref protections; a signature or this comment alone is not code review. This authorizes only the candidate publication stage, not promotion to Stable.
 
-The source-only check makes eight public GitHub REST reads; each protected recheck makes eleven for a branch H or twelve for an annotated tag H. Those calls are unauthenticated and GitHub can share a rate limit across runner IP users. Check real hosted response and rate-limit headers before approving a future candidate. Unavailable metadata blocks publication; do not bypass the checks or reuse approval on a rerun.
+The source and protected checks use the job token only for fixed GitHub API reads without redirects. Git fetch and signed delivery URLs receive no token. Approve the later build matrix and publication without a comment. A repeated environment ID/name pair in a commentless matrix approval represents separate deployments, not extra authority. Missing metadata, a conflicting identity or a repeated authorization blocks publication. Do not reuse approvals on reruns.
 
-### Separate Stable approval for an opted-in candidate
+### Separate Stable approval
 
 Only after all five native smoke roles succeed, use the existing protected promotion workflow at the exact signed candidate tag. The repository owner records **one exact line** in the existing `production-release` approval dialog for that Stable run (separate from the original publication approval):
 
@@ -83,6 +89,8 @@ OMP_FUTURE_STABLE_V1 C=<candidate-tag>@<C-SHA>:<C-tag-object-SHA>:<C-release-ID>
 These run IDs and attempts only locate evidence. The gate checks the original successful publication, its exact protected approval, all five authenticated native receipts and fresh release, tag and run identities before the existing PATCH. A missing, different or replayed approval or receipt blocks the change. The existing required asset verification and Updater Upgrade E2E still run. No token reaches a delivery host: the reviewed policy admits only the exact separately observed GitHub delivery hosts for step logs, receipt ZIPs and the immutable release manifest. An unknown host or expired artifact blocks; verify specific new origins independently before changing this policy. The hosted scope tests checked authenticated redirect headers only; they are not a completed native acceptance or a Stable approval.
 
 ## Required evidence
+
+Only the automatic signed upgrade triggered by the exact publication counts for Stable. Its status must point to a successful workflow attempt with both platform upgrades for B → C. A manual pre-release test on C does not count. The Stable release notes retain the source and harness SHAs, run links and SHA-256 digests of the five verified receipt archives. Download the receipts before expiry for independent long-term verification. Production JSON and upgrade events are kept for 90 days, production screenshots for 30, native smoke screenshots for 14, diagnostics for 7 and temporary updater builds for 3, subject to repository limits.
 
 **Release-gate evidence:** inspect `production-assets-gate.json` and `production-assets-final-gate.json` in both workflows for the same immutable TARGET IDs and exact signed harness. Require the Windows clean/upgrade `production-windows-result.json`, the Linux normal `production-native-result.json`, and the Windows/Linux updater receipts (`production-native-result.json`, `production-broker-events.json`, `production-probe-source.json`). Check the first SDK-started PID, rendered version, installed hash and preserved state. Source/build checks, test-key E2E, an install-request marker and normal file replacement cannot substitute for those observations. Complete both workflows before promotion; they require the candidate to remain non-latest throughout.
 

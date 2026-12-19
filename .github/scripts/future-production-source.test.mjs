@@ -417,7 +417,12 @@ test("source proof succeeds before environment review, but cannot authorize a dr
 
 test("one exact protected owner approval authorizes observed B/C/H and rejects a moved H on recheck", async (t) => {
   const f = preflightFixture(t)
-  f.approvals.push({ ...f.approval, comment: "" }) // Ordinary later job approval.
+  // GitHub returns the later publish, two-OS build and original draft approvals.
+  const [production] = f.approval.environments
+  f.approvals.unshift(
+    { ...f.approval, comment: "" },
+    { ...f.approval, comment: "", environments: [production, { ...production }] },
+  )
   assert.equal(await f.accept(), true)
   assert.deepEqual(f.requests, [...f.routes.keys(), "load exact H"])
   f.routes.get(f.harnessRefPath).object.sha = id("f")
@@ -426,12 +431,11 @@ test("one exact protected owner approval authorizes observed B/C/H and rejects a
   assert.equal(f.requests.at(-1), f.harnessRefPath)
 })
 
-test("legacy tags and their reruns do not read environment approvals or release metadata", async (t) => {
+test("missing per-tag pin blocks publication before any provider request", async (t) => {
   const f = preflightFixture(t)
-  f.env.RELEASE_TAG = "v0.11.6" // No committed record in this exact tree.
-  f.env.GITHUB_RUN_ATTEMPT = "3"
-  assert.equal(await f.accept("source"), false)
-  assert.equal(await f.accept(), false)
+  f.env.RELEASE_TAG = "v901.0.3" // No committed record in this exact tree.
+  await assert.rejects(f.accept("source"), /missing committed production acceptance pin/)
+  await assert.rejects(f.accept(), /missing committed production acceptance pin/)
   assert.equal(f.requests.length, 0)
 })
 
@@ -458,8 +462,17 @@ for (const [label, change, reason, calls] of [
     3,
   ],
   [
-    "duplicate environment rows",
+    "matrix approval supplying the release authorization",
     (f) => f.approval.environments.push(f.approval.environments[0]),
+    /ambiguous protected/,
+    3,
+  ],
+  [
+    "conflicting environment ID in a commentless matrix approval",
+    (f) => {
+      const [env] = f.approval.environments
+      f.approvals.push({ ...f.approval, comment: "", environments: [env, { ...env, id: env.id + 1 }] })
+    },
     /ambiguous protected/,
     3,
   ],
@@ -536,7 +549,7 @@ test("even real Git object access and matching trusted approval cannot excuse an
   assert.equal(f.requests.at(-1), "load exact H")
 })
 
-test("production CLI fetches only unauthenticated fixed GETs and refuses mismatched approval before checkout H load", (t) => {
+test("production CLI authenticates only fixed GitHub GETs and refuses wrong approvals before loading H", (t) => {
   const f = preflightFixture(t)
   const rows = join(f.dir, "synthetic-routes.json")
   writeFileSync(rows, JSON.stringify(Object.fromEntries(f.routes)))
@@ -549,7 +562,7 @@ test("production CLI fetches only unauthenticated fixed GETs and refuses mismatc
     globalThis.fetch = async (url, opts) => {
       if (url.origin !== 'https://api.github.com' || !Object.hasOwn(rows,url.pathname) ||
         opts.method !== 'GET' || opts.redirect !== 'error' ||
-        Object.keys(opts.headers).some((s) => s.toLowerCase() === 'authorization'))
+        opts.headers.Authorization !== 'Bearer SYNTHETIC_GH_ONLY')
         throw Error('unauthorized test request')
       return rows[url.pathname] === null ? new Response(null,{status:404}) : Response.json(rows[url.pathname])
     }
@@ -559,7 +572,7 @@ test("production CLI fetches only unauthenticated fixed GETs and refuses mismatc
   const run = () =>
     exec(process.execPath, ["--import", pathToFileURL(preload).href, cli, "--protected"], {
       cwd: f.dir,
-      env: { ...f.env, TEST_ROUTES: rows, GH_TOKEN: "SYNTHETIC_IGNORED" },
+      env: { ...f.env, TEST_ROUTES: rows, GH_TOKEN: "SYNTHETIC_GH_ONLY" },
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     })

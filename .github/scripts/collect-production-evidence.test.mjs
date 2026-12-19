@@ -782,7 +782,11 @@ function promotionFixture(
   }
   routes.set(repositoryUrl, () => Response.json({ ...repo, private: false, owner }))
   routes.set(currentUrl, () => Response.json(original.run))
-  routes.set(approvalsUrl, () => Response.json([approval]))
+  routes.set(approvalsUrl, () => Response.json([
+    { ...approval, comment: "" },
+    { ...approval, comment: "", environments: [...approval.environments, ...approval.environments] },
+    approval,
+  ]))
   routes.set(attempt, () => Response.json(original.run))
   routes.set(attempt + "/jobs?per_page=100&page=1", () =>
     Response.json({ total_count: original.jobs.length, jobs: original.jobs }),
@@ -1103,6 +1107,30 @@ function stableFixture(t) {
   workflow("production-install-smoke.yml", pins.runs.install.workflowId)
   workflow("production-updater-smoke.yml", pins.runs.updater.workflowId)
   routes.set(stableRunUrl, () => Response.json(run))
+  workflow("updater-e2e.yml", 7000)
+  const upgrade = {
+    ...run, id: 7001, event: "workflow_run", workflow_id: 7000, head_branch: "main",
+    head_sha: hex(23, 40), path: ".github/workflows/updater-e2e.yml",
+    display_title: `Updater ${pins.publication.runId} @ ${sha}`,
+  }
+  const upgradeStatus = {
+    context: "Updater Upgrade E2E", creator: { id: 41898282 }, state: "success",
+    target_url: `https://github.com/${project}/actions/runs/7001/attempts/1`,
+    description: `Signed Linux and Windows legacy scenario passed (publication ${pins.publication.runId})`,
+  }
+  const upgradeJobs = ["Linux", "Windows"].map((platform) => ({
+    ...success, run_id: 7001, head_sha: upgrade.head_sha, run_attempt: 1,
+    name: `legacy ${pins.baseline.tag} to ${exactTag} (${platform.toLowerCase()}-x86_64)`,
+    steps: [
+      { ...success, name: `Exercise ${platform} selected scenario (native SDK, isolated test trust)` },
+      { ...success, name: "Retain isolated signed upgrade events" },
+    ],
+  }))
+  routes.set(p + `/commits/${sha}/statuses?per_page=100`, () => Response.json([upgradeStatus]))
+  routes.set(api + "/runs/7001", () => Response.json(upgrade))
+  routes.set(api + "/runs/7001/attempts/1/jobs?per_page=100&page=1", () =>
+    Response.json({ jobs: upgradeJobs, total_count: upgradeJobs.length }),
+  )
   routes.set(stableRunUrl + "/approvals", () => Response.json([review]))
   routes.set(p + "/releases/latest", () => Response.json(source.baseline.release))
   routes.set(p + `/compare/${sha}...main`, () => Response.json(source.candidateMain))
@@ -1191,10 +1219,9 @@ function stableFixture(t) {
       const fetched = await route()
       const redirect = fetched.headers.get("location")
       if (!redirect?.startsWith(`https://${storage}/`)) return fetched
-      const host =
-        url.pathname.endsWith("/logs") && !config.wrongStepHost
-          ? productionDeliveryHosts.step[0]
-          : productionDeliveryHosts.archive[0]
+      const host = url.pathname.endsWith("/logs")
+        ? config.wrongStepHost ? "unapproved.blob.core.windows.net" : productionDeliveryHosts.step[0]
+        : productionDeliveryHosts.archive[0]
       return new Response(null, {
         status: fetched.status,
         headers: { location: redirect.replace(storage, host) },
@@ -1210,6 +1237,7 @@ function stableFixture(t) {
     review,
     run,
     patches,
+    upgrade, upgradeStatus, upgradeJobs,
     async promotion() {
       const result = await requireFutureStablePromotion(dir, env, adapter)
       // The workflow's sole mutation is deliberately represented by a spy;
@@ -1222,24 +1250,37 @@ function stableFixture(t) {
 
 test("protected future Stable gate verifies the exact original and all five receipts before allowing one mock PATCH", async (t) => {
   const f = stableFixture(t)
-  assert.equal(await f.promotion(), true)
+  const summary = await f.promotion()
+  assert.match(summary, /actions\/runs\/7001\/attempts\/1/)
+  assert(summary.includes(f.expected.candidate.sourceSha))
+  assert.equal(summary.match(/: [a-f0-9]{64}$/gm)?.length, 5)
   assert.deepEqual(f.patches, [String(f.expected.candidate.releaseId)])
   assert.equal(f.reads.filter(({ pathname }) => /^\/artifact-[0-9]+$/.test(pathname)).length, 5)
   assert(f.reads.some(({ hostname }) => hostname === productionDeliveryHosts.manifest[0]))
   assert(f.reads.some(({ hostname }) => hostname === productionDeliveryHosts.step[0]))
 })
 
-test("legacy Stable gate does not request the provider or change the mock PATCH", async (t) => {
+test("a missing per-tag pin blocks Stable before provider access or PATCH", async (t) => {
   const f = stableFixture(t)
-  f.env.RELEASE_TAG = "v0.11.6" // No committed opt-in at the selected tag.
+  f.env.RELEASE_TAG = "v0.11.6"
   delete f.env.GH_TOKEN
-  assert.equal(await f.promotion(), false)
+  await assert.rejects(f.promotion(), /missing committed production acceptance pin/)
   assert.equal(f.reads.length, 0)
-  assert.deepEqual(f.patches, [String(f.expected.candidate.releaseId)])
+  assert.deepEqual(f.patches, [])
 })
 
 for (const [label, change, error] of [
   ["missing Stable comment", (f) => (f.review.comment = ""), /missing exact protected/],
+  ["manual E2E on the same SHA", (f) => (f.upgrade.event = "workflow_dispatch"), /automatic attempt/],
+  ["unrelated publication", (f) => (f.upgradeStatus.description += "0"), /automatic updater status/],
+  ["substituted status sender", (f) => f.upgradeStatus.creator.id++, /automatic updater status/],
+  ["skipped Windows upgrade", (f) => (f.upgradeJobs[1].conclusion = "skipped"), /signed upgrade on windows/],
+  ["missing Linux upgrade", (f) => f.upgradeJobs.shift(), /signed upgrade on linux/],
+  ["different tagged source in E2E", (f) => (f.upgrade.display_title = `Updater ${f.expected.publication.runId} @ ${hex(24, 40)}`), /automatic attempt/],
+  ["wrong updater workflow", (f) => f.upgrade.workflow_id++, /automatic attempt/],
+  ["green job with skipped SDK exercise", (f) => (f.upgradeJobs[0].steps[0].conclusion = "skipped"), /signed upgrade on linux/],
+  ["missing retained Windows events", (f) => f.upgradeJobs[1].steps.pop(), /signed upgrade on windows/],
+  ["older attempt in upgrade jobs", (f) => f.upgradeJobs[0].run_attempt++, /signed upgrade on linux/],
   [
     "replayed prerelease approval",
     (f) => (f.review.comment = f.approval.comment),
@@ -1256,7 +1297,7 @@ for (const [label, change, error] of [
     /signed candidate tag object changed/,
   ],
   [
-    "archive host substituted for step log host",
+    "unapproved Azure account substituted for step log host",
     (f) => (f.config.wrongStepHost = true),
     /redirect host or URL is not approved/,
   ],
@@ -1383,7 +1424,7 @@ test("the actual Stable Bash step invokes the real configured reader before its 
         printf '%s\\n' "$*" >> "$TEST_PATCH"
         ;;
       api/*/status) printf 'success\\n' ;;
-      api/*/releases/*) printf '{"id":%s}\\n' "$EXPECTED_RELEASE_ID" ;;
+      api/*/releases/*) printf '{"id":%s,"body":"Original notes"}\n' "$EXPECTED_RELEASE_ID" ;;
       release/download) ;;
       *) exit 88 ;;
     esac
@@ -1410,7 +1451,10 @@ test("the actual Stable Bash step invokes the real configured reader before its 
   assert.equal(gitAtC("cat-file", "-t", f.expected.harnessSha), "commit")
   assert.equal(gitAtC("rev-parse", "HEAD"), f.expected.candidate.sourceSha)
   assert.throws(() => readFileSync(join(checkout, ".git", "FETCH_HEAD")), { code: "ENOENT" })
-  assert.equal(readFileSync(positive, "utf8").trim().split("\n").length, 1)
+  const published = readFileSync(positive, "utf8")
+  assert.equal(published.match(/api --method PATCH/g)?.length, 1)
+  assert.match(published, /body=Original notes\n\n<details>/)
+  assert.match(published, /Verified receipt archive SHA-256/)
   assert.match(readFileSync(positive, "utf8"), /make_latest=true/)
 
   // Replay a Pre-release approval at the Stable route. It is not a Stable approval.

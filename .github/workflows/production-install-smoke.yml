@@ -188,11 +188,17 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: production-normal-nsis-${{ matrix.scenario }}-proofs
-          path: |
-            ${{ env.PRODUCTION_EVIDENCE_DIR }}/**/*.json
-            ${{ env.PRODUCTION_EVIDENCE_DIR }}/**/*.png
+          path: ${{ env.PRODUCTION_EVIDENCE_DIR }}/**/*.json
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 90
+      - name: Retain synthetic NSIS screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-normal-nsis-${{ matrix.scenario }}-screens
+          path: ${{ env.PRODUCTION_EVIDENCE_DIR }}/**/*.png
+          if-no-files-found: warn
+          retention-days: 30
           # Downloads, installed binaries, synthetic profiles/session roots and full
           # DOM/user logs are outside this directory and must never be uploaded.
 
@@ -314,8 +320,14 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: production-normal-appimage-proof
-          path: |
-            ${{ env.PRODUCTION_EVIDENCE_DIR }}/*.json
-            ${{ env.PRODUCTION_EVIDENCE_DIR }}/*.png
+          path: ${{ env.PRODUCTION_EVIDENCE_DIR }}/*.json
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 90
+      - name: Retain synthetic AppImage screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-normal-appimage-screens
+          path: ${{ env.PRODUCTION_EVIDENCE_DIR }}/*.png
+          if-no-files-found: warn
+          retention-days: 30

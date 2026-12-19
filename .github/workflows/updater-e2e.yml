@@ -1,4 +1,5 @@
 name: Verify Updater Upgrade E2E
+run-name: Updater ${{ github.event.workflow_run.id || 'manual' }} @ ${{ github.event.workflow_run.head_sha || github.sha }}
 
 on:
   workflow_dispatch:
@@ -332,6 +333,15 @@ jobs:
           E2E_SOURCE_SHA: ${{ needs.plan.outputs.target_ref }}
         run: node .github/scripts/${{ needs.plan.outputs.runner }}
 
+      - name: Retain isolated signed upgrade events
+        if: success() && needs.plan.outputs.scenario == 'legacy'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: updater-e2e-events-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/omp-updater-e2e/updater-events.jsonl
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Upload native channel evidence (not rendered UI or production release proof)
         if: always() && needs.plan.outputs.scenario == 'channels'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -342,7 +352,7 @@ jobs:
             ${{ runner.temp }}/omp-updater-e2e/native-events.jsonl
             ${{ runner.temp }}/omp-updater-e2e/native-output.log
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 7
 
   attest:
     name: Record updater E2E status
@@ -361,6 +371,7 @@ jobs:
           SMOKE_RESULT: ${{ needs.smoke.result }}
           TARGET_SHA: ${{ needs.plan.outputs.target_ref }}
           SCENARIO: ${{ needs.plan.outputs.scenario }}
+          PUBLICATION_RUN: ${{ github.event.workflow_run.id }}
         shell: bash
         run: |
           set -euo pipefail
@@ -372,9 +383,13 @@ jobs:
             state=success
             description="Signed Linux and Windows $SCENARIO scenario passed"
           fi
+          if [[ -n "$PUBLICATION_RUN" ]]; then
+            description="$description (publication $PUBLICATION_RUN)"
+          fi
           gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$TARGET_SHA" \
             -f state="$state" \
             -f context="$context" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
             -f description="$description"
           if [[ "$state" != "success" ]]; then
             exit 1
