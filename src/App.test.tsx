@@ -1319,6 +1319,247 @@ describe("App lifecycle serialization", () => {
       await act(async () => root.render(<App />))
       await act(async () => element(".new-session-button").click())
     }
+    it.each([
+      ["19.8.2", "before"],
+      ["19.8.3", "after"],
+    ])(
+      "does not combine an archived model with an effort-only receipt under CLI %s (%s ACK)",
+      async (version, timing) => {
+        const archived = {
+          ...session,
+          historicalRetryEffort: true,
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+        }
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          runtime: { ...bootstrap.runtime, ompVersion: `omp/${version}` },
+          sessions: [archived],
+        })
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await act(async () => root.render(<App />))
+        await act(async () => element('[title="Продолжить сессию"]').click())
+
+        const scheduler = runtimeScheduler()
+        const send = async (event: Partial<PtyRuntimeEvent>) => {
+          await act(async () => {
+            runtimeInput()({ activity: null, toolApprovalScope: 1, ...event })
+            scheduler.flush()
+          })
+        }
+        if (timing === "after") await act(async () => pending.resolve(launch))
+        await send({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "medium",
+          configuredThinkingLevel: "auto",
+          selectorThrough: 130,
+        })
+        if (timing === "before") await act(async () => pending.resolve(launch))
+
+        // The catalog may still list the archived model; OMP can already use another.
+        expect(effort().disabled).toBe(true)
+        await choose(effort(), "low")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        expect(pair()).toEqual(["", ""])
+        expect(model().disabled).toBe(false)
+        expect(element<HTMLButtonElement>(".session-model-search-toggle").disabled).toBe(false)
+
+        if (timing === "after") {
+          // A different model receipt cannot adopt the earlier unbound effort, either.
+          await send({
+            kind: "modelChange",
+            model: selected.model,
+            modelRole: "temporary",
+            selectorThrough: 135,
+          })
+          expect(pair()).toEqual([selected.model, ""])
+          expect(effort().disabled).toBe(true)
+        }
+
+        // Picking the same archived model is explicit, not a no-op or a relative effort.
+        vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+          terminalId: started.terminalId,
+          model: initialModel,
+          modelRole: "temporary",
+          thinkingLevel: null,
+          configuredThinkingLevel: null,
+          sessionPath: archived.filePath,
+          verifiedThrough: 140,
+        })
+        await choose(model(), initialModel)
+        expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(0, 7)).toEqual([
+          started.terminalId,
+          initialModel,
+          null,
+          expect.any(Array),
+          null,
+          null,
+          null,
+        ])
+        expect(pair()).toEqual([initialModel, ""])
+        expect(effort().disabled).toBe(true)
+        await send({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "low",
+          configuredThinkingLevel: "low",
+          selectorThrough: 150,
+        })
+        expect(pair()).toEqual([initialModel, "low"])
+        expect(effort().disabled).toBe(false)
+        await choose(effort(), "medium")
+        expect(vi.mocked(api.switchTerminal).mock.calls[1]?.slice(0, 7)).toEqual([
+          started.terminalId,
+          initialModel,
+          "medium",
+          expect.any(Array),
+          initialModel,
+          "low",
+          "low",
+        ])
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      },
+    )
+    it.each(["wrong", "current"] as const)(
+      "validates a %s-scope retry effort received before launch acknowledgement",
+      async (scope) => {
+        const archived = {
+          ...session,
+          historicalRetryEffort: true,
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+        }
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [archived] })
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await act(async () => root.render(<App />))
+        await act(async () => element('[title="Продолжить сессию"]').click())
+        await act(async () =>
+          runtimeInput()({
+            kind: "thinkingLevelChange",
+            model: null,
+            activity: null,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "auto",
+            toolApprovalScope: scope === "current" ? 1 : 77,
+            selectorThrough: 130,
+          }),
+        )
+        await act(async () => pending.resolve(launch))
+        expect(pair()).toEqual(["", ""])
+        expect(effort().disabled).toBe(true)
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+      },
+    )
+    it.each(["setting", "selector"] as const)(
+      "still allows explicit model-only choice when default %s uses persistent",
+      async (source) => {
+        const archived = {
+          ...session,
+          historicalRetryEffort: true,
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+        }
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [archived] })
+        const fixture = catalog()
+        if (source === "setting") fixture.defaultThinkingLevel = "persistent"
+        else fixture.roles[0].selector += ":persistent"
+        vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+        await mountAndResume()
+        expect(effort().disabled).toBe(true)
+        expect(model().disabled).toBe(false)
+        expect(element<HTMLButtonElement>(".session-model-search-toggle").disabled).toBe(false)
+        await choose(model(), selected.model)
+        expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(0, 7)).toEqual([
+          started.terminalId,
+          selected.model,
+          null,
+          expect.any(Array),
+          null,
+          null,
+          null,
+        ])
+      },
+    )
+    it.each(["19.8.2", "19.8.3"])(
+      "does not seed a short resume from the retry's archived effort under CLI %s",
+      async (version) => {
+        const archived = {
+          ...session,
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+          historicalRetryEffort: true,
+        }
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          runtime: { ...bootstrap.runtime, ompVersion: `omp/${version}` },
+          sessions: [archived],
+        })
+        await mountAndResume()
+        expect(vi.mocked(api.startTerminal).mock.calls[0]?.slice(0, 5)).toEqual([
+          archived.cwd,
+          archived.filePath,
+          120,
+          36,
+          null,
+        ])
+        expect(vi.mocked(api.startTerminal).mock.calls[0]?.slice(6).filter(Boolean)).toEqual([])
+        expect(pair()).toEqual(["", ""])
+        expect(effort().disabled).toBe(true)
+        await choose(effort(), "high")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+
+        const scheduler = runtimeScheduler()
+        const send = async (event: Partial<PtyRuntimeEvent>) => {
+          await act(async () => {
+            runtimeInput()({ activity: null, ...event })
+            scheduler.flush()
+          })
+        }
+        await send({
+          kind: "modelChange",
+          model: initialModel,
+          toolApprovalScope: 1,
+          selectorThrough: 120,
+        })
+        expect(effort().disabled).toBe(true)
+        await send({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "low",
+          configuredThinkingLevel: "low",
+          toolApprovalScope: 99,
+          selectorThrough: 130,
+        })
+        expect(effort().disabled).toBe(true)
+        await send({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "medium",
+          configuredThinkingLevel: "auto",
+          toolApprovalScope: 1,
+          selectorThrough: 140,
+        })
+        expect(pair()).toEqual([initialModel, "auto"])
+        expect(effort().disabled).toBe(false)
+        await emit("pty-session", {
+          ...binding,
+          selectorBinding: "restored",
+          session: archived,
+          toolApprovalScope: 1,
+          runtimeSnapshotEnd: 110,
+        })
+        expect(pair()).toEqual([initialModel, "auto"])
+        await choose(effort(), "low")
+        expect(vi.mocked(api.switchTerminal).mock.calls[0]?.slice(1, 7)).toEqual([
+          initialModel,
+          "low",
+          expect.any(Array),
+          initialModel,
+          "medium",
+          "auto",
+        ])
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      },
+    )
     it.each(["before", "after"])(
       "waits for OMP evidence when the catalogue arrives %s launch ACK",
       async (order) => {

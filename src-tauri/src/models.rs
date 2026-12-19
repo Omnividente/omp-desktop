@@ -615,6 +615,8 @@ pub struct SessionSummary {
     pub runtime_snapshot_end: Option<u64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub selection_truncated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub historical_retry_effort: bool,
     pub source: String,
     pub has_messages: bool,
     pub primary_provider_pinned: bool,
