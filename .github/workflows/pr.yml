@@ -9,7 +9,7 @@ on:
         default: ""
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches:
       - main
@@ -18,12 +18,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A title/body edit must neither cancel a running check nor replace its required context.
+  group: quality-${{ github.workflow }}-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
-    name: Checks (${{ matrix.os }})
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'Metadata only' || 'Checks' }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -37,7 +39,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -87,12 +90,15 @@ jobs:
           .github/scripts/write-production-promotion-receipt.test.mjs
           .github/scripts/production-evidence-github.test.mjs
 
-      - name: Test production evidence transport and collection on Linux
+      - name: Test production evidence and release admission on Linux
         if: runner.os == 'Linux'
         run: >-
           node --test
           .github/scripts/production-evidence-transport.test.mjs
           .github/scripts/collect-production-evidence.test.mjs
+          .github/scripts/future-production-source.test.mjs
+          .github/scripts/future-smoke-origin.test.mjs
+          .github/scripts/future-smoke-run.test.mjs
 
       - name: Install Tauri system dependencies
         if: runner.os == 'Linux'
@@ -103,13 +109,22 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev
 
+      # Cache downloads only. Never reuse build outputs or PR caches in a tagged build.
+      - name: Cache locked Cargo downloads
+        if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/registry/cache
+          key: cargo-crates-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-crates-${{ runner.os }}-
+
       - name: Lint Rust
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test Rust
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       - name: Test isolated native PTY lifecycle
         working-directory: src-tauri
@@ -121,4 +136,4 @@ jobs:
 
       - name: Check updater E2E feature
         working-directory: src-tauri
-        run: cargo check --features updater-e2e
+        run: cargo check --locked --features updater-e2e

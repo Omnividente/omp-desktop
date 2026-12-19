@@ -19,6 +19,8 @@ npm ci
 
 The frontend uses Vite 8 with `@vitejs/plugin-react` 6. Update them together because plugin-react 6 requires Vite 8. The Node.js requirement above comes from jsdom 31, used by the Vitest 5 test suite. Vite 8 uses Rolldown/Oxc. Keep the React and xterm chunk groups in `vite.config.ts` under `build.rolldownOptions.output.codeSplitting`.
 
+For Linux development, open the repository in a Dev Container or Codespaces. The container installs Node, Rust and GTK dependencies, then runs the locked npm install with lifecycle scripts disabled. It does not install OMP, expose a dev server or configure a graphical desktop. Use the hosted native checks for Windows and Linux integration. Stop idle Codespaces and delete unused ones to avoid storage costs.
+
 The existing locked native graph already requires Rust 1.95 through `sysinfo` 0.39.6; this compiler floor is not introduced by the Vite migration.
 
 Run the desktop application during development with:
@@ -62,6 +64,12 @@ that newer saves finish while an old native mutation is still blocked, then
 verify the final persisted state after release. A harness watchdog detects a
 deadlock; a subsecond wall-clock assertion also measures durable journal I/O
 and Windows ACL/filesystem scheduling, so it cannot establish this ordering.
+
+## Native smoke and review
+
+In Actions, run **Native Desktop smoke** from `main`. Supply the reviewed source branch (`main` or `dot/…`) and its full head SHA. Select Windows, Linux or both and one scenario or all. The runner checks the branch tip, builds without installers and opens the actual WebView with synthetic data. Sessions checks search, reading history and the exact file passed to `--resume`. Terminal and Navigation exercise an offline PTY receiver, Unicode output, independent tabs and the `Ctrl+Shift+F6` shortcut. Markdown searches for a saved session, checks rendering and copies a code block to the isolated clipboard. Settings checks persistence across a process restart. Interface checks two window sizes. Download the result JSON and screenshots from the run. This does not replace signed updater or production acceptance.
+
+Request Copilot review selectively for changes to session storage, the PTY, dependencies or release automation. Check each finding against the reviewed SHA. A review does not satisfy release approval or replace platform checks.
 
 ## Publishing source changes
 

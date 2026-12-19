@@ -1,0 +1,21 @@
+{
+  "name": "OMP Desktop (Linux)",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "remoteUser": "vscode",
+  "init": true,
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  },
+  "postCreateCommand": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+  "waitFor": "postCreateCommand",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "rust-analyzer.linkedProjects": ["src-tauri/Cargo.toml"]
+      }
+    }
+  }
+}
