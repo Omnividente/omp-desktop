@@ -1,0 +1,83 @@
+name: Proof of public release-log read permissions
+on:
+  push:
+    branches: [dot/proof-production-log-access]
+    paths: ['.github/workflows/proof-production-log-access.yml']
+permissions:
+  contents: read
+jobs:
+  without_actions:
+    permissions:
+      contents: read
+    name: ${{ github.job }}
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-production-log-access' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Observe HTTP status only (no redirect or log fetch)
+        env:
+          GH_READ: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'JS'
+          const root = 'https://api.github.com/repos/Omnividente/omp-desktop';
+          const routes = {
+            exactStep: '/actions/jobs/153241417806/steps/3/logs',
+            fullJob: '/actions/jobs/153241417806/logs'
+          };
+          const token = process.env.GH_READ;
+          if (!token) process.exit(1);
+          (async () => {
+            for (const [route, path] of Object.entries(routes)) {
+              for (const [mode, authorization] of [['anonymous', undefined], ['runner', 'Bearer ' + token]]) {
+                const headers = {'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
+                if (authorization) headers.Authorization = authorization;
+                const r = await fetch(root + path, {headers,redirect:'manual',signal:AbortSignal.timeout(7000)});
+                const raw = r.headers.get('location');
+                const location = raw ? new URL(raw) : null;
+                if (location && (location.protocol !== 'https:' || !/^[a-z0-9.-]+$/.test(location.hostname))) throw new Error('redirect shape');
+                console.log(JSON.stringify({route,mode,status:r.status,redirectHost:location?.hostname ?? null}));
+                await r.body?.cancel();
+              }
+            }
+          })().catch(() => { console.error('STATUS_PROBE_FAILED'); process.exitCode = 1; });
+          JS
+  with_actions_read:
+    permissions:
+      contents: read
+      actions: read
+    name: ${{ github.job }}
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-production-log-access' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Observe HTTP status only (no redirect or log fetch)
+        env:
+          GH_READ: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'JS'
+          const root = 'https://api.github.com/repos/Omnividente/omp-desktop';
+          const routes = {
+            exactStep: '/actions/jobs/153241417806/steps/3/logs',
+            fullJob: '/actions/jobs/153241417806/logs'
+          };
+          const token = process.env.GH_READ;
+          if (!token) process.exit(1);
+          (async () => {
+            for (const [route, path] of Object.entries(routes)) {
+              for (const [mode, authorization] of [['anonymous', undefined], ['runner', 'Bearer ' + token]]) {
+                const headers = {'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
+                if (authorization) headers.Authorization = authorization;
+                const r = await fetch(root + path, {headers,redirect:'manual',signal:AbortSignal.timeout(7000)});
+                const raw = r.headers.get('location');
+                const location = raw ? new URL(raw) : null;
+                if (location && (location.protocol !== 'https:' || !/^[a-z0-9.-]+$/.test(location.hostname))) throw new Error('redirect shape');
+                console.log(JSON.stringify({route,mode,status:r.status,redirectHost:location?.hostname ?? null}));
+                await r.body?.cancel();
+              }
+            }
+          })().catch(() => { console.error('STATUS_PROBE_FAILED'); process.exitCode = 1; });
+          JS
