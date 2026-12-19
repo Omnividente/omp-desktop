@@ -721,8 +721,13 @@ fn signature_metadata(
 pub(crate) fn metadata_client() -> Result<reqwest::Client, String> {
     // restore_update bypasses SDK check(), which normally initializes the shared TLS provider.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        // The builder installs the process default from rustls features: ring is the sole provider.
-        let _ = rustls::ClientConfig::builder();
+        // Match the updater SDK's configured ring provider. A concurrent initializer may win.
+        #[expect(
+            deprecated,
+            reason = "mirror the updater SDK's ring provider until it migrates"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
     }
     reqwest::Client::builder()
         .user_agent(concat!("OMP-Desktop/", env!("CARGO_PKG_VERSION")))
@@ -1177,6 +1182,64 @@ mod tests {
                     }
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn metadata_client_initializes_or_reuses_the_process_tls_provider() {
+        use rustls::crypto::CryptoProvider;
+        use std::{process::Command, sync::Arc};
+
+        const TEST: &str = "desktop_updater::tests::metadata_client_initializes_or_reuses_the_process_tls_provider";
+        const MODE: &str = "OMP_DESKTOP_TEST_METADATA_CLIENT_TLS_MODE";
+        const DONE: &str = "metadata client TLS assertions completed";
+
+        // The default is process-wide and cannot be reset between tests.
+        if let Ok(mode) = std::env::var(MODE) {
+            assert!(CryptoProvider::get_default().is_none());
+            match mode.as_str() {
+                "fresh" => {
+                    let start = std::sync::Barrier::new(2);
+                    std::thread::scope(|scope| {
+                        for _ in 0..2 {
+                            scope.spawn(|| {
+                                start.wait();
+                                metadata_client().expect("build client on first use");
+                            });
+                        }
+                    });
+                    assert!(CryptoProvider::get_default().is_some());
+                }
+                "preinstalled" => {
+                    #[expect(deprecated, reason = "simulate the updater SDK's configured provider")]
+                    let provider = rustls::crypto::ring::default_provider();
+                    provider
+                        .install_default()
+                        .expect("install fixture provider");
+                    let before = CryptoProvider::get_default().unwrap();
+                    metadata_client().expect("build client with existing provider");
+                    assert!(Arc::ptr_eq(before, CryptoProvider::get_default().unwrap()));
+                }
+                _ => panic!("unknown TLS fixture mode: {mode}"),
+            }
+            eprintln!("{DONE}: {mode}");
+            return;
+        }
+
+        for mode in ["fresh", "preinstalled"] {
+            let output = Command::new(std::env::current_exe().expect("locate test executable"))
+                .args(["--exact", TEST, "--nocapture"])
+                .env(MODE, mode)
+                .output()
+                .expect("start isolated TLS fixture");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            // libtest exits successfully even if an exact filter matches no tests.
+            let marker = format!("{DONE}: {mode}");
+            assert!(
+                output.status.success() && stderr.lines().any(|line| line == marker),
+                "{mode} TLS fixture did not finish ({}): {stderr}",
+                output.status
+            );
         }
     }
 

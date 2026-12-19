@@ -5448,6 +5448,13 @@ fn parse_session_regions(
         kind: Cow<'a, str>,
     }
 
+    // A retry can record its temporary effort in the normal thinking row. Keep the
+    // raw archive values but do not use that row as a live resume acknowledgement.
+    // Physical neighbors can be siblings after a journal branch. Only the recorded
+    // parent is the previous entry on this choice's path. This set contains only
+    // retry IDs in the already-bounded short archive; it does not read other files.
+    let mut fallback_parents = HashSet::new();
+    let mut historical_retry_effort = false;
     let mut schedule_capture_clean =
         regions.whole_file_stamp_stable && regions.prefix.ends_with(b"\n");
     let mut saved_schedule = None;
@@ -5560,6 +5567,20 @@ fn parse_session_regions(
             }
             "model_change" if selector_region => {
                 if let Some(model) = value.get("model").and_then(Value::as_str) {
+                    if !regions.truncated
+                        && value
+                            .get("resolvedModelIsFallback")
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                    {
+                        if let Some(id) = value
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty() && id.len() <= 128)
+                        {
+                            fallback_parents.insert(id.to_owned());
+                        }
+                    }
                     let role = value
                         .get("role")
                         .and_then(Value::as_str)
@@ -5581,6 +5602,10 @@ fn parse_session_regions(
                     .or_else(|| effective.clone());
                 let reset = explicit_thinking_reset(&value);
                 if effective.is_some() || configured.is_some() || reset {
+                    historical_retry_effort = value
+                        .get("parentId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|parent| fallback_parents.contains(parent));
                     thinking_reset = reset;
                     configured_thinking_level = configured;
                     thinking_level = effective;
@@ -5635,6 +5660,7 @@ fn parse_session_regions(
         thinking_reset,
         runtime_snapshot_end: Some(transcript_snapshot_end(regions)),
         selection_truncated: regions.truncated,
+        historical_retry_effort,
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
@@ -7140,21 +7166,25 @@ mod tests {
         assert_eq!(pins, BTreeSet::from([path_key(active)]));
     }
 
-    struct CodexHomeFixture(std::path::PathBuf);
+    struct CodexHomeFixture(tempfile::TempDir);
 
     impl CodexHomeFixture {
         fn new(base: &Path) -> Self {
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root = base.join(format!("omp-codex-home-{}-{nonce}", std::process::id()));
-            fs::create_dir_all(&root).unwrap();
-            Self(root)
+            fs::create_dir_all(base).unwrap();
+            Self(
+                tempfile::Builder::new()
+                    .prefix("omp-codex-home-")
+                    .tempdir_in(base)
+                    .unwrap(),
+            )
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn write_session(&self, home: &Path, id: &str, title: &str) {
-            assert!(home.starts_with(&self.0));
+            assert!(home.starts_with(self.path()));
             let sessions = home.join("sessions").join("2026").join("11").join("11");
             fs::create_dir_all(&sessions).unwrap();
             let record = serde_json::json!({
@@ -7168,10 +7198,21 @@ mod tests {
         }
     }
 
-    impl Drop for CodexHomeFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    #[test]
+    fn codex_home_fixtures_own_distinct_directories() {
+        let base = tempfile::tempdir().unwrap();
+        let first = CodexHomeFixture::new(base.path());
+        let second = CodexHomeFixture::new(base.path());
+        assert_ne!(first.path(), second.path());
+        first.write_session(first.path(), "first-only", "First fixture");
+        let root = super::codex_sessions_root_from(Some(first.path().as_os_str()), None).unwrap();
+
+        drop(second);
+
+        let sessions = super::list_codex_sessions_from_root(&root).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "first-only");
+        assert_eq!(sessions[0].title, "First fixture");
     }
 
     #[test]
@@ -7192,8 +7233,8 @@ mod tests {
     #[test]
     fn codex_home_override_discovers_only_its_sessions_and_indexed_titles() {
         let fixture = CodexHomeFixture::new(&std::env::temp_dir());
-        let profile = fixture.0.join("profile");
-        let custom = fixture.0.join("custom home 東京");
+        let profile = fixture.path().join("profile");
+        let custom = fixture.path().join("custom home 東京");
         fixture.write_session(
             &profile.join(".codex"),
             "default-only",
@@ -7222,9 +7263,9 @@ mod tests {
     #[test]
     fn codex_home_existing_empty_override_does_not_use_default_history() {
         let fixture = CodexHomeFixture::new(&std::env::temp_dir());
-        let profile = fixture.0.join("profile");
+        let profile = fixture.path().join("profile");
         fixture.write_session(&profile.join(".codex"), "default-only", "Default title");
-        let custom = fixture.0.join("empty");
+        let custom = fixture.path().join("empty");
         fs::create_dir(&custom).unwrap();
         let root =
             super::codex_sessions_root_from(Some(custom.as_os_str()), Some(&profile)).unwrap();
@@ -7236,14 +7277,14 @@ mod tests {
     #[test]
     fn codex_home_invalid_override_is_an_error_not_a_default_profile_scan() {
         let fixture = CodexHomeFixture::new(&std::env::temp_dir());
-        let profile = fixture.0.join("profile");
+        let profile = fixture.path().join("profile");
         fixture.write_session(&profile.join(".codex"), "default-only", "Default title");
-        let missing = fixture.0.join("missing");
+        let missing = fixture.path().join("missing");
         assert!(
             super::codex_sessions_root_from(Some(missing.as_os_str()), Some(&profile)).is_err()
         );
         assert!(!missing.exists());
-        let file = fixture.0.join("not-a-directory");
+        let file = fixture.path().join("not-a-directory");
         fs::write(&file, "synthetic file").unwrap();
         assert!(super::codex_sessions_root_from(Some(file.as_os_str()), Some(&profile)).is_err());
         assert_eq!(fs::read_to_string(file).unwrap(), "synthetic file");
@@ -7252,23 +7293,27 @@ mod tests {
     #[test]
     fn codex_home_relative_path_uses_process_directory() {
         let fixture = CodexHomeFixture::new(Path::new("target"));
-        assert!(fixture.0.is_relative());
-        let root = super::codex_sessions_root_from(Some(fixture.0.as_os_str()), None).unwrap();
-        assert_eq!(root, fixture.0.canonicalize().unwrap().join("sessions"));
+        let relative = Path::new("target").join(fixture.path().file_name().unwrap());
+        assert!(relative.is_relative());
+        let root = super::codex_sessions_root_from(Some(relative.as_os_str()), None).unwrap();
+        assert_eq!(
+            root,
+            fixture.path().canonicalize().unwrap().join("sessions")
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn codex_home_preserves_literal_edge_spaces_and_resolves_symlinks() {
         let fixture = CodexHomeFixture::new(&std::env::temp_dir());
-        let custom = fixture.0.join(" custom home ");
+        let custom = fixture.path().join(" custom home ");
         fs::create_dir(&custom).unwrap();
         let expected = custom.canonicalize().unwrap().join("sessions");
         assert_eq!(
             super::codex_sessions_root_from(Some(custom.as_os_str()), None).unwrap(),
             expected
         );
-        let link = fixture.0.join("linked-home");
+        let link = fixture.path().join("linked-home");
         std::os::unix::fs::symlink(&custom, &link).unwrap();
         assert_eq!(
             super::codex_sessions_root_from(Some(link.as_os_str()), None).unwrap(),
@@ -7282,7 +7327,7 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         let fixture = CodexHomeFixture::new(&std::env::temp_dir());
         let custom = fixture
-            .0
+            .path()
             .join(std::ffi::OsString::from_vec(b"native-home-\xff".to_vec()));
         fs::create_dir(&custom).unwrap();
         let root = super::codex_sessions_root_from(Some(custom.as_os_str()), None).unwrap();
@@ -7399,6 +7444,7 @@ mod tests {
             thinking_reset: false,
             runtime_snapshot_end: None,
             selection_truncated: false,
+            historical_retry_effort: false,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,
@@ -7963,6 +8009,41 @@ mod tests {
             super::transcript_snapshot_end(&regions),
             regions.tail_record_start + 7
         );
+    }
+
+    #[test]
+    fn short_session_keeps_archived_effort_but_marks_only_a_direct_retry_hop() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.jsonl");
+        let primary = r#"{"type":"model_change","id":"p","parentId":null,"model":"test/primary"}"#;
+        let hop = r#"{"type":"model_change","id":"h","parentId":"p","role":"fallback","model":"test/other","resolvedModelIsFallback":true}"#;
+        let high = r#"{"type":"thinking_level_change","id":"t","parentId":"h","thinkingLevel":"high","configured":"high"}"#;
+        let low = r#"{"type":"thinking_level_change","id":"l","parentId":"t","thinkingLevel":"low","configured":"low"}"#;
+        let second = r#"{"type":"model_change","id":"s","parentId":"l","role":"fallback","model":"test/third","resolvedModelIsFallback":true}"#;
+        let max = r#"{"type":"thinking_level_change","id":"m","parentId":"s","thinkingLevel":"max","configured":"max"}"#;
+        let other_branch = r#"{"type":"thinking_level_change","id":"other","parentId":"p","thinkingLevel":"medium","configured":"medium"}"#;
+        let side = r#"{"type":"message","id":"side","parentId":"p","message":{"role":"user","content":"branch"}}"#;
+        let side_choice = r#"{"type":"thinking_level_change","id":"choice","parentId":"side","thinkingLevel":"medium","configured":"medium"}"#;
+        for (rows, expected, marker) in [
+            (vec![primary, hop, high], "high", true),
+            (vec![primary, hop, side, high], "high", true),
+            (vec![primary, hop, side, side_choice], "medium", false),
+            (vec![primary, hop, high, low], "low", false),
+            (vec![primary, hop, high, low, second, max], "max", true),
+            (vec![primary, hop, other_branch], "medium", false),
+            (vec![primary, other_branch], "medium", false),
+        ] {
+            let bytes = format!(
+                "{{\"type\":\"session\",\"id\":\"s0\",\"version\":3,\"cwd\":\"/synthetic\",\"timestamp\":\"2026-01-01T00:00:00Z\"}}\n{}\n",
+                rows.join("\n")
+            );
+            fs::write(&path, &bytes).unwrap();
+            let summary = super::read_session_summary(&path).unwrap().unwrap().summary;
+            assert_eq!(summary.configured_thinking_level.as_deref(), Some(expected));
+            assert_eq!(summary.historical_retry_effort, marker);
+            assert!(!summary.selection_truncated);
+            assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
+        }
     }
 
     #[test]
@@ -12064,6 +12145,7 @@ mod tests {
             thinking_reset: false,
             runtime_snapshot_end: None,
             selection_truncated: false,
+            historical_retry_effort: false,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,
@@ -12249,8 +12331,8 @@ mod tests {
     #[test]
     fn import_source_rejects_symlink_replacement_after_validation() {
         let fixture = CodexHomeFixture::new(&std::env::temp_dir());
-        let source = fixture.0.join("source.jsonl");
-        let unrelated = fixture.0.join("unrelated.jsonl");
+        let source = fixture.path().join("source.jsonl");
+        let unrelated = fixture.path().join("unrelated.jsonl");
         fs::write(&source, b"original").unwrap();
         fs::write(&unrelated, b"unrelated data").unwrap();
         let validated = validated_external_import_source(source.to_str().unwrap()).unwrap();

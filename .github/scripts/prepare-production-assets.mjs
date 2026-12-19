@@ -1,13 +1,29 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises"
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  stat,
+  writeFile,
+} from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { Readable, Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
-import { BASE_IDENTITY as baseIdentity, TARGET_TAG, TARGET_VERSION } from "./production-smoke-guards.mjs"
+import { BASE_IDENTITY, TARGET_TAG, TARGET_VERSION } from "./production-smoke-guards.mjs"
+import {
+  admitFutureSmoke,
+  futureSmokeEvidence,
+  productionReceiptDays,
+  productionSmokeIdentity,
+} from "./future-smoke-run.mjs"
+import { stageFutureProbe } from "./future-smoke-probe.mjs"
 import { classifyReleaseAsset, verifyReleaseAssets } from "./verify-release-assets.mjs"
 
 const execFileAsync = promisify(execFile)
@@ -20,6 +36,7 @@ const manifestName = "release-assets-manifest.json"
 let stage = "inputs"
 let evidenceDir
 let mode = "prepare"
+let baseIdentity = BASE_IDENTITY
 
 function requireCondition(condition, message) {
   if (!condition) throw new Error(message)
@@ -183,7 +200,7 @@ function assetInventory(assets, identity) {
     .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
 }
 
-function releaseIdentity(release, identity, prerelease) {
+function releaseIdentity(release, identity, prerelease, future) {
   requireCondition(
     release.id === identity.releaseId && release.tag_name === identity.tag,
     "Release ID/tag binding mismatch",
@@ -201,23 +218,28 @@ function releaseIdentity(release, identity, prerelease) {
       release.html_url === `https://github.com/${repository}/releases/tag/${identity.tag}`,
     "Release repository binding mismatch",
   )
-  requireCondition(
-    typeof release.target_commitish === "string" && release.target_commitish.length > 0,
-    "Release target_commitish is missing",
-  )
-  if (/^[0-9a-f]{40}$/i.test(release.target_commitish)) {
+  // Preserve the historical metadata check for its legacy route. The marker-
+  // opted-in route verifies immutable signed B/C tags and exact peeled SHAs
+  // below; target_commitish is ignored by GitHub for pre-existing tags.
+  if (!future) {
     requireCondition(
-      release.target_commitish === identity.commit,
-      "Release target_commitish SHA mismatch",
+      typeof release.target_commitish === "string" && release.target_commitish.length > 0,
+      "Release target_commitish is missing",
     )
+    if (/^[0-9a-f]{40}$/i.test(release.target_commitish)) {
+      requireCondition(
+        release.target_commitish === identity.commit,
+        "Release target_commitish SHA mismatch",
+      )
+    }
   }
 }
 
-async function releaseSnapshot(identity, prerelease, releaseList) {
+async function releaseSnapshot(identity, prerelease, releaseList, future) {
   const release = await api(`/releases/${identity.releaseId}`)
   const byTag = await api(`/releases/tags/${identity.tag}`)
-  releaseIdentity(release, identity, prerelease)
-  releaseIdentity(byTag, identity, prerelease)
+  releaseIdentity(release, identity, prerelease, future)
+  releaseIdentity(byTag, identity, prerelease, future)
   requireCondition(
     releaseList.filter((item) => item.tag_name === identity.tag).length === 1 &&
       releaseList.find((item) => item.tag_name === identity.tag)?.id === identity.releaseId,
@@ -255,22 +277,23 @@ async function releaseSnapshot(identity, prerelease, releaseList) {
   return { release: { ...fields, assets }, ref, tag }
 }
 
-async function snapshot(target) {
+async function snapshot(target, admission) {
+  const future = admission?.format === "future-v2"
   const releases = await pages("/releases")
   const releaseIds = releases.map((release) => positiveId(release.id, "Release ID"))
   requireCondition(
     new Set(releaseIds).size === releaseIds.length,
     "Duplicate release IDs across pages",
   )
-  const base = await releaseSnapshot(baseIdentity, false, releases)
-  const candidate = await releaseSnapshot(target, true, releases)
+  const base = await releaseSnapshot(baseIdentity, false, releases, future)
+  const candidate = await releaseSnapshot(target, true, releases, future)
   const allAssetIds = [...base.release.assets, ...candidate.release.assets].map((asset) => asset.id)
   requireCondition(
     new Set(allAssetIds).size === allAssetIds.length,
     "Base and target share asset IDs",
   )
   const latest = await api("/releases/latest")
-  releaseIdentity(latest, baseIdentity, false)
+  releaseIdentity(latest, baseIdentity, false, future)
   requireEqual(
     assetInventory(latest.assets, baseIdentity),
     base.release.assets,
@@ -280,6 +303,7 @@ async function snapshot(target) {
   requireCondition(
     run.id === target.releaseRunId &&
       run.path === ".github/workflows/release-artifacts.yml" &&
+      (!future || run.run_attempt === 1) &&
       run.event === "push" &&
       run.head_sha === target.commit &&
       run.head_branch === target.tag &&
@@ -291,7 +315,12 @@ async function snapshot(target) {
       run.html_url === `https://github.com/${repository}/actions/runs/${target.releaseRunId}`,
     "Production run/source binding failed",
   )
-  const jobs = await pages(`/actions/runs/${target.releaseRunId}/jobs?filter=latest`, "jobs")
+  const jobs = await pages(
+    future
+      ? `/actions/runs/${target.releaseRunId}/attempts/1/jobs`
+      : `/actions/runs/${target.releaseRunId}/jobs?filter=latest`,
+    "jobs",
+  )
   for (const name of [
     "Validate release tag",
     "Prepare unique draft release",
@@ -320,6 +349,12 @@ async function snapshot(target) {
       comparison.merge_base_commit?.sha === target.commit,
     "Target commit is not reachable from main",
   )
+  if (future)
+    requireEqual(
+      await api(`/actions/runs/${target.releaseRunId}`),
+      run,
+      "Original publication run changed while reading attempt 1",
+    )
   return {
     repository,
     base,
@@ -409,14 +444,14 @@ async function checkCheckout(targetSha) {
   }
 }
 
-async function productionKey() {
+async function productionKey(target) {
   const config = JSON.parse(await readFile(join(targetRoot, "src-tauri/tauri.conf.json"), "utf8"))
   const packageManifest = JSON.parse(await readFile(join(targetRoot, "package.json"), "utf8"))
   const cargo = await readFile(join(targetRoot, "src-tauri/Cargo.toml"), "utf8")
   requireCondition(
-    config.version === TARGET_VERSION &&
-      packageManifest.version === TARGET_VERSION &&
-      cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1] === TARGET_VERSION,
+    config.version === target.version &&
+      packageManifest.version === target.version &&
+      cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1] === target.version,
     "Target source version mismatch",
   )
   const source = await api(`/contents/src-tauri/tauri.conf.json?ref=${baseIdentity.commit}`)
@@ -585,13 +620,43 @@ function receiptEntry(identity, frozen, directory) {
   }
 }
 
-async function main() {
+// Read both exact objects through a runner-local object store; never update
+// either checkout or fetch a moving ref. Future mode alone needs both trees.
+async function admissionObjects() {
+  const temp = await realpath(process.env.RUNNER_TEMP)
+  const directory = await mkdtemp(join(temp, "omp-smoke-objects-"))
+  await git(directory, "init", "--bare", "--quiet")
+  const objects = []
+  for (const root of [targetRoot, harnessRoot]) {
+    const raw = await git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    const path = resolve(raw.trimEnd())
+    const actual = await realpath(path)
+    requireCondition(
+      isAbsolute(raw.trimEnd()) &&
+        !/[\r\n]/.test(raw.trimEnd()) &&
+        inside(actual, root) &&
+        relative(path, actual) === "" &&
+        actual !== root,
+      "Unowned source object directory",
+    )
+    objects.push(process.platform === "win32" ? actual.replaceAll("\\", "/") : actual)
+  }
+  await writeFile(join(directory, "objects", "info", "alternates"), objects.join("\n") + "\n", {
+    flag: "wx",
+  })
+  return directory
+}
+
+// The default CLI authenticates an opted-in target via the separate exact
+// original-publication/owner-approval validator; no dispatch input is approval.
+export async function prepareProductionAssets({ readAuthorizedRun } = {}) {
   requireCondition(
     process.argv.length <= 3 && (!process.argv[2] || process.argv[2] === "--recheck"),
     "Usage: node prepare-production-assets.mjs [--recheck]",
   )
   mode = process.argv[2] === "--recheck" ? "recheck" : "prepare"
-  const target = {
+  baseIdentity = BASE_IDENTITY
+  const legacyTarget = {
     tag: TARGET_TAG,
     version: TARGET_VERSION,
     commit: process.env.PRODUCTION_TARGET_SHA ?? "",
@@ -599,11 +664,11 @@ async function main() {
     releaseRunId: inputId("PRODUCTION_TARGET_RUN_ID"),
   }
   requireCondition(
-    /^[0-9a-f]{40}$/.test(target.commit) && target.commit !== baseIdentity.commit,
+    /^[0-9a-f]{40}$/.test(legacyTarget.commit) && legacyTarget.commit !== baseIdentity.commit,
     "PRODUCTION_TARGET_SHA must be the exact target commit SHA",
   )
   requireCondition(
-    target.releaseId !== baseIdentity.releaseId,
+    legacyTarget.releaseId !== baseIdentity.releaseId,
     "Target release cannot be the baseline",
   )
   const workInput = process.env.PRODUCTION_WORK_DIR
@@ -638,14 +703,48 @@ async function main() {
   }
   evidenceDir = requestedEvidence
   stage = "checkout"
-  const acquisitionSource = await checkCheckout(target.commit)
+  const acquisitionSource = await checkCheckout(legacyTarget.commit)
   await jsonEvidence(`acquisition-source-${mode}.json`, acquisitionSource)
+  stage = "future-acceptance"
+  const sourceConfig = JSON.parse(
+    await git(targetRoot, "show", `${legacyTarget.commit}:src-tauri/tauri.conf.json`),
+  )
+  const candidateTag = `v${sourceConfig.version}`
+  const marker = `.github/production-acceptance/${candidateTag}.json`
+  const optedIn =
+    candidateTag.length <= 64 &&
+    /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?![\s\S])/.test(candidateTag) &&
+    (await git(targetRoot, "ls-tree", "--full-tree", legacyTarget.commit, "--", marker)).length > 0
+  let admission
+  if (optedIn) {
+    const { productionSmokeOriginReader } = await import("./future-smoke-origin.mjs")
+    const observe =
+      readAuthorizedRun ??
+      productionSmokeOriginReader(
+        targetRoot,
+        { ...legacyTarget, tag: candidateTag },
+        { requestMetadata: api, token: process.env.GH_TOKEN },
+      )
+    // Origin verifies the checked-out C HEAD. The headless overlay only
+    // provides the exact C and H objects for the subsequent tree comparison.
+    const objects = await admissionObjects()
+    admission = await admitFutureSmoke(objects, candidateTag, process.env, observe)
+    baseIdentity = admission.base
+  }
+  const target = admission?.target ?? legacyTarget
+  const days = productionReceiptDays(admission, process.env.GITHUB_RETENTION_DAYS)
   if (mode === "recheck") {
+    if (admission)
+      requireEqual(
+        await productionSmokeIdentity(evidenceDir),
+        admission,
+        "Authenticated smoke admission",
+      )
     stage = "final-identity"
     const frozen = JSON.parse(
       await readFile(join(evidenceDir, "frozen-production-metadata.json"), "utf8"),
     )
-    const final = await snapshot(target)
+    const final = await snapshot(target, admission)
     await jsonEvidence("final-production-metadata.json", final)
     requireEqual(final, frozen, "Final immutable production metadata")
     const expected = {
@@ -672,9 +771,9 @@ async function main() {
     return
   }
   stage = "production-trust"
-  const updaterPublicKey = await productionKey()
+  const updaterPublicKey = await productionKey(target)
   stage = "freeze-identity"
-  const frozen = await snapshot(target)
+  const frozen = await snapshot(target, admission)
   await jsonEvidence("frozen-production-metadata.json", frozen)
   stage = "download-all-assets"
   await mkdir(dirname(workDir), { recursive: true })
@@ -705,7 +804,7 @@ async function main() {
     await jsonEvidence(`${role}-verifier-summary.json`, summaries[role])
   }
   stage = "post-download-identity"
-  const after = await snapshot(target)
+  const after = await snapshot(target, admission)
   await jsonEvidence("post-download-production-metadata.json", after)
   requireEqual(after, frozen, "Post-download immutable production metadata")
   requireEqual(
@@ -727,25 +826,43 @@ async function main() {
     summaries,
     checkedAt: new Date().toISOString(),
   })
+  let diagnosticSource
+  let admissionSha256
+  if (admission) {
+    const bytes = Buffer.from(`${JSON.stringify(admission, null, 2)}\n`)
+    await writeFile(join(evidenceDir, futureSmokeEvidence), bytes, { flag: "wx", mode: 0o600 })
+    admissionSha256 = createHash("sha256").update(bytes).digest("hex")
+    if (admission.workflowPath === ".github/workflows/production-updater-smoke.yml")
+      diagnosticSource = await stageFutureProbe(harnessRoot, evidenceDir, admission)
+  }
+  if (process.env.GITHUB_ACTIONS === "true")
+    await appendFile(
+      process.env.GITHUB_OUTPUT,
+      `receipt_format=${admission?.format ?? "legacy-v1"}\npromotion_receipt_days=${days}\n` +
+        (admissionSha256 ? `admission_sha256=${admissionSha256}\n` : "") +
+        (diagnosticSource ? `probe_build_directory=${diagnosticSource}\n` : ""),
+    )
   console.log("Production immutable all-assets/Minisign/checksum/manifest acquisition gate PASS")
 }
 
-try {
-  await main()
-} catch (error) {
-  const message = error instanceof Error ? error.message : "Production asset gate failed"
-  // No stacks, request objects, environment dumps or authorization headers.
-  const safeMessage = process.env.GH_TOKEN
-    ? message.replaceAll(process.env.GH_TOKEN, "[REDACTED]")
-    : message
-  if (evidenceDir) {
-    await jsonEvidence(`production-assets-${mode}-failure.json`, {
-      result: "FAIL",
-      stage,
-      message: safeMessage,
-      failedAt: new Date().toISOString(),
-    }).catch(() => {})
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await prepareProductionAssets()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Production asset gate failed"
+    // No stacks, request objects, environment dumps or authorization headers.
+    const safeMessage = process.env.GH_TOKEN
+      ? message.replaceAll(process.env.GH_TOKEN, "[REDACTED]")
+      : message
+    if (evidenceDir) {
+      await jsonEvidence(`production-assets-${mode}-failure.json`, {
+        result: "FAIL",
+        stage,
+        message: safeMessage,
+        failedAt: new Date().toISOString(),
+      }).catch(() => {})
+    }
+    console.error(`Production asset gate FAIL at ${stage}: ${safeMessage}`)
+    process.exitCode = 1
   }
-  console.error(`Production asset gate FAIL at ${stage}: ${safeMessage}`)
-  process.exitCode = 1
 }

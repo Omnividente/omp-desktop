@@ -12,12 +12,10 @@ import { createReadStream } from "node:fs"
 import { lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import {
-  BASE_IDENTITY,
-  callWebviewFunction,
-  TARGET_VERSION,
-  webviewValue,
-} from "./production-smoke-guards.mjs"
+import { callWebviewFunction, webviewValue } from "./production-smoke-guards.mjs"
+import { productionSmokeIdentity } from "./future-smoke-run.mjs"
+
+let BASE_IDENTITY, TARGET_VERSION
 
 const WEBVIEW2_DOC =
   "https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/debug-visual-studio-code#using-an-environment-variable"
@@ -948,6 +946,9 @@ async function main() {
   childEnv = environment()
   powershell = join(childEnv.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
   stage = "receipt"
+  const identity = await productionSmokeIdentity(evidenceDir)
+  BASE_IDENTITY = identity.base
+  TARGET_VERSION = identity.target.version
   const receiptPath = resolve(envRequired("PRODUCTION_RECEIPT"))
   requireThat(
     samePath(receiptPath, join(evidenceDir, "verified-production-assets.json")),
@@ -970,6 +971,11 @@ async function main() {
       String(receipt.target.releaseRunId) === envRequired("PRODUCTION_TARGET_RUN_ID"),
     "Target identity not pinned to workflow inputs",
   )
+  if (identity.format === "future-v2")
+    requireThat(
+      receipt.target.tagObjectSha === identity.target.tagObjectSha,
+      "Future target tag object mismatch",
+    )
   result.receiptSha256 = await hash(receiptPath)
   result.releaseIdentity = {
     base: {

@@ -176,6 +176,7 @@ export interface SessionSummary {
   configuredThinkingLevel: string | null
   thinkingReset?: boolean
   selectionTruncated?: boolean
+  historicalRetryEffort?: boolean
   source: string
   hasMessages: boolean
   primaryProviderPinned: boolean
@@ -764,6 +765,7 @@ export interface TerminalTab {
   startupPresetAutoSeen?: boolean
   currentModel?: string
   resumeModelUnconfirmed?: boolean
+  resumeThinkingUnconfirmed?: boolean
   currentModelRole?: string | null
   currentThinking?: string | null
   currentThinkingConfigured?: string | null
