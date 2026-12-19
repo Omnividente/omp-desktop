@@ -2865,8 +2865,10 @@ function App() {
         onStarted?.()
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
         const discoveredSession = discoveredSessionsRef.current.get(started.terminalId) ?? null
-        const runtimeSession = session ?? discoveredSession
         const binding = discoveredSession?.selectorBinding
+        // The watcher can rebind a resumed PTY before startTerminal returns.
+        const runtimeSession =
+          binding === "handoff" ? discoveredSession : (session ?? discoveredSession)
         const restoring = !!(
           (!binding || binding === "restored") &&
           (runtimeSession?.selectionTruncated ||
@@ -2893,7 +2895,7 @@ function App() {
           (startupModel || scoped ? null : ompConfig?.defaultThinkingLevel) ??
           null
         const initialThinking = selectorSession?.thinkingLevel ?? initialConfiguredThinking
-        const tab: TerminalTab = {
+        const startupTab: TerminalTab = {
           id: started.terminalId,
           ...readStartedApproval(started),
           label:
@@ -2904,8 +2906,8 @@ function App() {
           pinnedTitle: runtimeSession?.pinnedTitle ?? null,
           cwd: started.cwd,
           processId: started.processId,
-          sessionId: session?.id ?? discoveredSession?.id ?? null,
-          sessionPath: session?.filePath ?? discoveredSession?.filePath ?? null,
+          sessionId: runtimeSession?.id ?? null,
+          sessionPath: runtimeSession?.filePath ?? null,
           savedSessionIdentity: savedSessionIdentity(runtimeSession),
           preserveFocusOnAttach:
             resumeIdentity !== undefined &&
@@ -2928,7 +2930,7 @@ function App() {
                 : startupModel
                   ? { phase: "requested", requested: startupModel }
                   : { phase: "waiting" },
-          requestedStartupModel: binding === "handoff" ? undefined : startupModel,
+          requestedStartupModel: startupModel,
           resumeModelUnconfirmed:
             resumeModelSelector === undefined
               ? undefined
@@ -2948,6 +2950,8 @@ function App() {
           primaryProviderPinPending: false,
           success: null,
         }
+        // Match a published handoff before applying any live evidence for the new scope.
+        const tab = binding === "handoff" ? clearSessionSelection(startupTab, "bound") : startupTab
         if (initialInput) pendingInitialInputRef.current.set(tab.id, initialInput)
         const discovery = pendingLaunchDiscoveriesRef.current.get(pendingDiscovery)
         if (discovery)

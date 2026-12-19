@@ -1965,6 +1965,193 @@ describe("App lifecycle serialization", () => {
       },
       state: { ...selected, modelRole: "temporary" },
     } as const
+    const continuation = {
+      ...session,
+      id: "continuation",
+      filePath: "C:/fixture/sessions/continuation.jsonl",
+      title: "Continuation B",
+      createdAt: "2026-09-13T00:01:00Z",
+    }
+    const handoff = { ...binding, selectorBinding: "handoff", session: continuation } as const
+    it.each([
+      ["before", false],
+      ["after", false],
+      ["before", true],
+      ["after", true],
+    ] as const)(
+      "reads the continuation and waits for its model when handoff arrives %s resume ACK (historical retry effort: %s)",
+      async (order, historicalRetryEffort) => {
+        const previous = {
+          ...session,
+          model: initialModel,
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+          historicalRetryEffort,
+        }
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [previous] })
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await mountAndResume()
+        if (order === "after") await act(async () => pending.resolve(launch))
+        await emit("pty-session", handoff)
+        // A late event from the previous journal has a higher byte offset than B.
+        const scheduler = runtimeScheduler()
+        const send = async (event: Partial<PtyRuntimeEvent>) => {
+          await act(async () => {
+            runtimeInput()({ activity: null, ...event })
+            scheduler.flush()
+          })
+        }
+        await send({
+          kind: "modelChange",
+          model: initialModel,
+          toolApprovalScope: 1,
+          selectorThrough: 5_000_100,
+        })
+        await send({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+          toolApprovalScope: 1,
+          selectorThrough: 5_000_120,
+        })
+        if (order === "before") await act(async () => pending.resolve(launch))
+
+        expect(element(".terminal-tab.is-active").textContent).toContain(continuation.title)
+        expect(pair()).toEqual(["", ""])
+        expect(model().selectedOptions[0].textContent).toBe(t("ru", "awaitingSessionModel"))
+        expect(effort().disabled).toBe(true)
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          previous.cwd,
+          previous.filePath,
+          120,
+          36,
+          null,
+          false,
+        )
+        await choose(effort(), "low")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+
+        await send({
+          kind: "modelChange",
+          model: selected.model,
+          toolApprovalScope: 2,
+          selectorThrough: 110,
+        })
+        expect(pair()).toEqual([selected.model, ""])
+        expect(effort().disabled).toBe(true)
+        await send({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "low",
+          configuredThinkingLevel: "low",
+          toolApprovalScope: 2,
+          selectorThrough: 120,
+        })
+        expect(pair()).toEqual([selected.model, "low"])
+        expect(effort().disabled).toBe(false)
+        vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+          ...selected,
+          terminalId: started.terminalId,
+          thinkingLevel: "medium",
+          configuredThinkingLevel: "medium",
+          sessionPath: continuation.filePath,
+          verifiedThrough: 200,
+        })
+        await choose(effort(), "medium")
+        expect(api.switchTerminal).toHaveBeenCalledExactlyOnceWith(
+          started.terminalId,
+          selected.model,
+          "medium",
+          expect.arrayContaining(["low", "medium"]),
+          selected.model,
+          "low",
+          "low",
+          false,
+          2,
+          0,
+        )
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+
+        invokeMock.mockImplementation(async (command: string, { path }: { path: string }) => {
+          if (command !== "read_session_transcript") throw new Error(command)
+          const next = path === continuation.filePath
+          const text = next ? "B-only" : "A-only"
+          return {
+            session: next ? continuation : previous,
+            entries: [
+              {
+                id: "marker",
+                timestamp: "",
+                role: "assistant",
+                text,
+                dialogueText: text,
+                category: "dialogue",
+              },
+            ],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          } satisfies SessionTranscript
+        })
+        await act(async () => element(`[title="${t("ru", "transcriptReadHint")}"]`).click())
+        expect(invokeMock).toHaveBeenCalledExactlyOnceWith(
+          "read_session_transcript",
+          { path: continuation.filePath },
+          undefined,
+        )
+        expect(element(".transcript-panel").textContent).toContain("B-only")
+      },
+    )
+    it("keeps live evidence from an early handoff without borrowing the old archive or effort", async () => {
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [archived] })
+      const pending = deferred<TerminalStarted>()
+      vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+      await mountAndResume()
+      const oldSelection = { ...restored, state: { ...restored.state, model: initialModel } }
+      await emit("pty-selection", oldSelection)
+      await emit("pty-session", handoff)
+      await emit("pty-session", { ...handoff, session, toolApprovalScope: 1 })
+      const scheduler = runtimeScheduler()
+      const send = runtimeInput()
+      await act(async () =>
+        send({
+          kind: "modelChange",
+          activity: null,
+          model: selected.model,
+          toolApprovalScope: 2,
+          selectorThrough: 110,
+        }),
+      )
+      await act(async () => pending.resolve({ ...launch, restoringSelection: true }))
+      await emit("pty-selection", oldSelection)
+      const reportEffort = async (
+        toolApprovalScope: number,
+        selectorThrough: number,
+        level: string,
+      ) =>
+        act(async () => {
+          send({
+            kind: "thinkingLevelChange",
+            activity: null,
+            thinkingLevel: level,
+            configuredThinkingLevel: level,
+            toolApprovalScope,
+            selectorThrough,
+          })
+          scheduler.flush()
+        })
+      await reportEffort(1, 5_000_100, "high")
+      expect(pair()).toEqual([selected.model, ""])
+      expect(effort().disabled).toBe(true)
+      await reportEffort(2, 120, "low")
+      expect(pair()).toEqual([selected.model, "low"])
+      expect(element(".session-item.is-selected .workspace-session-model").textContent).toBe(
+        "Actual",
+      )
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+    })
     const primaryPin = () => element<HTMLButtonElement>(".primary-provider-pin")
     const expectSavedPair = () => {
       expect(pair()).toEqual(["", ""])
