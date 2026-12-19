@@ -5448,6 +5448,13 @@ fn parse_session_regions(
         kind: Cow<'a, str>,
     }
 
+    // A retry can record its temporary effort in the normal thinking row. Keep the
+    // raw archive values but do not use that row as a live resume acknowledgement.
+    // Physical neighbors can be siblings after a journal branch. Only the recorded
+    // parent is the previous entry on this choice's path. This set contains only
+    // retry IDs in the already-bounded short archive; it does not read other files.
+    let mut fallback_parents = HashSet::new();
+    let mut historical_retry_effort = false;
     let mut schedule_capture_clean =
         regions.whole_file_stamp_stable && regions.prefix.ends_with(b"\n");
     let mut saved_schedule = None;
@@ -5560,6 +5567,20 @@ fn parse_session_regions(
             }
             "model_change" if selector_region => {
                 if let Some(model) = value.get("model").and_then(Value::as_str) {
+                    if !regions.truncated
+                        && value
+                            .get("resolvedModelIsFallback")
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                    {
+                        if let Some(id) = value
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty() && id.len() <= 128)
+                        {
+                            fallback_parents.insert(id.to_owned());
+                        }
+                    }
                     let role = value
                         .get("role")
                         .and_then(Value::as_str)
@@ -5581,6 +5602,10 @@ fn parse_session_regions(
                     .or_else(|| effective.clone());
                 let reset = explicit_thinking_reset(&value);
                 if effective.is_some() || configured.is_some() || reset {
+                    historical_retry_effort = value
+                        .get("parentId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|parent| fallback_parents.contains(parent));
                     thinking_reset = reset;
                     configured_thinking_level = configured;
                     thinking_level = effective;
@@ -5635,6 +5660,7 @@ fn parse_session_regions(
         thinking_reset,
         runtime_snapshot_end: Some(transcript_snapshot_end(regions)),
         selection_truncated: regions.truncated,
+        historical_retry_effort,
         source: "omp".to_owned(),
         has_messages,
         primary_provider_pinned: false,
@@ -7418,6 +7444,7 @@ mod tests {
             thinking_reset: false,
             runtime_snapshot_end: None,
             selection_truncated: false,
+            historical_retry_effort: false,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,
@@ -7982,6 +8009,41 @@ mod tests {
             super::transcript_snapshot_end(&regions),
             regions.tail_record_start + 7
         );
+    }
+
+    #[test]
+    fn short_session_keeps_archived_effort_but_marks_only_a_direct_retry_hop() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.jsonl");
+        let primary = r#"{"type":"model_change","id":"p","parentId":null,"model":"test/primary"}"#;
+        let hop = r#"{"type":"model_change","id":"h","parentId":"p","role":"fallback","model":"test/other","resolvedModelIsFallback":true}"#;
+        let high = r#"{"type":"thinking_level_change","id":"t","parentId":"h","thinkingLevel":"high","configured":"high"}"#;
+        let low = r#"{"type":"thinking_level_change","id":"l","parentId":"t","thinkingLevel":"low","configured":"low"}"#;
+        let second = r#"{"type":"model_change","id":"s","parentId":"l","role":"fallback","model":"test/third","resolvedModelIsFallback":true}"#;
+        let max = r#"{"type":"thinking_level_change","id":"m","parentId":"s","thinkingLevel":"max","configured":"max"}"#;
+        let other_branch = r#"{"type":"thinking_level_change","id":"other","parentId":"p","thinkingLevel":"medium","configured":"medium"}"#;
+        let side = r#"{"type":"message","id":"side","parentId":"p","message":{"role":"user","content":"branch"}}"#;
+        let side_choice = r#"{"type":"thinking_level_change","id":"choice","parentId":"side","thinkingLevel":"medium","configured":"medium"}"#;
+        for (rows, expected, marker) in [
+            (vec![primary, hop, high], "high", true),
+            (vec![primary, hop, side, high], "high", true),
+            (vec![primary, hop, side, side_choice], "medium", false),
+            (vec![primary, hop, high, low], "low", false),
+            (vec![primary, hop, high, low, second, max], "max", true),
+            (vec![primary, hop, other_branch], "medium", false),
+            (vec![primary, other_branch], "medium", false),
+        ] {
+            let bytes = format!(
+                "{{\"type\":\"session\",\"id\":\"s0\",\"version\":3,\"cwd\":\"/synthetic\",\"timestamp\":\"2026-01-01T00:00:00Z\"}}\n{}\n",
+                rows.join("\n")
+            );
+            fs::write(&path, &bytes).unwrap();
+            let summary = super::read_session_summary(&path).unwrap().unwrap().summary;
+            assert_eq!(summary.configured_thinking_level.as_deref(), Some(expected));
+            assert_eq!(summary.historical_retry_effort, marker);
+            assert!(!summary.selection_truncated);
+            assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
+        }
     }
 
     #[test]
@@ -12083,6 +12145,7 @@ mod tests {
             thinking_reset: false,
             runtime_snapshot_end: None,
             selection_truncated: false,
+            historical_retry_effort: false,
             source: "omp".to_owned(),
             primary_provider_pinned: false,
             saved_schedule: None,

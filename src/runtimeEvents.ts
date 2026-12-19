@@ -95,6 +95,7 @@ export type PendingRuntimeTab = Pick<TerminalTab, "id"> &
       | "currentModel"
       | "currentModelRole"
       | "resumeModelUnconfirmed"
+      | "resumeThinkingUnconfirmed"
       | "currentThinking"
       | "currentThinkingConfigured"
       | "currentThinkingReset"
@@ -201,6 +202,13 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
           ? (event.fallbackRole ?? event.modelRole ?? tab.currentModelRole)
           : (event.modelRole ?? "default"),
     ...(event.kind === "thinkingLevelChange" ? { currentThinkingReset: thinkingReset } : {}),
+    ...(event.kind === "thinkingLevelChange" &&
+    !temporary &&
+    event.selectorThrough !== undefined &&
+    event.toolApprovalScope !== undefined &&
+    (event.thinkingLevel != null || event.configuredThinkingLevel != null || thinkingReset)
+      ? { resumeThinkingUnconfirmed: false }
+      : {}),
     currentThinking: thinkingReset
       ? null
       : (event.thinkingLevel ?? (changedJournal ? null : tab.currentThinking)),
