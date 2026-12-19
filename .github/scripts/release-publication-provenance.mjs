@@ -397,13 +397,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const [mode, argument, path, verifiedDigest, ...extra] = process.argv.slice(2)
     requireThat(!extra.length, "Unexpected release manifest verification arguments")
-    if (mode === "--tagged-opt-in" && !argument && !path && !verifiedDigest) {
-      console.log(
-        Boolean(
-          readPublicationOptIn(process.cwd(), process.env.RELEASE_TAG, process.env.RELEASE_SHA),
-        ),
-      )
-    } else if (mode === "--uploaded-id" && !path) {
+    if (mode === "--uploaded-id" && !path) {
       console.log(manifestUploadId(argument))
     } else {
       const metadata = JSON.parse(await readBoundedRunnerFile(argument, maxMetadataBytes))

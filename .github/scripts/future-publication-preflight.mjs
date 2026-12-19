@@ -42,17 +42,21 @@ export function readProtectedPublicationApproval(history, ownerId, readComment) 
       (env) => env.id === productionEnvironment.id || env.name === productionEnvironment.name,
     )
     if (!applicable.length) continue
+    // GitHub repeats the same environment once per approved deployment in a matrix.
+    // Only the initial, single-job approval may carry the release authorization.
+    const ordinary = review.comment === "" || review.comment === null
     need(
-      applicable.length === 1 &&
-        applicable[0].id === productionEnvironment.id &&
-        applicable[0].name === productionEnvironment.name &&
+      (ordinary || applicable.length === 1) &&
+        applicable.every(
+          (env) => env.id === productionEnvironment.id && env.name === productionEnvironment.name,
+        ) &&
         review.state === "approved" &&
         review.user?.id === ownerId,
       "rejected or ambiguous protected environment approval",
     )
     // Existing later protected jobs may require their own ordinary approvals.
     // Empty records authorize no H, and do not replace the one bound comment.
-    if (review.comment === "" || review.comment === null) continue
+    if (ordinary) continue
     need(!approved, "noncanonical, mismatched or duplicate protected approval comment")
     need(
       typeof review.comment === "string" && review.comment.length <= 512,
@@ -118,17 +122,22 @@ export async function readApprovedPublicationHarnessRef(
   return authorizedHarnessRef(await requestJson(`${runPath}/approvals`), ownerId, source)
 }
 
-async function githubPublicJson(path, { missingOK = false } = {}) {
+async function githubMetadata(path, { missingOK = false } = {}) {
   const url = new URL("https://api.github.com" + path)
   need(
     url.origin === "https://api.github.com" && url.pathname === path && path.startsWith(api),
     "unapproved metadata route",
   )
+  need(process.env.GH_TOKEN, "missing workflow token for release metadata")
   const response = await fetch(url, {
     method: "GET",
     redirect: "error",
     signal: AbortSignal.timeout(15000),
-    headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10" },
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${process.env.GH_TOKEN}`,
+      "X-GitHub-Api-Version": "2026-03-10",
+    },
   })
   if (missingOK && response.status === 404) {
     await response.body?.cancel()
@@ -201,12 +210,12 @@ export async function requireFuturePublicationPreflight(
   repositoryDirectory,
   env,
   mode,
-  { requestJson = githubPublicJson, loadHarness = loadSignedHarness } = {},
+  { requestJson = githubMetadata, loadHarness = loadSignedHarness } = {},
 ) {
   need(mode === "source" || mode === "protected", "unknown preflight mode")
   const { RELEASE_TAG: tag, RELEASE_SHA: sourceSha } = env
   const pin = readPublicationOptIn(repositoryDirectory, tag, sourceSha)
-  if (pin === null) return false
+  need(pin, "missing committed production acceptance pin")
   const fullRef = `refs/tags/${tag}`
   const repoID = runnerId(env.GITHUB_REPOSITORY_ID)
   const runID = runnerId(env.GITHUB_RUN_ID)

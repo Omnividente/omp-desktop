@@ -103,6 +103,60 @@ function releaseView(release) {
   }
 }
 
+// A successful manual branch test on the very same commit is not the automatic
+// upgrade from the frozen baseline after the original tagged publication.
+async function verifyPublishedUpgrade(transport, { candidate, baseline, publication, repositoryId }, workflowId) {
+  const statuses = await transport.requestJson(
+    `${repoPath}/commits/${candidate.sourceSha}/statuses?per_page=100`,
+  )
+  const status = statuses.find((item) => item.context === "Published Updater Upgrade E2E")
+  const link = /^https:\/\/github\.com\/Omnividente\/omp-desktop\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)(?![\s\S])/.exec(status?.target_url)
+  need(
+    status?.state === "success" &&
+      status.creator?.id === 41898282 &&
+      status.description === `Signed Linux and Windows legacy scenario passed (publication ${publication.runId})` &&
+      link,
+    "missing automatic updater status for this publication",
+  )
+  const runId = asId(link[1])
+  const attempt = asId(link[2])
+  const path = `${actions}/runs/${runId}`
+  const run = await transport.requestJson(path)
+  const passed = (row) => row.status === "completed" && row.conclusion === "success"
+  // workflow_run executes on main. Its own head_sha can be a merge commit;
+  // the server-computed run title records the triggering tag run and its exact SHA.
+  need(
+    run.id === runId &&
+      run.run_attempt === attempt &&
+      run.workflow_id === workflowId &&
+      run.event === "workflow_run" &&
+      run.path === ".github/workflows/updater-e2e.yml" &&
+      run.head_branch === "main" && isSha(run.head_sha) &&
+      run.display_title === `Updater ${publication.runId} @ ${candidate.sourceSha}` &&
+      passed(run) &&
+      consistentRepo(run.repository, repositoryId) &&
+      consistentRepo(run.head_repository, repositoryId),
+    "updater run is not the successful automatic attempt",
+  )
+  const page = await transport.requestJson(`${path}/attempts/${attempt}/jobs?per_page=100&page=1`)
+  need(Array.isArray(page.jobs) && page.jobs.length === page.total_count, "incomplete updater jobs")
+  for (const platform of ["Linux", "Windows"]) {
+    const os = platform.toLowerCase()
+    const name = `legacy ${baseline.tag} to ${candidate.tag} (${os}-x86_64)`
+    const jobs = page.jobs.filter((job) => job.name === name)
+    const [job] = jobs
+    need(
+      jobs.length === 1 && job.run_id === runId && job.head_sha === run.head_sha &&
+        (!Object.hasOwn(job, "run_attempt") || job.run_attempt === attempt) && passed(job) &&
+        Array.isArray(job.steps) &&
+        job.steps.some((step) => step.name === `Exercise ${platform} selected scenario (native SDK, isolated test trust)` && passed(step)) &&
+        job.steps.some((step) => step.name === "Retain isolated signed upgrade events" && passed(step)),
+      "missing signed upgrade on " + os,
+    )
+  }
+  return status.target_url
+}
+
 async function observeSource(transport, pins) {
   const get = transport.readReleaseEvidenceJson
   const { baseline: b, candidate: c, harnessRef, harnessSha } = pins
@@ -178,7 +232,7 @@ async function observeSource(transport, pins) {
 
 // Invoked within the already protected promotion step immediately before its
 // sole PATCH. This module has no write route. Source/policy and native evidence
-// checks fail closed; no pin is the only legacy route.
+// checks fail closed, including when a release has no committed acceptance pin.
 export async function requireFutureStablePromotion(
   directory,
   env,
@@ -186,7 +240,7 @@ export async function requireFutureStablePromotion(
 ) {
   const { RELEASE_TAG: tag, RELEASE_SHA: sourceSha } = env
   const opt = readPublicationOptIn(directory, tag, sourceSha)
-  if (opt === null) return false
+  need(opt, "missing committed production acceptance pin")
   const repositoryId = asId(env.GITHUB_REPOSITORY_ID)
   const runId = asId(env.GITHUB_RUN_ID)
   const fullRef = `refs/tags/${tag}`
@@ -275,16 +329,18 @@ export async function requireFutureStablePromotion(
     "Stable run cannot substitute for publication or native smoke evidence",
   )
   const selectionWithWorkflows = structuredClone(selection)
-  const [pubId, installId, updaterId] = await Promise.all([
+  const [pubId, installId, updaterId, upgradeId] = await Promise.all([
     workflowID(publicationWorkflow),
     workflowID(smokeWorkflows.install),
     workflowID(smokeWorkflows.updater),
+    workflowID("updater-e2e.yml"),
   ])
   selectionWithWorkflows.publication.workflowId = pubId
   selectionWithWorkflows.runs.install.workflowId = installId
   selectionWithWorkflows.runs.updater.workflowId = updaterId
   const expected = { ...pins, ...selectionWithWorkflows }
   const observed = await observeSource(transport, expected)
+  const upgrade = await verifyPublishedUpgrade(transport, expected, upgradeId)
   need(
     observed.harness.commit.sha === pins.harnessSha &&
       observed.harness.commit.commit.verification?.verified === true &&
@@ -349,14 +405,28 @@ export async function requireFutureStablePromotion(
       "native smoke attempt changed before Stable promotion",
     )
   }
-  return true
+  need(await verifyPublishedUpgrade(transport, expected, upgradeId) === upgrade, "updater attempt changed")
+  const link = ({ runId, runAttempt }) =>
+    `https://github.com/${project}/actions/runs/${runId}/attempts/${runAttempt}`
+  return [
+    "<details><summary>Release verification / Проверки выпуска</summary>",
+    "",
+    `${pins.baseline.tag} → ${candidate.tag} · Release ${candidate.releaseId} · ${candidate.sourceSha}`,
+    "",
+    `[Build](${link(expected.publication)}) · [Signed upgrade](${upgrade}) · [Installers](${link(expected.runs.install)}) · [Production updater](${link(expected.runs.updater)})`,
+    "",
+    `Harness: ${expected.harnessSha}. Verified receipt archive SHA-256:`,
+    "",
+    ...proof.artifactPins.map(({ role, sha256 }) => `- ${role}: ${sha256}`),
+    "",
+    "</details>",
+  ].join("\n")
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     need(process.argv.length === 2, "unexpected Stable gate argument")
-    const verified = await requireFutureStablePromotion(process.cwd(), process.env)
-    console.log(verified ? "future-verified" : "legacy")
+    console.log(await requireFutureStablePromotion(process.cwd(), process.env))
   } catch (error) {
     console.error(
       typeof error?.message === "string" &&

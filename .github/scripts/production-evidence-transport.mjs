@@ -28,10 +28,11 @@ const publicationJobsRoute = new RegExp(
   `^${actions}/runs/${id}/attempts/${id}/jobs\\?per_page=100&page=1$`,
 )
 const approvalRoute = new RegExp(`^${actions}/runs/${id}/approvals$`)
+const statusRoute = new RegExp(`^${repositoryRoute}/commits/[a-f0-9]{40}/statuses[?]per_page=100$`)
 const oid = "[a-f0-9]{40}"
 const tag = "v(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)"
 const signedMetadataRoute = new RegExp(
-  `^${repositoryRoute}/(?:releases/(?:latest|${id}|tags/${tag})|git/tags/${oid}|commits/${oid}|compare/${oid}\\.\\.\\.main|actions/workflows/(?:release-artifacts|promote-release|production-install-smoke|production-updater-smoke)\\.yml)$`,
+  `^${repositoryRoute}/(?:releases/(?:latest|${id}|tags/${tag})|git/tags/${oid}|commits/${oid}|compare/${oid}\\.\\.\\.main|actions/workflows/(?:release-artifacts|promote-release|production-install-smoke|production-updater-smoke|updater-e2e)\\.yml)$`,
 )
 function exactRefRoute(path) {
   const prefix = repositoryRoute + "/git/ref/"
@@ -328,7 +329,8 @@ export function createProductionEvidenceTransport({
         path === repositoryRoute ||
           routeMatches(runRoute, path) ||
           routeMatches(publicationJobsRoute, path) ||
-          routeMatches(approvalRoute, path),
+          routeMatches(approvalRoute, path) ||
+          routeMatches(statusRoute, path),
         "Unapproved GitHub run or attempt route",
       )
       return await json(path)
@@ -433,8 +435,10 @@ export function createProductionEvidenceTransport({
 // Exact, separately observed hosts from hosted, no-follow scope checks for
 // original step logs, native receipt ZIPs and the immutable release manifest.
 // Host rotation requires fresh independent review; never add a suffix wildcard.
+const resultHosts = (accounts) =>
+  Object.freeze(accounts.map((id) => `productionresultssa${id}.blob.core.windows.net`))
 export const productionDeliveryHosts = Object.freeze({
-  step: Object.freeze(["productionresultssa15.blob.core.windows.net"]),
-  archive: Object.freeze(["productionresultssa2.blob.core.windows.net"]),
+  step: resultHosts([0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 15, 19, 30, 31, 32]),
+  archive: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 19, 30, 31, 32]),
   manifest: Object.freeze(["release-assets.githubusercontent.com"]),
 })

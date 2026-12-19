@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-${{ github.ref_name }}
@@ -15,6 +16,10 @@ concurrency:
 jobs:
   quality-gate:
     name: Quality gate for release SHA
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     uses: ./.github/workflows/pr.yml
 
   validate-tag:
@@ -91,8 +96,9 @@ jobs:
           }
           EOF
 
-      - name: Require independent prepublication eligibility when opted in
+      - name: Require independent production acceptance pin and source eligibility
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: node .github/scripts/future-publication-preflight.mjs --source
@@ -110,6 +116,7 @@ jobs:
       - validate-tag
     permissions:
       contents: write
+      actions: read
     environment: production-release
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -124,6 +131,7 @@ jobs:
 
       - name: Require exact protected publication approval before draft work
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: node .github/scripts/future-publication-preflight.mjs --protected
@@ -152,7 +160,7 @@ jobs:
             RELEASE_TAG="$RELEASE_TAG" \
             node .github/scripts/verify-release-assets.mjs --select-draft)
 
-          env -u GH_TOKEN node .github/scripts/future-publication-preflight.mjs --protected
+          node .github/scripts/future-publication-preflight.mjs --protected
           if [[ "$release_id" == "none" ]]; then
             created_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
               --raw-field tag_name="$RELEASE_TAG" \
@@ -190,6 +198,7 @@ jobs:
       - prepare-release
     permissions:
       contents: write
+      actions: read
     environment: production-release
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 75
@@ -267,6 +276,7 @@ jobs:
 
       - name: Recheck exact protected publication approval before building and uploading
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: node .github/scripts/future-publication-preflight.mjs --protected
@@ -295,6 +305,7 @@ jobs:
       - publish
     permissions:
       contents: write
+      actions: read
     environment: production-release
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -375,17 +386,14 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
           RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --require-draft-prerelease
-          future_acceptance=$(env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs --tagged-opt-in)
-          if [[ "$future_acceptance" == true ]]; then
-            proof_dir=$(mktemp -d "$RUNNER_TEMP/omp-publication.XXXXXXXX")
-            gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > "$proof_dir/ref.json"
-            tagged_object=$(jq -er '.object.sha | select(test("^[a-f0-9]{40}$"))' "$proof_dir/ref.json")
-            gh api "repos/$GITHUB_REPOSITORY/git/tags/$tagged_object" > "$proof_dir/object.json"
-            jq -n --slurpfile ref "$proof_dir/ref.json" --slurpfile object "$proof_dir/object.json" \
-              '{ref: $ref[0], object: $object[0]}' > "$proof_dir/signed-tag.json"
-            export FUTURE_TAG_EVIDENCE="$proof_dir/signed-tag.json"
-          fi
-          env -u GH_TOKEN node .github/scripts/future-publication-preflight.mjs --protected
+          proof_dir=$(mktemp -d "$RUNNER_TEMP/omp-publication.XXXXXXXX")
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > "$proof_dir/ref.json"
+          tagged_object=$(jq -er '.object.sha | select(test("^[a-f0-9]{40}$"))' "$proof_dir/ref.json")
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$tagged_object" > "$proof_dir/object.json"
+          jq -n --slurpfile ref "$proof_dir/ref.json" --slurpfile object "$proof_dir/object.json" \
+            '{ref: $ref[0], object: $object[0]}' > "$proof_dir/signed-tag.json"
+          export FUTURE_TAG_EVIDENCE="$proof_dir/signed-tag.json"
+          node .github/scripts/future-publication-preflight.mjs --protected
           RELEASE_ID="$release_id" \
             node .github/scripts/verify-release-assets.mjs --recover-staged-assets
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
@@ -476,7 +484,7 @@ jobs:
           RELEASE_METADATA="$metadata" RELEASE_TAG="$tag" \
             node .github/scripts/verify-release-assets.mjs --require-draft-prerelease
           RELEASE_VERSION="$version" RELEASE_TAG="$tag" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" node .github/scripts/verify-release-assets.mjs release-assets
-          env -u GH_TOKEN RELEASE_METADATA="$metadata" FUTURE_ACCEPTANCE="$future_acceptance" RELEASE_VERSION="$version" RELEASE_TAG="$tag" RELEASE_DIR="$PWD/release-assets" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" node --input-type=module <<'EOF'
+          env -u GH_TOKEN RELEASE_METADATA="$metadata" RELEASE_VERSION="$version" RELEASE_TAG="$tag" RELEASE_DIR="$PWD/release-assets" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" node --input-type=module <<'EOF'
           import { createHash } from "node:crypto";
           import { createReadStream } from "node:fs";
           import { readFile, readdir, stat, writeFile } from "node:fs/promises";
@@ -516,39 +524,30 @@ jobs:
             generatedAt: new Date().toISOString(),
             assets,
           };
-          if (process.env.FUTURE_ACCEPTANCE === "true") {
-            manifest.provenance = draftPublicationProvenance(
-              process.env,
-              JSON.parse(await readFile(process.env.RELEASE_METADATA, "utf8")),
-              JSON.parse(await readFile(process.env.FUTURE_TAG_EVIDENCE, "utf8")),
-            );
-          }
+          manifest.provenance = draftPublicationProvenance(
+            process.env,
+            JSON.parse(await readFile(process.env.RELEASE_METADATA, "utf8")),
+            JSON.parse(await readFile(process.env.FUTURE_TAG_EVIDENCE, "utf8")),
+          );
           await writeFile("release-assets-manifest.json", `${JSON.stringify(manifest, null, 2)}\n`);
           EOF
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
           RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --require-draft-prerelease
-          if [[ "$future_acceptance" == true ]]; then
-            env -u GH_TOKEN FUTURE_EXPECTED_C_TAG_OBJECT="$tagged_object" \
-              node .github/scripts/future-publication-preflight.mjs --protected
-            manifest_upload=$(RELEASE_ID="$release_id" \
-              node .github/scripts/verify-release-assets.mjs \
-                --replace-asset release-assets-manifest.json release-assets-manifest.json application/json)
-            manifest_asset_id=$(env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-              --uploaded-id "$manifest_upload")
-            gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
-            original_marker=$(MANIFEST_ASSET_ID="$manifest_asset_id" \
-              node .github/scripts/release-publication-provenance.mjs \
-                --future-record-upload "$metadata" release-assets-manifest.json)
-            manifest_digest=$(jq -er '.readbackDigest' <<< "${original_marker#OMP_ORIGINAL_PUBLICATION_V1 }")
-            printf 'manifest_asset_id=%s\nmanifest_digest=%s\nfuture_tag_evidence=%s\n' \
-              "$manifest_asset_id" "$manifest_digest" "$FUTURE_TAG_EVIDENCE" >> "$GITHUB_OUTPUT"
-            printf '%s\n' "$original_marker"
-          else
-            RELEASE_ID="$release_id" \
-              node .github/scripts/verify-release-assets.mjs \
-                --replace-asset release-assets-manifest.json release-assets-manifest.json application/json
-          fi
+          FUTURE_EXPECTED_C_TAG_OBJECT="$tagged_object" node .github/scripts/future-publication-preflight.mjs --protected
+          manifest_upload=$(RELEASE_ID="$release_id" \
+            node .github/scripts/verify-release-assets.mjs \
+              --replace-asset release-assets-manifest.json release-assets-manifest.json application/json)
+          manifest_asset_id=$(env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
+            --uploaded-id "$manifest_upload")
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
+          original_marker=$(MANIFEST_ASSET_ID="$manifest_asset_id" \
+            node .github/scripts/release-publication-provenance.mjs \
+              --future-record-upload "$metadata" release-assets-manifest.json)
+          manifest_digest=$(jq -er '.readbackDigest' <<< "${original_marker#OMP_ORIGINAL_PUBLICATION_V1 }")
+          printf 'manifest_asset_id=%s\nmanifest_digest=%s\nfuture_tag_evidence=%s\n' \
+            "$manifest_asset_id" "$manifest_digest" "$FUTURE_TAG_EVIDENCE" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$original_marker"
           echo "already_published=false" >> "$GITHUB_OUTPUT"
 
       - name: Publish release after all platform uploads
@@ -602,18 +601,14 @@ jobs:
             exit 1
           fi
 
-          future_acceptance=$(env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs --tagged-opt-in)
-          if [[ "$future_acceptance" == true ]]; then
-            original_tag_object=$(jq -er '.object.sha' "$FUTURE_TAG_EVIDENCE")
-            env -u GH_TOKEN FUTURE_EXPECTED_C_TAG_OBJECT="$original_tag_object" \
-              node .github/scripts/future-publication-preflight.mjs --protected
-            if [[ "$direct_sha" != "$original_tag_object" ]]; then
-              echo "The signed release tag object changed after manifest readback." >&2
-              exit 1
-            fi
-            env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-              --future-verify-draft "$metadata" release-assets-manifest.json "$MANIFEST_READBACK_DIGEST"
+          original_tag_object=$(jq -er '.object.sha' "$FUTURE_TAG_EVIDENCE")
+          FUTURE_EXPECTED_C_TAG_OBJECT="$original_tag_object" node .github/scripts/future-publication-preflight.mjs --protected
+          if [[ "$direct_sha" != "$original_tag_object" ]]; then
+            echo "The signed release tag object changed after manifest readback." >&2
+            exit 1
           fi
+          env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
+            --future-verify-draft "$metadata" release-assets-manifest.json "$MANIFEST_READBACK_DIGEST"
 
           gh api --method PATCH \
             "repos/$GITHUB_REPOSITORY/releases/$release_id" \
@@ -624,7 +619,5 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
           RELEASE_METADATA="$metadata" RELEASE_TAG="$RELEASE_TAG" \
             node .github/scripts/verify-release-assets.mjs --require-candidate-prerelease
-          if [[ "$future_acceptance" == true ]]; then
-            env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-              --future-verify-published "$metadata" release-assets-manifest.json "$MANIFEST_READBACK_DIGEST"
-          fi
+          env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
+            --future-verify-published "$metadata" release-assets-manifest.json "$MANIFEST_READBACK_DIGEST"

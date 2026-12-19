@@ -15,14 +15,19 @@ function version(tag) {
   need(match && match[0] === tag, "invalid version tag")
   return match.slice(1).map(BigInt)
 }
-function expected(pins) {
-  const { baseline: b, candidate: c, harnessSha } = pins
+function expected({ baseline: b, candidate: c, harnessSha }) {
+  need(oid(c.sourceSha) && ![b.sourceSha, b.tagObjectSha, harnessSha].includes(c.sourceSha),
+    "invalid or overlapping git objects")
+  return productionPin(b, c.tag, harnessSha)
+}
+
+export function productionPin(b, tag, harnessSha) {
   const from = version(b.tag)
-  const to = version(c.tag)
+  const to = version(tag)
   const first = to.findIndex((v, i) => v !== from[i])
   need(first >= 0 && to[first] > from[first], "non-advancing target")
-  const ids = [b.sourceSha, b.tagObjectSha, c.sourceSha, harnessSha]
-  need(ids.every(oid) && new Set(ids).size === 4, "invalid or overlapping git objects")
+  const ids = [b.sourceSha, b.tagObjectSha, harnessSha]
+  need(ids.every(oid) && new Set(ids).size === 3, "invalid or overlapping git objects")
   need(Number.isSafeInteger(b.releaseId) && b.releaseId > 0, "invalid stable release ID")
   // Generate canonical bytes from trusted pins rather than accepting JSON supplied by C.
   const base = {
@@ -31,8 +36,8 @@ function expected(pins) {
     tag: b.tag,
     tagObjectSha: b.tagObjectSha,
   }
-  const bytes = Buffer.from(JSON.stringify({ base, harnessSha, schema: 1, tag: c.tag }) + "\n")
-  return { path: ".github/production-acceptance/" + c.tag + ".json", bytes }
+  const bytes = Buffer.from(JSON.stringify({ base, harnessSha, schema: 1, tag }) + "\n")
+  return { path: ".github/production-acceptance/" + tag + ".json", bytes }
 }
 function entries(raw) {
   need(

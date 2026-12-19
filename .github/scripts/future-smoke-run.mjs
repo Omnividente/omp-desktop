@@ -205,5 +205,5 @@ export async function productionSmokeIdentity(directory, env = process.env) {
 export function productionReceiptDays(admission, cap) {
   if (!admission) return 3
   need(trusted.has(admission) && exactId(cap), "artifact retention cap unavailable")
-  return Math.min(Number(cap), 14)
+  return Math.min(Number(cap), 90)
 }

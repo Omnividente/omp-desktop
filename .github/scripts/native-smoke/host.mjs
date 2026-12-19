@@ -1,0 +1,246 @@
+// The public dot/proof-540-combined-linux and dot/proof-546-transcript probes use
+// these transports. No dev server, JS bridge calls, DOM mutations or storage access.
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFile, readdir, readlink, realpath } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+
+export const windows = process.platform === 'win32'
+
+export function requireThat(condition, code) {
+  if (!condition) throw new Error(code)
+}
+
+export async function until(code, probe, ms = 15000) {
+  const end = Date.now() + ms
+  do {
+    const result = await probe()
+    if (result) return result
+    await delay(120)
+  } while (Date.now() < end)
+  throw new Error(code)
+}
+
+function command(file, args) {
+  return execFileSync(file, args, { timeout: 12000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+}
+
+export function ps(script) {
+  return command('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference='Stop'; ${script}`])
+}
+
+async function freePort() {
+  const listener = createServer().listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  const port = listener.address().port
+  listener.close()
+  await once(listener, 'close')
+  return port
+}
+
+async function request(url, method = 'GET', body) {
+  const response = await fetch(url, { method, redirect: 'error', signal: AbortSignal.timeout(20000),
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  requireThat(response.ok, 'driver-request')
+  return response.json()
+}
+
+async function attachWindows(app, port, base, stop) {
+  await until('webview-listener', () => {
+    requireThat(app.exitCode === null, 'desktop-exit')
+    return ps(`
+      $rows=@(Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction SilentlyContinue)
+      if (!$rows) { return }
+      foreach ($r in $rows) {
+        if ($r.LocalAddress -notin @('127.0.0.1','::1')) { throw 'not local' }
+        $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$r.OwningProcess)
+        if ($p.Name -ine 'msedgewebview2.exe') { throw 'wrong browser' }
+        for ($i=0; $p -and $p.ProcessId -ne ${app.pid} -and $i -lt 12; $i++) {
+          $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId)
+        }
+        if (!$p -or $p.ProcessId -ne ${app.pid}) { throw 'wrong process' }
+      }
+      'owned'`) === 'owned'
+  }, 45000)
+  const page = await until('webview-page', async () => {
+    const targets = (await request(base + '/json/list')).filter(t => t.type === 'page' &&
+      t.title === 'OMP Desktop' && /^http:\/\/tauri\.localhost\/(index\.html)?$/.test(t.url))
+    requireThat(targets.length <= 1, 'ambiguous-page')
+    return targets[0]
+  })
+  const ws = new URL(page.webSocketDebuggerUrl)
+  requireThat(ws.origin === `ws://127.0.0.1:${port}` && /^[\w-]+$/.test(page.id) &&
+    ws.pathname === `/devtools/page/${page.id}` && !ws.search && !ws.hash, 'webview-target')
+  const socket = new WebSocket(ws)
+  stop.disconnect = () => socket.close()
+  await once(socket, 'open', { signal: AbortSignal.timeout(6000) })
+  // Commands are sequential; ignore unsolicited CDP notifications.
+  let id = 0
+  async function send(method, params = {}) {
+    const sequence = ++id
+    const controller = new AbortController()
+    let timer
+    try {
+      const reply = await new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('cdp-timeout')), 10000)
+        socket.addEventListener('message', event => {
+          const response = JSON.parse(event.data)
+          if (response.id === sequence) resolve(response)
+        }, { signal: controller.signal })
+        socket.send(JSON.stringify({ id: sequence, method, params }))
+      })
+      requireThat(!reply.error, 'cdp-command')
+      return reply.result
+    } finally {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }
+  const evaluate = async expression => {
+    const result = await send('Runtime.evaluate', { expression, returnByValue: true })
+    requireThat(!result.exceptionDetails, 'webview-evaluation')
+    return result.result.value
+  }
+  const version = (await send('Browser.getVersion')).product.match(/^(?:Edg|Chrome)\/(\d+(?:\.\d+){1,3})$/)?.[1]
+  requireThat(version, 'webview-version')
+  return {
+    pid: app.pid, engine: 'WebView2', version, evaluate,
+    async click(selector) {
+      const point = await until('click-target', () => evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)})
+        el.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
+        const r = el.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
+        return el.contains(document.elementFromPoint(x,y)) && {x,y}
+      })()`))
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+      }
+    },
+    text: text => send('Input.insertText', { text }),
+    clipboard: () => ps('Get-Clipboard -Raw'),
+    async key(chord) {
+      const key = chord === 'Control+Shift+F6' ? 'F6' : chord
+      const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
+      requireThat(vk, 'unsupported-key')
+      for (const type of ['keyDown', 'keyUp']) {
+        await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: vk,
+          nativeVirtualKeyCode: vk, modifiers: key === 'F6' ? 10 : 0,
+          text: type === 'keyDown' && key === 'Enter' ? '\r' : '' })
+      }
+    },
+    resize(width, height) {
+      ps(`Add-Type -Name Window -Namespace Smoke -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr z, int x, int y, int w, int hgt, uint flags);'
+        $h=(Get-Process -Id ${app.pid}).MainWindowHandle
+        if (!$h -or ![Smoke.Window]::SetWindowPos($h,0,0,0,${width},${height},4)) { throw 'resize' }`)
+    },
+    screenshot: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+  }
+}
+
+async function attachLinux(driver, port, base, exe, stop) {
+  const proc = `/proc/${driver.pid}`
+  await until('webkit-listener', async () => {
+    const socket = (await readFile('/proc/net/tcp', 'utf8')).split('\n').map(s => s.trim().split(/\s+/))
+      .find(row => row[1] === `0100007F:${port.toString(16).toUpperCase()}` && row[3] === '0A')
+    if (!socket) return false
+    for (const fd of await readdir(`${proc}/fd`)) {
+      const target = await readlink(`${proc}/fd/${fd}`).catch(() => null)
+      if (target === `socket:[${socket[9]}]`) return (await request(base + '/status')).value.ready
+    }
+    return false
+  })
+  const { value } = await request(base + '/session', 'POST', { capabilities: { alwaysMatch: {
+    'webkitgtk:browserOptions': { binary: exe, args: [] },
+  } } })
+  requireThat(/^[a-zA-Z0-9-]{4,128}$/.test(value.sessionId) && value.capabilities.browserName === 'wry', 'wry-session')
+  const endpoint = `${base}/session/${value.sessionId}`
+  stop.disconnect = () => request(endpoint, 'DELETE')
+  const post = async (path, body) => (await request(endpoint + path, 'POST', body)).value
+  const evaluate = expression => post('/execute/sync', { script: `return (${expression});`, args: [] })
+  const pid = await until('desktop-child', async () => {
+    const children = await readFile(`${proc}/task/${driver.pid}/children`, 'utf8')
+    for (const child of children.trim().split(/\s+/)) {
+      if (child && await realpath(`/proc/${child}/exe`).catch(() => null) === exe) return Number(child)
+    }
+  })
+  requireThat((await readFile(`/proc/${pid}/maps`, 'utf8')).includes('libwebkit2gtk-4.1.so.'), 'webkit-library')
+  const x = (...args) => command('/usr/bin/xdotool', args.map(String))
+  await until('gtk-ready', () => evaluate(`document.title === 'OMP Desktop' && location.protocol === 'tauri:' && location.hostname === 'localhost'`))
+  const window = x('search', '--all', '--onlyvisible', '--pid', pid, '--name', '^OMP Desktop$')
+  requireThat(/^\d+$/.test(window) && Number(x('getwindowpid', window)) === pid, 'gtk-window')
+  if (process.argv[2] === '--local-linux') x('windowfocus', '--sync', window)
+  else x('windowactivate', '--sync', window)
+  const element = async expression => {
+    const id = (await evaluate(expression))?.['element-6066-11e4-a52e-4f735466cecf']
+    requireThat(typeof id === 'string' && /^[a-zA-Z0-9._:-]+$/.test(id), 'gtk-element')
+    return '/element/' + id
+  }
+  return {
+    pid, engine: 'WebKitGTK', version: command('dpkg-query', ['-W', '-f=${Version}', 'libwebkit2gtk-4.1-0']), evaluate,
+    click: async selector => post(await element(`document.querySelector(${JSON.stringify(selector)})`) + '/click', {}),
+    text: async text => {
+      requireThat(x('getwindowfocus') === window, 'gtk-foreground')
+      // xterm's helper textarea is not an ordinary WebDriver text field.
+      if (/^[a-z]+$/.test(text)) x('type', '--', text)
+      else await post(await element('document.activeElement') + '/value', { text })
+    },
+    clipboard: () => command('/usr/bin/xclip', ['-selection', 'clipboard', '-out']),
+    key(key) {
+      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
+      requireThat(chord, 'unsupported-key')
+      requireThat(x('getwindowfocus') === window, 'gtk-foreground')
+      x('key', chord)
+    },
+    resize: (width, height) => post('/window/rect', { x: 30, y: 30, width, height }),
+    async screenshot() {
+      // WebKitGTK's screenshot endpoint can hang after a resize or modal change.
+      // Wait for paint, then capture just the verified X11 client, never the root window.
+      await post('/execute/async', { args: [], script:
+        'const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)))' })
+      requireThat(Number(x('getwindowpid', window)) === pid && await realpath(`/proc/${pid}/exe`) === exe, 'gtk-window')
+      return execFileSync('/usr/bin/import', ['-silent', '-window', window, 'png:-'], {
+        timeout: 10000, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+      })
+    },
+  }
+}
+
+export async function launch(root, env, exe) {
+  const port = await freePort()
+  const base = `http://127.0.0.1:${port}`
+  const child = spawn(windows ? exe : '/usr/bin/WebKitWebDriver', windows ? [] : ['--host=127.0.0.1', `--port=${port}`], {
+    cwd: root, stdio: 'ignore', detached: !windows,
+    env: windows ? { ...env, WEBVIEW2_USER_DATA_FOLDER: join(root, 'wv-data'),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--disable-background-networking --disable-component-update --force-device-scale-factor=1 --remote-debugging-port=${port}`
+    } : { ...env, TAURI_AUTOMATION: 'true', TAURI_WEBVIEW_AUTOMATION: 'true' },
+  })
+  await once(child, 'spawn')
+  const stop = async () => {
+    try {
+      await stop.disconnect?.()
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        if (windows) command('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)])
+        else process.kill(-child.pid, 'SIGKILL')
+      }
+      await until('shutdown', () => child.exitCode !== null || child.signalCode !== null)
+    }
+  }
+  try {
+    const host = windows ? await attachWindows(child, port, base, stop) : await attachLinux(child, port, base, exe, stop)
+    return { ...host, async stop() {
+      await stop()
+      if (!windows) await until('desktop-shutdown', async () => {
+        try { return await realpath(`/proc/${host.pid}/exe`) !== exe } catch (error) {
+          if (error.code === 'ENOENT') return true
+          throw error
+        }
+      })
+    } }
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}
