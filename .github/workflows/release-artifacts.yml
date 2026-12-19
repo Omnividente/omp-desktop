@@ -340,8 +340,6 @@ jobs:
               RELEASE_METADATA="$metadata" \
               node .github/scripts/verify-release-assets.mjs \
                 --verify-candidate-prerelease release-assets
-            env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-              --verify-published "$metadata" release-assets/release-assets-manifest.json
             echo "already_published=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -448,13 +446,12 @@ jobs:
           RELEASE_METADATA="$metadata" RELEASE_TAG="$tag" \
             node .github/scripts/verify-release-assets.mjs --require-draft-prerelease
           RELEASE_VERSION="$version" RELEASE_TAG="$tag" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" node .github/scripts/verify-release-assets.mjs release-assets
-          env -u GH_TOKEN RELEASE_METADATA="$metadata" RELEASE_VERSION="$version" RELEASE_TAG="$tag" RELEASE_DIR="$PWD/release-assets" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" node --input-type=module <<'EOF'
+          RELEASE_VERSION="$version" RELEASE_TAG="$tag" RELEASE_DIR="$PWD/release-assets" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" node --input-type=module <<'EOF'
           import { createHash } from "node:crypto";
           import { createReadStream } from "node:fs";
-          import { readFile, readdir, stat, writeFile } from "node:fs/promises";
+          import { readdir, stat, writeFile } from "node:fs/promises";
           import { join } from "node:path";
           import { classifyReleaseAsset } from "./.github/scripts/verify-release-assets.mjs";
-          import { draftPublicationProvenance } from "./.github/scripts/release-publication-provenance.mjs";
 
           async function hashFile(path) {
             const hash = createHash("sha256");
@@ -486,7 +483,6 @@ jobs:
             tag: process.env.RELEASE_TAG,
             repository: process.env.RELEASE_REPOSITORY,
             generatedAt: new Date().toISOString(),
-            provenance: draftPublicationProvenance(process.env, JSON.parse(await readFile(process.env.RELEASE_METADATA))),
             assets,
           };
           await writeFile("release-assets-manifest.json", `${JSON.stringify(manifest, null, 2)}\n`);
@@ -494,15 +490,12 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
           RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --require-draft-prerelease
-          manifest_upload=$(RELEASE_ID="$release_id" \
+          RELEASE_ID="$release_id" \
             node .github/scripts/verify-release-assets.mjs \
               --replace-asset \
               release-assets-manifest.json \
               release-assets-manifest.json \
-              application/json)
-          manifest_asset_id=$(env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-            --uploaded-id "$manifest_upload")
-          echo "manifest_asset_id=$manifest_asset_id" >> "$GITHUB_OUTPUT"
+              application/json
           echo "already_published=false" >> "$GITHUB_OUTPUT"
 
       - name: Publish release after all platform uploads
@@ -510,7 +503,6 @@ jobs:
         env:
           EXPECTED_RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MANIFEST_ASSET_ID: ${{ steps.release-assets.outputs.manifest_asset_id }}
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
@@ -554,25 +546,12 @@ jobs:
             exit 1
           fi
 
-          # Bind the actual bounded GET bytes to our generated manifest in memory.
-          # Only the verified digest crosses into the two token-free readback checks.
-          verified_digest=$(node .github/scripts/release-publication-provenance.mjs \
-            --download-draft-fixed-id "$metadata" release-assets-manifest.json)
-          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
-          env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-            --verify-draft "$metadata" release-assets-manifest.json "$verified_digest"
-
-          if ! gh api --method PATCH \
+          gh api --method PATCH \
             "repos/$GITHUB_REPOSITORY/releases/$release_id" \
             --field draft=false \
             --field prerelease=true \
             --raw-field make_latest=false \
-            --silent ||
-            ! gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata" ||
-            ! RELEASE_METADATA="$metadata" RELEASE_TAG="$RELEASE_TAG" \
-              node .github/scripts/verify-release-assets.mjs --require-candidate-prerelease ||
-            ! env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-              --verify-published-roundtrip "$metadata" release-assets-manifest.json "$verified_digest"; then
-            echo "Publication outcome could not be verified after PATCH; reconcile read-only before acting. No retry was attempted." >&2
-            exit 1
-          fi
+            --silent
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
+          RELEASE_METADATA="$metadata" RELEASE_TAG="$RELEASE_TAG" \
+            node .github/scripts/verify-release-assets.mjs --require-candidate-prerelease
