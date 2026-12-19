@@ -19,12 +19,11 @@ import {
 } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import {
-  BASE_IDENTITY,
-  readPinnedInstaller,
-  TARGET_TAG,
-  TARGET_VERSION,
-} from "./production-smoke-guards.mjs"
+import { readPinnedInstaller } from "./production-smoke-guards.mjs"
+import { productionSmokeIdentity } from "./future-smoke-run.mjs"
+import { verifyFutureProbeBinary } from "./future-smoke-probe.mjs"
+
+let BASE_IDENTITY, TARGET_TAG, TARGET_VERSION
 
 const windows = process.platform === "win32"
 const harness = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
@@ -530,7 +529,7 @@ async function state(fixture, version, label) {
   })
   return selected
 }
-async function receipt() {
+async function receipt(identity) {
   const file = resolve(required("PRODUCTION_RECEIPT"))
   assert(same(file, join(evidence, "verified-production-assets.json")))
   const value = JSON.parse(await readFile(file, "utf8"))
@@ -545,6 +544,8 @@ async function receipt() {
   assert.equal(value.target.commit, required("PRODUCTION_TARGET_SHA"))
   assert.equal(String(value.target.releaseId), required("PRODUCTION_TARGET_RELEASE_ID"))
   assert.equal(String(value.target.releaseRunId), required("PRODUCTION_TARGET_RUN_ID"))
+  if (identity.format === "future-v2")
+    assert.equal(value.target.tagObjectSha, identity.target.tagObjectSha)
   for (const release of [value.base, value.target]) {
     assert(/^[a-f0-9]{40}$/.test(release.tagObjectSha))
     for (const asset of release.assets) {
@@ -1034,7 +1035,11 @@ async function main() {
     env.TMP = sdkTemp
   }
   stage = "receipt"
-  const assets = await receipt()
+  const identity = await productionSmokeIdentity(evidence)
+  BASE_IDENTITY = identity.base
+  TARGET_TAG = identity.target.tag
+  TARGET_VERSION = identity.target.version
+  const assets = await receipt(identity)
   let targetExeHash
   if (windows) {
     // Independent exact NSIS byte oracle also runs the genuine first-user journey.
@@ -1101,11 +1106,16 @@ async function main() {
     assert.equal(sourceProof.releaseId, required("PRODUCTION_TARGET_RELEASE_ID"))
     const probe = resolve(required("PRODUCTION_PROBE_PATH"))
     assert(!same(probe, executable))
-    assert(
-      inside(harness, probe) && same(await realpath(probe), probe),
-      "Diagnostic bytes must come from the pinned build output",
-    )
+    const compiled = identity.format === "future-v2"
+      ? await verifyFutureProbeBinary(harness, evidence, identity, probe)
+      : null
+    if (!compiled)
+      assert(
+        inside(harness, probe) && same(await realpath(probe), probe),
+        "Diagnostic bytes must come from the pinned build output",
+      )
     const probeHash = await hash(probe)
+    if (compiled) assert.equal(probeHash, compiled.sha256)
     if (windows) await copyFile(probe, executable)
     else await replaceImage(probe, probeHash)
     assert.equal(await hash(executable), probeHash)

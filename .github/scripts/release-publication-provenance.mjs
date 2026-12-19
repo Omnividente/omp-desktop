@@ -5,8 +5,11 @@
 import { createHash } from "node:crypto"
 import { pathToFileURL } from "node:url"
 import { isDeepStrictEqual } from "node:util"
+import { readPublicationOptIn } from "./future-production-source.mjs"
 import { readBoundedRunnerFile } from "./read-bounded-runner-file.mjs"
 
+const project = "Omnividente/omp-desktop"
+const marker = "OMP_ORIGINAL_PUBLICATION_V1"
 const manifestName = "release-assets-manifest.json"
 const maxManifestBytes = 64 * 1024
 const maxMetadataBytes = 1024 * 1024
@@ -27,7 +30,7 @@ function runtimeId(value) {
   return id
 }
 
-function publicationTarget(env, metadata, draft) {
+function publicationTarget(env, metadata, draft, tagEvidence) {
   const { GITHUB_REPOSITORY: repository, RELEASE_TAG: tag, RELEASE_SHA: sourceSha } = env
   const releaseId = runtimeId(env.EXPECTED_RELEASE_ID)
   requireThat(
@@ -50,16 +53,19 @@ function publicationTarget(env, metadata, draft) {
       metadata.tag_name === tag &&
       metadata.draft === draft &&
       metadata.prerelease === true &&
-      (draft
-        ? metadata.target_commitish === sourceSha
-        : !isSha(metadata.target_commitish) || metadata.target_commitish === sourceSha),
+      (tagEvidence !== undefined ||
+        (draft
+          ? metadata.target_commitish === sourceSha
+          : !isSha(metadata.target_commitish) || metadata.target_commitish === sourceSha)),
     "Release metadata differs from the selected tagged release",
   )
+  if (tagEvidence !== undefined)
+    assertVerifiedPublicationTag(tagEvidence, { repository, tag, sourceSha })
   return { repository, tag, sourceSha, releaseId }
 }
 
-function workflowPublicationProvenance(env, metadata, draft) {
-  const { sourceSha, releaseId } = publicationTarget(env, metadata, draft)
+function workflowPublicationProvenance(env, metadata, draft, tagEvidence) {
+  const { sourceSha, releaseId } = publicationTarget(env, metadata, draft, tagEvidence)
   return {
     sourceSha,
     releaseId,
@@ -68,12 +74,17 @@ function workflowPublicationProvenance(env, metadata, draft) {
   }
 }
 
-export function draftPublicationProvenance(env, metadata) {
-  return workflowPublicationProvenance(env, metadata, true)
+export function draftPublicationProvenance(env, metadata, tagEvidence) {
+  return workflowPublicationProvenance(env, metadata, true, tagEvidence)
 }
 
-export function assertPublicationProvenance(manifest, env, metadata, { draft }) {
-  const { repository, tag, sourceSha, releaseId } = publicationTarget(env, metadata, draft)
+export function assertPublicationProvenance(manifest, env, metadata, { draft, tagEvidence }) {
+  const { repository, tag, sourceSha, releaseId } = publicationTarget(
+    env,
+    metadata,
+    draft,
+    tagEvidence,
+  )
   requireThat(
     manifest?.schemaVersion === 1 &&
       manifest.repository === repository &&
@@ -98,7 +109,7 @@ export function assertPublicationProvenance(manifest, env, metadata, { draft }) 
   )
   if (draft) {
     requireThat(
-      isDeepStrictEqual(proof, draftPublicationProvenance(env, metadata)),
+      isDeepStrictEqual(proof, draftPublicationProvenance(env, metadata, tagEvidence)),
       "Draft manifest belongs to a different publication attempt",
     )
   }
@@ -127,7 +138,7 @@ export function manifestUploadId(output) {
   return result.assetId
 }
 
-function uploadedManifestAsset(metadata, expectedId) {
+export function uploadedManifestAsset(metadata, expectedId) {
   const entries = metadata.assets?.filter((asset) => asset?.name === manifestName)
   const [asset] = entries ?? []
   requireThat(
@@ -144,8 +155,8 @@ function uploadedManifestAsset(metadata, expectedId) {
   return asset
 }
 
-export async function downloadUploadedManifest(env, metadata, request = fetch) {
-  const { repository } = publicationTarget(env, metadata, true)
+export async function downloadUploadedManifest(env, metadata, request = fetch, tagEvidence) {
+  const { repository } = publicationTarget(env, metadata, true, tagEvidence)
   // Only runtime identity selects the outbound API path. Local release metadata
   // corroborates the fixed asset ID; neither its URLs nor file bytes are sent.
   const assetId = runtimeId(env.MANIFEST_ASSET_ID)
@@ -200,13 +211,16 @@ export function assertUploadedManifest(
   downloaded,
   env,
   metadata,
-  { draft = true } = {},
+  { draft = true, tagEvidence } = {},
 ) {
   requireThat(
     generated.equals(downloaded),
     "Uploaded manifest differs from the generated draft manifest",
   )
-  return assertManifestReadback(generated, assetDigest(downloaded), env, metadata, { draft })
+  return assertManifestReadback(generated, assetDigest(downloaded), env, metadata, {
+    draft,
+    tagEvidence,
+  })
 }
 
 export function assertManifestReadback(
@@ -214,7 +228,7 @@ export function assertManifestReadback(
   verifiedDigest,
   env,
   metadata,
-  { draft = true } = {},
+  { draft = true, tagEvidence } = {},
 ) {
   const asset = uploadedManifestAsset(metadata, runtimeId(env.MANIFEST_ASSET_ID))
   requireThat(
@@ -224,16 +238,21 @@ export function assertManifestReadback(
     "Uploaded manifest differs from the generated draft manifest",
   )
   if (!draft) {
+    if (tagEvidence !== undefined)
+      requireThat(metadata.immutable === true, "Published release is not immutable")
     requireThat(
       typeof metadata.published_at === "string" &&
         Number.isFinite(Date.parse(metadata.published_at)),
       "Candidate publication timestamp is missing",
     )
   }
-  const proof = assertPublicationProvenance(JSON.parse(generated), env, metadata, { draft })
+  const proof = assertPublicationProvenance(JSON.parse(generated), env, metadata, {
+    draft,
+    tagEvidence,
+  })
   requireThat(
-    metadata.target_commitish === env.RELEASE_SHA &&
-      isDeepStrictEqual(proof, workflowPublicationProvenance(env, metadata, draft)),
+    (tagEvidence !== undefined || metadata.target_commitish === env.RELEASE_SHA) &&
+      isDeepStrictEqual(proof, workflowPublicationProvenance(env, metadata, draft, tagEvidence)),
     "Release manifest provenance differs from the original publication attempt",
   )
   return proof
@@ -248,16 +267,174 @@ export async function verifiedDraftDigest(generated, env, metadata, request = fe
   return assetDigest(downloaded)
 }
 
+// GitHub ignores target_commitish when a tag already exists. The new path
+// instead checks the exact repository's authenticated annotated, signed ref.
+export function assertVerifiedPublicationTag(evidence, { repository, tag, sourceSha }) {
+  const { ref, object } = evidence ?? {}
+  requireThat(
+    repository === project &&
+      ref?.ref === `refs/tags/${tag}` &&
+      ref.object?.type === "tag" &&
+      isSha(ref.object.sha) &&
+      object?.sha === ref.object.sha &&
+      object.tag === tag &&
+      object.object?.type === "commit" &&
+      object.object.sha === sourceSha &&
+      object.verification?.verified === true &&
+      object.verification.reason === "valid",
+    "Missing exact verified signed release tag",
+  )
+  return object.sha
+}
+
+const markerKeys = [
+  "repository",
+  "repositoryId",
+  "gitRef",
+  "gitSha",
+  "tagObjectSha",
+  "workflowRef",
+  "workflowSha",
+  "releaseId",
+  "runId",
+  "runAttempt",
+  "assetId",
+  "readbackDigest",
+]
+const isDigest = (v) => typeof v === "string" && v.length === 71 && /^sha256:[0-9a-f]{64}$/.test(v)
+function markerBody(record) {
+  requireThat(
+    record?.repository === project &&
+      [
+        record.repositoryId,
+        record.releaseId,
+        record.runId,
+        record.runAttempt,
+        record.assetId,
+      ].every(isId) &&
+      [record.gitSha, record.workflowSha, record.tagObjectSha].every(
+        (sha) => isSha(sha) && sha.length === 40,
+      ) &&
+      typeof record.gitRef === "string" &&
+      record.gitRef.length <= 74 &&
+      /^refs\/tags\/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?![\s\S])/.test(
+        record.gitRef,
+      ) &&
+      record.gitSha === record.workflowSha &&
+      record.workflowRef ===
+        `${project}/.github/workflows/release-artifacts.yml@${record.gitRef}` &&
+      isDigest(record.readbackDigest),
+    "Invalid original publication marker fields",
+  )
+  return JSON.stringify(Object.fromEntries(markerKeys.map((key) => [key, record[key]])))
+}
+
+export function parseOriginalPublicationMarker(bytes) {
+  requireThat(
+    bytes instanceof Uint8Array && bytes.byteLength <= 64 * 1024,
+    "Invalid publication step log size",
+  )
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z /
+  const markers = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(timestamp, ""))
+    .filter((line) => line.startsWith(marker))
+  const [line] = markers
+  requireThat(
+    markers.length === 1 && line.length <= 1024 && line.startsWith(marker + " "),
+    "Missing or ambiguous original publication marker",
+  )
+  const record = JSON.parse(line.slice(marker.length + 1))
+  requireThat(
+    line === marker + " " + markerBody(record),
+    "Noncanonical original publication marker",
+  )
+  return record
+}
+
+export async function recordFutureManifestUpload(
+  generated,
+  env,
+  metadata,
+  tagEvidence,
+  request = fetch,
+) {
+  requireThat(
+    env.GITHUB_JOB === "publish-release" && env.RUNNER_ENVIRONMENT === "github-hosted",
+    "Wrong original publication runner or job",
+  )
+  requireThat(tagEvidence, "Missing signed source observation")
+  const original = draftPublicationProvenance(env, metadata, tagEvidence)
+  requireThat(
+    original.buildRunAttempt === 1,
+    "Future publication markers require the first run attempt",
+  )
+  const downloaded = await downloadUploadedManifest(env, metadata, request, tagEvidence)
+  const readbackDigest = assetDigest(downloaded)
+  assertUploadedManifest(generated, downloaded, env, metadata, { tagEvidence })
+  return (
+    marker +
+    " " +
+    markerBody({
+      repository: env.GITHUB_REPOSITORY,
+      repositoryId: runtimeId(env.GITHUB_REPOSITORY_ID),
+      gitRef: env.GITHUB_REF,
+      gitSha: env.GITHUB_SHA,
+      tagObjectSha: tagEvidence.object.sha,
+      workflowRef: env.GITHUB_WORKFLOW_REF,
+      workflowSha: env.GITHUB_WORKFLOW_SHA,
+      releaseId: original.releaseId,
+      runId: original.buildRunId,
+      runAttempt: original.buildRunAttempt,
+      assetId: runtimeId(env.MANIFEST_ASSET_ID),
+      readbackDigest,
+    })
+  )
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [mode, argument, path, verifiedDigest, ...extra] = process.argv.slice(2)
     requireThat(!extra.length, "Unexpected release manifest verification arguments")
-    if (mode === "--uploaded-id" && !path) {
+    if (mode === "--tagged-opt-in" && !argument && !path && !verifiedDigest) {
+      console.log(
+        Boolean(
+          readPublicationOptIn(process.cwd(), process.env.RELEASE_TAG, process.env.RELEASE_SHA),
+        ),
+      )
+    } else if (mode === "--uploaded-id" && !path) {
       console.log(manifestUploadId(argument))
     } else {
       const metadata = JSON.parse(await readBoundedRunnerFile(argument, maxMetadataBytes))
       const generated = await readBoundedRunnerFile(path, maxManifestBytes)
-      if (mode === "--download-draft-fixed-id" && !verifiedDigest) {
+      if (
+        ["--future-record-upload", "--future-verify-draft", "--future-verify-published"].includes(
+          mode,
+        )
+      ) {
+        const tagEvidence = JSON.parse(
+          await readBoundedRunnerFile(process.env.FUTURE_TAG_EVIDENCE, maxMetadataBytes),
+        )
+        if (mode === "--future-record-upload" && !verifiedDigest) {
+          requireThat(
+            readPublicationOptIn(process.cwd(), process.env.RELEASE_TAG, process.env.RELEASE_SHA),
+            "Missing committed production opt-in",
+          )
+          console.log(
+            await recordFutureManifestUpload(generated, process.env, metadata, tagEvidence),
+          )
+        } else {
+          requireThat(
+            ["--future-verify-draft", "--future-verify-published"].includes(mode) && verifiedDigest,
+            "Unexpected future verification arguments",
+          )
+          assertManifestReadback(generated, verifiedDigest, process.env, metadata, {
+            draft: mode === "--future-verify-draft",
+            tagEvidence,
+          })
+        }
+      } else if (mode === "--download-draft-fixed-id" && !verifiedDigest) {
         console.log(await verifiedDraftDigest(generated, process.env, metadata))
       } else if (
         ["--verify-draft", "--verify-published-roundtrip"].includes(mode) &&

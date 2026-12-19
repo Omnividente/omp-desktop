@@ -5,7 +5,8 @@ import { createHash } from "node:crypto"
 import { readFile, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve, isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
-import { BASE_IDENTITY, TARGET_VERSION } from "./production-smoke-guards.mjs"
+import { productionSmokeIdentity } from "./future-smoke-run.mjs"
+import { bindFutureProbeBinary, verifyFutureProbeSource } from "./future-smoke-probe.mjs"
 
 const harness = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const target = resolve(process.cwd())
@@ -39,7 +40,7 @@ const normalPath = (path) =>
   path.startsWith("public/") ||
   path.startsWith(".cargo/") ||
   (!path.includes("/") && path !== "README.md")
-async function inputs() {
+async function inputs(identity) {
   assert.equal(process.env.GITHUB_ACTIONS, "true")
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted")
   assert.equal(git(target, "rev-parse", "HEAD"), process.env.PRODUCTION_TARGET_SHA)
@@ -83,7 +84,7 @@ async function inputs() {
   )
   const configBytes = await readFile(join(target, "src-tauri/tauri.conf.json"))
   const config = JSON.parse(configBytes)
-  assert.equal(config.version, TARGET_VERSION)
+  assert.equal(config.version, identity.target.version)
   assert.equal(config.identifier, "com.ompdesk.desktop")
   assert.deepEqual(config.plugins.updater.endpoints, [
     "https://github.com/Omnividente/omp-desktop/releases/latest/download/latest.json",
@@ -93,8 +94,8 @@ async function inputs() {
     schemaVersion: 1,
     targetSource: process.env.PRODUCTION_TARGET_SHA,
     probeSource: process.env.PRODUCTION_HARNESS_SHA,
-    probeVersion: BASE_IDENTITY.version,
-    targetVersion: TARGET_VERSION,
+    probeVersion: identity.base.version,
+    targetVersion: identity.target.version,
     releaseId: process.env.PRODUCTION_TARGET_RELEASE_ID,
     trust: "unchanged-production",
     configSha256: sha(configBytes),
@@ -110,7 +111,14 @@ try {
     inside(resolve(process.env.RUNNER_TEMP), evidence) &&
       inside(resolve(process.env.RUNNER_TEMP), overlay),
   )
-  const current = await inputs()
+  const identity = await productionSmokeIdentity(evidence)
+  const future = identity.format === "future-v2"
+  const current = await inputs(identity)
+  if (future) {
+    const source = await verifyFutureProbeSource(harness, evidence, identity)
+    assert.equal(relative(source.root, resolve(process.env.PRODUCTION_PROBE_BUILD_ROOT)), "")
+    current.futureInput = source
+  }
   const proof = join(evidence, "production-probe-source.json")
   if (process.argv[2] === "--recheck") {
     assert.deepEqual(
@@ -127,12 +135,13 @@ try {
       "Diagnostic overlay changed during compilation",
     )
     assert.deepEqual(JSON.parse(await readFile(overlay, "utf8")), frozenOverlay.overlay)
+    if (future) await bindFutureProbeBinary(harness, evidence, identity)
   } else {
     assert.equal(process.argv.length, 2)
     // Only the diagnostic version floor, unsigned diagnostic packaging, and an
     // about:blank PROBE window. No plugins/key/identity/endpoints/security overlay.
     const value = {
-      version: BASE_IDENTITY.version,
+      version: identity.base.version,
       bundle: { createUpdaterArtifacts: false },
       app: {
         windows: [
