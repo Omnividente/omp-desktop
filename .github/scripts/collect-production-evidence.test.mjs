@@ -1,17 +1,33 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import test from "node:test"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import {
   collectFutureProductionEvidence,
   collectVerifiedProductionEvidence,
 } from "./collect-production-evidence.mjs"
-import { createProductionEvidenceTransport } from "./production-evidence-transport.mjs"
+import {
+  collectFuturePromotionAcceptance,
+  readOriginalPublicationBinding,
+} from "./future-promotion-acceptance.mjs"
+import { productionApprovalComment } from "./future-publication-preflight.mjs"
+import {
+  createProductionEvidenceTransport,
+  productionDeliveryHosts,
+} from "./production-evidence-transport.mjs"
+import {
+  productionStableApprovalComment,
+  requireFutureStablePromotion,
+} from "./future-stable-promotion.mjs"
 
 const project = "Omnividente/omp-desktop"
 const api = `https://api.github.com/repos/${project}/actions`
 const storage = "reviewed-synthetic-storage.example"
-const expires = "2026-12-20T00:00:00Z"
+const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
 const success = { status: "completed", conclusion: "success" }
 const hex = (n, length) => n.toString(16).padStart(length, "0")
 
@@ -102,7 +118,7 @@ function zipReceipts(receipts) {
     .map((line) => Buffer.from(line, "base64"))
 }
 
-function fixture(mutate = () => {}) {
+function fixture(mutate = () => {}, overrides = {}) {
   const expected = {
     repositoryId: 11,
     harnessSha: hex(3, 40),
@@ -112,6 +128,7 @@ function fixture(mutate = () => {}) {
       install: { runId: 51, runAttempt: 2, workflowId: 71 },
       updater: { runId: 52, runAttempt: 1, workflowId: 72 },
     },
+    ...overrides,
   }
   const workflowPath = (kind) => `.github/workflows/production-${kind}-smoke.yml`
   const inputReceipts = cases.map(({ kind, role, jobKey }) => {
@@ -313,14 +330,14 @@ const qualifiedRef = (kind, ref) =>
 
 // The independently configured expectation and synthetic runner observation are
 // separate inputs. Metadata intentionally cannot distinguish branch from tag.
-function futureFixture(observedRef, edit = () => {}) {
+function futureFixture(observedRef, edit = () => {}, overrides = {}) {
   return fixture((receipts) => {
     receipts.forEach((receipt, i) => {
       receipt.schemaVersion = 2
       receipt.workflowRef = qualifiedRef(cases[i].kind, observedRef)
     })
     edit(receipts)
-  })
+  }, overrides)
 }
 
 for (const namespace of ["heads", "tags"]) {
@@ -561,4 +578,852 @@ test("legacy collection leaves optional job and artifact head_branch unexamined"
       (receipt) => receipt.schemaVersion === 1 && !Object.hasOwn(receipt, "workflowRef"),
     ),
   )
+})
+
+function promotionFixture(
+  t,
+  { badTree = false, changeManifest = () => {}, chosenHarnessRef = approved } = {},
+) {
+  const repositoryDirectory = mkdtempSync(join(tmpdir(), "omp-promotion-acceptance-"))
+  t.after(() => rmSync(repositoryDirectory, { recursive: true, force: true }))
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-C",
+        repositoryDirectory,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "core.hooksPath=" + join(repositoryDirectory, "no-hooks"),
+        ...args,
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    ).trim()
+  git("init", "--quiet", "--object-format=sha1")
+  mkdirSync(join(repositoryDirectory, ".github"))
+  writeFileSync(join(repositoryDirectory, ".github", "README"), "same tracked bytes\n")
+  git("add", ".")
+  git("commit", "--quiet", "-m", "H")
+  const harnessSha = git("rev-parse", "HEAD")
+  const separate = ({ assets, ...identity }) => identity
+  const baseline = release(1)
+  const candidate = release(2)
+  const pin = join(repositoryDirectory, ".github", "production-acceptance")
+  mkdirSync(pin)
+  writeFileSync(
+    join(pin, candidate.tag + ".json"),
+    JSON.stringify({
+      base: {
+        releaseId: baseline.releaseId,
+        sourceSha: baseline.sourceSha,
+        tag: baseline.tag,
+        tagObjectSha: baseline.tagObjectSha,
+      },
+      harnessSha,
+      schema: 1,
+      tag: candidate.tag,
+    }) + "\n",
+  )
+  if (badTree)
+    writeFileSync(join(repositoryDirectory, ".github", "README"), "changed tracked bytes\n")
+  git("add", ".")
+  git("commit", "--quiet", "-m", "C")
+  candidate.sourceSha = git("rev-parse", "HEAD")
+  const publication = { workflowId: 87, runId: 93, runAttempt: 1 }
+  const repo = { id: 11, full_name: project }
+  const expected = {
+    repositoryId: repo.id,
+    baseline: separate(baseline),
+    candidate: separate(candidate),
+    harnessRef: chosenHarnessRef,
+    harnessSha,
+    publication,
+    runs: {
+      install: { runId: 51, runAttempt: 2, workflowId: 71 },
+      updater: { runId: 52, runAttempt: 1, workflowId: 72 },
+    },
+  }
+  const manifest = {
+    schemaVersion: 1,
+    repository: project,
+    tag: candidate.tag,
+    version: candidate.tag.slice(1),
+    provenance: {
+      sourceSha: candidate.sourceSha,
+      releaseId: candidate.releaseId,
+      buildRunId: publication.runId,
+      buildRunAttempt: publication.runAttempt,
+    },
+  }
+  changeManifest(manifest)
+  const manifestBody = Buffer.from(JSON.stringify(manifest) + "\n")
+  const manifestPin = candidate.assets.find(
+    (asset) => asset.name === "release-assets-manifest.json",
+  )
+  manifestPin.bytes = manifestBody.length
+  manifestPin.sha256 = createHash("sha256").update(manifestBody).digest("hex")
+  const wrap = (pin, prerelease) => ({
+    release: {
+      url: `https://api.github.com/repos/${project}/releases/${pin.releaseId}`,
+      id: pin.releaseId,
+      tag_name: pin.tag,
+      target_commitish: pin.sourceSha,
+      immutable: true,
+      draft: false,
+      prerelease,
+      published_at: "2026-12-01T10:00:00Z",
+      assets: pin.assets.map(({ bytes, sha256, ...asset }) => ({
+        ...asset,
+        url: `https://api.github.com/repos/${project}/releases/assets/${asset.id}`,
+        size: bytes,
+        digest: `sha256:${sha256}`,
+        content_type: "application/json",
+        state: "uploaded",
+      })),
+    },
+    ref: { ref: `refs/tags/${pin.tag}`, object: { type: "tag", sha: pin.tagObjectSha } },
+    tag: {
+      sha: pin.tagObjectSha,
+      tag: pin.tag,
+      object: { type: "commit", sha: pin.sourceSha },
+      verification: { verified: true, reason: "valid" },
+    },
+  })
+  const stable = wrap(baseline, false)
+  const source = {
+    repository: repo,
+    baseline: stable,
+    candidate: wrap(candidate, true),
+    latest: { ...stable.release },
+    candidateMain: { status: "ahead", merge_base_commit: { sha: candidate.sourceSha } },
+    harness: {
+      ref: expected.harnessRef,
+      sourceSha: harnessSha,
+      commit: { sha: harnessSha, commit: { verification: { verified: true, reason: "valid" } } },
+    },
+  }
+  const buildPath = ".github/workflows/release-artifacts.yml"
+  const original = {
+    run: {
+      ...success,
+      id: publication.runId,
+      run_attempt: publication.runAttempt,
+      workflow_id: publication.workflowId,
+      event: "push",
+      head_sha: candidate.sourceSha,
+      head_branch: candidate.tag,
+      path: `${buildPath}@${candidate.tag}`,
+      repository: repo,
+      head_repository: repo,
+    },
+    jobs: [
+      {
+        ...success,
+        id: 385,
+        name: "Publish public candidate prerelease",
+        run_id: publication.runId,
+        run_attempt: publication.runAttempt,
+        head_sha: candidate.sourceSha,
+        steps: [
+          { ...success, name: "Verify release assets and upload manifest", number: 7 },
+          { ...success, name: "Publish release after all platform uploads", number: 8 },
+        ],
+      },
+    ],
+    origin: {
+      repository: project,
+      repositoryId: repo.id,
+      gitRef: `refs/tags/${candidate.tag}`,
+      gitSha: candidate.sourceSha,
+      tagObjectSha: candidate.tagObjectSha,
+      workflowRef: `${project}/${buildPath}@refs/tags/${candidate.tag}`,
+      workflowSha: candidate.sourceSha,
+      releaseId: candidate.releaseId,
+      runId: publication.runId,
+      runAttempt: publication.runAttempt,
+      assetId: manifestPin.id,
+      readbackDigest: `sha256:${manifestPin.sha256}`,
+    },
+  }
+  const { transport, calls, routes } = futureFixture(chosenHarnessRef, undefined, {
+    ...expected,
+    baseline,
+    candidate: {
+      ...candidate,
+      buildRunId: publication.runId,
+      buildRunAttempt: publication.runAttempt,
+    },
+  })
+  const attempt = `${api}/runs/${publication.runId}/attempts/${publication.runAttempt}`
+  const log = `${api}/jobs/385/steps/7/logs`
+  const location = `https://${storage}/original-upload-step?temporary=synthetic`
+  const assetUrl = `https://api.github.com/repos/${project}/releases/assets/${manifestPin.id}`
+  const repoRoute = `/repos/${project}`
+  const repositoryUrl = `https://api.github.com${repoRoute}`
+  const currentUrl = `${api}/runs/${publication.runId}`
+  const approvalsUrl = `${currentUrl}/approvals`
+  const owner = { id: 652, login: "Omnividente", type: "User" }
+  const approval = {
+    user: owner,
+    state: "approved",
+    environments: [{ id: 19401832476, name: "production-release" }],
+    comment: productionApprovalComment({
+      tag: candidate.tag,
+      sourceSha: candidate.sourceSha,
+      baseline,
+      harnessSha,
+      harnessRef: approved,
+    }),
+  }
+  routes.set(repositoryUrl, () => Response.json({ ...repo, private: false, owner }))
+  routes.set(currentUrl, () => Response.json(original.run))
+  routes.set(approvalsUrl, () => Response.json([approval]))
+  routes.set(attempt, () => Response.json(original.run))
+  routes.set(attempt + "/jobs?per_page=100&page=1", () =>
+    Response.json({ total_count: original.jobs.length, jobs: original.jobs }),
+  )
+  routes.set(log, () => new Response(null, { status: 302, headers: { location } }))
+  routes.set(
+    location,
+    () =>
+      new Response(
+        original.origin
+          ? `2026-12-19T13:45:02.7281934Z OMP_ORIGINAL_PUBLICATION_V1 ${JSON.stringify(original.origin)}\r\n`
+          : "no marker",
+      ),
+  )
+  routes.set(assetUrl, () => new Response(manifestBody))
+  const steps = []
+  const adapters = {
+    async readReleaseSource(lookup) {
+      steps.push("source")
+      const { publication: _publication, runs: _runs, ...sourcePins } = expected
+      assert.deepEqual(lookup, sourcePins)
+      return source
+    },
+    smokeTransport: {
+      ...transport,
+      async requestJson(path) {
+        const currentPath = `${repoRoute}/actions/runs/${publication.runId}`
+        const label =
+          path === repoRoute || path === currentPath || path === currentPath + "/approvals"
+            ? "approval"
+            : path.includes(`/runs/${publication.runId}/attempts/`)
+              ? "original"
+              : "smoke"
+        if (steps.at(-1) !== label) steps.push(label)
+        return transport.requestJson(path)
+      },
+      async readStepLog(path, options) {
+        if (path.includes("/jobs/385/")) steps.push("origin-log")
+        return transport.readStepLog(path, options)
+      },
+      async readPublishedManifestAsset(pin) {
+        steps.push("manifest")
+        assert.deepEqual(pin, {
+          repositoryId: repo.id,
+          releaseId: candidate.releaseId,
+          assetId: manifestPin.id,
+          maxBytes: manifestPin.bytes,
+          digest: `sha256:${manifestPin.sha256}`,
+        })
+        return transport.readPublishedManifestAsset(pin)
+      },
+    },
+  }
+  return {
+    accept: () => collectFuturePromotionAcceptance(repositoryDirectory, expected, adapters),
+    expected,
+    repositoryDirectory,
+    source,
+    original,
+    adapters,
+    routes,
+    assetUrl,
+    currentUrl,
+    approvalsUrl,
+    approval,
+    location,
+    log,
+    calls,
+    steps,
+  }
+}
+
+test("future promotion composition binds source, original publication and readback before collecting five roles", async (t) => {
+  const f = promotionFixture(t)
+  f.source.candidate.release.target_commitish = "main"
+  const proof = await f.accept()
+  assert.deepEqual(f.steps, ["source", "original", "origin-log", "approval", "manifest", "smoke"])
+  assert.equal(proof.receipts.length, 5)
+  assert(f.calls.some(({ url }) => url === f.log))
+  assert(!f.calls.find(({ url }) => url === f.location).options.headers.authorization)
+  assert.equal(
+    f.calls.find(({ url }) => url === f.assetUrl).options.headers.accept,
+    "application/octet-stream",
+  )
+  assert(
+    proof.receipts.every(
+      (receipt) =>
+        receipt.schemaVersion === 2 &&
+        receipt.candidate.buildRunAttempt === 1 &&
+        receipt.candidate.sourceSha === f.expected.candidate.sourceSha,
+    ),
+  )
+  assert(
+    f.calls.every(({ options, url }) => options.method === "GET" && !url.includes("filter=latest")),
+  )
+})
+
+test("future promotion composition rejects bad pins before issuing any read, and a bad C tree before build evidence", async (t) => {
+  const f = promotionFixture(t, { badTree: true })
+  await assert.rejects(f.accept(), /another Git entry changed/)
+  assert.deepEqual(f.steps, ["source"])
+  f.steps.length = 0
+  f.expected.harnessRef = "unqualified"
+  await assert.rejects(f.accept(), /fully qualified production harness ref/)
+  assert.deepEqual(f.steps, [])
+  assert.equal(f.calls.length, 0)
+})
+
+for (const [label, change, error, expectedSteps] of [
+  ["advanced Latest", (f) => f.source.latest.id++, /Latest/, ["source"]],
+  [
+    "retargeted signed tag",
+    (f) => (f.source.candidate.tag.object.sha = f.expected.harnessSha),
+    /signed tag/,
+    ["source"],
+  ],
+  [
+    "wrong H source",
+    (f) => (f.source.harness.sourceSha = f.expected.candidate.sourceSha),
+    /harness source/,
+    ["source"],
+  ],
+  [
+    "source not on main",
+    (f) => (f.source.candidateMain.status = "diverged"),
+    /ancestry/,
+    ["source"],
+  ],
+  [
+    "latest rerun in place of original",
+    (f) => f.original.run.run_attempt++,
+    /original successful publication workflow attempt/,
+    ["source", "original"],
+  ],
+  [
+    "job from wrong attempt",
+    (f) => f.original.jobs[0].run_attempt++,
+    /original successful publication job/,
+    ["source", "original"],
+  ],
+  [
+    "reconciliation instead of actual publish",
+    (f) => (f.original.jobs[0].steps[1].conclusion = "skipped"),
+    /upload\/publish step/,
+    ["source", "original"],
+  ],
+  [
+    "missing authenticated origin",
+    (f) => delete f.original.origin,
+    /original publication marker/,
+    ["source", "original", "origin-log"],
+  ],
+  [
+    "same-name branch origin",
+    (f) =>
+      (f.original.origin.workflowRef = f.original.origin.workflowRef.replace(
+        "@refs/tags/",
+        "@refs/heads/",
+      )),
+    /original publication marker/,
+    ["source", "original", "origin-log"],
+  ],
+  [
+    "origin claims a later attempt",
+    (f) => f.original.origin.runAttempt++,
+    /tagged workflow context/,
+    ["source", "original", "origin-log"],
+  ],
+  [
+    "the marker exists only on a different step",
+    (f) => f.routes.set(f.log, () => new Response(null, { status: 404 })),
+    /signed download redirect/,
+    ["source", "original", "origin-log"],
+  ],
+  [
+    "replaced manifest with same bytes but new ID",
+    (f) => {
+      const asset = f.source.candidate.release.assets.find(
+        ({ name }) => name === "release-assets-manifest.json",
+      )
+      asset.id++
+      asset.url = `https://api.github.com/repos/${project}/releases/assets/${asset.id}`
+    },
+    /pinned bounded manifest asset/,
+    ["source", "original", "origin-log", "approval"],
+  ],
+  [
+    "corrupt readback despite same ID and size",
+    (f) => {
+      const original = f.routes.get(f.assetUrl)
+      f.routes.set(
+        f.assetUrl,
+        async () => new Response(Buffer.alloc((await original().arrayBuffer()).byteLength, 65)),
+      )
+    },
+    /asset bytes do not match/,
+    ["source", "original", "origin-log", "approval", "manifest"],
+  ],
+]) {
+  test(`future promotion composition refuses ${label} before subsequent reads`, async (t) => {
+    const f = promotionFixture(t)
+    change(f)
+    await assert.rejects(f.accept(), error)
+    assert.deepEqual(f.steps, expectedSteps)
+    assert(
+      !f.calls.some(
+        ({ url }) => url.startsWith(`${api}/runs/51`) || url.startsWith(`${api}/runs/52`),
+      ),
+    )
+  })
+}
+
+test("published manifest without original provenance still fails the future composition", async (t) => {
+  const f = promotionFixture(t, { changeManifest: (manifest) => delete manifest.provenance })
+  await assert.rejects(f.accept(), /original publication attempt/)
+  assert.deepEqual(f.steps, ["source", "original", "origin-log", "approval", "manifest"])
+  assert(
+    !f.calls.some(
+      ({ url }) => url.startsWith(`${api}/runs/51`) || url.startsWith(`${api}/runs/52`),
+    ),
+  )
+})
+
+test("the authentic manifest bytes cannot point to a later attempt", async (t) => {
+  const f = promotionFixture(t, {
+    changeManifest: (manifest) => manifest.provenance.buildRunAttempt++,
+  })
+  await assert.rejects(f.accept(), /original publication attempt/)
+  assert.deepEqual(f.steps, ["source", "original", "origin-log", "approval", "manifest"])
+  assert(
+    !f.calls.some(
+      ({ url }) => url.startsWith(`${api}/runs/51`) || url.startsWith(`${api}/runs/52`),
+    ),
+  )
+})
+
+test("the future promotion reader rejects a rerun pin before contacting any provider", async (t) => {
+  const f = promotionFixture(t)
+  f.expected.publication.runAttempt = 2
+  await assert.rejects(f.accept(), /workflow pins/)
+  assert.deepEqual(f.steps, [])
+  assert.equal(f.calls.length, 0)
+})
+
+test("matching native v2 receipts at a same-SHA alternate H ref cannot replace the original approval", async (t) => {
+  const f = promotionFixture(t, { chosenHarnessRef: `refs/heads/${harnessName}` })
+  await assert.rejects(f.accept(), /harness ref differs from the original protected approval/)
+  assert.deepEqual(f.steps, ["source", "original", "origin-log", "approval"])
+  assert(
+    !f.calls.some(
+      ({ url }) =>
+        url === f.assetUrl || url.startsWith(`${api}/runs/51`) || url.startsWith(`${api}/runs/52`),
+    ),
+  )
+})
+
+test("native adapter can derive the sole approved full H ref and exact C object before any receipts exist", async (t) => {
+  const f = promotionFixture(t)
+  const { harnessRef: submitted, runs: _runs, ...pins } = f.expected
+  const proof = await readOriginalPublicationBinding(pins, f.adapters.smokeTransport)
+  assert.equal(proof.harnessRef, submitted)
+  assert.equal(proof.harnessSha, pins.harnessSha)
+  assert.equal(proof.candidate.tagObjectSha, pins.candidate.tagObjectSha)
+  assert.equal(proof.manifest.tagObjectSha, pins.candidate.tagObjectSha)
+  assert.equal(proof.candidate.buildRunId, pins.publication.runId)
+  assert.deepEqual(f.steps, ["original", "origin-log", "approval"])
+})
+
+test("exact attempt-1 origin cannot reuse run-scoped approval after a newer run attempt", async (t) => {
+  const f = promotionFixture(t)
+  f.routes.set(f.currentUrl, () => Response.json({ ...f.original.run, run_attempt: 2 }))
+  await assert.rejects(f.accept(), /no longer the successful first attempt/)
+  assert.deepEqual(f.steps, ["source", "original", "origin-log", "approval"])
+  assert(!f.calls.some(({ url }) => url === f.approvalsUrl || url === f.assetUrl))
+})
+
+function stableFixture(t) {
+  const f = promotionFixture(t)
+  const { expected: pins, routes, source, repositoryDirectory: dir } = f
+  const p = `https://api.github.com/repos/${project}`
+  const hName = harnessName
+  const hTagObject = hex(13, 40)
+  const stableWorkflow = ".github/workflows/promote-release.yml"
+  const stableRunId = 106
+  const stableWorkflowId = 108
+  const stableRunUrl = `${api}/runs/${stableRunId}`
+  const repo = { id: pins.repositoryId, full_name: project }
+  const exactTag = pins.candidate.tag
+  const tag = source.candidate.tag
+  const sha = pins.candidate.sourceSha
+  const run = {
+    ...success,
+    id: stableRunId,
+    run_attempt: 1,
+    workflow_id: stableWorkflowId,
+    event: "workflow_dispatch",
+    head_sha: sha,
+    head_branch: exactTag,
+    path: stableWorkflow,
+    repository: repo,
+    head_repository: repo,
+  }
+  const review = {
+    user: f.approval.user,
+    state: "approved",
+    environments: f.approval.environments,
+    comment: productionStableApprovalComment(pins),
+  }
+  const workflow = (filename, id) =>
+    routes.set(`${api}/workflows/${filename}`, () =>
+      Response.json({
+        id,
+        path: `.github/workflows/${filename}`,
+      }),
+    )
+  workflow("promote-release.yml", stableWorkflowId)
+  workflow("release-artifacts.yml", pins.publication.workflowId)
+  workflow("production-install-smoke.yml", pins.runs.install.workflowId)
+  workflow("production-updater-smoke.yml", pins.runs.updater.workflowId)
+  routes.set(stableRunUrl, () => Response.json(run))
+  routes.set(stableRunUrl + "/approvals", () => Response.json([review]))
+  routes.set(p + "/releases/latest", () => Response.json(source.baseline.release))
+  routes.set(p + `/compare/${sha}...main`, () => Response.json(source.candidateMain))
+  routes.set(p + "/commits/" + pins.harnessSha, () => Response.json(source.harness.commit))
+  for (const role of ["baseline", "candidate"]) {
+    const current = source[role]
+    routes.set(p + "/releases/" + pins[role].releaseId, () => Response.json(current.release))
+    routes.set(p + "/releases/tags/" + pins[role].tag, () => Response.json(current.release))
+    routes.set(p + "/git/ref/tags/" + pins[role].tag, () => Response.json(current.ref))
+    routes.set(p + "/git/tags/" + pins[role].tagObjectSha, () => Response.json(current.tag))
+  }
+  routes.set(p + "/git/ref/tags/" + hName, () =>
+    Response.json({
+      ref: pins.harnessRef,
+      object: { type: "tag", sha: hTagObject },
+    }),
+  )
+  routes.set(p + "/git/tags/" + hTagObject, () =>
+    Response.json({
+      sha: hTagObject,
+      tag: hName,
+      object: { type: "commit", sha: pins.harnessSha },
+      verification: { verified: true, reason: "valid" },
+    }),
+  )
+  routes.set(p + "/git/ref/heads/" + hName, () => new Response(null, { status: 404 }))
+  const fixtureManifest = routes.get(f.assetUrl)
+  const manifestURL = `https://${productionDeliveryHosts.manifest[0]}/immutable?temporary=synthetic`
+  routes.set(
+    f.assetUrl,
+    () => new Response(null, { status: 302, headers: { location: manifestURL } }),
+  )
+  routes.set(manifestURL, fixtureManifest)
+  const temp = mkdtempSync(join(tmpdir(), "omp-stable-runner-"))
+  t.after(() => rmSync(temp, { recursive: true, force: true }))
+  writeFileSync(join(temp, "release-tag-object.json"), JSON.stringify(tag))
+  const env = {
+    GITHUB_ACTIONS: "true",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_JOB: "promote",
+    RUNNER_ENVIRONMENT: "github-hosted",
+    GITHUB_REPOSITORY: project,
+    GITHUB_REPOSITORY_ID: String(repo.id),
+    RELEASE_TAG: exactTag,
+    RELEASE_SHA: sha,
+    EXPECTED_RELEASE_ID: String(pins.candidate.releaseId),
+    LIVE_C_TAG_OBJECT: pins.candidate.tagObjectSha,
+    GITHUB_SHA: sha,
+    GITHUB_WORKFLOW_SHA: sha,
+    GITHUB_REF: `refs/tags/${exactTag}`,
+    GITHUB_WORKFLOW_REF: `${project}/${stableWorkflow}@refs/tags/${exactTag}`,
+    GITHUB_RUN_ID: String(stableRunId),
+    GITHUB_RUN_ATTEMPT: "1",
+    RUNNER_TEMP: temp,
+    GH_TOKEN: "SYNTHETIC_GH_ONLY",
+  }
+  const reads = []
+  const patches = []
+  const config = { wrongStepHost: false, changeLatestAfterNative: false, dropReceipt: false }
+  const adapter = {
+    loadHarness(path, commit) {
+      assert.equal(path, dir)
+      assert.equal(commit, pins.harnessSha)
+    },
+    async fetchImpl(value, options) {
+      const url = new URL(value)
+      reads.push(url)
+      assert.equal(options.method, "GET")
+      const key = url.href
+      let route = routes.get(key)
+      if (url.origin === "https://api.github.com") {
+        assert.equal(options.headers.authorization, "Bearer SYNTHETIC_GH_ONLY")
+      } else {
+        assert.deepEqual(options.headers, { "accept-encoding": "identity" })
+        if (!route) route = routes.get(`https://${storage}${url.pathname}${url.search}`)
+      }
+      if (config.dropReceipt && url.pathname.endsWith("/artifacts/705/zip"))
+        return new Response(null, { status: 410 })
+      if (
+        config.changeLatestAfterNative &&
+        url.pathname.endsWith("/releases/latest") &&
+        reads.some((prior) => prior.pathname === "/artifact-705")
+      )
+        return Response.json({ ...source.baseline.release, id: 700 })
+      assert(route, `unconfigured fixture ${url.pathname}`)
+      const fetched = await route()
+      const redirect = fetched.headers.get("location")
+      if (!redirect?.startsWith(`https://${storage}/`)) return fetched
+      const host =
+        url.pathname.endsWith("/logs") && !config.wrongStepHost
+          ? productionDeliveryHosts.step[0]
+          : productionDeliveryHosts.archive[0]
+      return new Response(null, {
+        status: fetched.status,
+        headers: { location: redirect.replace(storage, host) },
+      })
+    },
+  }
+  return {
+    ...f,
+    env,
+    adapter,
+    config,
+    reads,
+    review,
+    run,
+    patches,
+    async promotion() {
+      const result = await requireFutureStablePromotion(dir, env, adapter)
+      // The workflow's sole mutation is deliberately represented by a spy;
+      // all provider operations above, including the actual five-role reader, are real code.
+      patches.push(env.EXPECTED_RELEASE_ID)
+      return result
+    },
+  }
+}
+
+test("protected future Stable gate verifies the exact original and all five receipts before allowing one mock PATCH", async (t) => {
+  const f = stableFixture(t)
+  assert.equal(await f.promotion(), true)
+  assert.deepEqual(f.patches, [String(f.expected.candidate.releaseId)])
+  assert.equal(f.reads.filter(({ pathname }) => /^\/artifact-[0-9]+$/.test(pathname)).length, 5)
+  assert(f.reads.some(({ hostname }) => hostname === productionDeliveryHosts.manifest[0]))
+  assert(f.reads.some(({ hostname }) => hostname === productionDeliveryHosts.step[0]))
+})
+
+test("legacy Stable gate does not request the provider or change the mock PATCH", async (t) => {
+  const f = stableFixture(t)
+  f.env.RELEASE_TAG = "v0.11.6" // No committed opt-in at the selected tag.
+  delete f.env.GH_TOKEN
+  assert.equal(await f.promotion(), false)
+  assert.equal(f.reads.length, 0)
+  assert.deepEqual(f.patches, [String(f.expected.candidate.releaseId)])
+})
+
+for (const [label, change, error] of [
+  ["missing Stable comment", (f) => (f.review.comment = ""), /missing exact protected/],
+  [
+    "replayed prerelease approval",
+    (f) => (f.review.comment = f.approval.comment),
+    /mismatched or duplicate/,
+  ],
+  [
+    "replayed approval at a later Stable attempt",
+    (f) => (f.env.GITHUB_RUN_ATTEMPT = "2"),
+    /wrong hosted protected Stable/,
+  ],
+  [
+    "replaced signed tag object with same C",
+    (f) => (f.env.LIVE_C_TAG_OBJECT = hex(19, 40)),
+    /signed candidate tag object changed/,
+  ],
+  [
+    "archive host substituted for step log host",
+    (f) => (f.config.wrongStepHost = true),
+    /redirect host or URL is not approved/,
+  ],
+  [
+    "one missing verified native receipt",
+    (f) => (f.config.dropReceipt = true),
+    /signed download redirect/,
+  ],
+  [
+    "changed Latest after evidence downloads",
+    (f) => (f.config.changeLatestAfterNative = true),
+    /Latest is not the exact frozen/,
+  ],
+]) {
+  test(`future Stable gate refuses ${label} before mock PATCH`, async (t) => {
+    const f = stableFixture(t)
+    change(f)
+    await assert.rejects(f.promotion(), error)
+    assert.equal(f.patches.length, 0)
+  })
+}
+
+test("the actual Stable Bash step invokes the real configured reader before its sole PATCH", async (t) => {
+  const f = stableFixture(t)
+  const replies = {}
+  // Record only synthetic fixture responses (including synthetic receipt ZIPs).
+  // Hosted credentials, URLs and bytes are never needed by this checker.
+  await requireFutureStablePromotion(f.repositoryDirectory, f.env, {
+    ...f.adapter,
+    async fetchImpl(value, options) {
+      const response = await f.adapter.fetchImpl(value, options)
+      replies[new URL(value).href] = {
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        bytes: Buffer.from(await response.clone().arrayBuffer()).toString("base64"),
+      }
+      return response
+    },
+  })
+  const temp = f.env.RUNNER_TEMP
+  const responses = join(temp, "synthetic-responses.json")
+  writeFileSync(responses, JSON.stringify(replies))
+  const preload = join(temp, "deny-real-network.mjs")
+  writeFileSync(
+    preload,
+    `
+    import { readFileSync } from 'node:fs'
+    const replies=JSON.parse(readFileSync(process.env.TEST_RESPONSES))
+    globalThis.fetch=async (url, opts) => {
+      const reply=replies[new URL(url).href]
+      if (!reply || opts.method!=='GET') throw Error('unexpected network request')
+      return new Response(Buffer.from(reply.bytes,'base64'), {status:reply.status,headers:reply.headers})
+    }
+  `,
+  )
+  const workflow = readFileSync(
+    new URL("../workflows/promote-release.yml", import.meta.url),
+    "utf8",
+  )
+  const step = workflow
+    .split("      - name: Promote release to stable\n")[1]
+    .split("      - name: Verify latest release endpoint\n")[0]
+    .split("        run: |\n")[1]
+    .replace(/^ {10}/gm, "")
+  // Model actions/checkout's depth: 1. H must be absent until the real
+  // signed-object loader requests exactly H without changing C's HEAD.
+  const checkout = join(temp, "depth-one-c")
+  execFileSync("git", [
+    "clone",
+    "--quiet",
+    "--depth=1",
+    pathToFileURL(f.repositoryDirectory).href,
+    checkout,
+  ])
+  const gitAtC = (...args) =>
+    execFileSync("git", ["-C", checkout, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim()
+  assert.equal(gitAtC("rev-parse", "HEAD"), f.expected.candidate.sourceSha)
+  assert.equal(gitAtC("rev-parse", "--is-shallow-repository"), "true")
+  assert.throws(() => gitAtC("cat-file", "-t", f.expected.harnessSha))
+  const scripts = fileURLToPath(new URL(".", import.meta.url))
+  cpSync(scripts, join(checkout, ".github", "scripts"), { recursive: true })
+  const bin = join(temp, "bin")
+  mkdirSync(bin)
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim()
+  const shim = (name, script) =>
+    writeFileSync(join(bin, name), "#!/bin/sh\nset -eu\n" + script, { mode: 0o700 })
+  shim(
+    "git",
+    `
+    if [ "\${1:-}" = ls-remote ]; then
+      printf '%s\\trefs/tags/%s\\n%s\\trefs/tags/%s^{}\\n' "$LIVE_C_TAG_OBJECT" "$RELEASE_TAG" "$RELEASE_SHA" "$RELEASE_TAG"
+    elif [ "\${15:-}" = fetch ]; then
+      [ "\${16:-}" = --no-tags ]
+      [ "\${17:-}" = --no-write-fetch-head ]
+      [ "\${18:-}" = --depth=1 ]
+      [ "\${19:-}" = "https://github.com/Omnividente/omp-desktop.git" ]
+      [ "\${20:-}" = '${f.expected.harnessSha}' ]
+      [ "\$#" = 20 ]
+      # Only the test endpoint is substituted. Git resolves and stores the
+      # genuine exact H object using the production fetch arguments.
+      exec '${realGit}' -C '${checkout}' fetch --no-tags --no-write-fetch-head --depth=1 '${pathToFileURL(f.repositoryDirectory).href}' '${f.expected.harnessSha}'
+    else
+      exec '${realGit}' "$@"
+    fi
+  `,
+  )
+  shim(
+    "node",
+    `
+    if [ "\${1:-}" = .github/scripts/verify-release-assets.mjs ]; then exit 0; fi
+    exec '${process.execPath}' "$@"
+  `,
+  )
+  shim(
+    "gh",
+    `
+    case "$1/$2" in
+      api/--method)
+        [ "$3" = PATCH ]
+        [ "$4" = "repos/Omnividente/omp-desktop/releases/$EXPECTED_RELEASE_ID" ]
+        printf '%s\\n' "$*" >> "$TEST_PATCH"
+        ;;
+      api/*/status) printf 'success\\n' ;;
+      api/*/releases/*) printf '{"id":%s}\\n' "$EXPECTED_RELEASE_ID" ;;
+      release/download) ;;
+      *) exit 88 ;;
+    esac
+  `,
+  )
+  writeFileSync(join(temp, "release-id"), f.env.EXPECTED_RELEASE_ID + "\n")
+  writeFileSync(join(temp, "release-tag-sha"), f.env.RELEASE_SHA + "\n")
+  const command = (patchPath) =>
+    execFileSync("bash", ["-c", step], {
+      cwd: checkout,
+      env: {
+        ...process.env,
+        ...f.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        TEST_RESPONSES: responses,
+        TEST_PATCH: patchPath,
+        NODE_OPTIONS: "--import " + pathToFileURL(preload).href,
+      },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+  const positive = join(temp, "permitted-mock-patch")
+  command(positive)
+  assert.equal(gitAtC("cat-file", "-t", f.expected.harnessSha), "commit")
+  assert.equal(gitAtC("rev-parse", "HEAD"), f.expected.candidate.sourceSha)
+  assert.throws(() => readFileSync(join(checkout, ".git", "FETCH_HEAD")), { code: "ENOENT" })
+  assert.equal(readFileSync(positive, "utf8").trim().split("\n").length, 1)
+  assert.match(readFileSync(positive, "utf8"), /make_latest=true/)
+
+  // Replay a Pre-release approval at the Stable route. It is not a Stable approval.
+  const stableApprovals = Object.keys(replies).find((url) =>
+    url.endsWith(`/runs/${f.env.GITHUB_RUN_ID}/approvals`),
+  )
+  const wrong = [{ ...f.review, comment: f.approval.comment }]
+  replies[stableApprovals].bytes = Buffer.from(JSON.stringify(wrong)).toString("base64")
+  writeFileSync(responses, JSON.stringify(replies))
+  const denied = join(temp, "denied-mock-patch")
+  assert.throws(() => command(denied), {
+    status: 1,
+    stderr: /mismatched or duplicate protected approval/,
+  })
+  assert.throws(() => readFileSync(denied), { code: "ENOENT" })
 })

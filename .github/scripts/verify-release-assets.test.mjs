@@ -30,6 +30,8 @@ import {
   downloadUploadedManifest,
   draftPublicationProvenance,
   manifestUploadId,
+  parseOriginalPublicationMarker,
+  recordFutureManifestUpload,
   verifiedDraftDigest,
 } from "./release-publication-provenance.mjs"
 
@@ -915,6 +917,140 @@ describe("release publication manifest provenance", () => {
     ]
     return bytes
   }
+
+  function futureFixture() {
+    const f = fixture()
+    // The existing tag is authoritative even when target_commitish stores an unrelated SHA.
+    f.metadata.target_commitish = "b".repeat(40)
+    Object.assign(f.env, {
+      GITHUB_JOB: "publish-release",
+      RUNNER_ENVIRONMENT: "github-hosted",
+      GITHUB_REPOSITORY_ID: "13",
+    })
+    const sha = "e".repeat(40)
+    const tagEvidence = {
+      ref: { ref: f.env.GITHUB_REF, object: { type: "tag", sha } },
+      object: {
+        sha,
+        tag: f.env.RELEASE_TAG,
+        object: { type: "commit", sha: f.env.GITHUB_SHA },
+        verification: { verified: true, reason: "valid" },
+      },
+    }
+    f.manifest.provenance = draftPublicationProvenance(f.env, f.metadata, tagEvidence)
+    return { ...f, tagEvidence, bytes: asUpload(f) }
+  }
+
+  it("emits the exact origin marker only after fixed-ID draft readback, retaining original bytes and tag", async () => {
+    const f = futureFixture()
+    const requests = []
+    const location = "https://release-assets.githubusercontent.com/private-path?temporary=synthetic"
+    const line = await recordFutureManifestUpload(
+      f.bytes,
+      f.env,
+      f.metadata,
+      f.tagEvidence,
+      async (url, opts) => {
+        requests.push({ url, opts })
+        return requests.length === 1
+          ? new Response(null, { status: 302, headers: { location } })
+          : new Response(f.bytes)
+      },
+    )
+    assert.deepEqual(
+      requests.map(({ url }) => url),
+      ["https://api.github.com/repos/Omnividente/omp-desktop/releases/assets/33", location],
+    )
+    assert(!requests[1].opts.headers?.Authorization)
+    assert(!line.includes("synthetic") && !line.includes("\n"))
+    const record = parseOriginalPublicationMarker(
+      Buffer.from(`2026-12-19T13:45:02.7281934Z ${line}\r\n`),
+    )
+    assert.deepEqual(record, {
+      repository: f.env.GITHUB_REPOSITORY,
+      repositoryId: 13,
+      gitRef: f.env.GITHUB_REF,
+      gitSha: f.env.GITHUB_SHA,
+      tagObjectSha: f.tagEvidence.object.sha,
+      workflowRef: f.env.GITHUB_WORKFLOW_REF,
+      workflowSha: f.env.GITHUB_WORKFLOW_SHA,
+      releaseId: 654,
+      runId: 543,
+      runAttempt: 1,
+      assetId: 33,
+      readbackDigest: `sha256:${hash(f.bytes)}`,
+    })
+    f.metadata.draft = false
+    f.metadata.published_at = "2026-12-19T00:00:00Z"
+    assert.throws(
+      () =>
+        assertManifestReadback(f.bytes, record.readbackDigest, f.env, f.metadata, {
+          draft: false,
+          tagEvidence: f.tagEvidence,
+        }),
+      /not immutable/,
+    )
+    f.metadata.immutable = true
+    assert.deepEqual(
+      assertManifestReadback(f.bytes, record.readbackDigest, f.env, f.metadata, {
+        draft: false,
+        tagEvidence: f.tagEvidence,
+      }),
+      f.original,
+    )
+    for (const invalid of [
+      `echo '${line}'`,
+      line + "\n" + line,
+      line.replace('"assetId":33', '"assetId":34,"assetId":33'),
+      line.replace('"repositoryId":13', '"repositoryId":13,"unknown":true'),
+      line + " ",
+      line + " ".repeat(64 * 1024),
+    ])
+      assert.throws(() => parseOriginalPublicationMarker(Buffer.from(invalid)))
+  })
+
+  it("refuses manifest provenance from tampered bytes, wrong fixed ID, or unsigned/ref-swapped source", async () => {
+    const f = futureFixture()
+    const good = structuredClone(f.tagEvidence)
+    const file = Buffer.from(f.bytes)
+    file[0] = 65
+    await assert.rejects(
+      () =>
+        recordFutureManifestUpload(
+          f.bytes,
+          f.env,
+          f.metadata,
+          good,
+          async () => new Response(file),
+        ),
+      /differs/,
+    )
+    const noRequest = async () => {
+      throw new Error("unexpected resource use")
+    }
+    f.env.GITHUB_RUN_ATTEMPT = "2"
+    await assert.rejects(
+      () => recordFutureManifestUpload(f.bytes, f.env, f.metadata, good, noRequest),
+      /first run attempt/,
+    )
+    f.env.GITHUB_RUN_ATTEMPT = "1"
+    f.env.MANIFEST_ASSET_ID = "34"
+    await assert.rejects(
+      () => recordFutureManifestUpload(f.bytes, f.env, f.metadata, good, noRequest),
+      /pinned bounded/,
+    )
+    f.env.MANIFEST_ASSET_ID = "33"
+    f.tagEvidence.object.verification.verified = false
+    await assert.rejects(
+      () => recordFutureManifestUpload(f.bytes, f.env, f.metadata, f.tagEvidence, noRequest),
+      /verified signed release tag/,
+    )
+    f.env.GITHUB_REF = f.env.GITHUB_REF.replace("/tags/", "/heads/")
+    await assert.rejects(
+      () => recordFutureManifestUpload(f.bytes, f.env, f.metadata, good, noRequest),
+      /exact tagged release workflow/,
+    )
+  })
 
   it("binds freshly uploaded manifest bytes to the exact selected draft and publication context", () => {
     const f = fixture()

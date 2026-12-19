@@ -99,12 +99,11 @@ function matchTrees(pins, h, c, body) {
 export function checkFutureSourceInventories(pins, harnessListing, candidateListing, pinBytes) {
   matchTrees(pins, entries(harnessListing), entries(candidateListing), pinBytes)
 }
-export function requireFutureSourceBinding(repositoryDirectory, pins) {
-  const { path, bytes } = expected(pins)
+function boundedGit(repositoryDirectory) {
   const env = {}
   for (const [k, v] of Object.entries(process.env))
     if (/^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP)$/i.test(k)) env[k] = v
-  const git = (limit, ...args) =>
+  return (limit, ...args) =>
     execFileSync(
       "git",
       [
@@ -117,6 +116,49 @@ export function requireFutureSourceBinding(repositoryDirectory, pins) {
       ],
       { env, maxBuffer: limit, timeout: 30000, stdio: ["ignore", "pipe", "ignore"] },
     )
+}
+
+// Select only the record that is actually in the exact tagged checkout's Git
+// tree. Caller authenticates the signed tag through the existing release gate.
+export function readPublicationOptIn(repositoryDirectory, tag, sourceSha) {
+  need(
+    oid(sourceSha) &&
+      typeof tag === "string" &&
+      tag.length <= 256 &&
+      !/[^0-9A-Za-z.+-]/.test(tag) &&
+      tag.startsWith("v"),
+    "invalid tagged publication source",
+  )
+  const git = boundedGit(repositoryDirectory)
+  need(
+    git(256, "rev-parse", "HEAD").toString() === sourceSha + "\n",
+    "publication checkout differs",
+  )
+  need(git(256, "cat-file", "-t", sourceSha).toString() === "commit\n", "expected exact commit")
+  const dir = ".github/production-acceptance"
+  const parent = git(1024, "ls-tree", "-z", "--full-tree", sourceSha, "--", dir).toString()
+  if (parent) need(/^040000 tree [a-f0-9]{40}\t/.test(parent), "opt-in parent is not a tree")
+  const path = dir + "/" + tag + ".json"
+  const row = git(1024, "ls-tree", "-z", "--full-tree", sourceSha, "--", path).toString()
+  if (!row) return null
+  const blob = /^100644 blob ([a-f0-9]{40})\t/.exec(row)?.[1]
+  need(row === "100644 blob " + blob + "\t" + path + "\0", "opt-in is not a regular Git blob")
+  const size = Number(git(32, "cat-file", "-s", blob).toString())
+  need(Number.isSafeInteger(size) && size > 0 && size <= 4096, "invalid opt-in byte length")
+  const bytes = git(4096, "cat-file", "blob", blob)
+  const record = JSON.parse(bytes.toString("utf8"))
+  const pins = {
+    baseline: record?.base,
+    candidate: { tag, sourceSha },
+    harnessSha: record?.harnessSha,
+  }
+  need(bytes.equals(expected(pins).bytes), "invalid or noncanonical committed publication opt-in")
+  return record
+}
+
+export function requireFutureSourceBinding(repositoryDirectory, pins) {
+  const { path, bytes } = expected(pins)
+  const git = boundedGit(repositoryDirectory)
   for (const sha of [pins.harnessSha, pins.candidate.sourceSha])
     need(git(256, "cat-file", "-t", sha).toString() === "commit\n", "expected exact commit")
   const trees = [pins.harnessSha, pins.candidate.sourceSha].map((sha) =>

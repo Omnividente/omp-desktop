@@ -170,6 +170,21 @@ jobs:
           RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_TAG="$RELEASE_TAG" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --verify-candidate-prerelease release-assets
 
+          future_gate=$(RELEASE_SHA="$expected_tag_sha" EXPECTED_RELEASE_ID="$release_id" LIVE_C_TAG_OBJECT="$direct_sha" \
+            node .github/scripts/future-stable-promotion.mjs)
+          case "$future_gate" in
+            legacy) ;;
+            future-verified)
+              updater_e2e=$(gh api "repos/$GITHUB_REPOSITORY/commits/$expected_tag_sha/status" \
+                --jq '[.statuses[] | select(.context == "Updater Upgrade E2E")][0].state // "missing"')
+              if [[ "$updater_e2e" != "success" ]]; then
+                echo "Updater Upgrade E2E changed before future Stable promotion." >&2
+                exit 1
+              fi
+              ;;
+            *) exit 1 ;;
+          esac
+
           gh api --method PATCH \
             "repos/$GITHUB_REPOSITORY/releases/$release_id" \
             --field draft=false \

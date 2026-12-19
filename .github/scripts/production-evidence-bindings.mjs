@@ -100,6 +100,12 @@ function validateReleasePin(pin) {
   return ids
 }
 
+export function assertProductionReleaseInventories(baseline, candidate) {
+  const baseAssetIds = validateReleasePin(baseline)
+  const targetAssetIds = validateReleasePin(candidate)
+  requireThat(![...targetAssetIds].some((id) => baseAssetIds.has(id)), "Shared release asset ID")
+}
+
 // expected.runs selects one {workflowId, runId, runAttempt} for each named workflow.
 // Runs and receipts come from separate sources. A receipt cannot choose its own job,
 // release, scenario, harness or workflow. Throw on the first absent or conflicting binding.
@@ -118,9 +124,7 @@ export function assertFutureProductionEvidenceBindings(expected, runs, receipts)
 
 function checkBindings(expected, runs, receipts, harness) {
   const { baseline, candidate, harnessSha } = expected
-  const baseAssetIds = validateReleasePin(baseline)
-  const targetAssetIds = validateReleasePin(candidate)
-  requireThat(![...targetAssetIds].some((id) => baseAssetIds.has(id)), "Shared release asset ID")
+  assertProductionReleaseInventories(baseline, candidate)
   requireThat(
     positiveId(candidate.buildRunId) &&
       positiveId(candidate.buildRunAttempt) &&

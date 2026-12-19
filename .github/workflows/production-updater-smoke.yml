@@ -90,6 +90,10 @@ jobs:
         working-directory: production-target
         run: node ../acceptance-harness/.github/scripts/prepare-production-assets.mjs
       - name: Admit unchanged normal production core config and crypto inputs
+        env:
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
+          PRODUCTION_PROBE_BUILD_ROOT: ${{ steps.acquire.outputs.probe_build_directory }}
         working-directory: production-target
         run: node ../acceptance-harness/.github/scripts/prepare-production-probe.mjs
       - name: Set up Rust for private diagnostic client only
@@ -116,10 +120,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native OCR version probe failed' }
           "PRODUCTION_NATIVE_TESSERACT=$ocr" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install frontend dependencies for diagnostic client
-        working-directory: acceptance-harness
+        working-directory: ${{ steps.acquire.outputs.probe_build_directory || 'acceptance-harness' }}
         run: npm ci
       - name: Build unsigned same-source PROBE (not the shipped stable binary) with production trust unchanged
-        working-directory: acceptance-harness
+        working-directory: ${{ steps.acquire.outputs.probe_build_directory || 'acceptance-harness' }}
         shell: bash
         env:
           OMP_PRODUCTION_TARGET_SHA: ${{ inputs.target_sha }}
@@ -133,6 +137,10 @@ jobs:
             npx tauri build --features updater-e2e --no-bundle --config "$PRODUCTION_PROBE_OVERLAY"
           fi
       - name: Recheck unchanged production inputs and locate exact diagnostic bytes
+        env:
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
+          PRODUCTION_PROBE_BUILD_ROOT: ${{ steps.acquire.outputs.probe_build_directory }}
         working-directory: production-target
         shell: bash
         run: |
@@ -141,9 +149,10 @@ jobs:
           node --input-type=module <<'NODE'
           import { appendFile, readdir } from 'node:fs/promises';
           import { resolve, join } from 'node:path';
-          let path = resolve('../acceptance-harness/src-tauri/target/release/omp-desktop.exe');
+          const root = resolve(process.env.PRODUCTION_PROBE_BUILD_ROOT || '../acceptance-harness');
+          let path = join(root, 'src-tauri/target/release/omp-desktop.exe');
           if (process.platform === 'linux') {
-            const directory = resolve('../acceptance-harness/src-tauri/target/release/bundle/appimage');
+            const directory = join(root, 'src-tauri/target/release/bundle/appimage');
             const matches = (await readdir(directory)).filter(name => name.endsWith('.AppImage'));
             if (matches.length !== 1) throw new Error('Exactly one diagnostic AppImage required');
             path = join(directory, matches[0]);
@@ -154,12 +163,16 @@ jobs:
       - name: Windows exact candidate onboarding then shipped stable state and separate PROBE actual SDK relaunch
         if: runner.os == 'Windows'
         env:
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json
         working-directory: production-target
         run: node ../acceptance-harness/.github/scripts/run-production-native-smoke.mjs
       - name: Linux exact candidate onboarding then shipped stable state and separate PROBE actual SDK relaunch
         if: runner.os == 'Linux'
         env:
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json
         working-directory: production-target
         run: |
@@ -172,12 +185,22 @@ jobs:
         working-directory: production-target
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
         run: node ../acceptance-harness/.github/scripts/prepare-production-assets.mjs --recheck
 
       - name: Create promotion receipt from successful production SDK evidence
         if: success()
+        shell: bash
+        env:
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
         working-directory: production-target
-        run: node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs
+        run: |
+          case "$PRODUCTION_SMOKE_FORMAT" in
+            legacy-v1) node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs ;;
+            future-v2) node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs --future-v2 ;;
+            *) exit 2 ;;
+          esac
 
       - name: Upload required production SDK promotion receipt
         id: receipt-upload
@@ -187,7 +210,7 @@ jobs:
           name: production-receipt-${{ github.run_id }}-${{ github.run_attempt }}-production-trust-new-broker-${{ runner.os == 'Windows' && 'win32' || 'linux' }}
           path: ${{ runner.temp }}/production-updater-${{ github.run_id }}-${{ github.run_attempt }}/promotion-receipt.json
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ steps.acquire.outputs.promotion_receipt_days }}
 
       - name: Record promotion receipt upload
         if: success()
