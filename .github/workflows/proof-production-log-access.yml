@@ -1,4 +1,4 @@
-name: Proof of public release-log read permissions
+name: Proof of read permissions for exact release evidence files
 on:
   push:
     branches: [dot/proof-production-log-access]
@@ -23,15 +23,15 @@ jobs:
           node <<'JS'
           const root = 'https://api.github.com/repos/Omnividente/omp-desktop';
           const routes = {
-            exactStep: '/actions/jobs/153241417806/steps/3/logs',
-            fullJob: '/actions/jobs/153241417806/logs'
+            receiptArchive: '/actions/artifacts/17298507355/zip',
+            releaseManifest: '/releases/assets/889265817'
           };
           const token = process.env.GH_READ;
           if (!token) process.exit(1);
           (async () => {
             for (const [route, path] of Object.entries(routes)) {
               for (const [mode, authorization] of [['anonymous', undefined], ['runner', 'Bearer ' + token]]) {
-                const headers = {'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
+                const headers = {'Accept':route==='releaseManifest' ? 'application/octet-stream' : 'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
                 if (authorization) headers.Authorization = authorization;
                 const r = await fetch(root + path, {headers,redirect:'manual',signal:AbortSignal.timeout(7000)});
                 const raw = r.headers.get('location');
@@ -61,15 +61,15 @@ jobs:
           node <<'JS'
           const root = 'https://api.github.com/repos/Omnividente/omp-desktop';
           const routes = {
-            exactStep: '/actions/jobs/153241417806/steps/3/logs',
-            fullJob: '/actions/jobs/153241417806/logs'
+            receiptArchive: '/actions/artifacts/17298507355/zip',
+            releaseManifest: '/releases/assets/889265817'
           };
           const token = process.env.GH_READ;
           if (!token) process.exit(1);
           (async () => {
             for (const [route, path] of Object.entries(routes)) {
               for (const [mode, authorization] of [['anonymous', undefined], ['runner', 'Bearer ' + token]]) {
-                const headers = {'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
+                const headers = {'Accept':route==='releaseManifest' ? 'application/octet-stream' : 'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
                 if (authorization) headers.Authorization = authorization;
                 const r = await fetch(root + path, {headers,redirect:'manual',signal:AbortSignal.timeout(7000)});
                 const raw = r.headers.get('location');
