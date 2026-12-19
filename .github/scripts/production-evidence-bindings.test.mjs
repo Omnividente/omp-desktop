@@ -130,6 +130,18 @@ test("binds two successful harness attempts and all five independent native rece
   check(input)
 })
 
+test("legacy assertions accept implicit v1 pins but reject an explicitly supplied harnessRef", () => {
+  const input = fixture()
+  assert.doesNotThrow(() => check(input))
+  for (const harnessRef of ["refs/tags/reviewed-harness", undefined, null]) {
+    input.expected.harnessRef = harnessRef
+    assert.throws(
+      () => check(input),
+      /Legacy production diagnostics cannot accept a harnessRef pin/,
+    )
+  }
+})
+
 // Even a defective collector cannot pass an inventory containing only its manifest,
 // or one consistently missing a native carrier or updater metadata on either release.
 for (const side of ["baseline", "candidate"]) {

@@ -8,6 +8,7 @@
 // updater) before normalizing the three results. Raw uploads or an arbitrary signed harness
 // are not trusted inputs. Call again against fresh identities immediately before promotion.
 import { isDeepStrictEqual } from "node:util"
+import { harnessRefName, requireLegacyProductionReceiptPins } from "./production-harness-ref.mjs"
 
 const repository = "Omnividente/omp-desktop"
 const workflows = {
@@ -103,6 +104,19 @@ function validateReleasePin(pin) {
 // Runs and receipts come from separate sources. A receipt cannot choose its own job,
 // release, scenario, harness or workflow. Throw on the first absent or conflicting binding.
 export function assertProductionEvidenceBindings(expected, runs, receipts) {
+  requireLegacyProductionReceiptPins(expected)
+  checkBindings(expected, runs, receipts, null)
+}
+
+// This layer checks normalized data, not its origin. Never select the schema
+// by inspecting a receipt. The future caller must independently authorize one
+// full ref and exact H for both workflows (not derive them from their output).
+export function assertFutureProductionEvidenceBindings(expected, runs, receipts) {
+  const name = harnessRefName(expected.harnessRef)
+  checkBindings(expected, runs, receipts, { ref: expected.harnessRef, name })
+}
+
+function checkBindings(expected, runs, receipts, harness) {
   const { baseline, candidate, harnessSha } = expected
   const baseAssetIds = validateReleasePin(baseline)
   const targetAssetIds = validateReleasePin(candidate)
@@ -150,6 +164,7 @@ export function assertProductionEvidenceBindings(expected, runs, receipts) {
         run.workflowId === pin.workflowId &&
         run.event === "workflow_dispatch" &&
         run.headSha === harnessSha &&
+        (harness === null || run.headBranch === harness.name) &&
         run.runAttempt === pin.runAttempt &&
         run.latestAttempt === pin.runAttempt &&
         run.status === "completed" &&
@@ -181,7 +196,8 @@ export function assertProductionEvidenceBindings(expected, runs, receipts) {
       requireThat(matchedReceipts.length === 1, "Missing or duplicate native role")
       requireThat(
         isDeepStrictEqual(matchedReceipts[0], {
-          schemaVersion: 1,
+          schemaVersion: harness === null ? 1 : 2,
+          ...(harness === null ? {} : { workflowRef: `${repository}/${path}@${harness.ref}` }),
           repository,
           workflowPath: path,
           runId: pin.runId,
