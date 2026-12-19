@@ -1,0 +1,42 @@
+name: Synthetic receipt transport discovery
+on:
+  push:
+    branches: [dot/proof-552-evidence-read]
+permissions: {}
+jobs:
+  discover:
+    if: github.repository == 'Omnividente/omp-desktop' && github.event.deleted == false
+    name: Inspect redirect headers for one completed synthetic producer
+    permissions:
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Materialize reviewed scripts without credentials
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          source_root=https://raw.githubusercontent.com/Omnividente/omp-desktop
+          get() {
+            local commit=$1 name=$2 blob=$3
+            curl -q --silent --fail --proto '=https' --max-time 25 "$source_root/$commit/.github/scripts/$name" -o "$name"
+            test "$(git hash-object "$name")" = "$blob"
+          }
+          reviewed=f9cb1c0f7d2acae90515d9ec734e2590e3fddb39
+          get "$reviewed" production-evidence-transport.mjs be7d611e924cb87cda0954c63d3f557cbf2e0c91
+          get "$reviewed" read-production-receipt-zip.py 9dedad7321040034ba489d0ddb18a538163985af
+          get "$GITHUB_SHA" proof-552-read.mjs 86c36a9fa2bad637877afbacfe12f35ff47b3fbf
+
+      - name: Report only validated redirect hostnames and state
+        working-directory: ${{ runner.temp }}
+        env:
+          PROOF_TOKEN: ${{ github.token }}
+          PROOF_RUN: "50435301933"
+          PROOF_ATTEMPT: "1"
+          PROOF_WORKFLOW: "459984866"
+          PROOF_SHA: "f74df31facd0fcd0d88ad5bc182dca6051603f07"
+          PROOF_JOB: "155618359283"
+          PROOF_STEP: "4"
+          PROOF_ARTIFACT: "17287762023"
+          PROOF_DIGEST: "1f8e06d2c4729833af3417f8ffaba934bf7d99ee6e5b1ab312db25654e2f43f8"
+        run: node proof-552-read.mjs
