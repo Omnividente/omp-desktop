@@ -23,6 +23,13 @@ import {
   verifyReleaseAssets,
   writeReleaseChecksums,
 } from "./verify-release-assets.mjs"
+import {
+  assertPublicationProvenance,
+  assertUploadedManifest,
+  downloadUploadedManifest,
+  draftPublicationProvenance,
+  manifestUploadId,
+} from "./release-publication-provenance.mjs"
 
 const directories = []
 
@@ -326,7 +333,10 @@ describe("release asset verification", () => {
       checksumFor(fixture.windowsInstallers, fixture.assets),
     )
   })
-  for (const [targetKey, sourceKey] of [["appImage", "nsis"], ["nsis", "appImage"]]) {
+  for (const [targetKey, sourceKey] of [
+    ["appImage", "nsis"],
+    ["nsis", "appImage"],
+  ]) {
     it(`rejects a signed ${sourceKey} installer assigned to the ${targetKey} OS target`, async () => {
       const fixture = await releaseFixture()
       const target = fixture.assets[targetKey].platform
@@ -850,5 +860,340 @@ describe("release asset verification", () => {
     assert.equal(releaseAssetContentType("OMP.Desktop.AppImage.tar.gz"), "application/gzip")
     assert.equal(releaseAssetContentType("OMP.Desktop.nsis.zip"), "application/zip")
     assert.equal(releaseAssetContentType("OMP.Desktop.AppImage"), "application/octet-stream")
+  })
+})
+
+// Prove the additive provenance without a release API call or release write.
+describe("release publication manifest provenance", () => {
+  function fixture({ draft = true } = {}) {
+    const sourceSha = "a".repeat(40)
+    const repository = "Omnividente/omp-desktop"
+    const tag = "v1.2.3"
+    const releaseId = 654
+    const env = {
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "push",
+      GITHUB_REPOSITORY: repository,
+      GITHUB_REF: `refs/tags/${tag}`,
+      GITHUB_SHA: sourceSha,
+      GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/release-artifacts.yml@refs/tags/${tag}`,
+      GITHUB_WORKFLOW_SHA: sourceSha,
+      GITHUB_RUN_ID: "543",
+      GITHUB_RUN_ATTEMPT: "1",
+      RELEASE_SHA: sourceSha,
+      RELEASE_TAG: tag,
+      EXPECTED_RELEASE_ID: String(releaseId),
+      MANIFEST_ASSET_ID: "33",
+      GH_TOKEN: "synthetic-token",
+    }
+    const metadata = {
+      id: releaseId,
+      tag_name: tag,
+      target_commitish: sourceSha,
+      draft,
+      prerelease: true,
+      assets: [],
+    }
+    const manifest = { schemaVersion: 1, version: "1.2.3", tag, repository, assets: [] }
+    const original = { sourceSha, releaseId, buildRunId: 543, buildRunAttempt: 1 }
+    return { env, metadata, manifest, original }
+  }
+
+  function asUpload({ metadata, manifest }) {
+    const bytes = Buffer.from(JSON.stringify(manifest))
+    metadata.assets = [
+      {
+        id: 33,
+        name: "release-assets-manifest.json",
+        content_type: "application/json",
+        size: bytes.length,
+        state: "uploaded",
+        digest: `sha256:${hash(bytes)}`,
+      },
+    ]
+    return bytes
+  }
+
+  it("binds freshly uploaded manifest bytes to the exact selected draft and publication context", () => {
+    const f = fixture()
+    f.manifest.provenance = draftPublicationProvenance(f.env, f.metadata)
+    const bytes = asUpload(f)
+    assert.deepEqual(
+      assertUploadedManifest(bytes, Buffer.from(bytes), f.env, f.metadata),
+      f.original,
+    )
+  })
+
+  it("makes a genuine retry of an unpublished draft bind the actual publishing attempt", () => {
+    const { env, metadata, manifest, original } = fixture()
+    env.GITHUB_RUN_ATTEMPT = "2"
+    assert.deepEqual(draftPublicationProvenance(env, metadata), { ...original, buildRunAttempt: 2 })
+    manifest.provenance = original
+    assert.throws(
+      () => assertPublicationProvenance(manifest, env, metadata, { draft: true }),
+      /different publication attempt/,
+    )
+  })
+
+  it("does not rewrite the original attempt during a successful same-run reconciliation", () => {
+    const { env, metadata, manifest, original } = fixture({ draft: false })
+    manifest.provenance = original
+    env.GITHUB_RUN_ATTEMPT = "3"
+    const priorBytes = JSON.stringify(manifest)
+    assert.deepEqual(
+      assertPublicationProvenance(manifest, env, metadata, { draft: false }),
+      original,
+    )
+    assert.equal(JSON.stringify(manifest), priorBytes)
+    assert.throws(() => draftPublicationProvenance(env, metadata), /selected tagged release/)
+  })
+
+  it("accepts a legacy manifest only on readback and does not invent provenance", () => {
+    const { env, metadata, manifest } = fixture({ draft: false })
+    assert.equal(assertPublicationProvenance(manifest, env, metadata, { draft: false }), null)
+    metadata.draft = true
+    assert.throws(
+      () => assertPublicationProvenance(manifest, env, metadata, { draft: true }),
+      /missing or malformed/,
+    )
+  })
+
+  for (const [label, change] of [
+    [
+      "wrong draft ID",
+      ({ metadata }) => {
+        metadata.id++
+      },
+    ],
+    [
+      "wrong draft source",
+      ({ metadata }) => {
+        metadata.target_commitish = "b".repeat(40)
+      },
+    ],
+    [
+      "wrong runtime source",
+      ({ env }) => {
+        env.GITHUB_WORKFLOW_SHA = "b".repeat(40)
+      },
+    ],
+    [
+      "wrong runtime tag",
+      ({ env }) => {
+        env.GITHUB_REF = "refs/heads/main"
+      },
+    ],
+    [
+      "wrong event",
+      ({ env }) => {
+        env.GITHUB_EVENT_NAME = "workflow_dispatch"
+      },
+    ],
+    [
+      "invalid build attempt",
+      ({ env }) => {
+        env.GITHUB_RUN_ATTEMPT = "02"
+      },
+    ],
+    [
+      "invalid build ID",
+      ({ env }) => {
+        env.GITHUB_RUN_ID = "9007199254740992"
+      },
+    ],
+    [
+      "wrong release in manifest",
+      ({ manifest }) => {
+        manifest.provenance.releaseId++
+      },
+    ],
+    [
+      "different source in manifest",
+      ({ manifest }) => {
+        manifest.provenance.sourceSha = "b".repeat(40)
+      },
+    ],
+    [
+      "different build ID in manifest",
+      ({ manifest }) => {
+        manifest.provenance.buildRunId++
+      },
+    ],
+    [
+      "different manifest tag",
+      ({ manifest }) => {
+        manifest.tag = "v1.2.4"
+      },
+    ],
+    [
+      "extra provenance fields",
+      ({ manifest }) => {
+        manifest.provenance.verified = true
+      },
+    ],
+    [
+      "malformed provenance",
+      ({ manifest }) => {
+        manifest.provenance = null
+      },
+    ],
+  ]) {
+    it(`fails closed for ${label}`, () => {
+      const f = fixture()
+      f.manifest.provenance = { ...f.original }
+      change(f)
+      assert.throws(() =>
+        assertPublicationProvenance(f.manifest, f.env, f.metadata, { draft: true }),
+      )
+    })
+  }
+
+  it("rejects a matching downloaded body whose digest is not that of the selected draft asset", () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    const bytes = asUpload(f)
+    f.metadata.assets[0].digest = `sha256:${"f".repeat(64)}`
+    assert.throws(() => assertUploadedManifest(bytes, bytes, f.env, f.metadata), /differs from/)
+  })
+
+  it("rejects a different uploaded body even when its provenance still looks valid", () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    const generated = asUpload(f)
+    f.manifest.generatedAt = "2026-12-19T00:00:00Z"
+    assert.throws(
+      () => assertUploadedManifest(generated, asUpload(f), f.env, f.metadata),
+      /differs from/,
+    )
+  })
+
+  it("pins the asset ID returned by the trusted create, reuse or replacement", () => {
+    for (const status of ["created", "unchanged", "replaced"]) {
+      const result = JSON.stringify({ name: "release-assets-manifest.json", status, assetId: 33 })
+      assert.equal(manifestUploadId(`Replaced release asset safely: ${result}`), 33)
+      assert.throws(() => manifestUploadId(result))
+      assert.throws(() => manifestUploadId(`Replaced release asset safely: ${result}\n${result}`))
+    }
+    for (const result of [
+      { name: "other.json", status: "created", assetId: 33 },
+      { name: "release-assets-manifest.json", status: "created", assetId: "33" },
+      { name: "release-assets-manifest.json", status: "ignored", assetId: 33 },
+      { name: "release-assets-manifest.json", status: "created", assetId: 33, alternative: 34 },
+    ]) {
+      assert.throws(() =>
+        manifestUploadId(`Replaced release asset safely: ${JSON.stringify(result)}`),
+      )
+    }
+  })
+
+  it("refuses an identically named asset with identical bytes but a different ID", async () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    const bytes = asUpload(f)
+    f.metadata.assets[0].id = 34
+    assert.throws(() => assertUploadedManifest(bytes, bytes, f.env, f.metadata), /pinned bounded/)
+    let requests = 0
+    await assert.rejects(
+      () =>
+        downloadUploadedManifest(f.env, f.metadata, async () => {
+          requests++
+        }),
+      /pinned bounded/,
+    )
+    assert.equal(requests, 0)
+  })
+
+  it("requests only the pinned API asset and does not forward credentials to the CDN", async () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    const bytes = asUpload(f)
+    const calls = []
+    const downloaded = await downloadUploadedManifest(f.env, f.metadata, async (url, options) => {
+      calls.push({ url, options })
+      if (calls.length === 1) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://release-assets.githubusercontent.com/owned-file" },
+        })
+      }
+      return new Response(bytes)
+    })
+    assert.deepEqual(downloaded, bytes)
+    assert.equal(calls.length, 2)
+    assert.equal(
+      calls[0].url,
+      "https://api.github.com/repos/Omnividente/omp-desktop/releases/assets/33",
+    )
+    assert.equal(calls[0].options.headers.Authorization, "Bearer synthetic-token")
+    assert.equal(calls[0].options.redirect, "manual")
+    assert.equal(calls[1].url, "https://release-assets.githubusercontent.com/owned-file")
+    assert.equal(calls[1].options.headers, undefined)
+    assert.equal(calls[1].options.redirect, "error")
+  })
+
+  it("rejects an off-origin redirect before making a second request", async () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    asUpload(f)
+    let requests = 0
+    await assert.rejects(
+      () =>
+        downloadUploadedManifest(f.env, f.metadata, async () => {
+          requests++
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://example.invalid/manifest" },
+          })
+        }),
+      /Unexpected manifest asset redirect/,
+    )
+    assert.equal(requests, 1)
+  })
+
+  it("stops a direct binary response over the pinned asset size", async () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    const bytes = asUpload(f)
+    await assert.rejects(
+      () =>
+        downloadUploadedManifest(
+          f.env,
+          f.metadata,
+          async () => new Response(Buffer.concat([bytes, Buffer.from("x")])),
+        ),
+      /exceeds its frozen size/,
+    )
+  })
+
+  it("post-publish readback requires the same release, asset and actual publication attempt", () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    const bytes = asUpload(f)
+    f.metadata.draft = false
+    f.metadata.published_at = "2026-12-19T00:00:00Z"
+    const check = () => assertUploadedManifest(bytes, bytes, f.env, f.metadata, { draft: false })
+    assert.deepEqual(check(), f.original)
+    delete f.metadata.published_at
+    assert.throws(check, /publication timestamp/)
+    f.metadata.published_at = "2026-12-19T00:00:00Z"
+    f.metadata.id++
+    assert.throws(check, /selected tagged release/)
+    f.metadata.id--
+    f.metadata.assets[0].id++
+    assert.throws(check, /pinned bounded/)
+    f.metadata.assets[0].id--
+    f.env.GITHUB_RUN_ATTEMPT = "2"
+    assert.throws(check, /original publication attempt/)
+  })
+
+  it("rejects duplicate or oversized metadata even when manifest bytes match", () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    const bytes = asUpload(f)
+    f.metadata.assets.push({ ...f.metadata.assets[0], id: 34 })
+    assert.throws(() => assertUploadedManifest(bytes, bytes, f.env, f.metadata), /pinned bounded/)
+    f.metadata.assets.pop()
+    f.metadata.assets[0].size = 65537
+    assert.throws(() => assertUploadedManifest(bytes, bytes, f.env, f.metadata), /pinned bounded/)
   })
 })

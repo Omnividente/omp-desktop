@@ -80,6 +80,20 @@ jobs:
       - name: Test release asset gate
         run: npm run test:release-assets
 
+      - name: Test production evidence contracts
+        run: >-
+          node --test
+          .github/scripts/production-evidence-bindings.test.mjs
+          .github/scripts/write-production-promotion-receipt.test.mjs
+          .github/scripts/production-evidence-github.test.mjs
+
+      - name: Test production evidence transport and collection on Linux
+        if: runner.os == 'Linux'
+        run: >-
+          node --test
+          .github/scripts/production-evidence-transport.test.mjs
+          .github/scripts/collect-production-evidence.test.mjs
+
       - name: Install Tauri system dependencies
         if: runner.os == 'Linux'
         run: |
