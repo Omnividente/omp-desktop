@@ -92,6 +92,7 @@ jobs:
       - name: Admit unchanged normal production core config and crypto inputs
         env:
           PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_PROBE_BUILD_ROOT: ${{ steps.acquire.outputs.probe_build_directory }}
         working-directory: production-target
         run: node ../acceptance-harness/.github/scripts/prepare-production-probe.mjs
@@ -138,6 +139,7 @@ jobs:
       - name: Recheck unchanged production inputs and locate exact diagnostic bytes
         env:
           PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_PROBE_BUILD_ROOT: ${{ steps.acquire.outputs.probe_build_directory }}
         working-directory: production-target
         shell: bash
@@ -162,6 +164,7 @@ jobs:
         if: runner.os == 'Windows'
         env:
           PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json
         working-directory: production-target
         run: node ../acceptance-harness/.github/scripts/run-production-native-smoke.mjs
@@ -169,6 +172,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json
         working-directory: production-target
         run: |
@@ -181,6 +185,8 @@ jobs:
         working-directory: production-target
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
         run: node ../acceptance-harness/.github/scripts/prepare-production-assets.mjs --recheck
 
       - name: Create promotion receipt from successful production SDK evidence

@@ -131,6 +131,7 @@ jobs:
       - name: Exercise real production normal NSIS startup and persistence
         env:
           PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_RECEIPT: ${{ runner.temp }}/production-install-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}/evidence/verified-production-assets.json
           PRODUCTION_SCENARIO: ${{ matrix.scenario }}
           PRODUCTION_SMOKE_WORK_DIR: ${{ runner.temp }}/production-install-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}/scenario
@@ -144,6 +145,9 @@ jobs:
         # Metadata only; not supplied to native children or asset downloads.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
+          PRODUCTION_SCENARIO: ${{ matrix.scenario }}
         run: node ../acceptance-harness/.github/scripts/prepare-production-assets.mjs --recheck
         working-directory: production-target
 
@@ -258,6 +262,7 @@ jobs:
         working-directory: production-target
         env:
           PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json
         run: |
           xvfb-run --auto-servernum --server-args='-screen 0 1600x1000x24' dbus-run-session -- bash -euc '
@@ -269,6 +274,8 @@ jobs:
         working-directory: production-target
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
         run: node ../acceptance-harness/.github/scripts/prepare-production-assets.mjs --recheck
 
       - name: Create promotion receipt from successful AppImage evidence

@@ -21,6 +21,7 @@ import {
   admitFutureSmoke,
   futureSmokeEvidence,
   productionReceiptDays,
+  productionSmokeIdentity,
 } from "./future-smoke-run.mjs"
 import { stageFutureProbe } from "./future-smoke-probe.mjs"
 import { classifyReleaseAsset, verifyReleaseAssets } from "./verify-release-assets.mjs"
@@ -735,7 +736,7 @@ export async function prepareProductionAssets({ readAuthorizedRun } = {}) {
   if (mode === "recheck") {
     if (admission)
       requireEqual(
-        JSON.parse(await readFile(join(evidenceDir, futureSmokeEvidence), "utf8")),
+        await productionSmokeIdentity(evidenceDir),
         admission,
         "Authenticated smoke admission",
       )
@@ -826,8 +827,11 @@ export async function prepareProductionAssets({ readAuthorizedRun } = {}) {
     checkedAt: new Date().toISOString(),
   })
   let diagnosticSource
+  let admissionSha256
   if (admission) {
-    await jsonEvidence(futureSmokeEvidence, admission)
+    const bytes = Buffer.from(`${JSON.stringify(admission, null, 2)}\n`)
+    await writeFile(join(evidenceDir, futureSmokeEvidence), bytes, { flag: "wx", mode: 0o600 })
+    admissionSha256 = createHash("sha256").update(bytes).digest("hex")
     if (admission.workflowPath === ".github/workflows/production-updater-smoke.yml")
       diagnosticSource = await stageFutureProbe(harnessRoot, evidenceDir, admission)
   }
@@ -835,6 +839,7 @@ export async function prepareProductionAssets({ readAuthorizedRun } = {}) {
     await appendFile(
       process.env.GITHUB_OUTPUT,
       `receipt_format=${admission?.format ?? "legacy-v1"}\npromotion_receipt_days=${days}\n` +
+        (admissionSha256 ? `admission_sha256=${admissionSha256}\n` : "") +
         (diagnosticSource ? `probe_build_directory=${diagnosticSource}\n` : ""),
     )
   console.log("Production immutable all-assets/Minisign/checksum/manifest acquisition gate PASS")

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto"
-import { lstat, readFile } from "node:fs/promises"
-import { join } from "node:path"
+import { realpath } from "node:fs/promises"
+import { isAbsolute, join, relative } from "node:path"
 import { requireFutureSourceBinding } from "./future-production-source.mjs"
 import { harnessRefName } from "./production-harness-ref.mjs"
 import { BASE_IDENTITY, TARGET_TAG, TARGET_VERSION } from "./production-smoke-guards.mjs"
+import { readBoundedRunnerFile } from "./read-bounded-runner-file.mjs"
 
 const project = "Omnividente/omp-desktop"
 const oid = (s) => typeof s === "string" && s.length === 40 && !/[^0-9a-f]/.test(s)
@@ -152,13 +153,39 @@ export async function productionSmokeIdentity(directory, env = process.env) {
     return { base: BASE_IDENTITY, target: { version: TARGET_VERSION, tag: TARGET_TAG } }
   need(env.PRODUCTION_SMOKE_FORMAT === "future-v2", "invalid receipt format")
   const lookup = context(env)
-  const path = join(directory, futureSmokeEvidence)
-  const info = await lstat(path)
+  const digest = env.PRODUCTION_SMOKE_ADMISSION_SHA256
   need(
-    info.isFile() && info.nlink === 1 && info.size > 0 && info.size <= 4096,
-    "invalid admission handoff",
+    typeof digest === "string" && digest.length === 64 && !/[^0-9a-f]/.test(digest),
+    "missing acquisition handoff digest",
   )
-  const proof = JSON.parse(await readFile(path, "utf8"))
+  const attempt = `${lookup.runId}-${lookup.runAttempt}`
+  let root = `production-updater-${attempt}`
+  if (env.GITHUB_JOB === "windows-production-install") {
+    need(["clean", "upgrade"].includes(env.PRODUCTION_SCENARIO), "invalid NSIS scenario")
+    root = `production-install-${attempt}-${env.PRODUCTION_SCENARIO}`
+  } else if (env.GITHUB_JOB === "linux-production-install") {
+    root = `production-appimage-${attempt}`
+  }
+  need(
+    typeof env.RUNNER_TEMP === "string" &&
+      isAbsolute(env.RUNNER_TEMP) &&
+      typeof directory === "string" &&
+      isAbsolute(directory),
+    "missing absolute runner evidence directory",
+  )
+  const temp = await realpath(env.RUNNER_TEMP)
+  const expected = join(root, "evidence")
+  const canonical = await realpath(directory)
+  need(
+    relative(temp, directory) === expected && relative(temp, canonical) === expected,
+    "unowned runner evidence directory",
+  )
+  const bytes = await readBoundedRunnerFile(join(canonical, futureSmokeEvidence), 4096)
+  need(
+    createHash("sha256").update(bytes).digest("hex") === digest,
+    "acquisition handoff digest mismatch",
+  )
+  const proof = JSON.parse(bytes.toString("utf8"))
   need(
     proof.format === "future-v2" &&
       proof.repositoryId === lookup.repositoryId &&

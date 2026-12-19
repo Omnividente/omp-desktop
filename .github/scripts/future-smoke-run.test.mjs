@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -163,12 +164,48 @@ test("only an independent reader plus exact H -> C pin yields usable published i
   )
 
   assert.equal((await productionSmokeIdentity(repository, {})).target.version, "0.11.3")
-  const future = { ...env, PRODUCTION_SMOKE_FORMAT: "future-v2" }
-  await assert.rejects(() => productionSmokeIdentity(repository, future), /ENOENT/)
-  await writeFile(join(repository, futureSmokeEvidence), JSON.stringify(a))
-  assert.deepEqual(await productionSmokeIdentity(repository, future), a)
+  const bytes = `${JSON.stringify(a, null, 2)}\n`
+  const future = {
+    ...env,
+    RUNNER_TEMP: repository,
+    PRODUCTION_SMOKE_FORMAT: "future-v2",
+    PRODUCTION_SMOKE_ADMISSION_SHA256: createHash("sha256").update(bytes).digest("hex"),
+  }
+  const evidence = join(repository, "production-appimage-981-2", "evidence")
+  const file = join(evidence, futureSmokeEvidence)
+  await mkdir(evidence, { recursive: true })
+  await assert.rejects(() => productionSmokeIdentity(evidence, future), /ENOENT/)
+  await mkdir(file)
+  await assert.rejects(() => productionSmokeIdentity(evidence, future), /Non-regular|EPERM|EISDIR/)
+  await rm(file, { recursive: true })
+  await writeFile(file, bytes)
+  assert.deepEqual(await productionSmokeIdentity(evidence, future), a)
   await assert.rejects(
-    () => productionSmokeIdentity(repository, { ...future, GITHUB_RUN_ATTEMPT: "3" }),
+    () =>
+      productionSmokeIdentity(evidence, {
+        ...future,
+        PRODUCTION_SMOKE_ADMISSION_SHA256: "0".repeat(64),
+      }),
+    /acquisition handoff digest mismatch/,
+  )
+  await assert.rejects(
+    () => productionSmokeIdentity(evidence, { ...future, PRODUCTION_SMOKE_ADMISSION_SHA256: "" }),
+    /missing acquisition handoff digest/,
+  )
+  await assert.rejects(
+    () => productionSmokeIdentity(repository, future),
+    /unowned runner evidence directory/,
+  )
+  await writeFile(file, bytes + " ")
+  await assert.rejects(
+    () => productionSmokeIdentity(evidence, future),
+    /acquisition handoff digest mismatch/,
+  )
+  const wrongAttempt = join(repository, "production-appimage-981-3", "evidence")
+  await mkdir(wrongAttempt, { recursive: true })
+  await writeFile(join(wrongAttempt, futureSmokeEvidence), bytes)
+  await assert.rejects(
+    () => productionSmokeIdentity(wrongAttempt, { ...future, GITHUB_RUN_ATTEMPT: "3" }),
     /different workflow/,
   )
 })
