@@ -2,17 +2,20 @@
 // and immutable-assets checks. This is not a signature or standalone provenance.
 // jobKey is the logical GITHUB_JOB. A consumer must recover the numeric job ID from
 // the exact trusted GitHub run/attempt, verify its steps, role and artifact origin,
-// then replace jobKey with jobId for assertProductionEvidenceBindings.
+// then replace jobKey with jobId for the matching legacy or future validator.
 import { createHash } from "node:crypto"
 import { realpath, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { isDeepStrictEqual } from "node:util"
+import { harnessRefName } from "./production-harness-ref.mjs"
 import { readBoundedRunnerFile } from "./read-bounded-runner-file.mjs"
 
 const repository = "Omnividente/omp-desktop"
 const jsonLimit = 1024 * 1024
 const receiptLimit = 16 * 1024
+const legacyMode = "legacy-v1"
+const futureMode = "future-v2"
 const baseFiles = [
   "frozen-production-metadata.json",
   "final-production-metadata.json",
@@ -38,7 +41,9 @@ function inputId(value) {
   return id
 }
 
-function jobContext(env) {
+function jobContext(env, mode) {
+  requireThat(mode === legacyMode || mode === futureMode, "Unknown production receipt mode")
+  const future = mode === futureMode
   const { GITHUB_JOB: jobKey, RUNNER_OS: os, PRODUCTION_SCENARIO: scenario } = env
   const windowsNormal =
     jobKey === "windows-production-install" &&
@@ -67,8 +72,17 @@ function jobContext(env) {
       env.PRODUCTION_TARGET_SHA !== env.PRODUCTION_HARNESS_SHA,
     "Wrong production workflow, dispatch or independent harness source",
   )
+  if (future) {
+    harnessRefName(env.GITHUB_REF)
+    requireThat(
+      env.GITHUB_WORKFLOW_REF === `${repository}/${workflowPath}@${env.GITHUB_REF}`,
+      "Wrong fully qualified production workflow ref",
+    )
+  }
   return {
     workflowPath,
+    schemaVersion: future ? 2 : 1,
+    workflowRef: future ? env.GITHUB_WORKFLOW_REF : null,
     jobKey,
     role,
     windowsNormal,
@@ -240,8 +254,11 @@ function checkNative(native, receiptHash, ctx, receipt, base, candidate) {
   )
 }
 
-export function productionReceipt(env, files) {
-  const ctx = jobContext(env)
+export function productionReceipt(env, files, mode = legacyMode) {
+  return receiptFromContext(jobContext(env, mode), files)
+}
+
+function receiptFromContext(ctx, files) {
   const read = (name) => {
     const bytes = files[name]
     requireThat(
@@ -308,9 +325,10 @@ export function productionReceipt(env, files) {
   const [native] = read(ctx.nativeFile)
   checkNative(native, hash(receiptBytes), ctx, receipt, base, candidate)
   return {
-    schemaVersion: 1,
+    schemaVersion: ctx.schemaVersion,
     repository,
     workflowPath: ctx.workflowPath,
+    ...(ctx.schemaVersion === 2 ? { workflowRef: ctx.workflowRef } : {}),
     runId: ctx.runId,
     runAttempt: ctx.runAttempt,
     jobKey: ctx.jobKey,
@@ -324,8 +342,8 @@ export function productionReceipt(env, files) {
   }
 }
 
-export async function writeProductionReceipt(env) {
-  const ctx = jobContext(env)
+export async function writeProductionReceipt(env, mode = legacyMode) {
+  const ctx = jobContext(env, mode)
   const directory = resolve(env.PRODUCTION_EVIDENCE_DIR)
   const runnerTemp = await realpath(env.RUNNER_TEMP)
   const attempt = `${ctx.runId}-${ctx.runAttempt}`
@@ -349,7 +367,7 @@ export async function writeProductionReceipt(env) {
       ]),
     ),
   )
-  const data = `${JSON.stringify(productionReceipt(env, files))}\n`
+  const data = `${JSON.stringify(receiptFromContext(ctx, files))}\n`
   requireThat(Buffer.byteLength(data) <= receiptLimit, "Promotion receipt exceeds byte budget")
   const output = join(dirname(directory), "promotion-receipt.json")
   // The hosted job owns this run/attempt-specific parent through the subsequent
@@ -359,7 +377,8 @@ export async function writeProductionReceipt(env) {
 }
 
 // Only the exact post-upload step in a trusted, successful job may supply this
-// marker to the consumer. Public artifact metadata alone does not bind a job.
+// marker to the consumer. V1 here versions the unchanged upload marker, not
+// the JSON receipt inside the archive. Public artifact metadata alone does not bind a job.
 export function uploadRecord(id, digest) {
   inputId(id)
   requireThat(isHash(digest), "Invalid upload-action artifact digest")
@@ -373,8 +392,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         uploadRecord(process.env.PROMOTION_ARTIFACT_ID, process.env.PROMOTION_ARTIFACT_DIGEST),
       )
     } else {
-      requireThat(process.argv.length === 2, "Unexpected production receipt argument")
-      await writeProductionReceipt(process.env)
+      // Only a reviewed future workflow invocation can opt in. Never choose
+      // receipt format based on runner metadata, dispatch inputs or the artifacts.
+      const future = process.argv.length === 3 && process.argv[2] === "--future-v2"
+      requireThat(process.argv.length === 2 || future, "Unexpected production receipt argument")
+      await writeProductionReceipt(process.env, future ? futureMode : legacyMode)
       console.log("Created bounded production promotion receipt")
     }
   } catch {

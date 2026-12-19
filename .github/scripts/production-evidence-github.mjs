@@ -1,5 +1,7 @@
 // GitHub Actions metadata adapter for the reviewed production-evidence contract.
 // No network defaults, downloads, release state changes or credential handling.
+import { harnessRefName } from "./production-harness-ref.mjs"
+
 const repository = "Omnividente/omp-desktop"
 const actions = `/repos/${repository}/actions`
 const recorder = "Record promotion receipt upload"
@@ -91,7 +93,18 @@ export function parseProductionReceiptUploadMarker(bytes) {
   return { artifactId, sha256: match[2] }
 }
 
-function sameWorkflowPath(actual, expected, branch) {
+function sameWorkflowPath(actual, expected, branch, harness) {
+  if (harness !== null) {
+    // A bare path or short suffix cannot establish the namespace. Only the
+    // marker-bound v2 runner receipt supplies that observation. Do not ignore
+    // a conflicting namespace if REST does include one.
+    return (
+      branch === harness.name &&
+      (actual === expected ||
+        actual === `${expected}@${branch}` ||
+        actual === `${expected}@${harness.ref}`)
+    )
+  }
   // REST can return the path alone or append its workflow ref. Never truncate
   // an arbitrary suffix and never use any ref or URL returned here as a request.
   return (
@@ -102,7 +115,7 @@ function sameWorkflowPath(actual, expected, branch) {
   )
 }
 
-function checkRun(row, workflow, pin, repositoryId, harnessSha) {
+function checkRun(row, workflow, pin, repositoryId, harnessSha, harness) {
   requireThat(
     successful(row) &&
       row.id === pin.runId &&
@@ -112,7 +125,7 @@ function checkRun(row, workflow, pin, repositoryId, harnessSha) {
       row.head_sha === harnessSha &&
       typeof row.head_branch === "string" &&
       row.head_branch.length > 0 &&
-      sameWorkflowPath(row.path, workflow.path, row.head_branch) &&
+      sameWorkflowPath(row.path, workflow.path, row.head_branch, harness) &&
       [row.repository, row.head_repository].every(
         (repo) => repo?.id === repositoryId && repo.full_name === repository,
       ),
@@ -168,8 +181,14 @@ function checkSteps(job, expected) {
 // readStepLog must enforce its stream byte limit, authenticate only the API
 // request, and return the raw step bytes, never the full job log. This function
 // deliberately does not authenticate artifact bytes or approve a release.
-export async function collectProductionEvidenceJobs(expected, { requestJson, readStepLog }) {
+export async function collectProductionEvidenceJobs(
+  expected,
+  { requestJson, readStepLog },
+  authorizedRef = null,
+) {
   const { repositoryId, harnessSha } = expected
+  const harness =
+    authorizedRef === null ? null : { ref: authorizedRef, name: harnessRefName(authorizedRef) }
   const entries = Object.entries(workflows).map(([kind, workflow]) => {
     const { workflowId, runId, runAttempt } = expected.runs?.[kind] ?? {}
     return [workflow, { workflowId, runId, runAttempt }]
@@ -195,9 +214,9 @@ export async function collectProductionEvidenceJobs(expected, { requestJson, rea
     const runPath = `${actions}/runs/${pin.runId}`
     const attemptPath = `${runPath}/attempts/${pin.runAttempt}`
     const current = await requestJson(runPath)
-    checkRun(current, workflow, pin, repositoryId, harnessSha)
+    checkRun(current, workflow, pin, repositoryId, harnessSha, harness)
     const attempt = await requestJson(attemptPath)
-    checkRun(attempt, workflow, pin, repositoryId, harnessSha)
+    checkRun(attempt, workflow, pin, repositoryId, harnessSha, harness)
     requireThat(current.head_branch === attempt.head_branch, "Workflow dispatch refs disagree")
     dispatchRefs.set(pin.runId, current.head_branch)
     const jobRows = await exactJobs(requestJson, `${attemptPath}/jobs`, workflow.jobs.length)
@@ -214,7 +233,13 @@ export async function collectProductionEvidenceJobs(expected, { requestJson, rea
           // Some API versions omit this property. Membership comes from
           // the exact-attempt endpoint; a conflicting field is never accepted.
           (!Object.hasOwn(job, "run_attempt") || job.run_attempt === pin.runAttempt) &&
-          job.head_sha === harnessSha,
+          job.head_sha === harnessSha &&
+          // GitHub's job schema permits null. No value is not proof of a ref;
+          // it does not replace the required qualified receipt.
+          (harness === null ||
+            !Object.hasOwn(job, "head_branch") ||
+            job.head_branch === null ||
+            job.head_branch === harness.name),
         `Wrong native job identity, attempt, or conclusion: ${required.role}`,
       )
       jobIds.add(job.id)
@@ -259,6 +284,7 @@ export async function collectProductionEvidenceJobs(expected, { requestJson, rea
       runAttempt: attempt.run_attempt,
       latestAttempt: current.run_attempt,
       headSha: attempt.head_sha,
+      ...(harness === null ? {} : { headBranch: attempt.head_branch }),
       event: attempt.event,
       status: attempt.status,
       conclusion: attempt.conclusion,
@@ -270,7 +296,7 @@ export async function collectProductionEvidenceJobs(expected, { requestJson, rea
   const recheckCurrentRuns = async () => {
     for (const [workflow, pin] of entries) {
       const current = await requestJson(`${actions}/runs/${pin.runId}`)
-      checkRun(current, workflow, pin, repositoryId, harnessSha)
+      checkRun(current, workflow, pin, repositoryId, harnessSha, harness)
       requireThat(
         current.head_branch === dispatchRefs.get(pin.runId),
         "Workflow dispatch ref changed",

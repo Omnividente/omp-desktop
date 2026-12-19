@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { fileURLToPath } from "node:url"
+import { harnessRefName } from "./production-harness-ref.mjs"
 
 const origin = "https://api.github.com"
 const actions = "/repos/Omnividente/omp-desktop/actions"
@@ -146,7 +147,7 @@ function verifiedArchiveJson(bytes) {
   }
 }
 
-function artifactMetadata(row, pin, repositoryId, harnessSha, now) {
+function artifactMetadata(row, pin, repositoryId, harnessSha, headBranch, now) {
   const run = row?.workflow_run
   const expiresAt = Date.parse(row?.expires_at)
   requireThat(
@@ -162,7 +163,10 @@ function artifactMetadata(row, pin, repositoryId, harnessSha, now) {
       run?.id === pin.runId &&
       run.repository_id === repositoryId &&
       run.head_repository_id === repositoryId &&
-      run.head_sha === harnessSha,
+      run.head_sha === harnessSha &&
+      // GitHub's artifact schema makes this field optional but not nullable.
+      // Compare only a returned value; absence does not prove a dispatch ref.
+      (headBranch === null || !Object.hasOwn(run, "head_branch") || run.head_branch === headBranch),
     "Production artifact metadata does not match the recorded upload or is expired",
   )
   return { size: row.size_in_bytes, expiresAt }
@@ -287,7 +291,8 @@ export function createProductionEvidenceTransport({
       return await get(path, maxBytes, true)
     },
 
-    async readProductionReceiptArtifact(input, { repositoryId, harnessSha }) {
+    async readProductionReceiptArtifact(input, { repositoryId, harnessSha, harnessRef }) {
+      const headBranch = harnessRef === undefined ? null : harnessRefName(harnessRef)
       // Snapshot the primitive upload markers before doing the first await.
       const { artifactId, runId, runAttempt, role, name, sha256 } = input ?? {}
       const pin = { artifactId, runId, runAttempt, role, name, sha256 }
@@ -317,10 +322,18 @@ export function createProductionEvidenceTransport({
         pin,
         repositoryId,
         harnessSha,
+        headBranch,
         clock(),
       )
       const individual = await json(path)
-      const artifact = artifactMetadata(individual, pin, repositoryId, harnessSha, clock())
+      const artifact = artifactMetadata(
+        individual,
+        pin,
+        repositoryId,
+        harnessSha,
+        headBranch,
+        clock(),
+      )
       requireThat(
         artifact.size === listedPin.size && artifact.expiresAt === listedPin.expiresAt,
         "Run and by-ID GitHub artifact metadata disagree",

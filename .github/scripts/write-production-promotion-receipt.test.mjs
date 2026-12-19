@@ -1,11 +1,16 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtemp, mkdir, realpath, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+import { fileURLToPath } from "node:url"
 import { readBoundedRunnerFile } from "./read-bounded-runner-file.mjs"
-import { assertProductionEvidenceBindings } from "./production-evidence-bindings.mjs"
+import {
+  assertFutureProductionEvidenceBindings,
+  assertProductionEvidenceBindings,
+} from "./production-evidence-bindings.mjs"
 import {
   productionReceipt,
   uploadRecord,
@@ -93,6 +98,7 @@ function fixture(index) {
     GITHUB_REPOSITORY: project,
     GITHUB_EVENT_NAME: "workflow_dispatch",
     RUNNER_ENVIRONMENT: "github-hosted",
+    GITHUB_REF: "refs/heads/reviewed-harness",
     GITHUB_WORKFLOW_REF: `${project}/${workflowPath}@refs/heads/reviewed-harness`,
     GITHUB_WORKFLOW_SHA: harnessSha,
     GITHUB_SHA: harnessSha,
@@ -218,12 +224,14 @@ const assets = "verified-production-assets.json",
 for (let index = 0; index < roles.length; index++) {
   test(`emits a bounded ${roles[index][3]} receipt without private paths or an invented numeric job ID`, () => {
     const { env, records, role, runId, workflowPath, buildAttempt } = fixture(index)
-    const result = productionReceipt(env, encode(records))
+    const result = productionReceipt(env, encode(records), "future-v2")
     assert.equal(result.role, role)
     assert.equal(result.runId, runId)
     assert.equal(result.runAttempt, 2)
     assert.equal(result.jobKey, env.GITHUB_JOB)
+    assert.equal(result.schemaVersion, 2)
     assert.equal(result.workflowPath, workflowPath)
+    assert.equal(result.workflowRef, env.GITHUB_WORKFLOW_REF)
     assert.equal(result.candidate.buildRunId, 99)
     assert.equal(result.candidate.buildRunAttempt, buildAttempt)
     assert.deepEqual(result.candidate.assets, records[assets].target.assets)
@@ -234,7 +242,7 @@ for (let index = 0; index < roles.length; index++) {
   })
 }
 
-test("the five receipt payloads match the validator after job IDs are resolved", () => {
+function checkReceiptFormat(mode, schemaVersion) {
   const names = [
     "Production normal NSIS clean startup/state (Windows Server 2022)",
     "Production normal NSIS upgrade startup/state (Windows Server 2022)",
@@ -252,6 +260,7 @@ test("the five receipt payloads match the validator after job IDs are resolved",
     repository: project,
     headRepository: project,
     headSha: harnessSha,
+    headBranch: "reviewed-harness",
     path: `.github/workflows/production-${kind}-smoke.yml`,
     latestAttempt: 2,
     status: "completed",
@@ -261,8 +270,9 @@ test("the five receipt payloads match the validator after job IDs are resolved",
   }))
   const receipts = names.map((name, i) => {
     const { env, records } = fixture(i)
-    const { jobKey, ...receipt } = productionReceipt(env, encode(records))
+    const { jobKey, ...receipt } = productionReceipt(env, encode(records), mode)
     assert.equal(jobKey, env.GITHUB_JOB)
+    assert.equal(receipt.schemaVersion, schemaVersion)
     const jobId = 700 + i
     runs[i < 3 ? 0 : 1].jobs.push({
       id: jobId,
@@ -287,19 +297,31 @@ test("the five receipt payloads match the validator after job IDs are resolved",
     releaseId: n,
     assets: assetsFor(`1.0.${n}`, n),
   })
+  const validate =
+    schemaVersion === 1 ? assertProductionEvidenceBindings : assertFutureProductionEvidenceBindings
   assert.doesNotThrow(() =>
-    assertProductionEvidenceBindings(
+    validate(
       {
         baseline: buildExpectedPin(1),
         candidate: { ...buildExpectedPin(2), buildRunId: 99, buildRunAttempt: 3 },
         harnessSha,
+        ...(schemaVersion === 2 ? { harnessRef: "refs/heads/reviewed-harness" } : {}),
         runs: pins,
       },
       runs,
       receipts,
     ),
   )
-})
+}
+
+for (const [mode, schemaVersion] of [
+  [undefined, 1],
+  ["future-v2", 2],
+]) {
+  test(`all five schema-${schemaVersion} receipt payloads pass the matching validator`, () => {
+    checkReceiptFormat(mode, schemaVersion)
+  })
+}
 
 for (const [label, change] of [
   [
@@ -314,6 +336,12 @@ for (const [label, change] of [
       env.GITHUB_WORKFLOW_REF = env.GITHUB_WORKFLOW_REF.replace("updater", "install")
     },
   ],
+  ["missing GITHUB_REF", ({ env }) => delete env.GITHUB_REF],
+  [
+    "same short name of opposite ref type",
+    ({ env }) => (env.GITHUB_REF = "refs/tags/reviewed-harness"),
+  ],
+  ["wrong workflow SHA", ({ env }) => (env.GITHUB_WORKFLOW_SHA = env.PRODUCTION_TARGET_SHA)],
   [
     "different dispatch SHA",
     ({ env }) => {
@@ -397,7 +425,7 @@ for (const [label, change] of [
   test(`does not emit for ${label}`, () => {
     const input = fixture(4)
     change(input)
-    assert.throws(() => productionReceipt(input.env, encode(input.records)))
+    assert.throws(() => productionReceipt(input.env, encode(input.records), "future-v2"))
   })
 }
 
@@ -459,4 +487,106 @@ test("bounded handle reads admit only a nonempty regular file within the exact b
   await assert.rejects(() => readBoundedRunnerFile(root, data.length))
   await writeFile(file, "")
   await assert.rejects(() => readBoundedRunnerFile(file, data.length))
+})
+
+test("explicit v2 CLI persists the exact runner tag ref through the success receipt and leaves upload marker v1", async (t) => {
+  const { script, output, cliEnv, workflowPath } = await cliReceiptFixture(t, 4)
+  cliEnv.GITHUB_REF = "refs/tags/frozen/h-v2"
+  cliEnv.GITHUB_WORKFLOW_REF = `${project}/${workflowPath}@${cliEnv.GITHUB_REF}`
+  const options = { env: cliEnv, encoding: "utf8" }
+  execFileSync(process.execPath, [script, "--future-v2"], options)
+  const receipt = JSON.parse(await readFile(output))
+  assert.equal(receipt.schemaVersion, 2)
+  assert.equal(receipt.workflowRef, cliEnv.GITHUB_WORKFLOW_REF)
+  assert.equal(receipt.harnessSha, cliEnv.GITHUB_WORKFLOW_SHA)
+  const digest = sha(87, 64)
+  const marker = execFileSync(process.execPath, [script, "--record-upload"], {
+    ...options,
+    env: { ...options.env, PROMOTION_ARTIFACT_ID: "8101", PROMOTION_ARTIFACT_DIGEST: digest },
+  })
+  assert.equal(marker.trimEnd(), `OMP_PRODUCTION_RECEIPT_V1 artifact-id=8101 sha256=${digest}`)
+})
+
+// Exact bytes from the a7ae5e17 legacy producer, including property order and LF.
+const legacyDigests = [
+  "b6188665751db3a71f8ed4502f2b0aa43b20d54ede298c62a75471a41153dd97",
+  "acd5ef63d03dadc23ba5a718cdc8b9fe5346c48ee7fe908274fc9dcd274d6ae2",
+  "6c0f5982f2f5ffdab68afb67004dde4fe09d341179ba9bf3512a19b0d9db623f",
+  "aa190e0b336624ae52c1b06e13f72bcfe334402b5dc82c2509b4bbc9a6384427",
+  "a149a1cdaadcf61b98a617e13cf5c8ccb395bff5ff83677bf48643d2be1cb41f",
+]
+
+async function cliReceiptFixture(t, index) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "omp-receipt-format-")))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const fixtureData = fixture(index)
+  const { env, records, runId } = fixtureData
+  const name =
+    index < 2
+      ? `production-install-${runId}-2-${env.PRODUCTION_SCENARIO}`
+      : index === 2
+        ? `production-appimage-${runId}-2`
+        : `production-updater-${runId}-2`
+  const work = join(root, name)
+  const dir = join(work, "evidence")
+  await mkdir(dir, { recursive: true })
+  for (const [name, bytes] of Object.entries(encode(records)))
+    await writeFile(join(dir, name), bytes)
+  const script = fileURLToPath(new URL("./write-production-promotion-receipt.mjs", import.meta.url))
+  const output = join(work, "promotion-receipt.json")
+  const cliEnv = { ...env, RUNNER_TEMP: root, PRODUCTION_EVIDENCE_DIR: dir }
+  return { ...fixtureData, script, output, cliEnv }
+}
+
+for (const [index, sha256] of legacyDigests.entries()) {
+  test(`unchanged no-argument CLI retains exact legacy bytes for ${roles[index][3]}`, async (t) => {
+    const { script, output, cliEnv } = await cliReceiptFixture(t, index)
+    // Legacy has no additional dependency on GITHUB_REF nor implicit version override.
+    if (index % 2 === 0) delete cliEnv.GITHUB_REF
+    cliEnv.PRODUCTION_RECEIPT_MODE = "future-v2"
+    const stdout = execFileSync(process.execPath, [script], { env: cliEnv, encoding: "utf8" })
+    assert.equal(stdout.trimEnd(), "Created bounded production promotion receipt")
+    const bytes = await readFile(output)
+    assert.equal(hash(bytes), sha256)
+    const receipt = JSON.parse(bytes)
+    assert.equal(receipt.schemaVersion, 1)
+    assert(!Object.hasOwn(receipt, "workflowRef"))
+  })
+}
+
+test("invalid CLI mode or missing/mismatched future ref fails before writing any receipt", async (t) => {
+  const { script, output, cliEnv, workflowPath, records } = await cliReceiptFixture(t, 4)
+  for (const [args, overrides] of [
+    [["--typo"], {}],
+    [["--future-v2", "unexpected"], {}],
+    [["--future-v2"], { GITHUB_REF: undefined }],
+    [["--future-v2"], { GITHUB_WORKFLOW_REF: undefined }],
+    [["--future-v2"], { GITHUB_REF: "" }],
+    [
+      ["--future-v2"],
+      { GITHUB_WORKFLOW_REF: `${project}/${workflowPath}@refs/tags/reviewed-harness` },
+    ],
+  ]) {
+    const options = {
+      env: { ...cliEnv, ...overrides },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }
+    assert.throws(() => execFileSync(process.execPath, [script, ...args], options), {
+      status: 1,
+      stdout: "",
+    })
+    await assert.rejects(() => stat(output), { code: "ENOENT" })
+  }
+  for (const mode of ["", "legacy", "future", 2, null]) {
+    assert.throws(
+      () => productionReceipt(cliEnv, encode(records), mode),
+      /Unknown production receipt mode/,
+    )
+    await assert.rejects(
+      () => writeProductionReceipt(cliEnv, mode),
+      /Unknown production receipt mode/,
+    )
+  }
+  await assert.rejects(() => stat(output), { code: "ENOENT" })
 })
