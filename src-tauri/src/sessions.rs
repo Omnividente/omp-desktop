@@ -5568,7 +5568,10 @@ fn parse_session_regions(
             "model_change" if selector_region => {
                 if let Some(model) = value.get("model").and_then(Value::as_str) {
                     if !regions.truncated
-                        && value.get("resolvedModelIsFallback").and_then(Value::as_bool) == Some(true)
+                        && value
+                            .get("resolvedModelIsFallback")
+                            .and_then(Value::as_bool)
+                            == Some(true)
                     {
                         if let Some(id) = value
                             .get("id")
