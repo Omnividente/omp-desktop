@@ -554,13 +554,13 @@ jobs:
             exit 1
           fi
 
-          manifest_check_dir=$(mktemp -d "$RUNNER_TEMP/release-manifest.XXXXXXXX")
-          downloaded_manifest="$manifest_check_dir/release-assets-manifest.json"
-          node .github/scripts/release-publication-provenance.mjs \
-            --download-draft-fixed-id "$metadata" "$downloaded_manifest"
+          # Bind the actual bounded GET bytes to our generated manifest in memory.
+          # Only the verified digest crosses into the two token-free readback checks.
+          verified_digest=$(node .github/scripts/release-publication-provenance.mjs \
+            --download-draft-fixed-id "$metadata" release-assets-manifest.json)
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata"
           env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-            --verify-draft "$metadata" "$downloaded_manifest" release-assets-manifest.json
+            --verify-draft "$metadata" release-assets-manifest.json "$verified_digest"
 
           if ! gh api --method PATCH \
             "repos/$GITHUB_REPOSITORY/releases/$release_id" \
@@ -572,7 +572,7 @@ jobs:
             ! RELEASE_METADATA="$metadata" RELEASE_TAG="$RELEASE_TAG" \
               node .github/scripts/verify-release-assets.mjs --require-candidate-prerelease ||
             ! env -u GH_TOKEN node .github/scripts/release-publication-provenance.mjs \
-              --verify-published-roundtrip "$metadata" "$downloaded_manifest" release-assets-manifest.json; then
+              --verify-published-roundtrip "$metadata" release-assets-manifest.json "$verified_digest"; then
             echo "Publication outcome could not be verified after PATCH; reconcile read-only before acting. No retry was attempted." >&2
             exit 1
           fi

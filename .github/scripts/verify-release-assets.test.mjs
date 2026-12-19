@@ -24,11 +24,13 @@ import {
   writeReleaseChecksums,
 } from "./verify-release-assets.mjs"
 import {
+  assertManifestReadback,
   assertPublicationProvenance,
   assertUploadedManifest,
   downloadUploadedManifest,
   draftPublicationProvenance,
   manifestUploadId,
+  verifiedDraftDigest,
 } from "./release-publication-provenance.mjs"
 
 const directories = []
@@ -1125,8 +1127,10 @@ describe("release publication manifest provenance", () => {
       "https://api.github.com/repos/Omnividente/omp-desktop/releases/assets/33",
     )
     assert.equal(calls[0].options.headers.Authorization, "Bearer synthetic-token")
+    assert.equal(calls[0].options.body, undefined)
     assert.equal(calls[0].options.redirect, "manual")
     assert.equal(calls[1].url, "https://release-assets.githubusercontent.com/owned-file")
+    assert.equal(calls[1].options.body, undefined)
     assert.equal(calls[1].options.headers, undefined)
     assert.equal(calls[1].options.redirect, "error")
   })
@@ -1163,6 +1167,37 @@ describe("release publication manifest provenance", () => {
         ),
       /exceeds its frozen size/,
     )
+  })
+
+  it("retains only the verified digest, binding both fresh metadata snapshots and the local bytes", async () => {
+    const f = fixture()
+    f.manifest.provenance = f.original
+    const bytes = asUpload(f)
+    const result = await verifiedDraftDigest(
+      bytes,
+      f.env,
+      f.metadata,
+      async () => new Response(bytes),
+    )
+    assert.equal(result, `sha256:${hash(bytes)}`)
+    const readback = (input = bytes, digest = result) =>
+      assertManifestReadback(input, digest, f.env, f.metadata, { draft: f.metadata.draft })
+    assert.deepEqual(readback(), f.original)
+    const changed = Buffer.from(bytes)
+    changed[0] = 0x20
+    await assert.rejects(() =>
+      verifiedDraftDigest(bytes, f.env, f.metadata, async () => new Response(changed)),
+    )
+    for (const draft of [true, false]) {
+      f.metadata.draft = draft
+      if (!draft) f.metadata.published_at = "2026-12-19T00:00:00Z"
+      assert.deepEqual(readback(), f.original)
+      assert.throws(() => readback(bytes, ""))
+      assert.throws(() => readback(changed))
+      f.metadata.assets[0].digest = `sha256:${hash(changed)}`
+      assert.throws(() => readback(changed))
+      f.metadata.assets[0].digest = result
+    }
   })
 
   it("post-publish readback requires the same release, asset and actual publication attempt", () => {

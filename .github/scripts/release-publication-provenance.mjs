@@ -3,12 +3,14 @@
 // A promotion decision must independently inspect the original publication job
 // and success of its actual publish step, not a later read-only reconciliation.
 import { createHash } from "node:crypto"
-import { readFile, stat, writeFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { isDeepStrictEqual } from "node:util"
+import { readBoundedRunnerFile } from "./read-bounded-runner-file.mjs"
 
 const manifestName = "release-assets-manifest.json"
 const maxManifestBytes = 64 * 1024
+const maxMetadataBytes = 1024 * 1024
+const assetDigest = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`
 const isSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
 const isId = (value) => Number.isSafeInteger(value) && value > 0
 
@@ -144,11 +146,14 @@ function uploadedManifestAsset(metadata, expectedId) {
 
 export async function downloadUploadedManifest(env, metadata, request = fetch) {
   const { repository } = publicationTarget(env, metadata, true)
-  const asset = uploadedManifestAsset(metadata, runtimeId(env.MANIFEST_ASSET_ID))
+  // Only runtime identity selects the outbound API path. Local release metadata
+  // corroborates the fixed asset ID; neither its URLs nor file bytes are sent.
+  const assetId = runtimeId(env.MANIFEST_ASSET_ID)
+  const asset = uploadedManifestAsset(metadata, assetId)
   requireThat(env.GH_TOKEN, "GitHub token needed for reading the draft manifest")
   const signal = AbortSignal.timeout(60_000)
   let response = await request(
-    `https://api.github.com/repos/${repository}/releases/assets/${asset.id}`,
+    `https://api.github.com/repos/${repository}/releases/assets/${assetId}`,
     {
       headers: {
         Accept: "application/octet-stream",
@@ -197,12 +202,25 @@ export function assertUploadedManifest(
   metadata,
   { draft = true } = {},
 ) {
+  requireThat(
+    generated.equals(downloaded),
+    "Uploaded manifest differs from the generated draft manifest",
+  )
+  return assertManifestReadback(generated, assetDigest(downloaded), env, metadata, { draft })
+}
+
+export function assertManifestReadback(
+  generated,
+  verifiedDigest,
+  env,
+  metadata,
+  { draft = true } = {},
+) {
   const asset = uploadedManifestAsset(metadata, runtimeId(env.MANIFEST_ASSET_ID))
   requireThat(
-    downloaded.length === asset.size &&
-      downloaded.length <= maxManifestBytes &&
-      `sha256:${createHash("sha256").update(downloaded).digest("hex")}` === asset.digest &&
-      generated.equals(downloaded),
+    generated.length === asset.size &&
+      assetDigest(generated) === verifiedDigest &&
+      verifiedDigest === asset.digest,
     "Uploaded manifest differs from the generated draft manifest",
   )
   if (!draft) {
@@ -212,7 +230,7 @@ export function assertUploadedManifest(
       "Candidate publication timestamp is missing",
     )
   }
-  const proof = assertPublicationProvenance(JSON.parse(downloaded), env, metadata, { draft })
+  const proof = assertPublicationProvenance(JSON.parse(generated), env, metadata, { draft })
   requireThat(
     metadata.target_commitish === env.RELEASE_SHA &&
       isDeepStrictEqual(proof, workflowPublicationProvenance(env, metadata, draft)),
@@ -221,40 +239,35 @@ export function assertUploadedManifest(
   return proof
 }
 
-async function manifestBytes(path) {
-  const metadata = await stat(path)
-  requireThat(
-    metadata.isFile() && isId(metadata.size) && metadata.size <= maxManifestBytes,
-    "Expected a bounded release manifest",
-  )
-  const bytes = await readFile(path)
-  requireThat(bytes.length === metadata.size, "Release manifest changed while reading")
-  return bytes
+// A successful GET yields only a fixed-size digest to the shell. Raw response bytes
+// never reach the filesystem or stdout. Keep the byte-for-byte comparison, not just
+// the hash, before checking the refreshed draft and post-publication metadata.
+export async function verifiedDraftDigest(generated, env, metadata, request = fetch) {
+  const downloaded = await downloadUploadedManifest(env, metadata, request)
+  assertUploadedManifest(generated, downloaded, env, metadata)
+  return assetDigest(downloaded)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const [mode, argument, path, generatedPath] = process.argv.slice(2)
+    const [mode, argument, path, verifiedDigest, ...extra] = process.argv.slice(2)
+    requireThat(!extra.length, "Unexpected release manifest verification arguments")
     if (mode === "--uploaded-id" && !path) {
       console.log(manifestUploadId(argument))
     } else {
-      const metadata = JSON.parse(await readFile(argument))
-      if (mode === "--download-draft-fixed-id" && path && !generatedPath) {
-        await writeFile(path, await downloadUploadedManifest(process.env, metadata), { flag: "wx" })
+      const metadata = JSON.parse(await readBoundedRunnerFile(argument, maxMetadataBytes))
+      const generated = await readBoundedRunnerFile(path, maxManifestBytes)
+      if (mode === "--download-draft-fixed-id" && !verifiedDigest) {
+        console.log(await verifiedDraftDigest(generated, process.env, metadata))
       } else if (
         ["--verify-draft", "--verify-published-roundtrip"].includes(mode) &&
-        path &&
-        generatedPath
+        verifiedDigest
       ) {
-        assertUploadedManifest(
-          await manifestBytes(generatedPath),
-          await manifestBytes(path),
-          process.env,
-          metadata,
-          { draft: mode === "--verify-draft" },
-        )
-      } else if (mode === "--verify-published" && path && !generatedPath) {
-        assertPublicationProvenance(JSON.parse(await manifestBytes(path)), process.env, metadata, {
+        assertManifestReadback(generated, verifiedDigest, process.env, metadata, {
+          draft: mode === "--verify-draft",
+        })
+      } else if (mode === "--verify-published" && !verifiedDigest) {
+        assertPublicationProvenance(JSON.parse(generated), process.env, metadata, {
           draft: false,
         })
       } else {

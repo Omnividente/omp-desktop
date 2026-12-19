@@ -4,10 +4,11 @@
 // the exact trusted GitHub run/attempt, verify its steps, role and artifact origin,
 // then replace jobKey with jobId for assertProductionEvidenceBindings.
 import { createHash } from "node:crypto"
-import { lstat, open, realpath, writeFile } from "node:fs/promises"
+import { realpath, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { isDeepStrictEqual } from "node:util"
+import { readBoundedRunnerFile } from "./read-bounded-runner-file.mjs"
 
 const repository = "Omnividente/omp-desktop"
 const jsonLimit = 1024 * 1024
@@ -323,37 +324,6 @@ export function productionReceipt(env, files) {
   }
 }
 
-async function readBounded(directory, name) {
-  const path = join(directory, name)
-  const info = await lstat(path)
-  requireThat(
-    info.isFile() && info.size > 0 && info.size <= jsonLimit,
-    "Non-regular or oversized proof file",
-  )
-  const file = await open(path, "r")
-  try {
-    const opened = await file.stat()
-    requireThat(
-      opened.isFile() &&
-        opened.ino === info.ino &&
-        opened.dev === info.dev &&
-        opened.size === info.size,
-      "Proof file changed before opening",
-    )
-    const bytes = Buffer.alloc(info.size + 1)
-    let offset = 0
-    while (offset < bytes.length) {
-      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset)
-      if (!bytesRead) break
-      offset += bytesRead
-    }
-    requireThat(offset === info.size, "Proof file changed while reading")
-    return bytes.subarray(0, offset)
-  } finally {
-    await file.close()
-  }
-}
-
 export async function writeProductionReceipt(env) {
   const ctx = jobContext(env)
   const directory = resolve(env.PRODUCTION_EVIDENCE_DIR)
@@ -372,13 +342,19 @@ export async function writeProductionReceipt(env) {
   )
   const names = [...baseFiles, ctx.nativeFile]
   const files = Object.fromEntries(
-    await Promise.all(names.map(async (name) => [name, await readBounded(directory, name)])),
+    await Promise.all(
+      names.map(async (name) => [
+        name,
+        await readBoundedRunnerFile(join(directory, name), jsonLimit),
+      ]),
+    ),
   )
   const data = `${JSON.stringify(productionReceipt(env, files))}\n`
   requireThat(Buffer.byteLength(data) <= receiptLimit, "Promotion receipt exceeds byte budget")
   const output = join(dirname(directory), "promotion-receipt.json")
-  // The runner owns this run/attempt-specific parent, outside diagnostic evidence globs.
-  await writeFile(output, data, { flag: "wx" })
+  // The hosted job owns this run/attempt-specific parent through the subsequent
+  // upload-artifact step. Never overwrite an existing receipt or put it in a diagnostic glob.
+  await writeFile(output, data, { flag: "wx", mode: 0o600 })
   return output
 }
 

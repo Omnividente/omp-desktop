@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdtemp, mkdir, realpath, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, realpath, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+import { readBoundedRunnerFile } from "./read-bounded-runner-file.mjs"
 import { assertProductionEvidenceBindings } from "./production-evidence-bindings.mjs"
 import {
   productionReceipt,
@@ -435,6 +436,7 @@ test("writes exactly one receipt outside diagnostic files without overwriting", 
   const output = await writeProductionReceipt(env)
   assert.equal(output, join(work, "promotion-receipt.json"))
   assert.equal(JSON.parse(await readFile(output)).role, roles[4][3])
+  if (process.platform !== "win32") assert.equal((await stat(output)).mode & 0o077, 0)
   await assert.rejects(() => writeProductionReceipt(env), { code: "EEXIST" })
   await assert.rejects(() => writeProductionReceipt({ ...env, PRODUCTION_EVIDENCE_DIR: root }))
   await writeFile(join(dir, nativeFile), Buffer.alloc(1024 * 1024 + 1))
@@ -442,6 +444,19 @@ test("writes exactly one receipt outside diagnostic files without overwriting", 
   if (process.platform !== "win32") {
     await rm(join(dir, nativeFile))
     await symlink(output, join(dir, nativeFile))
-    await assert.rejects(() => writeProductionReceipt(env), /Non-regular/)
+    await assert.rejects(() => writeProductionReceipt(env), { code: "ELOOP" })
   }
+})
+
+test("bounded handle reads admit only a nonempty regular file within the exact budget", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "omp-bounded-runner-test-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, "fixture.json")
+  const data = Buffer.from('{"ok":true}')
+  await writeFile(file, data)
+  assert.deepEqual(await readBoundedRunnerFile(file, data.length), data)
+  await assert.rejects(() => readBoundedRunnerFile(file, data.length - 1))
+  await assert.rejects(() => readBoundedRunnerFile(root, data.length))
+  await writeFile(file, "")
+  await assert.rejects(() => readBoundedRunnerFile(file, data.length))
 })
