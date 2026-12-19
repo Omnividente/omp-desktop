@@ -4,7 +4,8 @@ head=1d5d6f94e6bfd7080a597e6a23d92cd015c6d59b; base=a7ae5e1735ea3fa4fe1b70c7afad
 proof=.github/native-554-resume; workflow=.github/workflows/native-554-resume.yml
 test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$GITHUB_ACTIONS" = github-hosted/X64/true
 test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-554-resume/push/1
-test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && test "$(git show -s --format=%P HEAD)" = "$head"
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && test "$(git show -s --format=%P HEAD)" = "fc92c54ffc40d2c4cbeda3b9dc699e502d0e31b2"
+test "$(git show -s --format=%P fc92c54ffc40d2c4cbeda3b9dc699e502d0e31b2)" = "$head"
 test "$(git rev-parse "$head^{tree}")" = "$tree"
 test "$(git ls-remote --heads origin main | cut -f1)" = "$base"
 test "$(git ls-remote origin refs/pull/554/head | cut -f1)" = "$head"

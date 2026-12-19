@@ -12,7 +12,7 @@ jobs:
           github.ref == 'refs/heads/dot/proof-554-resume' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          github.event.before == '1d5d6f94e6bfd7080a597e6a23d92cd015c6d59b' &&
+          github.event.before == 'fc92c54ffc40d2c4cbeda3b9dc699e502d0e31b2' &&
           github.event.after == github.sha }}
     strategy:
       fail-fast: false
