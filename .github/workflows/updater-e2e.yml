@@ -384,6 +384,7 @@ jobs:
             description="Signed Linux and Windows $SCENARIO scenario passed"
           fi
           if [[ -n "$PUBLICATION_RUN" ]]; then
+            context="Published Updater Upgrade E2E"
             description="$description (publication $PUBLICATION_RUN)"
           fi
           gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$TARGET_SHA" \

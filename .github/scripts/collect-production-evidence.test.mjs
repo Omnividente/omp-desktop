@@ -1114,7 +1114,7 @@ function stableFixture(t) {
     display_title: `Updater ${pins.publication.runId} @ ${sha}`,
   }
   const upgradeStatus = {
-    context: "Updater Upgrade E2E", creator: { id: 41898282 }, state: "success",
+    context: "Published Updater Upgrade E2E", creator: { id: 41898282 }, state: "success",
     target_url: `https://github.com/${project}/actions/runs/7001/attempts/1`,
     description: `Signed Linux and Windows legacy scenario passed (publication ${pins.publication.runId})`,
   }
@@ -1126,7 +1126,8 @@ function stableFixture(t) {
       { ...success, name: "Retain isolated signed upgrade events" },
     ],
   }))
-  routes.set(p + `/commits/${sha}/statuses?per_page=100`, () => Response.json([upgradeStatus]))
+  const statuses = [upgradeStatus]
+  routes.set(p + `/commits/${sha}/statuses?per_page=100`, () => Response.json(statuses))
   routes.set(api + "/runs/7001", () => Response.json(upgrade))
   routes.set(api + "/runs/7001/attempts/1/jobs?per_page=100&page=1", () =>
     Response.json({ jobs: upgradeJobs, total_count: upgradeJobs.length }),
@@ -1237,7 +1238,7 @@ function stableFixture(t) {
     review,
     run,
     patches,
-    upgrade, upgradeStatus, upgradeJobs,
+    upgrade, upgradeStatus, upgradeJobs, statuses,
     async promotion() {
       const result = await requireFutureStablePromotion(dir, env, adapter)
       // The workflow's sole mutation is deliberately represented by a spy;
@@ -1260,6 +1261,22 @@ test("protected future Stable gate verifies the exact original and all five rece
   assert(f.reads.some(({ hostname }) => hostname === productionDeliveryHosts.step[0]))
 })
 
+test("a later manual upgrade cannot mask or replace the published upgrade", async (t) => {
+  const f = stableFixture(t)
+  const manual = {
+    ...f.upgradeStatus,
+    context: "Updater Upgrade E2E",
+    description: "Signed Linux and Windows legacy scenario passed",
+    target_url: `https://github.com/${project}/actions/runs/7002/attempts/1`,
+  }
+  f.statuses.unshift(manual)
+  const summary = await f.promotion()
+  assert.match(summary, /actions\/runs\/7001\/attempts\/1/)
+  f.statuses.pop()
+  await assert.rejects(f.promotion(), /missing automatic updater status/)
+  assert.equal(f.patches.length, 1)
+})
+
 test("a missing per-tag pin blocks Stable before provider access or PATCH", async (t) => {
   const f = stableFixture(t)
   f.env.RELEASE_TAG = "v0.11.6"
@@ -1272,6 +1289,7 @@ test("a missing per-tag pin blocks Stable before provider access or PATCH", asyn
 for (const [label, change, error] of [
   ["missing Stable comment", (f) => (f.review.comment = ""), /missing exact protected/],
   ["manual E2E on the same SHA", (f) => (f.upgrade.event = "workflow_dispatch"), /automatic attempt/],
+  ["newer failed publication attempt", (f) => f.statuses.unshift({ ...f.upgradeStatus, state: "failure" }), /automatic updater status/],
   ["unrelated publication", (f) => (f.upgradeStatus.description += "0"), /automatic updater status/],
   ["substituted status sender", (f) => f.upgradeStatus.creator.id++, /automatic updater status/],
   ["skipped Windows upgrade", (f) => (f.upgradeJobs[1].conclusion = "skipped"), /signed upgrade on windows/],

@@ -109,7 +109,7 @@ async function verifyPublishedUpgrade(transport, { candidate, baseline, publicat
   const statuses = await transport.requestJson(
     `${repoPath}/commits/${candidate.sourceSha}/statuses?per_page=100`,
   )
-  const status = statuses.find((item) => item.context === "Updater Upgrade E2E")
+  const status = statuses.find((item) => item.context === "Published Updater Upgrade E2E")
   const link = /^https:\/\/github\.com\/Omnividente\/omp-desktop\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)(?![\s\S])/.exec(status?.target_url)
   need(
     status?.state === "success" &&

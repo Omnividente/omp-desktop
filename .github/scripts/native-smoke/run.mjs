@@ -350,5 +350,5 @@ try {
     process.exitCode = 1
   }
   await record(result.failure ?? 'complete')
-  console.log(JSON.stringify(result))
+  console.log(result.status === 'passed' ? 'Native smoke passed.' : 'Native smoke failed. See the diagnostics artifact.')
 }
