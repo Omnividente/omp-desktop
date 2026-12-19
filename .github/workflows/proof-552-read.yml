@@ -25,9 +25,10 @@ jobs:
           reviewed=f9cb1c0f7d2acae90515d9ec734e2590e3fddb39
           get "$reviewed" production-evidence-transport.mjs be7d611e924cb87cda0954c63d3f557cbf2e0c91
           get "$reviewed" read-production-receipt-zip.py 9dedad7321040034ba489d0ddb18a538163985af
-          get "$GITHUB_SHA" proof-552-read.mjs 86c36a9fa2bad637877afbacfe12f35ff47b3fbf
+          get "$GITHUB_SHA" proof-552-read.mjs 3fae08676a11b0fb701cd44165efbfbe26aa2eb1
 
       - name: Report only validated redirect hostnames and state
+        id: discovery
         working-directory: ${{ runner.temp }}
         env:
           PROOF_TOKEN: ${{ github.token }}
@@ -40,3 +41,11 @@ jobs:
           PROOF_ARTIFACT: "17287762023"
           PROOF_DIGEST: "1f8e06d2c4729833af3417f8ffaba934bf7d99ee6e5b1ab312db25654e2f43f8"
         run: node proof-552-read.mjs
+
+      - name: 'Synthetic recorder DNS [${{ steps.discovery.outputs.recorder_hostname }}]'
+        if: ${{ success() && steps.discovery.outputs.recorder_hostname != '' && steps.discovery.outputs.archive_hostname != '' }}
+        run: "true"
+
+      - name: 'Synthetic archive DNS [${{ steps.discovery.outputs.archive_hostname }}]'
+        if: ${{ success() && steps.discovery.outputs.recorder_hostname != '' && steps.discovery.outputs.archive_hostname != '' }}
+        run: "true"

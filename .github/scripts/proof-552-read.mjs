@@ -226,20 +226,28 @@ export function formatSummary(report) {
   )
 }
 
+export function formatDiscoveryOutputs(report) {
+  const { state, step, archive } = report ?? {}
+  if (state !== "discovered" || !validHostname(step) || !validHostname(archive)) return null
+  return `recorder_hostname=${step}\narchive_hostname=${archive}\n`
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const report = await discover(process.env)
   try {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, formatSummary(report), "utf8")
-    if (report.state !== "discovered") {
+    const outputs = formatDiscoveryOutputs(report)
+    if (outputs === null) {
       console.error("Synthetic discovery failed closed; see Step Summary.")
       process.exitCode = 1
     } else {
+      await appendFile(process.env.GITHUB_OUTPUT, outputs, "utf8")
       console.log(
         "Discovery only; no redirects followed and no receipt was verified. See Step Summary.",
       )
     }
   } catch {
-    console.error("Could not publish synthetic discovery summary.")
+    console.error("Could not publish synthetic discovery summary or outputs.")
     process.exitCode = 1
   }
 }
