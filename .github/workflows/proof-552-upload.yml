@@ -1,0 +1,38 @@
+name: Synthetic receipt transport producer
+on:
+  push:
+    branches: [dot/proof-552-evidence-upload]
+permissions: {}
+jobs:
+  upload:
+    if: github.repository == 'Omnividente/omp-desktop' && github.event.deleted == false
+    name: Synthetic transport fixture (not production)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Prepare tiny synthetic receipt and pinned recorder
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -q --silent --fail --proto '=https' --max-time 25 \
+            'https://raw.githubusercontent.com/Omnividente/omp-desktop/f9cb1c0f7d2acae90515d9ec734e2590e3fddb39/.github/scripts/write-production-promotion-receipt.mjs' \
+            -o recorder.mjs
+          test "$(git hash-object recorder.mjs)" = c09dd65d6c9fde463a991fcebea8259da8e35913
+          printf '{"fixture":"omp-552-transport-only","run":"%s","attempt":"%s","sha":"%s"}\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" > promotion-receipt.json
+
+      - name: Upload synthetic transport fixture
+        id: receipt-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-receipt-${{ github.run_id }}-${{ github.run_attempt }}-production-normal-appimage-replacement-state
+          path: ${{ runner.temp }}/promotion-receipt.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Record promotion receipt upload
+        working-directory: ${{ runner.temp }}
+        env:
+          PROMOTION_ARTIFACT_ID: ${{ steps.receipt-upload.outputs.artifact-id }}
+          PROMOTION_ARTIFACT_DIGEST: ${{ steps.receipt-upload.outputs.artifact-digest }}
+        run: node recorder.mjs --record-upload
