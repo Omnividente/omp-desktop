@@ -847,6 +847,71 @@ it("keeps the verified project row when local Unicode search produces no highlig
   expect(currentOccurrence()?.closest("article")?.textContent).toContain("needle early fixture")
 })
 
+it.each([
+  ["backticks", "```", "\t", "\n", false],
+  ["tildes with mixed padding", "~~~", " \t ", "\n", false],
+  ["backticks before another block (CRLF)", "```", "\t", "\r\n", true],
+  ["tildes before another block", "~~~", " \t ", "\n", true],
+] as const)(
+  "reads and copies a tab-terminated code fence: %s",
+  async (_name, fence, suffix, eol, nextBlock) => {
+    const tail = "IMPORTANT follow-up"
+    const literal = "  alpha\n"
+    const source = [
+      fence + "text",
+      "  alpha",
+      fence + suffix,
+      "",
+      tail,
+      nextBlock ? fence : "",
+    ].join(eol)
+    vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+      ...transcript,
+      entries: [{ ...transcript.entries[0], text: source, dialogueText: source }],
+    })
+    await click("Reread file")
+    await searchFor("IMPORTANT")
+    const article = container.querySelector("article")!
+    expect(Array.from(article.querySelectorAll("pre code"), (code) => code.textContent)).toEqual(
+      nextBlock ? [literal, ""] : [literal],
+    )
+    expect(currentOccurrence()?.closest("p")?.textContent).toBe(tail)
+    expect(container.querySelector('[aria-label="Matches"]')?.textContent).toBe("1 / 1")
+    await click("Copy block")
+    expect(writeText).toHaveBeenLastCalledWith(literal)
+    await click("Copy text")
+    expect(writeText).toHaveBeenLastCalledWith(literal + "\n\n" + tail + (nextBlock ? "\n\n" : ""))
+    await click("Copy Markdown")
+    expect(writeText).toHaveBeenLastCalledWith(source)
+    await click("Source")
+    expect(article.querySelector("pre.markdown-source")?.textContent).toBe(source)
+    expect(currentOccurrence()?.textContent).toBe("IMPORTANT")
+    expect(container.querySelector('[aria-label="Matches"]')?.textContent).toBe("1 / 1")
+  },
+)
+
+it.each([
+  ["line separator", "\u2028"],
+  ["paragraph separator", "\u2029"],
+])("preserves spaces after a %s inside indented fenced code", async (_name, separator) => {
+  const needle = "left" + separator + "  right"
+  const literal = needle + "\n\nkept\n  indented\n"
+  const source = "  ~~~text\n  " + needle + "\n\n kept\n    indented\n  ~~~\t\n\nfollowing"
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...transcript,
+    entries: [{ ...transcript.entries[0], text: source, dialogueText: source }],
+  })
+  await click("Reread file")
+  await searchFor(needle)
+  const code = container.querySelector("pre code")
+  expect(currentOccurrence()?.closest("code")).toBe(code)
+  expect(currentOccurrence()?.textContent).toBe(needle)
+  expect(container.querySelector('[aria-label="Matches"]')?.textContent).toBe("1 / 1")
+  expect(code?.textContent).toBe(literal)
+  await click("Copy block")
+  expect(writeText).toHaveBeenLastCalledWith(literal)
+})
+
 it("wraps only formatted code, preserving its literal copy and the active search occurrence", async () => {
   const literal = "  \t" + "WideLine".repeat(75) + " NEEDLE_END\n  last line\n"
   const source = "\`\`\`text\n" + literal + "\`\`\`"
