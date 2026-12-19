@@ -35,7 +35,9 @@ Changes to session handling must preserve the existing JSONL record format and b
 
 ## Checks
 
-Before requesting review, run the checks relevant to your change. The pull-request workflow runs the full set on Ubuntu and Windows:
+Pushes, reopened pull requests and base branch changes run the full checks on Ubuntu and Windows. Editing only the title or description rechecks the latest full run for that pull request, head and base without rebuilding. If there is no matching run, update the branch or reopen the pull request.
+
+Before requesting review, run the checks relevant to your change:
 
 ```bash
 npm run typecheck

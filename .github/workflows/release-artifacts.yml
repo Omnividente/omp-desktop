@@ -16,6 +16,10 @@ concurrency:
 jobs:
   quality-gate:
     name: Quality gate for release SHA
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     uses: ./.github/workflows/pr.yml
 
   validate-tag:
