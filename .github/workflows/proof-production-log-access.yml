@@ -1,4 +1,4 @@
-name: Proof of read permissions for exact release evidence files
+name: Proof of bounded reads and immutable source fetch
 on:
   push:
     branches: [dot/proof-production-log-access]
@@ -6,78 +6,64 @@ on:
 permissions:
   contents: read
 jobs:
-  without_actions:
-    permissions:
-      contents: read
-    name: ${{ github.job }}
+  verify-bounded-read:
     if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-production-log-access' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
-      - name: Observe HTTP status only (no redirect or log fetch)
+      - name: Verify fixed-size historic evidence without forwarding credentials
         env:
           GH_READ: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           node <<'JS'
-          const root = 'https://api.github.com/repos/Omnividente/omp-desktop';
-          const routes = {
-            receiptArchive: '/actions/artifacts/17298507355/zip',
-            releaseManifest: '/releases/assets/889265817'
-          };
-          const token = process.env.GH_READ;
-          if (!token) process.exit(1);
+          const {createHash}=require('node:crypto');
+          const origin='https://api.github.com/repos/Omnividente/omp-desktop';
+          const rows=[
+            ['originalStep','/actions/jobs/153241417806/steps/3/logs','productionresultssa15.blob.core.windows.net',65536,null,'application/vnd.github+json'],
+            ['archive','/actions/artifacts/17298507355/zip','productionresultssa2.blob.core.windows.net',16384,'9ef01bce0969638c9b9d6f5caf9a4b26fad5b4a2a6ea999a93d8e5c588c22538','application/vnd.github+json'],
+            ['manifest','/releases/assets/889265817','release-assets.githubusercontent.com',65536,'48314f3c04ae08b4b9e29f9744455a9fa1d2b58c7e49e773c5be349c96de997c','application/octet-stream'],
+          ];
           (async () => {
-            for (const [route, path] of Object.entries(routes)) {
-              for (const [mode, authorization] of [['anonymous', undefined], ['runner', 'Bearer ' + token]]) {
-                const headers = {'Accept':route==='releaseManifest' ? 'application/octet-stream' : 'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
-                if (authorization) headers.Authorization = authorization;
-                const r = await fetch(root + path, {headers,redirect:'manual',signal:AbortSignal.timeout(7000)});
-                const raw = r.headers.get('location');
-                const location = raw ? new URL(raw) : null;
-                if (location && (location.protocol !== 'https:' || !/^[a-z0-9.-]+$/.test(location.hostname))) throw new Error('redirect shape');
-                console.log(JSON.stringify({route,mode,status:r.status,redirectHost:location?.hostname ?? null}));
+            if (!process.env.GH_READ) throw new Error();
+            let failed=false;
+            for (const [role,path,host,limit,expected,accept] of rows) {
+              try {
+                const r=await fetch(origin+path,{redirect:'manual',signal:AbortSignal.timeout(9000),headers:{'Accept':accept,'X-GitHub-Api-Version':'2026-03-10','Authorization':'Bearer '+process.env.GH_READ}});
+                if(r.status!==302 || !r.headers.get('location')) throw new Error('api-status-'+r.status);
+                const u=new URL(r.headers.get('location'));
+                if(u.protocol!=='https:'||u.port||u.username||u.password||u.hostname!==host||u.hash) throw new Error('unknown-host');
                 await r.body?.cancel();
+                const data=await fetch(u,{redirect:'error',signal:AbortSignal.timeout(9000)});
+                if(!data.ok || !data.body || Number(data.headers.get('content-length')||0)>limit) throw new Error('body-status-or-limit');
+                let length=0;
+                const hash=createHash('sha256');
+                for await(const chunk of data.body){
+                  length+=chunk.byteLength;
+                  if(length>limit)throw new Error('body-limit');
+                  if(expected)hash.update(chunk);
+                }
+                if(!length||(expected&&hash.digest('hex')!==expected))throw new Error('digest');
+                console.log(JSON.stringify({role,ok:true,host,length,digestVerified:!!expected}));
+              }catch(e){
+                failed=true;
+                const known=/^(?:api-status-[1-5][0-9]{2}|unknown-host|body-status-or-limit|body-limit|digest)$/.test(e?.message||'');
+                console.log(JSON.stringify({role,ok:false,reason:known?e.message:'transport'}));
               }
             }
-          })().catch(() => { console.error('STATUS_PROBE_FAILED'); process.exitCode = 1; });
+            if(failed)process.exitCode=1;
+          })().catch(()=>{console.error('bounded read proof failed');process.exitCode=1});
           JS
-  with_actions_read:
-    permissions:
-      contents: read
-      actions: read
-    name: ${{ github.job }}
-    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-production-log-access' && github.run_attempt == 1
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Observe HTTP status only (no redirect or log fetch)
-        env:
-          GH_READ: ${{ github.token }}
+      - name: Fetch a fixed public source SHA without checkout
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
-          node <<'JS'
-          const root = 'https://api.github.com/repos/Omnividente/omp-desktop';
-          const routes = {
-            receiptArchive: '/actions/artifacts/17298507355/zip',
-            releaseManifest: '/releases/assets/889265817'
-          };
-          const token = process.env.GH_READ;
-          if (!token) process.exit(1);
-          (async () => {
-            for (const [route, path] of Object.entries(routes)) {
-              for (const [mode, authorization] of [['anonymous', undefined], ['runner', 'Bearer ' + token]]) {
-                const headers = {'Accept':route==='releaseManifest' ? 'application/octet-stream' : 'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
-                if (authorization) headers.Authorization = authorization;
-                const r = await fetch(root + path, {headers,redirect:'manual',signal:AbortSignal.timeout(7000)});
-                const raw = r.headers.get('location');
-                const location = raw ? new URL(raw) : null;
-                if (location && (location.protocol !== 'https:' || !/^[a-z0-9.-]+$/.test(location.hostname))) throw new Error('redirect shape');
-                console.log(JSON.stringify({route,mode,status:r.status,redirectHost:location?.hostname ?? null}));
-                await r.body?.cancel();
-              }
-            }
-          })().catch(() => { console.error('STATUS_PROBE_FAILED'); process.exitCode = 1; });
-          JS
+          tmp=$(mktemp -d "$RUNNER_TEMP/omp-h-proof.XXXXXX")
+          git -C "$tmp" init -q
+          GIT_TERMINAL_PROMPT=0 git -C "$tmp" -c credential.helper= fetch --no-tags --no-write-fetch-head --depth=1 'https://github.com/Omnividente/omp-desktop.git' 'a30fd31519faa6d89699235cadc1717ec0d87ac8'
+          test "$(git -C "$tmp" rev-parse 'a30fd31519faa6d89699235cadc1717ec0d87ac8^{tree}')" = '4a202325f16972cfb55bbba58c33a74c33f33df3'
+          test ! -f "$tmp/.git/FETCH_HEAD"
+          test -z "$(git -C "$tmp" status --porcelain --untracked-files=all)"
+          echo EXACT_PUBLIC_SHA_FETCH_VERIFIED
