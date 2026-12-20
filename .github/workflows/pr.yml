@@ -54,6 +54,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHECK: Checks (${{ matrix.os }})
+          PR_NUMBER: ${{ github.event.number }}
+          PR_CREATED: ${{ github.event.pull_request.created_at }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id }}
         run: node .github/scripts/recheck.mjs
 
   checks:

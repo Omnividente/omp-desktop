@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 
@@ -110,8 +109,16 @@ export async function recheck(pr, check, get, pause = sleep) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GH_TOKEN, CHECK } = process.env
-  const { pull_request: pr } = JSON.parse(await readFile(GITHUB_EVENT_PATH, "utf8"))
+  const { GITHUB_REPOSITORY, GH_TOKEN, CHECK, PR_NUMBER, PR_CREATED, HEAD_SHA, BASE_SHA,
+    HEAD_REPO_ID, BASE_REPO_ID, GITHUB_HEAD_REF, GITHUB_BASE_REF } = process.env
+  if (![HEAD_SHA, BASE_SHA].every(sha => /^[a-f0-9]{40}$/.test(sha)) ||
+      ![PR_NUMBER, HEAD_REPO_ID, BASE_REPO_ID].every(id => Number.isSafeInteger(Number(id)) && Number(id) > 0) ||
+      !GITHUB_HEAD_REF || !GITHUB_BASE_REF || !Number.isFinite(Date.parse(PR_CREATED))) throw Error("Invalid PR identity")
+  const pr = {
+    number: Number(PR_NUMBER), created_at: PR_CREATED,
+    head: { ref: GITHUB_HEAD_REF, sha: HEAD_SHA, repo: { id: Number(HEAD_REPO_ID) } },
+    base: { ref: GITHUB_BASE_REF, sha: BASE_SHA, repo: { id: Number(BASE_REPO_ID) } },
+  }
   const attempt = await recheck(pr, CHECK, async (path) => {
     const response = await fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/${path}`, {
       headers: { Authorization: `Bearer ${GH_TOKEN}`, Accept: "application/vnd.github+json" },
