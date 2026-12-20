@@ -73,6 +73,8 @@ interface TerminalWorkspaceProps {
   onFocusTerminal: (terminalId: string) => void
   onShowWorkspace: () => void
   onLaunch: (session?: SessionSummary) => void
+  onChooseLaunchModel?: () => void
+  launchModelChoiceDisabled?: boolean
   onLaunchWithSavedModel?: (session: SessionSummary) => void
   onAddWorktree?: AddWorktree
   onOpenFolder: () => void
@@ -199,6 +201,8 @@ export function TerminalWorkspace({
   onFocusTerminal,
   onShowWorkspace,
   onLaunch,
+  onChooseLaunchModel,
+  launchModelChoiceDisabled,
   onLaunchWithSavedModel,
   onAddWorktree,
   onOpenFolder,
@@ -502,6 +506,8 @@ export function TerminalWorkspace({
           primaryActionRef={homePrimaryActionRef}
           launching={launching}
           onLaunch={onLaunch}
+          onChooseLaunchModel={onChooseLaunchModel}
+          launchModelChoiceDisabled={launchModelChoiceDisabled}
           models={ompConfig?.models}
           onLaunchWithSavedModel={onLaunchWithSavedModel}
           onAddWorktree={onAddWorktree}
@@ -1022,6 +1028,8 @@ export function TerminalWorkspace({
               primaryActionRef={homePrimaryActionRef}
               launching={launching}
               onLaunch={onLaunch}
+              onChooseLaunchModel={onChooseLaunchModel}
+              launchModelChoiceDisabled={launchModelChoiceDisabled}
               models={ompConfig?.models}
               onLaunchWithSavedModel={onLaunchWithSavedModel}
               onAddWorktree={onAddWorktree}

@@ -276,6 +276,13 @@ export const UI_TEXT = {
     projectDraftReplaceHint:
       "Есть сохранённый черновик. Можно поставить в редактор текст из истории вместо него. Сохранённый черновик изменится только по кнопке «Сохранить».",
     btnNewSession: "Новая сессия",
+    oneTimeLaunch: "Модель и уровень…",
+    oneTimeLaunchHelp: "Только для новой сессии. Настройки и пресеты не изменятся.",
+    oneTimeLaunchChooseThinking: "Выберите уровень",
+    oneTimeLaunchAction: "Запустить с выбором",
+    oneTimeLaunchStale: "Проект или каталог изменился. Закройте окно и выберите параметры заново.",
+    oneTimeLaunchUnavailable:
+      "В загруженном каталоге нет однозначной доступной модели с выбираемым уровнем.",
     newWithSavedModel: "Запросить модель в новой сессии",
     newWithSavedModelHint:
       "OMP проверит запрос при запуске. История и отложенные запросы не переносятся.",
@@ -1730,6 +1737,13 @@ export const UI_TEXT = {
     projectDraftReplaceHint:
       "You have a saved draft. You can replace the editor text with the message from history. The saved draft changes only when you save.",
     btnNewSession: "New session",
+    oneTimeLaunch: "Model and reasoning…",
+    oneTimeLaunchHelp: "For this new session only. Settings and saved presets stay unchanged.",
+    oneTimeLaunchChooseThinking: "Choose a reasoning level",
+    oneTimeLaunchAction: "Start with selection",
+    oneTimeLaunchStale: "The project or model catalog changed. Close this dialog and choose again.",
+    oneTimeLaunchUnavailable:
+      "The loaded catalog has no unambiguous available model with a selectable reasoning level.",
     newWithSavedModel: "Request model in a new session",
     newWithSavedModelHint:
       "OMP resolves the model at launch. History and scheduled prompts are not carried over.",
@@ -3204,6 +3218,12 @@ export const UI_TEXT = {
     projectDraftReplaceHint:
       "已有保存的草稿。你可以用历史消息替换编辑器中的文本。只有保存后，已保存的草稿才会改变。",
     btnNewSession: "新建会话",
+    oneTimeLaunch: "模型和推理级别…",
+    oneTimeLaunchHelp: "仅用于本次新会话，不会更改设置或已保存的预设。",
+    oneTimeLaunchChooseThinking: "选择推理级别",
+    oneTimeLaunchAction: "按所选参数启动",
+    oneTimeLaunchStale: "项目或模型目录已更改。请关闭对话框后重新选择。",
+    oneTimeLaunchUnavailable: "已加载的目录中没有可唯一识别且可选择推理级别的可用模型。",
     newWithSavedModel: "在新会话中请求此模型",
     newWithSavedModelHint: "OMP 在启动时解析模型。不带入旧对话或定时提示。",
     newWithSavedModelUnavailable: "已加载的目录中没有唯一可用的匹配项。",

@@ -35,6 +35,7 @@ export function SessionControls({
   const [modelQuery, setModelQuery] = useState("")
   const [modelSearchOpen, setModelSearchOpen] = useState(false)
   const modelSearchId = useId()
+  const startupRequestId = useId()
   const modelControlRef = useRef<HTMLDivElement>(null)
   const modelSearchRef = useRef<HTMLInputElement>(null)
   const modelSearchButtonRef = useRef<HTMLButtonElement>(null)
@@ -218,6 +219,7 @@ export function SessionControls({
   const showFallback =
     runtimeStatus === "fallback" && !tab.switching && !tab.primaryProviderPinPending
   let startupMessage = ""
+  let requestedPairPending = false
   if (requested) {
     if (startupEvidence.differentModel && tab.currentModel) {
       const actual = tab.currentModel
@@ -237,6 +239,10 @@ export function SessionControls({
         "{model}",
         () => requested.selector,
       )
+      if (requested.thinkingLevel) {
+        requestedPairPending = true
+        startupMessage += ` · ${thinkingLevelLabel(lang, requested.thinkingLevel)}`
+      }
     }
   }
   const statusMessage = tab.primaryProviderPinPending
@@ -246,11 +252,13 @@ export function SessionControls({
       : showFallback
         ? t(lang, "fallbackActive")
         : startupMessage
+  const showRequestedPair = requestedPairPending && statusMessage === startupMessage
 
   return (
     <>
       <div
         aria-busy={tab.switching || tab.primaryProviderPinPending || recoveryPending}
+        aria-describedby={showRequestedPair ? startupRequestId : undefined}
         className="session-controls"
         aria-label={tab.label}
         ref={controlsRef}
@@ -468,8 +476,15 @@ export function SessionControls({
         aria-live="polite"
         aria-atomic="true"
         className={
-          showFallback ? "session-fallback" : statusMessage ? "session-switching" : "sr-only"
+          showFallback
+            ? "session-fallback"
+            : showRequestedPair
+              ? "session-switching session-startup-request"
+              : statusMessage
+                ? "session-switching"
+                : "sr-only"
         }
+        id={showRequestedPair ? startupRequestId : undefined}
         role="status"
       >
         {statusMessage}

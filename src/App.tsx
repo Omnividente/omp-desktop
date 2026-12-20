@@ -100,12 +100,14 @@ import { projectDraftMessageText } from "./projectPromptDraft"
 import {
   hasMatchingProjectPresetEvidence,
   launchPresetIsAvailable,
+  OneTimeLaunchDialog,
   projectPresetEvidence,
   ProjectLaunchPresetDialog,
   sameProjectLaunchPreset,
   visibleProjectLaunchPresets,
   savedSessionModelStart,
   settleProjectPresetRequest,
+  supportsOneTimeLaunch,
 } from "./ProjectLaunchPresetDialog"
 import {
   applyRuntimeEventToTab,
@@ -691,6 +693,14 @@ function App() {
   const [railModeSaving, setRailModeSaving] = useState(false)
   const [railWidth, setRailWidth] = useState(() => readProjectRailSize("width"))
 
+  const [oneTimeLaunch, setOneTimeLaunch] = useState<{
+    workspace: Pick<WorkspaceSummary, "key" | "path" | "name">
+    workspaceRequest: number
+    payloadRevision: number
+    catalogRequest: number
+    snapshot: OmpConfigSnapshot
+    runtimeKey: string | null
+  } | null>(null)
   const [presetEditor, setPresetEditorWorkspace] = useState<WorkspaceSummary | null>(null)
   const presetEditorWorkspace =
     presetEditor &&
@@ -2833,34 +2843,35 @@ function App() {
         superseded: false,
       })
       try {
-        const started = await runWithSessionLeaseReclaim(
-          lang,
-          "reclaimSessionLeaseConfirm",
-          (forceSessionLease) =>
-            startupModel
-              ? startTerminal(cwd, null, 120, 36, null, forceSessionLease, startupModel)
-              : resumeModelSelector !== undefined || resumeIdentity
-                ? startTerminal(
-                    cwd,
-                    session?.filePath ?? null,
-                    120,
-                    36,
-                    null,
-                    forceSessionLease,
-                    null,
-                    resumeModelSelector,
-                    resumeIdentity && {
-                      id: resumeIdentity.id,
-                      cwd: resumeIdentity.cwd,
-                      createdAt: resumeIdentity.createdAt,
-                      ...(resumeIdentity.copyWriteNonce && {
-                        copyWriteNonce: resumeIdentity.copyWriteNonce,
-                      }),
-                      ...(resumeIdentity.fileStamp && { fileStamp: resumeIdentity.fileStamp }),
-                    },
-                  )
-                : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
-        )
+        // An explicit model uses a fresh process, never a saved-session lease.
+        const started = startupModel
+          ? await startTerminal(cwd, null, 120, 36, null, false, startupModel)
+          : await runWithSessionLeaseReclaim(
+              lang,
+              "reclaimSessionLeaseConfirm",
+              (forceSessionLease) =>
+                resumeModelSelector !== undefined || resumeIdentity
+                  ? startTerminal(
+                      cwd,
+                      session?.filePath ?? null,
+                      120,
+                      36,
+                      null,
+                      forceSessionLease,
+                      null,
+                      resumeModelSelector,
+                      resumeIdentity && {
+                        id: resumeIdentity.id,
+                        cwd: resumeIdentity.cwd,
+                        createdAt: resumeIdentity.createdAt,
+                        ...(resumeIdentity.copyWriteNonce && {
+                          copyWriteNonce: resumeIdentity.copyWriteNonce,
+                        }),
+                        ...(resumeIdentity.fileStamp && { fileStamp: resumeIdentity.fileStamp }),
+                      },
+                    )
+                  : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+            )
         if (!started) return
         onStarted?.()
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
@@ -4331,6 +4342,7 @@ function App() {
     fileReferencesPath === null &&
     !showInstructions &&
     !presetEditorWorkspace &&
+    !oneTimeLaunch &&
     !navigationTabPickerOpen,
   )
   useEffect(() => {
@@ -4413,6 +4425,7 @@ function App() {
         answerComparisonOpen ||
         incidentCenterOpen ||
         presetEditorWorkspace ||
+        oneTimeLaunch ||
         dialogueSearchOpen ||
         projectSwitcherOpen ||
         recentlyClosedOpen ||
@@ -4480,6 +4493,7 @@ function App() {
     fileReferencesPath,
     incidentCenterOpen,
     presetEditorWorkspace,
+    oneTimeLaunch,
     isInstallingClientUpdate,
     navigationAvailable,
     navigationOpen,
@@ -4561,6 +4575,53 @@ function App() {
   const canLaunchPreset = savedProjectPreset
     ? launchPresetIsAvailable(ompConfig?.models ?? [], savedProjectPreset.model)
     : false
+
+  const canChooseLaunchModel =
+    payload.runtime.ompAvailable && supportsOneTimeLaunch(payload.runtime.ompVersion)
+  const launchCatalogIsCurrent = () => {
+    const baseline = ompConfigBaselineRef.current?.runtime
+    return (
+      canChooseLaunchModel &&
+      !ompConfigLoading &&
+      !refreshing &&
+      !runtimeRecheckInFlight.current &&
+      baseline?.ompAvailable === payload.runtime.ompAvailable &&
+      baseline.ompExecutable === payload.runtime.ompExecutable &&
+      baseline.ompVersion === payload.runtime.ompVersion
+    )
+  }
+  const oneTimeLaunchIsCurrent = () =>
+    oneTimeLaunch &&
+    launchCatalogIsCurrent() &&
+    activeTabIdRef.current === null &&
+    !selectedWorkspace?.directoryMissing &&
+    selectedWorkspace?.key === oneTimeLaunch.workspace.key &&
+    currentWorkspacePathRef.current === oneTimeLaunch.workspace.path &&
+    workspaceSelectionRequestRef.current === oneTimeLaunch.workspaceRequest &&
+    payloadRevisionRef.current === oneTimeLaunch.payloadRevision &&
+    ompConfigRequestRef.current === oneTimeLaunch.catalogRequest &&
+    ompConfig === oneTimeLaunch.snapshot &&
+    updateRuntimeKeyRef.current === oneTimeLaunch.runtimeKey
+  const openOneTimeLaunch = () => {
+    if (
+      !selectedWorkspace ||
+      selectedWorkspace.directoryMissing ||
+      !ompConfig ||
+      !launchCatalogIsCurrent() ||
+      launchingRef.current ||
+      isInstallingClientUpdate() ||
+      document.querySelector('[aria-modal="true"]')
+    )
+      return
+    setOneTimeLaunch({
+      workspace: selectedWorkspace,
+      workspaceRequest: workspaceSelectionRequestRef.current,
+      payloadRevision: payloadRevisionRef.current,
+      catalogRequest: ompConfigRequestRef.current,
+      snapshot: ompConfig,
+      runtimeKey: updateRuntimeKeyRef.current,
+    })
+  }
 
   const readTabProjectShortcut = () => {
     const tab = tabsRef.current.find(({ id }) => id === activeTabIdRef.current)
@@ -4863,6 +4924,7 @@ function App() {
             pendingOmpImportPath !== null ||
             transcriptSession !== null ||
             presetEditorWorkspace !== null ||
+            oneTimeLaunch !== null ||
             showInstructions ||
             navigationOpen ||
             navigationTabPickerOpen
@@ -5107,6 +5169,8 @@ function App() {
             setActiveTabId(null)
           }}
           onLaunch={(session) => void launchSession(session)}
+          onChooseLaunchModel={canChooseLaunchModel ? openOneTimeLaunch : undefined}
+          launchModelChoiceDisabled={!ompConfig || !launchCatalogIsCurrent()}
           onLaunchWithSavedModel={(session) => {
             if (!selectedWorkspace) return
             const selection = savedSessionModelStart(
@@ -5265,6 +5329,28 @@ function App() {
           onFocusTerminal={focusTerminal}
           returnFocusRef={incidentCenterTriggerRef}
           tabs={tabs}
+        />
+      )}
+
+      {oneTimeLaunch && (
+        <OneTimeLaunchDialog
+          language={lang}
+          models={oneTimeLaunch.snapshot.models}
+          onClose={() => setOneTimeLaunch(null)}
+          onLaunch={(selection) => {
+            if (
+              !oneTimeLaunchIsCurrent() ||
+              !ompConfig ||
+              !launchPresetIsAvailable(ompConfig.models, selection, true) ||
+              launchingRef.current ||
+              isInstallingClientUpdate()
+            )
+              return
+            setOneTimeLaunch(null)
+            void launchSession(undefined, undefined, selection)
+          }}
+          stale={!oneTimeLaunchIsCurrent()}
+          workspace={oneTimeLaunch.workspace}
         />
       )}
 
