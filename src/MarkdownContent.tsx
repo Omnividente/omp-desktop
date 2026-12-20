@@ -82,15 +82,18 @@ function codeBody(token: Tokens.Code): string {
   const opening = /^( {0,3})(`{3,}|~{3,})[^\n]*\n/.exec(token.raw)
   if (!opening) return token.text
   const body = token.raw.slice(opening[0].length)
-  // Match the lexer's space-only closing suffix; a tab keeps the fence in the body.
-  const closing = new RegExp(`^ {0,3}${opening[2][0]}{${opening[2].length},} *(?:\\n|$)`, "m").exec(
-    body,
-  )
-  const literal = closing ? body.slice(0, closing.index) : body
+  // Match Marked's LF line boundaries and ASCII space/tab suffix, retaining the body's last LF.
+  const closing = new RegExp(
+    `(^|\\n) {0,3}${opening[2][0]}{${opening[2].length},}[ \\t]*(?=\\n|$)`,
+  ).exec(body)
+  const literal = closing ? body.slice(0, closing.index + closing[1].length) : body
   const indent = opening[1].length
-  // Match CommonMark's removal of the opening fence's indentation only.
+  // Remove the opening fence's indentation only after LF or at the start of the body.
   return indent
-    ? literal.replace(/^ */gm, (spaces) => spaces.slice(Math.min(indent, spaces.length)))
+    ? literal.replace(
+        /(^|\n)( +)/g,
+        (_line, boundary: string, spaces: string) => boundary + spaces.slice(indent),
+      )
     : literal
 }
 
