@@ -1,0 +1,176 @@
+name: Native Desktop smoke
+run-name: Native ${{ inputs.scenario }} · ${{ inputs.branch }} @ ${{ inputs.sha }}
+
+# Dispatch the witness from main, even for an older dot branch without this workflow.
+# Only select reviewed source: npm, Cargo and the application run as the hosted user.
+# This is not updater-e2e or production evidence. No environment, signing or shared cache.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Reviewed source branch (main or dot/...)
+        default: main
+        required: true
+        type: string
+      sha:
+        description: Full lowercase commit SHA at the tip of that branch
+        required: true
+        type: string
+      platform:
+        description: Native surface
+        type: choice
+        options: [both, Windows, Linux]
+        default: both
+      scenario:
+        description: Scenario (Markdown includes Sessions; Navigation uses two PTYs)
+        type: choice
+        options: [all, Terminal, Sessions, Markdown, Settings, Navigation, Interface]
+        default: all
+  workflow_call:
+    inputs:
+      branch: { type: string, required: true }
+      sha: { type: string, required: true }
+      platform: { type: string, default: both }
+      scenario: { type: string, default: all }
+
+permissions:
+  contents: read
+
+jobs:
+  admit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      runners: ${{ steps.select.outputs.runners }}
+    steps:
+      - id: select
+        shell: bash
+        env:
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ inputs.sha }}
+          PLATFORM: ${{ inputs.platform }}
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME/$GITHUB_REPOSITORY/$GITHUB_REF" == workflow_dispatch/Omnividente/omp-desktop/refs/heads/main ]]
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BRANCH" == main || "$BRANCH" =~ ^dot/[A-Za-z0-9._/-]+$ ]]
+          git check-ref-format "refs/heads/$BRANCH"
+          [[ "$SCENARIO" =~ ^(all|Terminal|Sessions|Markdown|Settings|Navigation|Interface)$ ]]
+          case "$PLATFORM" in
+            both) runners='["windows-2022","ubuntu-24.04"]' ;;
+            Windows) runners='["windows-2022"]' ;;
+            Linux) runners='["ubuntu-24.04"]' ;;
+            *) exit 1 ;;
+          esac
+          echo "runners=$runners" >> "$GITHUB_OUTPUT"
+
+  smoke:
+    needs: admit
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.admit.outputs.runners) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      SOURCE_BRANCH: ${{ inputs.branch }}
+      SOURCE_SHA: ${{ inputs.sha }}
+      SCENARIO: ${{ inputs.scenario }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Match live branch tip and stage only the verified commit
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" == github-hosted/X64 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git fetch --no-tags --depth=1 origin "refs/heads/$SOURCE_BRANCH"
+          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$SOURCE_SHA" ]]
+          git worktree add --detach product "$SOURCE_SHA"
+          [[ "$(git -C product rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool xclip imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop with embedded frontend, without bundles
+        timeout-minutes: 32
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Exercise actual Desktop
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/run.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/run.mjs
+            '
+          fi
+      - name: Record early setup, build or driver failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/native-evidence"
+          diagnostics="$RUNNER_TEMP/native-diagnostics"
+          mkdir -p "$evidence" "$diagnostics"
+          if [[ ! -f "$evidence/result.json" ]]; then
+            printf '{"schema":1,"status":"failed","failure":"before-smoke","source":"%s","witness":"%s","platform":"%s"}\n' \
+              "$SOURCE_SHA" "$GITHUB_SHA" "$RUNNER_OS" > "$evidence/result.json"
+          fi
+          if [[ ! -f "$diagnostics/steps.json" ]]; then
+            printf '[{"step":"before-smoke"}]\n' > "$diagnostics/steps.json"
+          fi
+      - name: Retain structured result and app-only screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-evidence/interface-1040.png
+            ${{ runner.temp }}/native-evidence/interface-1400.png
+            ${{ runner.temp }}/native-evidence/sessions-filtered.png
+            ${{ runner.temp }}/native-evidence/sessions-opened.png
+            ${{ runner.temp }}/native-evidence/markdown.png
+            ${{ runner.temp }}/native-evidence/settings-restarted.png
+            ${{ runner.temp }}/native-evidence/navigation-focus.png
+            ${{ runner.temp }}/native-evidence/terminal-unicode-exit.png
+          retention-days: 14
+          if-no-files-found: error
+      - name: Retain bounded diagnostics, never the profile or driver output
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-diagnostics-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-diagnostics/steps.json
+          retention-days: 7
+          if-no-files-found: error

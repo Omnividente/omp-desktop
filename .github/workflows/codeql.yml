@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches:
       - main
   schedule:
@@ -15,12 +16,13 @@ permissions:
   security-events: write
 
 concurrency:
-  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  group: codeql-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   analyze:
-    name: Analyze (${{ matrix.language }})
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'Metadata only' || 'Analyze' }} (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -35,7 +37,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

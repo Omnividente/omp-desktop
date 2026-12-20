@@ -1,4 +1,8 @@
 name: Quality Gate
+run-name: >-
+  ${{ github.event_name == 'pull_request' &&
+      format('{0} PR #{1} into {2}@{3}', github.event.action == 'edited' && !github.event.changes.base && 'Recheck' || 'Test',
+             github.event.number, github.base_ref, github.event.pull_request.base.sha) || github.workflow }}
 
 on:
   workflow_call:
@@ -9,7 +13,7 @@ on:
         default: ""
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches:
       - main
@@ -18,12 +22,53 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Edits may supersede other edits, never a build that they need to verify.
+  group: quality-${{ github.workflow }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'edit-' || '' }}${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
+  # Rulesets evaluate only the latest suite of this workflow. An empty suite
+  # would hide the real checks, and a skipped required job would fail open.
+  recheck:
+    if: github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base
     name: Checks (${{ matrix.os }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      actions: read
+      checks: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Verify the full check for this PR, head and base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BUILD: 'Test PR #${{ github.event.number }} into ${{ github.base_ref }}@${{ github.event.pull_request.base.sha }}'
+          CHECK: Checks (${{ matrix.os }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          # Select before testing the conclusion: never fall back to an older pass.
+          run=$(gh api --paginate --slurp "$actions/workflows/pr.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" |
+            jq -er '[.[].workflow_runs[] | select(.display_title == env.BUILD and .head_sha == env.HEAD_SHA
+              and .run_number < (env.GITHUB_RUN_NUMBER | tonumber))] | max_by(.run_number) | .id // empty') || {
+            echo '::error::No matching full check. Reopen this PR or push an updated branch to run it.'
+            exit 1
+          }
+          echo "Checking $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+          gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status --compact --interval 20
+          gh api "$actions/runs/$run/jobs?filter=latest&per_page=100" |
+            jq -e '[.jobs[] | select(.name == env.CHECK and .head_sha == env.HEAD_SHA)] |
+              length == 1 and .[0].conclusion == "success" and
+              any(.[0].steps[]; .name == "Check updater E2E feature" and .conclusion == "success")'
+
+  checks:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    name: ${{ format('Checks ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -37,7 +82,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -51,23 +97,18 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
-      - name: Install Tauri system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
+      - name: Check Rust formatting
+        working-directory: src-tauri
+        run: cargo fmt --all -- --check
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
       - name: Check frontend formatting
         run: npm run format:check
+
+      - name: Typecheck
+        run: npm run typecheck
 
       - name: Lint
         run: npm run lint
@@ -85,17 +126,48 @@ jobs:
       - name: Test release asset gate
         run: npm run test:release-assets
 
-      - name: Check Rust formatting
-        working-directory: src-tauri
-        run: cargo fmt --all -- --check
+      - name: Test production evidence contracts
+        run: >-
+          node --test
+          .github/scripts/production-evidence-bindings.test.mjs
+          .github/scripts/write-production-promotion-receipt.test.mjs
+          .github/scripts/production-evidence-github.test.mjs
+
+      - name: Test production evidence and release admission on Linux
+        if: runner.os == 'Linux'
+        run: >-
+          node --test
+          .github/scripts/production-evidence-transport.test.mjs
+          .github/scripts/collect-production-evidence.test.mjs
+          .github/scripts/future-production-source.test.mjs
+          .github/scripts/future-smoke-origin.test.mjs
+          .github/scripts/future-smoke-run.test.mjs
+
+      - name: Install Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      # Cache downloads only. Never reuse build outputs or PR caches in a tagged build.
+      - name: Cache locked Cargo downloads
+        if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/registry/cache
+          key: cargo-crates-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-crates-${{ runner.os }}-
 
       - name: Lint Rust
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test Rust
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       - name: Test isolated native PTY lifecycle
         working-directory: src-tauri
@@ -107,4 +179,4 @@ jobs:
 
       - name: Check updater E2E feature
         working-directory: src-tauri
-        run: cargo check --features updater-e2e
+        run: cargo check --locked --features updater-e2e

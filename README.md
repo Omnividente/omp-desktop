@@ -1,40 +1,35 @@
 # OMP Desktop
 
-**Проекты, история и терминалы Oh My Pi — в одном настольном приложении.**
+[Русский](#русский) · [English](#english)
 
-An independent desktop workspace for [Oh My Pi](https://github.com/can1357/oh-my-pi) on Windows and Linux.
+Найдите и прочитайте сохранённый ответ без запроса к модели. Продолжить сессию можно в терминале Oh My Pi.  
+Find and read a saved answer without sending a model request. Resume a session in an Oh My Pi terminal tab.
 
-[![Stable release](https://img.shields.io/github/v/release/Omnividente/omp-desktop?display_name=tag&sort=semver)](https://github.com/Omnividente/omp-desktop/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-78c850)
+Windows / Linux (x86-64) · [Установите Oh My Pi отдельно / Install Oh My Pi separately](https://github.com/can1357/oh-my-pi#install)  
+Доступ к модели не включён. / Model access isn't included.
 
-**[Русский](#русский) · [English](#english)**
+**[Скачать стабильный выпуск / Download the latest stable release](https://github.com/Omnividente/omp-desktop/releases/latest)** · [Установка](#установка) / [Install](#installation)  
+[Смотреть демо (16 с) / Watch the demo (16 s)](docs/media/README.md)
 
-[Скачать / Download](https://github.com/Omnividente/omp-desktop/releases/latest) · [Все выпуски / All releases](https://github.com/Omnividente/omp-desktop/releases) · [Обсуждения / Discussions](https://github.com/Omnividente/omp-desktop/discussions)
+[![Saved answer for “keyboard” in a history panel over an open terminal tab](docs/media/omp-desktop-history.png)](docs/media/README.md)
 
-![OMP Desktop: projects, session search, readable history and interface themes](docs/media/omp-desktop-demo.gif)
-
-*Реальный интерфейс приложения с вымышленными проектами и подготовленной историей. / Actual application UI with fictional projects and prepared session history. [О записи / Recording details](docs/media/README.md) · [Статичный кадр / Still image](docs/media/omp-desktop-demo.png).*
+*Пример с подготовленной историей. / Sample session history.*
 
 ## Русский
 
-**OMP Desktop** — независимый графический клиент для **Oh My Pi**. Он помогает держать проекты и сессии под рукой, продолжать работу в нескольких терминалах и читать сохранённые ответы с форматированием Markdown.
-
-Живая работа с агентом проходит в привычном терминальном интерфейсе OMP. Desktop добавляет управление рабочими папками, поиск истории, настройки и диагностику. **OMP устанавливается отдельно**; приложение не включает модель, подписку провайдера или API-ключи.
+**OMP Desktop** — независимый графический клиент для Oh My Pi. В терминале вы работаете с агентом, а в Desktop выбираете проект, ищете прошлые ответы и управляете вкладками. Установите OMP отдельно. Модель, подписка провайдера и API-ключи в Desktop не входят.
 
 ### Что можно делать
 
-| Задача | Возможности Desktop |
-| --- | --- |
-| Вернуться к работе | Проекты и недавние сессии, поиск, возобновление и просмотр цепочек продолжения (handoff). |
-| Работать параллельно | Несколько вкладок с нативными PTY-терминалами, поиск открытых вкладок и переключение между ними. |
-| Читать и находить ответы | Отдельный просмотр сохранённого диалога, Markdown, таблицы и код, поиск по загруженной истории и копирование. |
-| Перенести историю | Импорт JSONL из OMP и Codex, копирование сохранённой сессии в другой проект. |
-| Настроить OMP | Каталог моделей, роли и доступные определения агентов, провайдеры и сведения о лимитах, которые сообщает установленный runtime. |
-| Настроить рабочее место | Русский, английский и упрощённый китайский; тёмная, светлая и системная темы, отдельные размеры текста интерфейса и терминала. |
-| Разобраться с проблемой | Монитор памяти и диска, состояние процессов OMP и центр runtime-инцидентов. |
+- **Найти и прочитать ответ.** Поиск по сообщениям охватывает недавние сессии проекта. В показанной версии 0.11.5 он проверяет до 20 последних сессий, а в длинных историях только начало и конец. Откройте результат без запуска нового терминала и без запроса к модели.
+- **Продолжить работу в терминале.** Возобновляйте сессии в отдельных вкладках, находите открытые терминалы и переключайтесь между ними. Готовый ответ можно развернуть над работающим терминалом.
+- **Вернуться к проекту.** Откройте недавнюю сессию или проследите, в каких сессиях продолжалась работа после передачи контекста (handoff).
+- **Перенести историю.** Импортируйте JSONL из OMP или Codex либо скопируйте сохранённую сессию в другой проект.
+- **Настроить OMP.** Выберите модели, роли и провайдеров. Посмотрите доступные определения агентов и сведения о лимитах, которые передаёт установленный OMP.
+- **Настроить интерфейс.** Выберите русский, английский или упрощённый китайский язык, тёмную, светлую или системную тему. Размеры текста интерфейса и терминала можно менять отдельно.
+- **Разобраться с проблемой.** Проверьте память, свободное место на диске и процессы OMP. Подробности о сбоях доступны в центре сбоев.
 
-Кнопка **«Читать»** открывает сохранённую историю без запуска новой сессии и без запроса к модели. Завершённые ответы также можно раскрывать над работающим терминалом. Подробности и ограничения: [справочник возможностей](docs/FEATURES.ru.md).
+Кнопка **«Читать»** открывает сохранённый диалог с форматированием Markdown, таблицами и кодом. Внутри диалога можно искать по загруженному тексту и копировать ответы. [Больше о возможностях и ограничениях](docs/FEATURES.ru.md).
 
 README описывает текущие исходники. Набор возможностей установленной версии сверяйте с [описанием её выпуска](https://github.com/Omnividente/omp-desktop/releases).
 
@@ -74,7 +69,7 @@ sudo dnf install ./OMP.Desktop-*.x86_64.rpm
 
 1. Откройте Desktop и выберите папку проекта через **«Открыть папку»**.
 2. Если OMP не найден, откройте **«Настройки → Основное»**, укажите путь к установленному исполняемому файлу OMP и сохраните настройку.
-3. Создайте **новую сессию**, продолжите существующую или нажмите **«Читать»**, чтобы посмотреть её историю.
+3. Если у проекта уже есть история, нажмите **«Читать»**, чтобы открыть её без запроса к модели. Чтобы продолжить работу, возобновите сессию в терминале. Если истории ещё нет, выберите **«Новая сессия»**.
 4. При необходимости выберите модели и провайдеров в настройках. Их доступность и возможности зависят от установленного OMP и подключённых учётных данных.
 
 ### Обновления
@@ -98,33 +93,29 @@ sudo dnf install ./OMP.Desktop-*.x86_64.rpm
 
 В сообщении об ошибке укажите версии Desktop и OMP, ОС и шаги воспроизведения. Об уязвимостях сообщайте [приватно](SECURITY.md).
 
-OMP Desktop — самостоятельный open-source проект, который не входит в официальную поставку Oh My Pi. Вопросы об интерфейсе Desktop обсуждаются в этом репозитории; [обсуждение интеграции с OMP](https://github.com/can1357/oh-my-pi/issues/12456) не означает одобрения проекта upstream.
+OMP Desktop — самостоятельный проект с открытым исходным кодом, который не входит в официальную поставку Oh My Pi. Вопросы об интерфейсе Desktop обсуждаются в этом репозитории; [обсуждение интеграции с OMP](https://github.com/can1357/oh-my-pi/issues/12456) не означает одобрения проекта upstream.
 
 ## English
 
-**OMP Desktop** is an independent graphical client for **Oh My Pi**. Keep projects and sessions within reach, continue work across terminal tabs, and read saved answers with Markdown formatting.
-
-Live agent work uses OMP's familiar terminal interface. Desktop adds workspace navigation, searchable history, settings, and diagnostics. **Install OMP separately**; Desktop does not include a model, provider subscription, or API keys.
+**OMP Desktop** is an independent graphical client for Oh My Pi. Work with the agent in an OMP terminal and use Desktop to switch projects, find past answers, and manage tabs. Install OMP separately. Desktop does not include a model, provider subscription, or API keys.
 
 ### What you can do
 
-| Task | Desktop features |
-| --- | --- |
-| Pick up your work | Projects and recent sessions, search, resume, and handoff lineage. |
-| Work in parallel | Multiple native PTY terminal tabs, open-tab search, and quick switching. |
-| Read and find answers | A saved-dialogue reader with Markdown, tables, code, search across loaded history, and copy actions. |
-| Bring your history | Import OMP and Codex JSONL, or copy a saved session into another project. |
-| Configure OMP | Model catalog, roles and available agent definitions, providers, and usage information reported by the installed runtime. |
-| Make it comfortable | Russian, English, and Simplified Chinese; dark, light, and system themes; separate interface and terminal text sizes. |
-| Investigate problems | Memory and disk monitoring, OMP process information, and a runtime incident center. |
+- **Find and read a saved answer.** Search messages in recent project sessions. Version 0.11.5, shown in the demo, searches up to 20 recent sessions and checks only the beginning and end of long histories. Open a match without starting another terminal or sending a model request.
+- **Resume work in a terminal.** Run sessions in separate terminal tabs, find an open tab, and switch between them. Expand a completed answer above a running terminal.
+- **Return to a project.** Reopen a recent session or see how work continued across sessions after a handoff.
+- **Bring your history.** Import OMP or Codex JSONL files, or copy a saved session to another project.
+- **Configure OMP.** Choose models, roles, and providers. Review agent definitions and the usage information available from your installed runtime.
+- **Adjust the interface.** Choose Russian, English, or Simplified Chinese and a dark, light, or system theme. Set separate text sizes for the interface and terminal.
+- **Investigate problems.** Check memory, disk space, OMP processes, and reported runtime incidents.
 
-**Read** opens saved history without starting a new session or sending a model request. Completed answers can also be expanded above a running terminal. See the [behavior reference](docs/FEATURES.md) for details and limits.
+Choose **Read** to see saved conversations with rendered Markdown, tables, and code. Inside a conversation, search the loaded text or copy an answer. [More about features and limits](docs/FEATURES.md).
 
 This README describes the current source tree. Check an installed version against its [release notes](https://github.com/Omnividente/omp-desktop/releases).
 
 ### Installation
 
-1. [Install and configure Oh My Pi](https://github.com/can1357/oh-my-pi#install) for your OS user. Confirm that `omp --version` works in a regular terminal.
+1. [Install and configure Oh My Pi](https://github.com/can1357/oh-my-pi#install) for your user account. Confirm that `omp --version` works in a regular terminal.
 2. Open the [latest stable OMP Desktop release](https://github.com/Omnividente/omp-desktop/releases/latest).
 3. Download a package for your system. Prebuilt packages target **x86-64**.
 
@@ -158,14 +149,14 @@ On openSUSE, use `sudo zypper install ./OMP.Desktop-*.x86_64.rpm`.
 
 1. Launch Desktop and select a project with **Open folder**.
 2. If OMP is not detected, open **Settings → General**, set the path to your installed OMP executable, and save.
-3. Start a **new session**, resume an existing one, or choose **Read** to browse its history.
+3. If you have a saved session, choose **Read** to view it without sending a model request, or resume it in a terminal to keep working. If the project has no history yet, choose **New session**.
 4. Choose models and providers in Settings when needed. Availability and capabilities depend on the installed OMP runtime and configured credentials.
 
 ### Updates
 
 Desktop offers stable releases by default. Click the application version to check manually.
 
-To test prereleases, enable **Settings → General → Offer prerelease versions** and save. Installation requires confirmation; disabling this option does not downgrade an installed version. Browse all candidates on the [releases page](https://github.com/Omnividente/omp-desktop/releases).
+To test prereleases, enable **Settings → General → Offer prerelease versions** and save. Installation requires confirmation; disabling this option does not downgrade an installed version. [Browse all releases, including prereleases](https://github.com/Omnividente/omp-desktop/releases).
 
 ### Data and providers
 

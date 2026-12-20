@@ -130,6 +130,8 @@ jobs:
 
       - name: Exercise real production normal NSIS startup and persistence
         env:
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_RECEIPT: ${{ runner.temp }}/production-install-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}/evidence/verified-production-assets.json
           PRODUCTION_SCENARIO: ${{ matrix.scenario }}
           PRODUCTION_SMOKE_WORK_DIR: ${{ runner.temp }}/production-install-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}/scenario
@@ -143,19 +145,60 @@ jobs:
         # Metadata only; not supplied to native children or asset downloads.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
+          PRODUCTION_SCENARIO: ${{ matrix.scenario }}
         run: node ../acceptance-harness/.github/scripts/prepare-production-assets.mjs --recheck
         working-directory: production-target
+
+      - name: Create promotion receipt from successful NSIS evidence
+        if: success()
+        shell: bash
+        env:
+          PRODUCTION_SCENARIO: ${{ matrix.scenario }}
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+        working-directory: production-target
+        run: |
+          case "$PRODUCTION_SMOKE_FORMAT" in
+            legacy-v1) node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs ;;
+            future-v2) node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs --future-v2 ;;
+            *) exit 2 ;;
+          esac
+
+      - name: Upload required NSIS promotion receipt
+        id: receipt-upload
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-receipt-${{ github.run_id }}-${{ github.run_attempt }}-production-normal-nsis-${{ matrix.scenario == 'clean' && 'clean-startup' || 'upgrade-state' }}
+          path: ${{ runner.temp }}/production-install-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}/promotion-receipt.json
+          if-no-files-found: error
+          retention-days: ${{ steps.acquire.outputs.promotion_receipt_days }}
+
+      - name: Record promotion receipt upload
+        if: success()
+        env:
+          PROMOTION_ARTIFACT_ID: ${{ steps.receipt-upload.outputs.artifact-id }}
+          PROMOTION_ARTIFACT_DIGEST: ${{ steps.receipt-upload.outputs.artifact-digest }}
+        working-directory: production-target
+        run: node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs --record-upload
 
       - name: Upload small production installer evidence only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: production-normal-nsis-${{ matrix.scenario }}-proofs
-          path: |
-            ${{ env.PRODUCTION_EVIDENCE_DIR }}/**/*.json
-            ${{ env.PRODUCTION_EVIDENCE_DIR }}/**/*.png
+          path: ${{ env.PRODUCTION_EVIDENCE_DIR }}/**/*.json
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 90
+      - name: Retain synthetic NSIS screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-normal-nsis-${{ matrix.scenario }}-screens
+          path: ${{ env.PRODUCTION_EVIDENCE_DIR }}/**/*.png
+          if-no-files-found: warn
+          retention-days: 30
           # Downloads, installed binaries, synthetic profiles/session roots and full
           # DOM/user logs are outside this directory and must never be uploaded.
 
@@ -224,6 +267,8 @@ jobs:
       - name: Exercise candidate first launch and shipped stable AppImage replacement
         working-directory: production-target
         env:
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
           PRODUCTION_RECEIPT: ${{ env.PRODUCTION_EVIDENCE_DIR }}/verified-production-assets.json
         run: |
           xvfb-run --auto-servernum --server-args='-screen 0 1600x1000x24' dbus-run-session -- bash -euc '
@@ -235,14 +280,54 @@ jobs:
         working-directory: production-target
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+          PRODUCTION_SMOKE_ADMISSION_SHA256: ${{ steps.acquire.outputs.admission_sha256 }}
         run: node ../acceptance-harness/.github/scripts/prepare-production-assets.mjs --recheck
+
+      - name: Create promotion receipt from successful AppImage evidence
+        if: success()
+        shell: bash
+        env:
+          PRODUCTION_SMOKE_FORMAT: ${{ steps.acquire.outputs.receipt_format }}
+        working-directory: production-target
+        run: |
+          case "$PRODUCTION_SMOKE_FORMAT" in
+            legacy-v1) node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs ;;
+            future-v2) node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs --future-v2 ;;
+            *) exit 2 ;;
+          esac
+
+      - name: Upload required AppImage promotion receipt
+        id: receipt-upload
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-receipt-${{ github.run_id }}-${{ github.run_attempt }}-production-normal-appimage-replacement-state
+          path: ${{ runner.temp }}/production-appimage-${{ github.run_id }}-${{ github.run_attempt }}/promotion-receipt.json
+          if-no-files-found: error
+          retention-days: ${{ steps.acquire.outputs.promotion_receipt_days }}
+
+      - name: Record promotion receipt upload
+        if: success()
+        env:
+          PROMOTION_ARTIFACT_ID: ${{ steps.receipt-upload.outputs.artifact-id }}
+          PROMOTION_ARTIFACT_DIGEST: ${{ steps.receipt-upload.outputs.artifact-digest }}
+        working-directory: production-target
+        run: node ../acceptance-harness/.github/scripts/write-production-promotion-receipt.mjs --record-upload
+
       - name: Upload bounded synthetic native Linux proofs only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: production-normal-appimage-proof
-          path: |
-            ${{ env.PRODUCTION_EVIDENCE_DIR }}/*.json
-            ${{ env.PRODUCTION_EVIDENCE_DIR }}/*.png
+          path: ${{ env.PRODUCTION_EVIDENCE_DIR }}/*.json
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 90
+      - name: Retain synthetic AppImage screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-normal-appimage-screens
+          path: ${{ env.PRODUCTION_EVIDENCE_DIR }}/*.png
+          if-no-files-found: warn
+          retention-days: 30

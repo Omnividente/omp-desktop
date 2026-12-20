@@ -51,6 +51,7 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
     : normalizeThinkingLevel(preferredThinking, thinkingOptions, ompConfig.defaultThinkingLevel)
   const resumeUnconfirmed = !!tab.resumeModelUnconfirmed
   const unconfirmedStartupPersistent =
+    !tab.resumeThinkingUnconfirmed &&
     !scoped &&
     reported == null &&
     !tab.currentThinkingReset &&
@@ -64,6 +65,7 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
         scoped.through === undefined ||
         tab.currentModelRole === "fallback")) ||
     tab.currentThinkingReset ||
+    tab.resumeThinkingUnconfirmed ||
     unconfirmedStartupPersistent ||
     resumeUnconfirmed ||
     (!scoped && requested && reported == null && !requested.thinkingLevel) ||
@@ -114,6 +116,7 @@ export function clearSessionSelection(
     currentThinking: undefined,
     currentThinkingConfigured: undefined,
     currentThinkingReset: undefined,
+    resumeThinkingUnconfirmed: undefined,
     ...(phase === "fresh"
       ? {}
       : {
@@ -175,5 +178,6 @@ export function applySessionSelection(tab: TerminalTab, event: PtySelectionEvent
     currentThinking: state.thinkingLevel,
     currentThinkingConfigured: state.configuredThinkingLevel,
     currentThinkingReset: state.thinkingReset,
+    resumeThinkingUnconfirmed: undefined,
   }
 }

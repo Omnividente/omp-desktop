@@ -230,6 +230,7 @@ type SessionLaunchTarget = Pick<
   | "configuredThinkingLevel"
   | "thinkingReset"
   | "selectionTruncated"
+  | "historicalRetryEffort"
   | "primaryProviderPinned"
 > & { createdAt?: string }
 
@@ -1636,7 +1637,11 @@ function App() {
         })
       }
       const reset = selectorBinding === "handoff" || selectorBinding === "fresh"
-      const partial = !reset && !!session.selectionTruncated
+      const retryCapture =
+        !reset &&
+        session.historicalRetryEffort === true &&
+        !explicitResumeTerminalIdsRef.current.has(event.terminalId)
+      const partial = !reset && (!!session.selectionTruncated || retryCapture)
       if (selectorBinding === "handoff") runtimeModels.delete(event.terminalId)
       const cachedRuntime = runtimeModelsRef.current.get(event.terminalId)
       const verified = cachedRuntime?.firstVerifiedSwitch
@@ -1711,9 +1716,21 @@ function App() {
           const verified = tab.firstVerifiedSwitch
           const keepVerifiedSwitch =
             selectorBinding !== "handoff" && olderThanVerifiedSwitch(verified)
+          const keepLiveRetrySelection =
+            retryCapture &&
+            sameSession &&
+            tab.requiresLiveSelection &&
+            toolApprovalScope !== undefined &&
+            toolApprovalScope === tab.toolApprovalScope &&
+            tab.selection?.through !== undefined
           if (reset && !keepVerifiedSwitch) {
             tab = clearSessionSelection(tab, selectorBinding === "fresh" ? "fresh" : "bound")
-          } else if (partial && !keepVerifiedSwitch && tab.resumeModelUnconfirmed === undefined) {
+          } else if (
+            partial &&
+            !keepLiveRetrySelection &&
+            !keepVerifiedSwitch &&
+            tab.resumeModelUnconfirmed === undefined
+          ) {
             tab = clearSessionSelection(tab, "unconfirmed")
           }
           const useSavedEffort =
@@ -1751,9 +1768,11 @@ function App() {
             ...(useSavedEffort
               ? {
                   currentThinkingReset: session.thinkingReset === true,
-                  currentThinking: session.thinkingLevel,
-                  currentThinkingConfigured:
-                    session.configuredThinkingLevel ?? session.thinkingLevel,
+                  resumeThinkingUnconfirmed: session.historicalRetryEffort,
+                  currentThinking: session.historicalRetryEffort ? null : session.thinkingLevel,
+                  currentThinkingConfigured: session.historicalRetryEffort
+                    ? null
+                    : (session.configuredThinkingLevel ?? session.thinkingLevel),
                 }
               : {}),
             primaryProviderPinned: session.primaryProviderPinned,
@@ -2850,7 +2869,11 @@ function App() {
         const binding = discoveredSession?.selectorBinding
         const restoring = !!(
           (!binding || binding === "restored") &&
-          (runtimeSession?.selectionTruncated || started.restoringSelection)
+          (runtimeSession?.selectionTruncated ||
+            started.restoringSelection ||
+            // A plain resume may silently substitute the saved model. A subsequent
+            // effort receipt proves only effort, not the model to cycle against.
+            (resumeModelSelector === undefined && runtimeSession?.historicalRetryEffort))
         )
         const scoped = restoring || (started.scopedSelection && !session)
         const selectorSession =
@@ -2911,10 +2934,15 @@ function App() {
               ? undefined
               : !earlyRuntimeRef.current.get(started.terminalId)?.currentModel,
           currentModelRole: null,
-          currentThinking: selectorSession?.thinkingReset ? null : initialThinking,
-          currentThinkingConfigured: selectorSession?.thinkingReset
-            ? null
-            : initialConfiguredThinking,
+          resumeThinkingUnconfirmed: selectorSession?.historicalRetryEffort,
+          currentThinking:
+            selectorSession?.thinkingReset || selectorSession?.historicalRetryEffort
+              ? null
+              : initialThinking,
+          currentThinkingConfigured:
+            selectorSession?.thinkingReset || selectorSession?.historicalRetryEffort
+              ? null
+              : initialConfiguredThinking,
           currentThinkingReset: selectorSession?.thinkingReset,
           primaryProviderPinned: runtimeSession?.primaryProviderPinned ?? false,
           primaryProviderPinPending: false,
@@ -2933,7 +2961,7 @@ function App() {
           earlyState?.selection?.through !== undefined &&
           earlyState.selection.scope === tab.toolApprovalScope
         const earlyRuntime =
-          restoring && !earlyProof
+          (restoring || tab.resumeThinkingUnconfirmed) && !earlyProof
             ? {
                 activity: earlyState?.activity,
                 completedResponseVersion: earlyState?.completedResponseVersion,
@@ -3563,6 +3591,10 @@ function App() {
               currentModelRole: runtime.modelRole,
               currentThinking: runtime.thinkingLevel,
               currentThinkingConfigured: runtime.configuredThinkingLevel,
+              resumeThinkingUnconfirmed:
+                candidate.resumeThinkingUnconfirmed &&
+                runtime.configuredThinkingLevel == null &&
+                runtime.thinkingLevel == null,
               currentThinkingReset: runtime.thinkingReset,
               firstVerifiedSwitch,
             }
@@ -4225,6 +4257,7 @@ function App() {
               thinkingLevel: pendingUpdate.sourceTab.currentThinking ?? null,
               configuredThinkingLevel: pendingUpdate.sourceTab.currentThinkingConfigured ?? null,
               thinkingReset: pendingUpdate.sourceTab.currentThinkingReset,
+              historicalRetryEffort: pendingUpdate.sourceTab.resumeThinkingUnconfirmed,
               primaryProviderPinned: pendingUpdate.sourceTab.primaryProviderPinned,
             }
             void launchSession(targetSession)
