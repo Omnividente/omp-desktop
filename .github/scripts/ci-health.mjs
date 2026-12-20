@@ -46,8 +46,7 @@ function transportFailure(error) {
   throw error
 }
 
-export function github(token, request = fetch) {
-  let count = 0
+export function github(token, request = fetch, count = 0) {
   let remaining = Infinity
   return {
     get count() { return count },
@@ -232,9 +231,8 @@ function releases(lines, page, latest, now) {
   lines.push("")
 }
 
-export async function report(api, now = Date.now()) {
+export async function report(api, now, alerts) {
   const since = iso(now - 7 * day)
-  const alerts = await incidents(api, now)
   const history = await pages(api, `actions/runs?created=${since}..${iso(now)}&exclude_pull_requests=true`, "workflow_runs", 10)
   const runs = [...new Map(history.rows.map((r) => [r.id, r])).values()]
   if (!runs.every((r) => positive(r.id) && positive(r.run_attempt))) throw new Error("Invalid run metadata")
@@ -304,25 +302,42 @@ export async function report(api, now = Date.now()) {
   lines.push("")
   await jobMetrics(api, runs, lines)
   lines.push(`Repository API requests for this report: ${api.count}/${maxRequests}.`, "")
-  return { markdown: lines.join("\n"), incidents: alerts.length > 0 }
+  return lines.join("\n")
 }
 
-async function main(mode, env) {
+function readSnapshot(value) {
+  const { alerts, now, count } = JSON.parse(value)
+  if (!positive(now) || !positive(count) || count > maxRequests || !Array.isArray(alerts) ||
+      alerts.length > Object.keys(checks).length || !alerts.every(({ name, ids }) =>
+        typeof name === "string" && Object.hasOwn(checks, name) && Array.isArray(ids) &&
+        ids.length === 2 && ids.every(positive) && ids[0] !== ids[1])) throw new Error("Invalid incident snapshot")
+  return { alerts, now, count }
+}
+
+export async function main(mode, env, request = fetch, now = Date.now()) {
   if (!env.GH_TOKEN) throw new Error("Set GH_TOKEN")
-  const api = github(env.GH_TOKEN)
   if (!mode) {
-    process.stdout.write((await report(api)).markdown)
+    const api = github(env.GH_TOKEN, request)
+    process.stdout.write(await report(api, now, await incidents(api, now)))
     return
   }
   if (env.GITHUB_REPOSITORY !== repo || env.GITHUB_REF !== "refs/heads/main" ||
       env.GITHUB_WORKFLOW_REF !== `${repo}/.github/workflows/ci-health.yml@refs/heads/main` ||
       !["workflow_dispatch", "schedule"].includes(env.GITHUB_EVENT_NAME)) throw new Error("Untrusted workflow context")
-  if (mode === "--notify") return notify(api, Date.now())
+  if (mode === "--notify") return notify(github(env.GH_TOKEN, request), now)
+  if (mode === "--detect") {
+    const api = github(env.GH_TOKEN, request)
+    const alerts = await incidents(api, now)
+    const snapshot = JSON.stringify({ alerts, now, count: api.count })
+    await appendFile(env.GITHUB_OUTPUT, `incidents=${alerts.length > 0}\nsnapshot=${snapshot}\n`)
+    return
+  }
   if (mode !== "--report") throw new Error("Unexpected argument")
-  const result = await report(api)
-  await writeFile(join(env.RUNNER_TEMP, "ci-health.md"), result.markdown)
-  await appendFile(env.GITHUB_STEP_SUMMARY, result.markdown)
-  await appendFile(env.GITHUB_OUTPUT, `incidents=${result.incidents}\n`)
+  // Keep the original API budget and time window across both read-only jobs.
+  const snapshot = readSnapshot(env.CI_HEALTH_SNAPSHOT)
+  const markdown = await report(github(env.GH_TOKEN, request, snapshot.count), snapshot.now, snapshot.alerts)
+  await writeFile(join(env.RUNNER_TEMP, "ci-health.md"), markdown)
+  await appendFile(env.GITHUB_STEP_SUMMARY, markdown)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

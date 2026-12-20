@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { github, incidents, notify, report } from "./ci-health.mjs"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { github, incidents, main, notify, report } from "./ci-health.mjs"
 
 const now = Date.parse("2026-12-20T08:00:00Z")
 const repo = "Omnividente/omp-desktop"
@@ -122,8 +125,8 @@ test("read-only report distinguishes reruns, failures, native steps, storage and
     }] : [] })
     return resources(path)
   }, bad)
-  const { markdown, incidents } = await report(api, now)
-  assert.equal(incidents, true)
+  const markdown = await report(api, now, await incidents(api, now))
+  assert.match(markdown, /pr on main: .*runs\/11.*runs\/10/)
   assert.doesNotMatch(markdown, /other\.invalid|::error::|@everyone/)
   assert.ok(markdown.includes("All | 3 | 1 | 1 | 1 | 75.0% | 2 | 60 | 60 | 2"))
   assert.match(markdown, /Checked 2\/2.*actions\/runs\/7/)
@@ -169,13 +172,13 @@ test("optional transport failures preserve alerts, overlapping artifact pages co
     if (path.startsWith("releases?")) throw new TypeError(malicious)
     return resources(path)
   }, bad)
-  const result = await report(api, now)
-  assert.equal(result.incidents, true)
-  assert.match(result.markdown, /Unexpired artifacts: 1, 1\.00 MiB \(partial\)/)
-  assert.match(result.markdown, /Caches unavailable/)
-  assert.match(result.markdown, /Release history unavailable/)
-  assert.match(result.markdown, /actions\/runs\/40\): unknown/)
-  assert.doesNotMatch(result.markdown, /::error::|@everyone/)
+  const markdown = await report(api, now, await incidents(api, now))
+  assert.match(markdown, /pr on main: .*runs\/11.*runs\/10/)
+  assert.match(markdown, /Unexpired artifacts: 1, 1\.00 MiB \(partial\)/)
+  assert.match(markdown, /Caches unavailable/)
+  assert.match(markdown, /Release history unavailable/)
+  assert.match(markdown, /actions\/runs\/40\): unknown/)
+  assert.doesNotMatch(markdown, /::error::|@everyone/)
 })
 
 test("truncation, missing samples and exhausted budgets are explicit", async () => {
@@ -187,10 +190,86 @@ test("truncation, missing samples and exhausted budgets are explicit", async () 
     if (path.includes("/jobs?")) return response({ jobs: [] })
     return resources(path)
   })
-  const { markdown } = await report(api, now)
+  const markdown = await report(api, now, await incidents(api, now))
   assert.match(markdown, /partial history/)
   assert.match(markdown, /runner minutes: n\/a/)
   assert.match(markdown, /in \d{3}\/1000 completed runs/)
   assert.ok(api.count <= 160)
   assert.ok(markdown.length < 32768)
+})
+
+test("a confirmed incident survives history, quota, file and summary failures; notification rechecks live state", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ci-health-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const env = {
+    GH_TOKEN: "test", GITHUB_REPOSITORY: repo, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule",
+    GITHUB_WORKFLOW_REF: `${repo}/.github/workflows/ci-health.yml@refs/heads/main`,
+    RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "outputs"), GITHUB_STEP_SUMMARY: join(dir, "summary"),
+  }
+  const issues = []
+  let latest = bad
+  const detect = async (url, options) => {
+    assert.equal(options.method, "GET")
+    assert.match(url, /actions\/workflows\//)
+    return response({ workflow_runs: url.includes("/pr.yml/") ? latest : [] })
+  }
+  await main("--detect", env, detect, now)
+  const output = await readFile(env.GITHUB_OUTPUT, "utf8")
+  assert.match(output, /^incidents=true\n/)
+  env.CI_HEALTH_SNAPSHOT = output.match(/^snapshot=(.+)$/m)[1]
+  const history = async (url) => {
+    const path = url.split(`${repo}/`)[1]
+    return path.startsWith("actions/runs?") ? response({ workflow_runs: [] }) : resources(path)
+  }
+  const weekly = (request, patch = {}) => main("--report", { ...env, ...patch }, request, now + 60_000)
+  await assert.rejects(weekly(async () => new Response(null, { status: 503 })), /HTTP 503/)
+  await assert.rejects(weekly(async () => { throw new DOMException("timeout", "TimeoutError") }), /unavailable/)
+  await assert.rejects(weekly(async () => new Response("broken")), /unavailable/)
+  await assert.rejects(weekly(async () => new Response(null, { status: 429 })), /HTTP 429/)
+  await assert.rejects(weekly(history, { RUNNER_TEMP: join(dir, "absent") }), { code: "ENOENT" })
+  await assert.rejects(weekly(history, { GITHUB_STEP_SUMMARY: join(dir, "absent", "summary") }), { code: "ENOENT" })
+  await weekly(history)
+  assert.match(await readFile(env.GITHUB_STEP_SUMMARY, "utf8"), /pr on main: .*runs\/11.*runs\/10/)
+  assert.equal(await readFile(env.GITHUB_OUTPUT, "utf8"), output)
+  const notifyRequest = async (url, options) => {
+    if (url.includes("actions/workflows/")) return detect(url, options)
+    if (url.includes("issues?")) return response(issues)
+    assert.equal(options.method, "POST")
+    issues.push({ ...JSON.parse(options.body), user: { login: "github-actions[bot]" }, state: "open" })
+    return response({})
+  }
+  latest = [run(12, "success"), bad[0]]
+  await main("--notify", env, notifyRequest, now)
+  assert.deepEqual(issues, [])
+  latest = bad
+  let remaining = 12
+  await main("--notify", env, async (...args) => {
+    const reply = await notifyRequest(...args)
+    reply.headers.set("x-ratelimit-remaining", String(--remaining))
+    return reply
+  }, now)
+  assert.equal(remaining, 5)
+  await main("--notify", env, notifyRequest, now)
+  assert.equal(issues.length, 1)
+  assert.match(issues[0].body, /runs\/11.*runs\/10/)
+})
+
+test("failed detection cannot authorize notification and invalid snapshots cannot enter the summary", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ci-health-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const env = {
+    GH_TOKEN: "test", GITHUB_REPOSITORY: repo, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_WORKFLOW_REF: `${repo}/.github/workflows/ci-health.yml@refs/heads/main`, GITHUB_OUTPUT: join(dir, "outputs"),
+  }
+  await assert.rejects(main("--detect", env, async () => new Response(null, { status: 503 }), now), /HTTP 503/)
+  await assert.rejects(readFile(env.GITHUB_OUTPUT), { code: "ENOENT" })
+  await main("--detect", env, async () => response({ workflow_runs: [] }), now)
+  assert.match(await readFile(env.GITHUB_OUTPUT, "utf8"), /^incidents=false\n/)
+  const snapshot = { now, count: 5, alerts: [{ name: malicious, ids: [11, 10] }] }
+  const weekly = () => main("--report", { ...env, CI_HEALTH_SNAPSHOT: JSON.stringify(snapshot) }, assert.fail, now)
+  await assert.rejects(weekly(), /Invalid incident snapshot/)
+  snapshot.alerts = []
+  snapshot.count = 160
+  await assert.rejects(weekly(), /API budget exhausted/)
+  await assert.rejects(main("--notify", { ...env, GITHUB_REF: "refs/heads/other" }, assert.fail, now), /Untrusted/)
 })
