@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: promote-${{ inputs.tag }}
+  group: omp-desktop-stable-promotion
   cancel-in-progress: false
 
 jobs:
@@ -171,10 +171,7 @@ jobs:
           RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_TAG="$RELEASE_TAG" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --verify-candidate-prerelease release-assets
 
-          summary=$(RELEASE_SHA="$expected_tag_sha" EXPECTED_RELEASE_ID="$release_id" LIVE_C_TAG_OBJECT="$direct_sha" \
-            node .github/scripts/future-stable-promotion.mjs)
           notes=$(jq -er '.body | select(type == "string" and length > 0)' "$metadata")
-          [[ -n "$summary" ]]
           updater_e2e=$(gh api "repos/$GITHUB_REPOSITORY/commits/$expected_tag_sha/status" \
             --jq '[.statuses[] | select(.context == "Published Updater Upgrade E2E")][0].state // "missing"')
           if [[ "$updater_e2e" != "success" ]]; then
@@ -182,6 +179,11 @@ jobs:
             exit 1
           fi
 
+          # The gate's last request checks Latest against the approved baseline.
+          # Keep the PATCH immediately after it, with no intervening network calls.
+          summary=$(RELEASE_SHA="$expected_tag_sha" EXPECTED_RELEASE_ID="$release_id" LIVE_C_TAG_OBJECT="$direct_sha" \
+            node .github/scripts/future-stable-promotion.mjs)
+          [[ -n "$summary" ]]
           gh api --method PATCH \
             "repos/$GITHUB_REPOSITORY/releases/$release_id" \
             --field draft=false \

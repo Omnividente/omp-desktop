@@ -80,6 +80,8 @@ The source and protected checks use the job token only for fixed GitHub API read
 
 ### Separate Stable approval
 
+Before approving Stable, verify that the signed tag contains the `omp-desktop-stable-promotion` concurrency group and the final Latest check. Never promote or rerun a historical tag that predates this guard. Check for pending promotions and wait for them to finish. If Latest changes, prepare a new candidate against the new baseline. A manual release edit outside Actions is not serialized with these checks.
+
 Only after all five native smoke roles succeed, use the existing protected promotion workflow at the exact signed candidate tag. The repository owner records **one exact line** in the existing `production-release` approval dialog for that Stable run (separate from the original publication approval):
 
 ```text

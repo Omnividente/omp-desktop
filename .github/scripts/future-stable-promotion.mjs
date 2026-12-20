@@ -406,6 +406,13 @@ export async function requireFutureStablePromotion(
     )
   }
   need(await verifyPublishedUpgrade(transport, expected, upgradeId) === upgrade, "updater attempt changed")
+  // readPublicationOptIn already requires C > B. Never rebase that approval
+  // onto another Latest, even if the new version is still older than C.
+  const latest = await metadata(`${repoPath}/releases/latest`)
+  need(
+    isDeepStrictEqual(releaseView(latest), observed.baseline.release),
+    "Latest changed from the approved baseline before Stable promotion",
+  )
   const link = ({ runId, runAttempt }) =>
     `https://github.com/${project}/actions/runs/${runId}/attempts/${runAttempt}`
   return [

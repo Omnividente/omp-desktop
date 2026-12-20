@@ -72,7 +72,8 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.admit.outputs.runners) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Leave headroom for recovery and upload even if build and exercise hit their step deadlines.
+    timeout-minutes: 55
     env:
       SOURCE_BRANCH: ${{ inputs.branch }}
       SOURCE_SHA: ${{ inputs.sha }}
@@ -81,6 +82,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: witness
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -119,6 +121,7 @@ jobs:
           npm run build
           cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
       - name: Exercise actual Desktop
+        id: exercise
         timeout-minutes: 6
         shell: bash
         run: |
@@ -134,23 +137,36 @@ jobs:
               node .github/scripts/native-smoke/run.mjs
             '
           fi
-      - name: Record early setup, build or driver failure
-        if: failure()
+      - name: Finalize native evidence even after interruption
+        id: finalize
+        if: always()
+        timeout-minutes: 1
         shell: bash
+        env:
+          CHECKOUT: ${{ steps.witness.outcome }}
+          EXERCISE: ${{ steps.exercise.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           set -euo pipefail
-          evidence="$RUNNER_TEMP/native-evidence"
-          diagnostics="$RUNNER_TEMP/native-diagnostics"
-          mkdir -p "$evidence" "$diagnostics"
-          if [[ ! -f "$evidence/result.json" ]]; then
-            printf '{"schema":1,"status":"failed","failure":"before-smoke","source":"%s","witness":"%s","platform":"%s"}\n' \
-              "$SOURCE_SHA" "$GITHUB_SHA" "$RUNNER_OS" > "$evidence/result.json"
+          if [[ "$CHECKOUT" != success ]]; then
+            # No trusted script is available. Only create new files on the disposable runner.
+            mkdir "$RUNNER_TEMP/native-evidence" "$RUNNER_TEMP/native-diagnostics"
+            printf '{"schema":1,"status":"failed","failure":"before-smoke","source":"%s","witness":"%s","platform":"%s","requested":"%s"}\n' \
+              "$SOURCE_SHA" "$GITHUB_SHA" "$RUNNER_OS" "$SCENARIO" > "$RUNNER_TEMP/native-evidence/result.json"
+            printf '[{"step":"before-smoke"}]\n' > "$RUNNER_TEMP/native-diagnostics/steps.json"
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+            exit 1
           fi
-          if [[ ! -f "$diagnostics/steps.json" ]]; then
-            printf '[{"step":"before-smoke"}]\n' > "$diagnostics/steps.json"
-          fi
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs'
+          import { finalize } from './.github/scripts/native-smoke/report.mjs'
+          const env = process.env
+          const result = finalize(env, env.JOB_STATUS === 'cancelled' ? 'cancelled' : env.EXERCISE)
+          appendFileSync(env.GITHUB_OUTPUT, 'ready=true\n')
+          if (result.status !== 'passed') process.exitCode = 1
+          JS
       - name: Retain structured result and app-only screenshots
-        if: ${{ !cancelled() }}
+        if: ${{ always() && steps.finalize.outputs.ready == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.os }}-${{ github.run_attempt }}
@@ -167,7 +183,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
       - name: Retain bounded diagnostics, never the profile or driver output
-        if: ${{ !cancelled() }}
+        if: ${{ always() && steps.finalize.outputs.ready == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-diagnostics-${{ matrix.os }}-${{ github.run_attempt }}
