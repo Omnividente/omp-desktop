@@ -171,6 +171,33 @@ it("renders semantic blocks with nested tasks, table text and readable paragraph
   expect(container.textContent).toBe(content.text)
 })
 
+it("keeps multiline Setext headings, indented blocks and references across blank lines", () => {
+  const source = [
+    "ordinary [link][ref]",
+    "one\ntwo\n   ===",
+    "   > nested\n   > ---",
+    "   ***",
+    "___",
+    "---",
+    "   <div>literal</div>",
+    "[ref]: https://example.test/",
+    "last paragraph",
+  ].join("\n\n")
+  const content = markdownContent(source.replaceAll("\n", "\r\n"))
+  act(() =>
+    root.render(<MarkdownContent content={content} lang="en" onOpen={vi.fn()} onError={vi.fn()} />),
+  )
+  expect(container.querySelector("p a")?.getAttribute("href")).toBe("https://example.test/")
+  expect(container.querySelector("h1")?.textContent).toBe("one\ntwo")
+  expect(container.querySelector("blockquote h2")?.textContent).toBe("nested")
+  expect(container.querySelectorAll("hr")).toHaveLength(3)
+  const literal = container.querySelector(".markdown-literal-html")
+  expect(literal?.textContent).toContain("<div>literal</div>")
+  expect(literal?.childElementCount).toBe(0)
+  expect(container.querySelector("p:last-child")?.textContent).toBe("last paragraph")
+  expect(container.textContent).toBe(content.text)
+})
+
 it("keeps unknown-language, indented and unfinished code literal, and source mode byte-for-byte unformatted", () => {
   const source = "~~~unfamiliar\n  unknown\n~~~\n\n    indented\n\n```text\nunclosed\n"
   const content = markdownContent(source)
