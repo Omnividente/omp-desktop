@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { readEvidence } from './evidence.mjs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { crc32 } from 'node:zlib'
@@ -149,16 +150,16 @@ function validCapture(bytes) {
 }
 
 function readJson(path) {
-  const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (!stat) return { error: 'result-missing' }
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 65536) return { error: 'result-invalid' }
-  const text = readFileSync(path, 'utf8')
   try {
+    const bytes = readEvidence(path, 65536)
+    if (!bytes) return { error: 'result-invalid' }
+    const text = bytes.toString('utf8')
     const data = JSON.parse(text)
     // Only accept the writer's serialization for success. JSON.parse alone hides duplicate keys.
     return { data, canonical: JSON.stringify(data, null, 2) === text }
   } catch (error) {
-    if (!(error instanceof SyntaxError || error instanceof RangeError)) throw error
+    if (error.code === 'ENOENT') return { error: 'result-missing' }
+    if (!(error instanceof SyntaxError || error instanceof RangeError || error.message === 'unsafe-evidence' || error.code === 'ELOOP')) throw error
     return { error: 'result-invalid' }
   }
 }
@@ -178,11 +179,15 @@ export function finalize(env, outcome) {
     terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope' }
   let brokenCapture = false
   for (const image of images) {
-    const stat = lstatSync(join(evidence, image), { throwIfNoEntry: false })
-    if (!stat) continue
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error('unsafe-image')
     const capture = join(evidence, image)
-    if (stat.size > 8 * 1024 * 1024 || !validCapture(readFileSync(capture))) {
+    let bytes
+    try {
+      bytes = readEvidence(capture, 8 * 1024 * 1024)
+    } catch (error) {
+      if (error.code === 'ENOENT') continue
+      throw new Error('unsafe-image', { cause: error })
+    }
+    if (!bytes || !validCapture(bytes)) {
       // Upload paths are explicit. Never leave damaged data under a published name.
       renameSync(capture, `${capture}.${randomUUID()}.invalid`)
       brokenCapture = true

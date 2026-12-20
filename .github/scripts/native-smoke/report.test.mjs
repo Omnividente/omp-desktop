@@ -215,6 +215,15 @@ test('truncated, altered, oversized and non-PNG screenshots are not uploaded; ot
   }
 })
 
+test('a linked report cannot certify success or overwrite the other file', t => {
+  const { path, evidence, finish } = fixture(t)
+  const linked = join(evidence, 'sibling.json')
+  linkSync(path, linked)
+  const original = readFileSync(linked)
+  assert.equal(finish().final.failure, 'result-invalid')
+  assert.deepEqual(readFileSync(linked), original)
+})
+
 test('an aliased screenshot blocks publication rather than uploading unrelated data', t => {
   const { log, evidence, finish } = fixture(t)
   linkSync(log, join(evidence, 'interface-1040.png'))
