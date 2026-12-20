@@ -35,7 +35,9 @@ Changes to session handling must preserve the existing JSONL record format and b
 
 ## Checks
 
-Pushes, reopened pull requests and base branch changes run the full checks on Ubuntu and Windows. Editing only the title or description rechecks the latest full run for that pull request, head and base without rebuilding. If there is no matching run, update the branch or reopen the pull request.
+Pushes, reopened pull requests and base branch changes run the full checks on Ubuntu and Windows. Editing only the title or description waits briefly for a concurrent build, then rechecks the newest full run for that pull request, head and base without rebuilding. A failed or cancelled run cannot fall back to an earlier success. If there is no matching run, update the branch or reopen the pull request. Run `node --test .github/scripts/recheck.test.mjs` when changing this admission logic.
+
+Rechecks reject runs from before a reopen, force-push or base change. They also require the same `pr.yml` on both revisions. If the PR changes the gate itself, reopen it to run the full checks after editing its description.
 
 Before requesting review, run the checks relevant to your change:
 
@@ -52,6 +54,8 @@ cargo check --manifest-path src-tauri/Cargo.toml --features updater-e2e
 ```
 
 Use `npm ci` rather than updating the lockfile unless dependency changes are part of the pull request.
+
+For workflow changes, run `bash .github/scripts/lint-workflows.sh` on x86-64 Linux. The Linux gate checks every workflow with pinned actionlint, ShellCheck and offline zizmor. Verify the upstream archive digest before changing a pin. Any exception must be local to the affected line, with a reason and a description of the trust boundary.
 
 Dependabot keeps npm production and development minor/patch updates separate.
 When combining them, preserve unrelated locked versions and verify the resulting
@@ -70,6 +74,10 @@ and Windows ACL/filesystem scheduling, so it cannot establish this ordering.
 ## Native smoke and review
 
 In Actions, run **Native Desktop smoke** from `main`. Supply the reviewed source branch (`main` or `dot/…`) and its full head SHA. Select Windows, Linux or both and one scenario or all. The runner checks the branch tip, builds without installers and opens the actual WebView with synthetic data. Sessions checks search, reading history and the exact file passed to `--resume`. Terminal and Navigation exercise an offline PTY receiver, Unicode output, independent tabs and the `Ctrl+Shift+F6` shortcut. Markdown searches for a saved session, checks rendering and copies a code block to the isolated clipboard. Settings checks persistence across a process restart. Interface checks two window sizes. Download the result JSON and screenshots from the run. This does not replace signed updater or production acceptance.
+
+Full native runs also check English, Russian and Chinese layouts, light and dark themes, and stable controls in the workspace, history, Markdown, settings and terminal. Scheduled runs use the exact `main` revision on Mondays and Thursdays at 04:27 UTC, skipping a successful manual `both/all` run on that revision in the preceding 24 hours. Native comparisons are not required PR checks.
+
+For a visual change, download `native-*` and `visual-*` from the same attempt. Check `source`, `witness`, platform and run against the reviewed revision. Inspect the full frames, geometry, `expected`, `actual` and `diff`. Compare a second run on unchanged code. Only after review, submit the approved `actual` crops and geometry in a separate PR. The first PR must include both `Windows` and `Linux` under `.github/scripts/native-smoke/visual/baselines/`. Never auto-accept generated baselines. Before the first set, the report says `unreviewed`, not `matched`. An incomplete set fails comparison. Keep timestamps, temporary paths, process IDs and blinking carets out of the selected regions.
 
 Request Copilot review selectively for changes to session storage, the PTY, dependencies or release automation. Check each finding against the reviewed SHA. A review does not satisfy release approval or replace platform checks.
 

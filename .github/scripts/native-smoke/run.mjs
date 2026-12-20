@@ -1,9 +1,12 @@
+import { beginScenario, completeScenarios, failureCode, identity, save } from './report.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
+import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
+import { geometry } from './visual/regions.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
@@ -18,7 +21,8 @@ if (local) {
   await mkdir('native-diagnostics')
 } else {
   requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
-    env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
+    env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
+      (env.GITHUB_EVENT_NAME === 'schedule' && env.SOURCE_BRANCH === 'main' && env.SOURCE_SHA === env.GITHUB_SHA && env.SCENARIO === 'all')) &&
     env.GITHUB_REF === 'refs/heads/main' && /^[a-f0-9]{40}$/.test(env.SOURCE_SHA) &&
     (windows ? env.RUNNER_OS === 'Windows' : env.RUNNER_OS === 'Linux' && /^:\d+$/.test(env.DISPLAY)), 'hosted-only')
 }
@@ -32,19 +36,17 @@ const targetDir = local ? env.CARGO_TARGET_DIR : 'product/src-tauri/target'
 const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' : 'omp-desktop'))
 const receiver = await realpath(join(temp, windows ? 'receiver.exe' : 'receiver'))
 const result = {
-  schema: 1, source: env.SOURCE_SHA, witness: local ? 'local-linux' : env.GITHUB_SHA, branch: env.SOURCE_BRANCH,
-  run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, platform: env.RUNNER_OS,
-  requested: env.SCENARIO, status: 'running', scenarios: {}, screenshots: [],
+  ...identity(env, local), status: 'running', scenarios: {}, screenshots: [],
   terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
 }
 const started = Date.now()
 const steps = []
 let current, host, settings, appEnv, sessionName
 
-async function record(step) {
+function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
-  await writeFile(diagnostics, JSON.stringify(steps))
-  await writeFile(evidence('result.json'), JSON.stringify(result, null, 2))
+  save(diagnostics, steps)
+  save(evidence('result.json'), result)
 }
 
 async function missing(path) {
@@ -97,7 +99,7 @@ async function seed() {
     lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
     desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
   for (const [title, text] of [
-    ['Cobalt report', '## Native report\n\n```js\nconst count = 42;\n```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
+    ['Cobalt report', '## Native report\n\n```js\n' + codeBlock + '```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
     ['Amber notes', 'Unrelated saved text'],
   ]) {
     const timestamp = new Date().toISOString(), id = randomUUID()
@@ -135,24 +137,37 @@ async function click(selector) {
   await host.click(selector)
 }
 
-async function capture(name) {
+async function capture(name, reference) {
   // Only successful fixture states. Never dump a desktop, error page, console or DOM.
   const origin = windows ? 'http://tauri.localhost/' : 'tauri://localhost/'
   await wait('owned-frame', `location.href.startsWith('${origin}') && (document.title === 'OMP Desktop' || document.title.endsWith(' — OMP Desktop')) && ${visible('.app-shell')}`)
-  const bytes = await host.screenshot()
+  let bytes
+  if (env.SCENARIO === 'all') {
+    result.visual ??= {}
+    const expression = geometry(name)
+    // WebKit can reflow after resize, between a successful DOM probe and the X11 capture.
+    result.visual[name] = await until('geometry', async () => {
+      const before = await host.evaluate(expression)
+      if (!before || (reference && (before.width !== reference.width || before.height !== reference.height))) return false
+      bytes = await host.screenshot()
+      const after = await host.evaluate(expression)
+      return after && after.width === before.width && after.height === before.height &&
+        JSON.stringify(after.boxes) === JSON.stringify(before.boxes) && after
+    })
+  } else bytes = await host.screenshot()
   requireThat(bytes.length > 1024 && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a', 'png')
-  await writeFile(evidence(name + '.png'), bytes, { flag: 'wx' })
+  save(evidence(name + '.png'), bytes)
   result.screenshots.push(name + '.png')
 }
 
 async function run(name, action) {
+  beginScenario(result, name)
   current = name
-  result.scenarios[name] = { status: 'running' }
-  await record(name)
+  record(name)
   const observations = await action()
   result.scenarios[name] = { status: 'passed', ...observations }
   current = undefined
-  await record(name + '-passed')
+  record(name + '-passed')
 }
 
 async function layout() {
@@ -168,8 +183,26 @@ async function layout() {
       }
       return {width:innerWidth,height:innerHeight}
     })()`)
+    const name = `interface-${width}`
+    await capture(name, size)
     sizes.push(size)
-    await capture(`interface-${width}`)
+  }
+  if (env.SCENARIO === 'all') {
+    const initial = await readFile(settings, 'utf8')
+    for (const [language, desktopTheme, width, height, label] of [
+      ['ru', 'light', 1040, 710, 'Новая сессия'], ['zh', 'dark', 1400, 880, '新建会话'], ['en', 'dark', 1400, 880, 'New session'],
+    ]) {
+      await host.stop()
+      host = undefined
+      save(settings, { ...JSON.parse(initial), language, desktopTheme })
+      await open()
+      await host.resize(width, height)
+      // SetWindowPos includes the Windows frame. Wait for the same client area as the English capture.
+      const client = result.visual[`interface-${width}`]
+      await wait('localized-layout', `document.documentElement.dataset.desktopTheme === '${desktopTheme}' &&
+        ${query('.workspace-new')}?.textContent === '${label}' && innerWidth === ${client.width} && innerHeight === ${client.height}`)
+      if (language !== 'en') await capture(`${language}-${desktopTheme}-${width}`, client)
+    }
   }
   return { sizes }
 }
@@ -190,15 +223,16 @@ async function markdown() {
   if (await host.evaluate(`${query(mode)}.getAttribute('aria-pressed') === 'false'`)) await click(mode)
   await wait('markdown-structure', `(() => {
     const md = document.querySelector('.transcript-entry .markdown-content')
-    return ${query(mode)}.getAttribute('aria-pressed') === 'true' && md?.querySelector('h2')?.textContent.trim() === 'Native report' &&
-      md.querySelector('pre code')?.textContent.trim() === 'const count = 42;' &&
-      [...md.querySelectorAll('table th,table td')].map(e => e.textContent.trim()).join('|') === 'Name|Count|Pear|42' &&
+    return ${query(mode)}.getAttribute('aria-pressed') === 'true' && md?.querySelector('h2')?.textContent === 'Native report' &&
+      md.querySelectorAll('.markdown-code-block pre code').length === 1 &&
+      [...md.querySelectorAll('table th,table td')].map(e => e.textContent).join('|') === 'Name\\t|Count\\n|Pear\\t|42' &&
       ['h2','pre code','table'].every(css => md.querySelector(css).getClientRects().length > 0)
   })()`)
+  requireThat(matchesCode(await host.evaluate(`${query('.transcript-entry .markdown-content .markdown-code-block pre code')}.textContent`)), 'dom-code')
   const copy = '.transcript-entry .markdown-code-block .markdown-copy-button[aria-label="Copy block"]'
   await click(copy)
   await wait('copy-confirmed', `${query(copy + ' [role=status]')}.textContent === 'Copied'`)
-  requireThat(host.clipboard() === 'const count = 42;', 'clipboard-code')
+  requireThat(clipboardMatches(), 'clipboard-code')
   await capture('markdown')
   return { heading: true, fencedCode: true, table: true, clipboard: true }
 }
@@ -213,7 +247,7 @@ async function preferences() {
   await click('.workspace-settings-footer .settings-actions .primary')
   await wait('save-acknowledged', `!${query('.settings-save-error')} && ${query('.settings-save-status')}?.textContent.includes('were saved')`)
   await until('option-persisted', async () => JSON.parse(await readFile(settings, 'utf8')).completedAnswersExpandFill === true)
-  await record('saved-on-disk')
+  record('saved-on-disk')
   const previous = host.pid
   await host.stop()
   host = undefined
@@ -303,10 +337,17 @@ async function navigation() {
 }
 
 const selected = name => env.SCENARIO === 'all' || env.SCENARIO === name
+// The workflow enforces a six-minute hard stop. Checkpoint the deadline before the runner kills the process.
+const deadline = local ? undefined : setTimeout(() => {
+  result.status = 'failed'
+  result.failure ??= 'smoke-timeout'
+  process.exitCode = 1
+  record('smoke-timeout')
+}, 330000)
 try {
-  await record('fixture')
+  record('fixture')
   await seed()
-  await record('launch')
+  record('launch')
   await open()
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
@@ -333,23 +374,28 @@ try {
     }
     await run('Terminal', terminal)
   }
-  requireThat(Object.keys(result.scenarios).length > 0, 'empty-run')
+  requireThat(!result.failure, 'smoke-timeout')
+  requireThat(completeScenarios(result, steps), 'scenario-contract')
   result.status = 'passed'
 } catch (error) {
   result.status = 'failed'
   if (current) result.scenarios[current].status = 'failed'
-  result.failure = /^[a-z][a-z-]{1,48}$/.test(error.message) ? error.message : 'native-operation'
+  result.failure ??= failureCode(error.message)
   // Retain only file/line coordinates from our own witness, never native command arguments.
-  const location = error.stack?.match(/native-smoke\/(host|run)\.mjs:(\d+):\d+/)
+  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/)
   steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
   if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
   process.exitCode = 1
+  // Cleanup can itself hang or be interrupted. Keep the primary failure and location.
+  record(result.failure)
 } finally {
   try { await host?.stop() } catch {
     result.status = 'failed'
     result.failure ??= 'cleanup'
+    steps.push({ step: 'cleanup-failure' })
     process.exitCode = 1
   }
-  await record(result.failure ?? 'complete')
+  clearTimeout(deadline)
+  if (!result.failure || steps.at(-1)?.step !== result.failure) record(result.failure ?? 'complete')
   console.log(result.status === 'passed' ? 'Native smoke passed.' : 'Native smoke failed. See the diagnostics artifact.')
 }

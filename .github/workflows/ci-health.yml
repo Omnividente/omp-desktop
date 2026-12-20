@@ -1,0 +1,60 @@
+name: Weekly CI health
+
+on:
+  schedule:
+    - cron: '43 7 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: weekly-ci-health-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      incidents: ${{ steps.monitor.outputs.incidents }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - id: monitor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/ci-health.mjs --report
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-ci-health-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-health.md
+          if-no-files-found: error
+          retention-days: 30
+
+  notify:
+    needs: report
+    # A failed artifact upload must not hide an incident already confirmed by monitor.
+    if: ${{ !cancelled() && github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/main' && needs.report.outputs.incidents == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Recheck main and notify once per open incident
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/ci-health.mjs --notify

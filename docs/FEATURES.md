@@ -147,7 +147,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Transcripts render Markdown headings, lists, quotes, tables and separate code blocks. Copy block preserves its text, indentation and blank lines without fences; messages offer visible-text and original-Markdown copy actions. Source view and latest-message navigation are available. HTML stays literal, remote images are not loaded automatically, and links use Desktop's guarded actions.
 
-- Code-fence handling matches the installed Markdown lexer: a tab-suffixed fence remains in the body when the lexer does not recognize it as a close. The following text remains available for display, search and code-block copy.
+- A closing code fence can end with spaces or tabs. “Copy block” keeps the code’s indentation and final line break, but excludes the fence and any following paragraph. You can still search the paragraph or use “Copy Markdown” to copy the original message.
 
 - In a large saved transcript, **Browse in parts** opens a section near the omitted middle. Earlier and Later read 1 MiB blocks with bounded boundary lookahead and display only plain-text questions and answers. Unreadable and oversized records are disclosed; the limited view does not run search, Desktop copy/export actions, or OMP. If the file changes between parts, return to the overview and refresh it. No session files are edited.
 

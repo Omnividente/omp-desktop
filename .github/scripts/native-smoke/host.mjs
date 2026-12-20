@@ -148,7 +148,6 @@ async function attachWindows(app, port, base, stop) {
       }
     },
     text: text => send('Input.insertText', { text }),
-    clipboard: () => ps('Get-Clipboard -Raw'),
     async key(chord) {
       const key = chord === 'Control+Shift+F6' ? 'F6' : chord
       const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
@@ -215,7 +214,6 @@ async function attachLinux(driver, port, base, exe, stop) {
       if (/^[a-z]+$/.test(text)) x('type', '--', text)
       else await post(await element('document.activeElement') + '/value', { text })
     },
-    clipboard: () => command('/usr/bin/xclip', ['-selection', 'clipboard', '-out']),
     key(key) {
       const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
       requireThat(chord, 'unsupported-key')
@@ -229,7 +227,7 @@ async function attachLinux(driver, port, base, exe, stop) {
       await post('/execute/async', { args: [], script:
         'const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)))' })
       requireThat(Number(x('getwindowpid', window)) === pid && await realpath(`/proc/${pid}/exe`) === exe, 'gtk-window')
-      return execFileSync('/usr/bin/import', ['-silent', '-window', window, 'png:-'], {
+      return execFileSync('/usr/bin/import', ['-silent', '-window', window, '-strip', 'png24:-'], {
         timeout: 10000, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
       })
     },

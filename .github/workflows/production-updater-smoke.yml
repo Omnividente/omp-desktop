@@ -60,10 +60,12 @@ jobs:
           signature=$(gh api "repos/$GITHUB_REPOSITORY/commits/$PRODUCTION_HARNESS_SHA" --jq '.commit.verification | .verified == true and .reason == "valid"')
           [[ "$signature" == true ]]
           root="$RUNNER_TEMP/production-updater-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          echo "PRODUCTION_WORK_DIR=$root/downloads" >> "$GITHUB_ENV"
-          echo "PRODUCTION_EVIDENCE_DIR=$root/evidence" >> "$GITHUB_ENV"
-          echo "PRODUCTION_SMOKE_WORK_DIR=$root/scenario" >> "$GITHUB_ENV"
-          echo "PRODUCTION_PROBE_OVERLAY=$root/probe-overlay.json" >> "$GITHUB_ENV"
+          {
+            echo "PRODUCTION_WORK_DIR=$root/downloads"
+            echo "PRODUCTION_EVIDENCE_DIR=$root/evidence"
+            echo "PRODUCTION_SMOKE_WORK_DIR=$root/scenario"
+            echo "PRODUCTION_PROBE_OVERLAY=$root/probe-overlay.json"
+          } >> "$GITHUB_ENV"
 
       - name: Check out immutable production source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

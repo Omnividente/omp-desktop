@@ -1,0 +1,8 @@
+{
+  "name": "native-visual-check",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "pngjs": "7.0.0"
+  }
+}

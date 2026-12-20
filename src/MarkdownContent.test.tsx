@@ -256,46 +256,6 @@ it("bounds marks across split Markdown leaves and reserves the late active ancho
 })
 
 it.each([
-  ["backticks at EOF", "```", "\t", false],
-  ["tildes at EOF", "~~~", " \t ", false],
-  ["backticks before a closing fence", "```", "\t", true],
-  ["tildes before a closing fence", "~~~", " \t ", true],
-] as const)(
-  "keeps a tab-suffixed fence and its following text: %s",
-  async (_name, fence, suffix, closed) => {
-    const literal = `  alpha\n${fence}${suffix}\n\nIMPORTANT follow-up\n`
-    const source = `${fence}text\n${literal}${closed ? fence : ""}`
-    const content = markdownContent(source)
-    expect(content.text).toBe(literal)
-    const search = new TranscriptSearch([content], "IMPORTANT")
-    expect(search.count).toBe(1)
-    act(() =>
-      root.render(
-        <MarkdownContent
-          content={content}
-          lang="en"
-          onOpen={vi.fn()}
-          onError={vi.fn()}
-          matches={search.matchesForEntry(0, 0)}
-          currentMatch={0}
-        />,
-      ),
-    )
-    expect(container.querySelector("pre code")?.textContent).toBe(literal)
-    expect(container.querySelector("mark.is-current")?.textContent).toBe("IMPORTANT")
-    await act(async () => container.querySelector<HTMLButtonElement>("button")!.click())
-    expect(writeText).toHaveBeenCalledWith(literal)
-    const raw = markdownContent(source, true)
-    act(() =>
-      root.render(<MarkdownContent content={raw} lang="en" onOpen={vi.fn()} onError={vi.fn()} />),
-    )
-    expect(raw.text).toBe(source)
-    expect(container.textContent).toBe(source)
-    expect(new TranscriptSearch([raw], "IMPORTANT").count).toBe(1)
-  },
-)
-
-it.each([
   ["equal closing fence at EOF", "```\nalpha\n```", "alpha\n"],
   ["longer fence and spaces before LF", "```\nalpha\n````  \n", "alpha\n"],
   ["three-space closing indent", "~~~\nalpha\n   ~~~\n", "alpha\n"],
@@ -304,6 +264,11 @@ it.each([
   ["other fence character", "```\nalpha\n~~~\ntail\n", "alpha\n~~~\ntail\n"],
   ["four-space closing indent", "```\nalpha\n    ```\ntail\n", "alpha\n    ```\ntail\n"],
   ["text after fence", "~~~\nalpha\n~~~x\ntail\n", "alpha\n~~~x\ntail\n"],
+  ["longer tab-padded fence at EOF", "~~~\nalpha\n~~~~\t", "alpha\n"],
+  ["nonbreaking space after fence", "~~~\nalpha\n~~~\u00a0\ntail\n", "alpha\n~~~\u00a0\ntail\n"],
+  ["text after tab", "~~~\nalpha\n~~~\tmore\ntail\n", "alpha\n~~~\tmore\ntail\n"],
+  ["line separator after tab", "~~~\nalpha\n~~~\t\u2028tail\n", "alpha\n~~~\t\u2028tail\n"],
+  ["paragraph separator before fence", "~~~\nalpha\u2029~~~\t\ntail\n", "alpha\u2029~~~\t\ntail\n"],
 ])("preserves fenced code boundaries: %s", (_name, source, expected) => {
   const content = markdownContent(source)
   expect(content.text).toBe(expected)
@@ -311,6 +276,32 @@ it.each([
     root.render(<MarkdownContent content={content} lang="en" onOpen={vi.fn()} onError={vi.fn()} />),
   )
   expect(container.querySelector("pre code")?.textContent).toBe(expected)
+})
+
+it("copies tabbed code through false closers and finds the immediately following paragraph", async () => {
+  const source = "  ````text\r\n  \talpha  \r\n  ```\t\r\n\t````\r\n \t \r\n   ````` \t\r\n**tail**"
+  const literal = "\talpha  \n```\t\n\t````\n\t \n"
+  const content = markdownContent(source)
+  expect(content.text).toBe(literal + "\n\ntail")
+  const search = new TranscriptSearch([content], "tail")
+  expect(search.count).toBe(1)
+  act(() =>
+    root.render(
+      <MarkdownContent
+        content={content}
+        lang="en"
+        onOpen={vi.fn()}
+        onError={vi.fn()}
+        matches={search.matchesForEntry(0, 0)}
+        currentMatch={0}
+      />,
+    ),
+  )
+  expect(container.querySelector("pre code")?.textContent).toBe(literal)
+  expect(container.querySelector("p strong mark.is-current")?.textContent).toBe("tail")
+  await act(async () => container.querySelector<HTMLButtonElement>("button")!.click())
+  expect(writeText).toHaveBeenLastCalledWith(literal)
+  expect(markdownContent(source, true).text).toBe(source)
 })
 
 it.each(["en", "ru"] as const)(
