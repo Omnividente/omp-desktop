@@ -66,27 +66,34 @@ export function visibleProjectLaunchPresets(
   )
 }
 
-function distinctPresetModels(models: OmpModelInfo[]): OmpModelInfo[] {
+function distinctPresetModels(models: OmpModelInfo[], requireThinking = false): OmpModelInfo[] {
+  const key = (model: OmpModelInfo) =>
+    requireThinking ? model.selector.toLowerCase() : model.selector
   const selectorCounts = new Map<string, number>()
   for (const model of models) {
-    selectorCounts.set(model.selector, (selectorCounts.get(model.selector) ?? 0) + 1)
+    selectorCounts.set(key(model), (selectorCounts.get(key(model)) ?? 0) + 1)
   }
   return models.filter(
-    (model) => selectorCounts.get(model.selector) === 1 && usablePresetModel(model),
+    (model) =>
+      selectorCounts.get(key(model)) === 1 &&
+      usablePresetModel(model) &&
+      (!requireThinking || (model.reasoning !== false && presetThinkingLevels(model).length > 0)),
   )
 }
 
 export function launchPresetIsAvailable(
   models: OmpModelInfo[],
   selection: StartupModelSelection,
+  requireThinking = false,
 ): boolean {
-  const selected = distinctPresetModels(models).find(
+  const selected = distinctPresetModels(models, requireThinking).find(
     (model) => model.selector === selection.selector,
   )
   return Boolean(
     selected &&
-    (selection.thinkingLevel === null ||
-      presetThinkingLevels(selected).includes(selection.thinkingLevel)),
+    (selection.thinkingLevel === null
+      ? !requireThinking
+      : presetThinkingLevels(selected).includes(selection.thinkingLevel)),
   )
 }
 
@@ -211,7 +218,6 @@ export function ProjectLaunchPresetDialog({
     thinking === (saved.model.thinkingLevel ?? "")
 
   const choices = useMemo(() => distinctPresetModels(models), [models])
-  const levels = presetThinkingLevels(choices.find((model) => model.selector === selector))
   const effectiveName = name.trim()
   const duplicate = presets.some(
     (preset) => preset.name === effectiveName && preset.name !== saved?.name,
@@ -223,8 +229,7 @@ export function ProjectLaunchPresetDialog({
     Boolean(effectiveName) &&
     [...effectiveName].length <= 48 &&
     !/\p{Cc}/u.test(effectiveName) &&
-    choices.some((model) => model.selector === selector) &&
-    (!thinking || levels.includes(thinking))
+    launchPresetIsAvailable(choices, { selector, thinkingLevel: thinking || null })
   const returnToCopyTrigger = useRef(false)
   useEffect(() => {
     if (showCopy) copyTargetRef.current?.focus({ preventScroll: true })
@@ -373,49 +378,18 @@ export function ProjectLaunchPresetDialog({
                 value={name}
               />
             </label>
-            <label>
-              <span>{t(language, "projectLaunchPresetModel")}</span>
-              <select
-                disabled={busy || choices.length === 0}
-                onChange={(event) => {
-                  setSelector(event.target.value)
-                  setThinking("")
-                }}
-                value={selector}
-              >
-                <option value="">{t(language, "projectLaunchPresetChooseModel")}</option>
-                {selector && !choices.some((model) => model.selector === selector) && (
-                  <option value={selector} disabled>
-                    {selector}
-                  </option>
-                )}
-                {choices.map((model) => (
-                  <option key={model.selector} value={model.selector}>
-                    {model.name} · {model.selector}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span>{t(language, "projectLaunchPresetThinking")}</span>
-              <select
-                disabled={busy || levels.length === 0}
-                onChange={(event) => setThinking(event.target.value)}
-                value={thinking}
-              >
-                <option value="">{t(language, "projectLaunchPresetRuntimeDefault")}</option>
-                {thinking && !levels.includes(thinking) && (
-                  <option value={thinking} disabled>
-                    {thinkingLevelLabel(language, thinking)}
-                  </option>
-                )}
-                {levels.map((level) => (
-                  <option key={level} value={level}>
-                    {thinkingLevelLabel(language, level)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <StartupModelFields
+              choices={choices}
+              disabled={busy}
+              language={language}
+              onModel={(model) => {
+                setSelector(model)
+                setThinking("")
+              }}
+              onThinking={setThinking}
+              selector={selector}
+              thinking={thinking}
+            />
             {saved && !launchPresetIsAvailable(models, saved.model) && (
               <p className="field-help" role="status">
                 {t(language, "projectLaunchPresetUnavailable")}
@@ -460,6 +434,249 @@ export function ProjectLaunchPresetDialog({
             </footer>
           </form>
         )}
+      </section>
+    </div>
+  )
+}
+
+interface StartupModelFieldsProps {
+  choices: OmpModelInfo[]
+  disabled: boolean
+  language: Lang
+  onModel: (selector: string) => void
+  onThinking: (level: string) => void
+  requireThinking?: boolean
+  selector: string
+  thinking: string
+}
+
+function StartupModelFields({
+  choices,
+  disabled,
+  language,
+  onModel,
+  onThinking,
+  requireThinking,
+  selector,
+  thinking,
+}: StartupModelFieldsProps) {
+  const levels = presetThinkingLevels(choices.find((model) => model.selector === selector))
+  return (
+    <>
+      <label>
+        <span>{t(language, "projectLaunchPresetModel")}</span>
+        <select
+          disabled={disabled || choices.length === 0}
+          onChange={(event) => onModel(event.currentTarget.value)}
+          value={selector}
+        >
+          <option value="">{t(language, "projectLaunchPresetChooseModel")}</option>
+          {selector && !choices.some((model) => model.selector === selector) && (
+            <option value={selector} disabled>
+              {selector}
+            </option>
+          )}
+          {choices.map((model) => (
+            <option key={model.selector} value={model.selector}>
+              {model.name} · {model.selector}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        <span>{t(language, "projectLaunchPresetThinking")}</span>
+        <select
+          disabled={disabled || levels.length === 0}
+          onChange={(event) => onThinking(event.currentTarget.value)}
+          value={thinking}
+        >
+          <option value="">
+            {t(
+              language,
+              requireThinking ? "oneTimeLaunchChooseThinking" : "projectLaunchPresetRuntimeDefault",
+            )}
+          </option>
+          {thinking && !levels.includes(thinking) && (
+            <option value={thinking} disabled>
+              {thinkingLevelLabel(language, thinking)}
+            </option>
+          )}
+          {levels.map((level) => (
+            <option key={level} value={level}>
+              {thinkingLevelLabel(language, level)}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  )
+}
+
+// Only expose the new chooser for stable versions recognized by
+// terminal.rs supports_scoped_selection. Unknown/version-suffixed wrappers
+// keep all existing launch options but do not get this opt-in route.
+export function supportsOneTimeLaunch(version: string | null): boolean {
+  const match = /^(?:omp\/)?v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version ?? "")
+  if (!match) return false
+  const [major, minor, patch] = match.slice(1).map(Number)
+  return (
+    [major, minor, patch].every(Number.isSafeInteger) &&
+    (major > 19 || (major === 19 && (minor > 6 || (minor === 6 && patch >= 1))))
+  )
+}
+
+// Keep the observed hold across control blur/dismissal, but not window blur:
+// the WebView may never receive a release that happens outside its window.
+const heldLaunchEnter = new Set<string>()
+
+function clearLaunchEnter() {
+  heldLaunchEnter.clear()
+  window.removeEventListener("keyup", releaseLaunchEnter, true)
+  window.removeEventListener("blur", clearLaunchEnter)
+}
+
+function rememberLaunchEnter(code: string) {
+  if (heldLaunchEnter.size === 0) {
+    window.addEventListener("keyup", releaseLaunchEnter, true)
+    // Non-capturing: blurring a descendant inside the window keeps the hold.
+    window.addEventListener("blur", clearLaunchEnter)
+  }
+  heldLaunchEnter.add(code)
+}
+
+function releaseLaunchEnter(event: KeyboardEvent) {
+  if (event.key !== "Enter") return
+  heldLaunchEnter.delete(event.code)
+  if (heldLaunchEnter.size === 0) clearLaunchEnter()
+}
+
+interface OneTimeLaunchDialogProps {
+  language: Lang
+  models: OmpModelInfo[]
+  onClose: () => void
+  onLaunch: (selection: StartupModelSelection) => void
+  stale: boolean
+  workspace: Pick<WorkspaceSummary, "name" | "path">
+}
+
+export function OneTimeLaunchDialog({
+  language,
+  models,
+  onClose,
+  onLaunch,
+  stale,
+  workspace,
+}: OneTimeLaunchDialogProps) {
+  const panelRef = useRef<HTMLElement>(null)
+  const titleId = useId()
+  const helpId = useId()
+  const [selector, setSelector] = useState("")
+  const [thinking, setThinking] = useState("")
+  const choices = useMemo(() => distinctPresetModels(models, true), [models])
+  const onKeyDown = useModalFocus(panelRef, onClose)
+  const selection = { selector, thinkingLevel: thinking || null }
+  const canLaunch = !stale && launchPresetIsAvailable(choices, selection, true)
+  const enterIntent = useRef<string | null>(null)
+  useEffect(() => {
+    const cancelEnterIntent = () => {
+      enterIntent.current = null
+    }
+    window.addEventListener("blur", cancelEnterIntent)
+    return () => window.removeEventListener("blur", cancelEnterIntent)
+  }, [])
+  const start = () => {
+    if (canLaunch && heldLaunchEnter.size === 0) onLaunch(selection)
+  }
+
+  return (
+    <div className="settings-backdrop" onMouseDown={onClose} role="presentation">
+      <section
+        aria-describedby={helpId}
+        aria-labelledby={titleId}
+        aria-modal="true"
+        className="settings-panel project-preset-dialog one-time-launch-dialog"
+        onKeyDown={onKeyDown}
+        onMouseDown={(event) => event.stopPropagation()}
+        ref={panelRef}
+        role="dialog"
+        tabIndex={-1}
+      >
+        <header className="settings-header">
+          <h2 id={titleId}>{t(language, "oneTimeLaunch")}</h2>
+          <strong className="project-preset-workspace">{workspace.name}</strong>
+        </header>
+        <div className="project-preset-form">
+          <code className="project-preset-target-path">{workspace.path}</code>
+          <p className="field-help" id={helpId}>
+            {t(language, "oneTimeLaunchHelp")}
+          </p>
+          <StartupModelFields
+            choices={choices}
+            disabled={stale}
+            language={language}
+            onModel={(model) => {
+              enterIntent.current = null
+              setSelector(model)
+              setThinking("")
+            }}
+            onThinking={(level) => {
+              enterIntent.current = null
+              setThinking(level)
+            }}
+            requireThinking
+            selector={selector}
+            thinking={thinking}
+          />
+          {(stale || choices.length === 0) && (
+            <p className="field-help" role="status">
+              {t(language, stale ? "oneTimeLaunchStale" : "oneTimeLaunchUnavailable")}
+            </p>
+          )}
+          <footer>
+            <button className="button secondary" onClick={onClose} type="button">
+              {t(language, "cancel")}
+            </button>
+            <button
+              className="button primary one-time-launch-start"
+              disabled={!canLaunch}
+              onBlur={() => {
+                enterIntent.current = null
+              }}
+              onClick={start}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return
+                event.preventDefault()
+                rememberLaunchEnter(event.code)
+                if (event.repeat) return
+                enterIntent.current =
+                  event.nativeEvent.isComposing ||
+                  event.keyCode === 229 ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey
+                    ? null
+                    : event.code
+              }}
+              onKeyUp={(event) => {
+                if (event.key !== "Enter") return
+                event.preventDefault()
+                const activation = enterIntent.current
+                enterIntent.current = null
+                if (
+                  activation === event.code &&
+                  event.currentTarget === document.activeElement &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229
+                )
+                  start()
+              }}
+              type="button"
+            >
+              {t(language, "oneTimeLaunchAction")}
+            </button>
+          </footer>
+        </div>
       </section>
     </div>
   )

@@ -1319,6 +1319,389 @@ describe("App lifecycle serialization", () => {
       await act(async () => root.render(<App />))
       await act(async () => element(".new-session-button").click())
     }
+    describe("one-time workspace launch plan", () => {
+      const action = () => element<HTMLButtonElement>(".workspace-one-time-launch")
+      const dialog = () => element<HTMLElement>(".one-time-launch-dialog .project-preset-form")
+      const pick = (index: number) => dialog().querySelectorAll<HTMLSelectElement>("select")[index]
+      const submit = () => dialog().querySelector<HTMLButtonElement>(".one-time-launch-start")!
+      const openPlan = async () => {
+        await act(async () => root.render(<App />))
+        await act(async () => action().click())
+      }
+      const selectPair = async (level = "high") => {
+        await choose(pick(0), initialModel)
+        await choose(pick(1), level)
+      }
+      const assertNoWrites = () => {
+        expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        expect(
+          invokeMock.mock.calls.some(
+            ([cmd]) => cmd === "write_terminal" || cmd === "write_terminal_binary",
+          ),
+        ).toBe(false)
+      }
+
+      it.each([
+        ["ru", "Модель и уровень…", "Отмена"],
+        ["en", "Model and reasoning…", "Cancel"],
+        ["zh", "模型和推理级别…", "取消"],
+      ] as const)(
+        "opens a blank, labeled %s choice next to New and cancels without starting",
+        async (language, title, cancel) => {
+          vi.mocked(api.bootstrap).mockResolvedValue({
+            ...bootstrap,
+            settings: { ...bootstrap.settings, language },
+            runtime: { ...bootstrap.runtime, ompVersion: "19.8.6" },
+          })
+          await openPlan()
+          expect(action().textContent).toBe(title)
+          expect(action().previousElementSibling).toBe(element(".workspace-heading .workspace-new"))
+          const panel = dialog().closest<HTMLElement>('[role="dialog"]')!
+          expect(document.activeElement).toBe(panel)
+          expect(document.getElementById(panel.getAttribute("aria-labelledby")!)?.textContent).toBe(
+            title,
+          )
+          expect(
+            document.getElementById(panel.getAttribute("aria-describedby")!)?.textContent,
+          ).toBeTruthy()
+          expect(pick(0).labels?.[0].textContent).toContain(t(language, "projectLaunchPresetModel"))
+          expect(pick(1).labels?.[0].textContent).toContain(
+            t(language, "projectLaunchPresetThinking"),
+          )
+          expect([pick(0).value, pick(1).value]).toEqual(["", ""])
+          expect(pick(1).disabled).toBe(true)
+          expect(submit().disabled).toBe(true)
+          await selectPair("auto")
+          expect(submit().disabled).toBe(false)
+          const cancelButton = [...dialog().querySelectorAll("button")].find(
+            (button) => button.textContent === cancel,
+          )!
+          await act(async () => cancelButton.click())
+          expect(document.activeElement).toBe(action())
+          expect(api.startTerminal).not.toHaveBeenCalled()
+          assertNoWrites()
+        },
+      )
+
+      it("leaves ordinary New with no explicit model or reasoning override", async () => {
+        await act(async () => root.render(<App />))
+        expect(action().disabled).toBe(false)
+        await act(async () =>
+          element<HTMLButtonElement>(".workspace-heading .workspace-new").click(),
+        )
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          started.cwd,
+          null,
+          120,
+          36,
+          null,
+          false,
+        )
+        assertNoWrites()
+      })
+
+      it.each(["before", "after"] as const)(
+        "keeps the requested pair as distinct pending text when the fresh binding arrives %s start ACK",
+        async (order) => {
+          const pending = deferred<TerminalStarted>()
+          vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+          await openPlan()
+          await selectPair()
+          const button = submit()
+          await act(async () => {
+            button.click()
+            button.click()
+          })
+          expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+            started.cwd,
+            null,
+            120,
+            36,
+            null,
+            false,
+            {
+              selector: initialModel,
+              thinkingLevel: "high",
+            },
+          )
+          const fresh = {
+            ...binding,
+            session: { ...binding.session, model: null, thinkingLevel: null },
+          }
+          if (order === "after") {
+            await act(async () => pending.resolve(launch))
+            expect(container.querySelector(".session-switching")?.textContent).toBe(
+              `Запрошено при запуске: ${initialModel} · Высокий`,
+            )
+          }
+          await emit("pty-session", fresh)
+          if (order === "before") await act(async () => pending.resolve(launch))
+          expect(container.querySelector(".session-switching")?.textContent).toBe(
+            `Запрошено при запуске: ${initialModel} · Высокий`,
+          )
+          expect(effort().value).toBe("")
+          expect(effort().disabled).toBe(true)
+          await choose(effort(), "low")
+          assertNoWrites()
+          await emit("pty-selection", {
+            ...observation,
+            state: { ...selected, model: initialModel },
+          })
+          expect(container.textContent).not.toContain("Запрошено при запуске")
+          expect(pair()).toEqual([initialModel, "high"])
+          expect(effort().disabled).toBe(false)
+          expect(api.startTerminal).toHaveBeenCalledTimes(1)
+        },
+      )
+
+      it("requires a fresh supported level when changing the model; rejects unavailable or ambiguous models", async () => {
+        const fixture = catalog()
+        fixture.models[1].thinking = ["medium"]
+        const base = fixture.models[0]
+        fixture.models.push(
+          { ...base, id: "Duplicate", selector: "provider/Duplicate" },
+          { ...base, id: "DUPLICATE", selector: "provider/DUPLICATE", available: false },
+          { ...base, id: "Unavailable", selector: "provider/Unavailable", available: false },
+          { ...base, id: "Plain", selector: "provider/Plain", reasoning: false },
+        )
+        vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+        await openPlan()
+        expect([...pick(0).options].map(({ value }) => value)).toEqual([
+          "",
+          initialModel,
+          selected.model,
+        ])
+        await selectPair()
+        expect(submit().disabled).toBe(false)
+        await choose(pick(0), selected.model)
+        expect(pick(1).value).toBe("")
+        expect([...pick(1).options].map(({ value }) => value)).not.toContain("high")
+        expect(submit().disabled).toBe(true)
+        await act(async () =>
+          dialog().dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+        )
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        await choose(pick(1), "auto")
+        await act(async () => submit().click())
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          started.cwd,
+          null,
+          120,
+          36,
+          null,
+          false,
+          {
+            selector: selected.model,
+            thinkingLevel: "auto",
+          },
+        )
+        assertNoWrites()
+      })
+
+      it.each(["workspace", "catalog/profile", "runtime"] as const)(
+        "refuses an older one-time choice after a changed %s",
+        async (change) => {
+          const initial = {
+            ...workspacePayload("Fixture", "Other"),
+            runtime: { ...bootstrap.runtime, ompVersion: "omp/19.8.6" },
+          }
+          const originalProfile = {
+            ...catalog(),
+            resumeProfileScope: { profilesRoot: "C:/fixture/profiles", catalogProfile: "A" },
+          }
+          vi.mocked(api.loadOmpConfig).mockResolvedValue(originalProfile)
+          vi.mocked(api.bootstrap).mockResolvedValue(initial)
+          await openPlan()
+          await selectPair()
+          expect(submit().disabled).toBe(false)
+          if (change === "workspace") {
+            await act(async () => element('.project-item[aria-label^="Other,"]').click())
+            await act(async () => element('.project-item[aria-label^="Fixture,"]').click())
+          } else if (change === "catalog/profile") {
+            // Complete an already-authorized Settings catalog refresh with unchanged runtime.
+            await act(async () => element(".runtime-pill").click())
+            const newProfile = {
+              ...originalProfile,
+              resumeProfileScope: { ...originalProfile.resumeProfileScope, catalogProfile: "B" },
+            }
+            invokeMock.mockImplementation((command) =>
+              Promise.resolve(command === "refresh_omp_config" ? newProfile : undefined),
+            )
+            await act(async () => element(".runtime-card > button").click())
+            expect(invokeMock).toHaveBeenCalledWith("refresh_omp_config", undefined, undefined)
+          } else {
+            vi.mocked(api.bootstrap).mockResolvedValue({
+              ...initial,
+              runtime: { ...initial.runtime, ompVersion: "omp/19.8.7" },
+            })
+            await act(async () => element(`button[title="${t("ru", "refresh")}"]`).click())
+          }
+          expect(submit().disabled).toBe(true)
+          await act(async () =>
+            dialog().dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+          )
+          expect(api.startTerminal).not.toHaveBeenCalled()
+          assertNoWrites()
+        },
+      )
+
+      async function launchKey(
+        target: Element | Window,
+        type: "keydown" | "keyup",
+        repeat = false,
+      ) {
+        const event = new KeyboardEvent(type, {
+          key: "Enter",
+          code: "Enter",
+          repeat,
+          bubbles: true,
+          cancelable: true,
+        })
+        await act(async () => target.dispatchEvent(event))
+        return event
+      }
+
+      async function dismissPlan(button: HTMLButtonElement) {
+        const escape = new KeyboardEvent("keydown", {
+          key: "Escape",
+          code: "Escape",
+          bubbles: true,
+          cancelable: true,
+        })
+        await act(async () => button.dispatchEvent(escape))
+        expect(container.querySelector(".one-time-launch-dialog")).toBeNull()
+        expect(document.activeElement).toBe(action())
+      }
+
+      it("prevents a held Start Enter from reopening the chooser after Escape restores Home focus", async () => {
+        await openPlan()
+        await selectPair()
+        const button = submit()
+        button.focus()
+        await launchKey(button, "keydown")
+        await dismissPlan(button)
+        const trigger = action()
+        const repeat = await launchKey(trigger, "keydown", true)
+        // jsdom does not synthesize the native button's Enter default action.
+        if (!repeat.defaultPrevented) await act(async () => trigger.click())
+        await launchKey(trigger, "keyup")
+        expect(container.querySelector(".one-time-launch-dialog")).toBeNull()
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        assertNoWrites()
+      })
+
+      it.each(["visible", "dismissed"] as const)(
+        "allows one pointer start after window blur with the chooser %s and no DOM keyup",
+        async (when) => {
+          await openPlan()
+          await selectPair()
+          const button = submit()
+          button.focus()
+          await launchKey(button, "keydown")
+          if (when === "dismissed") await dismissPlan(button)
+          await act(async () => window.dispatchEvent(new Event("blur")))
+          await act(async () => window.dispatchEvent(new Event("focus")))
+          // The release happened outside this WebView and is never dispatched here.
+          if (when === "dismissed") {
+            await act(async () => action().click())
+            await selectPair()
+          }
+          await act(async () => submit().click())
+          const callsWithoutKeyup = vi.mocked(api.startTerminal).mock.calls.length
+          // Clear a test-only hold even when run against the older failing code.
+          await launchKey(window, "keyup")
+          expect(callsWithoutKeyup).toBe(1)
+          assertNoWrites()
+        },
+      )
+
+      it("starts on valid Enter release only; a select and assistive click during the hold cannot start", async () => {
+        await openPlan()
+        await selectPair()
+        const control = pick(1)
+        const button = submit()
+        control.focus()
+        await launchKey(control, "keydown")
+        await launchKey(control, "keyup")
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        button.focus()
+        expect((await launchKey(button, "keydown")).defaultPrevented).toBe(true)
+        await act(async () => button.click())
+        expect((await launchKey(button, "keydown", true)).defaultPrevented).toBe(true)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        expect((await launchKey(button, "keyup")).defaultPrevented).toBe(true)
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+        await act(async () => button.click())
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+        assertNoWrites()
+      })
+
+      it("cancels on control blur and does not arm a first repeat after window focus returns", async () => {
+        await openPlan()
+        await selectPair()
+        const button = submit()
+        button.focus()
+        await launchKey(button, "keydown")
+        pick(0).focus()
+        await act(async () => button.click())
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        await launchKey(pick(0), "keyup")
+        button.focus()
+        await launchKey(button, "keydown")
+        await act(async () => window.dispatchEvent(new Event("blur")))
+        await act(async () => window.dispatchEvent(new Event("focus")))
+        expect((await launchKey(button, "keydown", true)).defaultPrevented).toBe(true)
+        await act(async () => button.click())
+        await launchKey(button, "keyup")
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        await act(async () => button.click())
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+        assertNoWrites()
+      })
+
+      it("does not retry or fall back after failure of the explicit fresh launch", async () => {
+        vi.mocked(api.startTerminal).mockRejectedValueOnce({
+          code: "session_lease_stale",
+          message: "Synthetic rejected new launch",
+        })
+        vi.mocked(confirm).mockResolvedValue(true)
+        await openPlan()
+        await selectPair()
+        await act(async () => submit().click())
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          started.cwd,
+          null,
+          120,
+          36,
+          null,
+          false,
+          {
+            selector: initialModel,
+            thinkingLevel: "high",
+          },
+        )
+        expect(confirm).not.toHaveBeenCalled()
+        expect(container.querySelector("[data-terminal-id]")).toBeNull()
+        assertNoWrites()
+      })
+
+      it.each(["omp/19.6.0", "omp/19.6.1-beta.0", "unverified"])(
+        "does not offer the new route for %s but keeps ordinary New",
+        async (ompVersion) => {
+          vi.mocked(api.bootstrap).mockResolvedValue({
+            ...bootstrap,
+            runtime: { ...bootstrap.runtime, ompVersion },
+          })
+          await act(async () => root.render(<App />))
+          expect(container.querySelector(".workspace-one-time-launch")).toBeNull()
+          expect(element<HTMLButtonElement>(".workspace-heading .workspace-new").disabled).toBe(
+            false,
+          )
+        },
+      )
+    })
+
     it.each([
       ["19.8.2", "before"],
       ["19.8.3", "after"],

@@ -24,6 +24,8 @@ interface WorkspaceHomeProps {
   launching: string | null
   lang: Lang
   onLaunch: (session?: SessionSummary) => void
+  onChooseLaunchModel?: () => void
+  launchModelChoiceDisabled?: boolean
   models?: OmpModelInfo[]
   onLaunchWithSavedModel?: (session: SessionSummary) => void
   bookmarkSessions?: SessionSummary[]
@@ -59,6 +61,8 @@ export function WorkspaceHome({
   launching,
   lang,
   onLaunch,
+  onChooseLaunchModel,
+  launchModelChoiceDisabled,
   models,
   onLaunchWithSavedModel,
   bookmarkSessions,
@@ -168,6 +172,24 @@ export function WorkspaceHome({
               >
                 <Icon name="plus" />
                 {launching === "new" ? t(lang, "launching") : t(lang, "btnNewSession")}
+              </button>
+            )}
+            {!missing && onChooseLaunchModel && (
+              <button
+                aria-haspopup="dialog"
+                className="button secondary workspace-one-time-launch"
+                disabled={!canLaunch || launchModelChoiceDisabled}
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true })
+                  onChooseLaunchModel()
+                }}
+                onKeyDown={(event) => {
+                  // Escape can return focus here while the Start key is still held.
+                  if (event.key === "Enter" && event.repeat) event.preventDefault()
+                }}
+                type="button"
+              >
+                {t(lang, "oneTimeLaunch")}
               </button>
             )}
             {onOpenProjectPromptDraft && (

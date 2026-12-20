@@ -4745,6 +4745,12 @@ label.project-dialogue-workspace {
   white-space: nowrap;
 }
 
+.terminal-meta > span.session-startup-request {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .terminal-stack {
   position: relative;
   min-width: 0;
