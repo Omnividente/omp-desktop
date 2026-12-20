@@ -88,6 +88,12 @@ export async function failWindowsAttach(error, stop) {
   throw error
 }
 
+export function focusEnterEvent(phase) {
+  requireThat(['down','repeat','up'].includes(phase), 'focus-delivery-phase')
+  return { type: phase === 'up' ? 'keyUp' : 'rawKeyDown', key: 'Enter', code: 'Enter',
+    windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, autoRepeat: phase === 'repeat' }
+}
+
 async function attachWindows(app, port, base, stop) {
   await until('webview-listener', () => {
     requireThat(app.exitCode === null, 'desktop-exit')
@@ -148,6 +154,7 @@ async function attachWindows(app, port, base, stop) {
       }
     },
     text: text => send('Input.insertText', { text }),
+    focusEnter: phase => send('Input.dispatchKeyEvent', focusEnterEvent(phase)),
     async key(chord) {
       const key = chord === 'Control+Shift+F6' ? 'F6' : chord
       const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
