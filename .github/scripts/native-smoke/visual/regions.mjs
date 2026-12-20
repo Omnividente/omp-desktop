@@ -54,10 +54,14 @@ function measure(selectors) {
   return { width: innerWidth, height: innerHeight, boxes }
 }
 
+export function validFrame(width, height) {
+  return Number.isSafeInteger(width) && width > 0 && width <= 2048 &&
+    Number.isSafeInteger(height) && height > 0 && height <= 1400
+}
+
 // Never forward arbitrary strings or coordinates from a report into artifacts.
 export function validScene(scene, name) {
-  const inside = n => Number.isSafeInteger(n) && n > 0 && n <= 2048
-  return scene && inside(scene.width) && inside(scene.height) && Object.keys(scene).length === 3 &&
+  return scene && validFrame(scene.width, scene.height) && Object.keys(scene).length === 3 &&
     Array.isArray(scene.boxes) && scene.boxes.length === regions[name].length && scene.boxes.every(box =>
       Array.isArray(box) && box.length === 4 && box.every(Number.isSafeInteger) && box[0] >= 0 && box[1] >= 0 &&
       box[2] >= 5 && box[3] >= 5 && box[0] + box[2] <= scene.width && box[1] + box[3] <= scene.height)
