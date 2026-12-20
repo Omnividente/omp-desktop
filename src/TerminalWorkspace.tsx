@@ -15,7 +15,7 @@ import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import { SessionControls } from "./SessionControls"
-import { differentResumeProfile } from "./ompResumeProfile"
+import { differentResumeProfile, hasKnownResumeCatalogProfile } from "./ompResumeProfile"
 import { TerminalView } from "./TerminalView"
 import { TerminalTabLabelDialog } from "./TerminalTabLabelDialog"
 import { TerminalTabPicker } from "./TerminalTabPicker"
@@ -40,6 +40,13 @@ import {
 // Dismissal restores focus to the trigger before a held Enter necessarily stops repeating.
 function preventPickerReopen(event: KeyboardEvent<HTMLButtonElement>) {
   if (event.key === "Enter" && event.repeat) event.preventDefault()
+}
+
+// Official Oh My Pi 19.6 already supports /effort. This global version check is not
+// proof about the launched terminal, so the UI gives only conditional manual help.
+function hasManualEffortCommand(version: string | null): boolean {
+  const match = /^(?:omp\/|v)?19\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.exec(version?.trim() ?? "")
+  return match !== null && Number(match[1]) >= 6
 }
 
 interface TerminalWorkspaceProps {
@@ -69,6 +76,7 @@ interface TerminalWorkspaceProps {
   onCloseSuccessfulTabs?: () => void
   onError: (message: string) => void
   onExit: (event: PtyExitEvent) => void
+  onFocusActiveTerminal?: (terminalId: string) => void
   onFocusTab: (terminalId: string) => void
   onFocusTerminal: (terminalId: string) => void
   onShowWorkspace: () => void
@@ -195,6 +203,7 @@ export function TerminalWorkspace({
   onCloseSuccessfulTabs,
   onError,
   onExit,
+  onFocusActiveTerminal,
   onFocusTab,
   onFocusTerminal,
   onShowWorkspace,
@@ -902,6 +911,18 @@ export function TerminalWorkspace({
                 installingDesktopUpdate={installingDesktopUpdate}
                 ompConfig={ompConfig}
                 onDiscardSwitchRecovery={onDiscardSwitchRecovery}
+                onFocusTerminal={
+                  launching === null &&
+                  runtime.ompAvailable &&
+                  hasManualEffortCommand(runtime.ompVersion) &&
+                  hasKnownResumeCatalogProfile(
+                    ompConfig?.resumeProfileScope,
+                    activeTab.sessionPath,
+                    runtime.platform,
+                  )
+                    ? onFocusActiveTerminal
+                    : undefined
+                }
                 onSendSwitchRecovery={onSendSwitchRecovery}
                 onSwitch={onSwitch}
                 onTogglePrimaryProviderPin={onTogglePrimaryProviderPin}

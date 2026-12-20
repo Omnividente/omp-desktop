@@ -2389,16 +2389,27 @@ function App() {
     },
     [setActiveTabId, tabs],
   )
+  const requestTerminalFocus = useCallback((tabId: string) => {
+    setTerminalFocusRequest((current) => ({
+      terminalId: tabId,
+      sequence: (current?.sequence ?? 0) + 1,
+    }))
+  }, [])
+
   const focusTerminal = useCallback(
     (tabId: string) => {
       if (!tabs.some((tab) => tab.id === tabId)) return
       focusTab(tabId)
-      setTerminalFocusRequest((current) => ({
-        terminalId: tabId,
-        sequence: (current?.sequence ?? 0) + 1,
-      }))
+      requestTerminalFocus(tabId)
     },
-    [focusTab, tabs],
+    [focusTab, requestTerminalFocus, tabs],
+  )
+
+  const focusActiveTerminal = useCallback(
+    (tabId: string) => {
+      if (activeTabIdRef.current === tabId) requestTerminalFocus(tabId)
+    },
+    [requestTerminalFocus],
   )
 
   const focusResourceTerminal = useCallback(
@@ -5200,6 +5211,7 @@ function App() {
           onCloseSuccessfulTabs={closeSuccessfulTabs}
           onError={showError}
           onExit={handleExit}
+          onFocusActiveTerminal={focusActiveTerminal}
           onFocusTab={focusTab}
           onFocusTerminal={focusTerminal}
           onShowWorkspace={() => {

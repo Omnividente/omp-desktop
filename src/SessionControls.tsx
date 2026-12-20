@@ -4,6 +4,7 @@ import { Icon } from "./Icon"
 import { normalizeThinkingLevel, thinkingOptionsForModel } from "./ModelPicker"
 import { t, thinkingLevelLabel, type Lang } from "./i18n"
 import { sessionControlSelection } from "./sessionModelSelection"
+import { isWaitingForToolApproval } from "./runtimeEvents"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { OmpConfigSnapshot, TerminalTab } from "./types"
 
@@ -14,6 +15,7 @@ interface SessionControlsProps {
   otherProfile?: string | null
   runtimeStatus: RuntimeHealthStatus
   installingDesktopUpdate: boolean
+  onFocusTerminal?: (tabId: string) => void
   onDiscardSwitchRecovery: (tabId: string) => void
   onSendSwitchRecovery: (tabId: string) => void
   onSwitch: (tabId: string, model: string, thinking: string | null) => void
@@ -26,6 +28,7 @@ export function SessionControls({
   otherProfile,
   lang,
   onDiscardSwitchRecovery,
+  onFocusTerminal,
   onSendSwitchRecovery,
   runtimeStatus,
   installingDesktopUpdate,
@@ -35,6 +38,8 @@ export function SessionControls({
   const [modelQuery, setModelQuery] = useState("")
   const [modelSearchOpen, setModelSearchOpen] = useState(false)
   const modelSearchId = useId()
+  const manualEffortHintId = useId()
+  const focusOnEnterRelease = useRef<string | null>(null)
   const modelControlRef = useRef<HTMLDivElement>(null)
   const modelSearchRef = useRef<HTMLInputElement>(null)
   const modelSearchButtonRef = useRef<HTMLButtonElement>(null)
@@ -203,6 +208,28 @@ export function SessionControls({
     tab.primaryProviderPinned ? "primaryProviderPinOn" : "primaryProviderPinOff",
   )
   const startupEvidence = projectPresetEvidence(tab)
+  // selectedModel may come from the request or catalog default, not the live terminal.
+  const exactCurrentModel = selectedModel?.selector === tab.currentModel ? selectedModel : null
+  const offerManualEffort =
+    !!onFocusTerminal &&
+    thinkingUnconfirmed &&
+    !!tab.processId &&
+    !!tab.sessionPath &&
+    (!exactCurrentModel ||
+      (exactCurrentModel.available &&
+        exactCurrentModel.reasoning === true &&
+        thinkingOptions.length > 0)) &&
+    !installingDesktopUpdate &&
+    !startupEvidence.pending &&
+    !tab.switching &&
+    !tab.primaryProviderPinPending &&
+    !recoveryPending &&
+    tab.selection?.phase !== "changing" &&
+    tab.selection?.phase !== "temporary" &&
+    tab.currentModelRole !== "fallback" &&
+    tab.activity === "idle" &&
+    runtimeStatus === "normal" &&
+    !isWaitingForToolApproval(tab)
   const providerPinTitle = startupEvidence.pending
     ? t(lang, "projectLaunchPresetPinPending")
     : awaitingLiveSelection
@@ -368,9 +395,11 @@ export function SessionControls({
               ? "recordedModelsConfigured"
               : scopedUnconfirmed
                 ? "startupThinkingUnconfirmedHint"
-                : thinkingUnconfirmed && thinkingOptions.length > 0
-                  ? "thinkingUnconfirmedHint"
-                  : "sessionThinking",
+                : offerManualEffort
+                  ? "manualEffortHint"
+                  : thinkingUnconfirmed && thinkingOptions.length > 0
+                    ? "thinkingUnconfirmedHint"
+                    : "sessionThinking",
           )}
           value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
         >
@@ -396,6 +425,47 @@ export function SessionControls({
             ))
           )}
         </select>
+        {offerManualEffort && (
+          <span className="session-effort-help">
+            <span aria-hidden="true" title={t(lang, "manualEffortHint")}>
+              {t(lang, "manualEffortIfSupported")} <code>/effort</code>
+            </span>
+            <button
+              aria-describedby={manualEffortHintId}
+              aria-label={t(lang, "manualEffortFocusTerminal")}
+              className="icon-button compact"
+              onBlur={() => {
+                focusOnEnterRelease.current = null
+              }}
+              onClick={() => {
+                // A pointer or assistive activation can arrive during an Enter hold.
+                if (focusOnEnterRelease.current === null) onFocusTerminal?.(tab.id)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229)
+                  return
+                // Wait for release so a held activation key never repeats inside the PTY.
+                event.preventDefault()
+                if (!event.repeat) focusOnEnterRelease.current = tab.id
+              }}
+              onKeyUp={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229)
+                  return
+                event.preventDefault()
+                const target = focusOnEnterRelease.current
+                focusOnEnterRelease.current = null
+                if (target === tab.id) onFocusTerminal?.(tab.id)
+              }}
+              title={t(lang, "manualEffortFocusTerminal")}
+              type="button"
+            >
+              <Icon name="terminal" size={13} />
+            </button>
+            <span className="sr-only" id={manualEffortHintId}>
+              {t(lang, "manualEffortHint")}
+            </span>
+          </span>
+        )}
         <button
           aria-busy={tab.primaryProviderPinPending}
           aria-checked={tab.primaryProviderPinned}

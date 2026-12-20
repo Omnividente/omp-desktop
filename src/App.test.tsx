@@ -1201,6 +1201,102 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
   }
 
+  it.each([
+    ["omp/19.8.6", null, "agent/sessions", true, false],
+    ["19.6.0", "work", "profiles/work/agent/sessions", true, false],
+    ["omp/19.5.9", null, "agent/sessions", false, false],
+    ["19.8.6-canary.1", null, "agent/sessions", false, false],
+    [null, null, "agent/sessions", false, false],
+    ["19.8.6", undefined, "agent/sessions", false, false],
+    ["19.8.6", null, "profiles/work/agent/sessions", false, false],
+    ["19.8.6", "work", "agent/sessions", false, false],
+    ["19.8.6", null, "custom", false, false],
+    ["omp/19.8.6", null, "agent/sessions", true, true],
+    ["omp/19.8.6", undefined, "agent/sessions", false, true],
+    ["omp/19.5.9", null, "agent/sessions", false, true],
+  ] as const)(
+    "routes manual effort to focus only for supported OMP in its catalog profile (%s, %s, %s; available %s, restoring %s)",
+    async (ompVersion, catalogProfile, sessionDir, available, restoring) => {
+      const snapshot = config("Fixture")
+      snapshot.models[0].reasoning = true
+      if (catalogProfile !== undefined) {
+        snapshot.resumeProfileScope = {
+          profilesRoot: "C:/fixture/.omp/profiles",
+          catalogProfile,
+        }
+      }
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(snapshot)
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        runtime: { ...bootstrap.runtime, ompVersion },
+        sessions: [
+          {
+            ...bootstrap.sessions[0],
+            filePath: `C:/fixture/.omp/${sessionDir}/session.jsonl`,
+            model: snapshot.models[0].selector,
+            thinkingReset: true,
+          },
+          {
+            ...bootstrap.sessions[0],
+            id: "second-session",
+            title: "Second session",
+            filePath: `C:/fixture/.omp/${sessionDir}/second.jsonl`,
+            updatedAt: 0,
+          },
+        ],
+      })
+      if (restoring)
+        vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, restoringSelection: true })
+      await mountAndResume()
+      if (restoring)
+        expect(element<HTMLElement>("[data-active=true]").dataset.runtimeModel).toBe("")
+      const focusSequence = () =>
+        element<HTMLElement>("[data-active=true][data-focus-sequence]").dataset.focusSequence
+      expect(focusSequence()).toBe("0")
+      const button = container.querySelector<HTMLButtonElement>(".session-effort-help button")
+      expect(!!button).toBe(available)
+      if (!button) return
+      const otherHistory = element('.session-select[aria-label="Second session"]')
+      await act(async () => otherHistory.click())
+      expect(otherHistory.getAttribute("aria-pressed")).toBe("true")
+      await act(async () => button.focus())
+      expect(document.activeElement).toBe(button)
+      for (const repeat of [false, true]) {
+        const press = new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+          repeat,
+        })
+        await act(async () => {
+          button.dispatchEvent(press)
+        })
+        expect(press.defaultPrevented).toBe(true)
+        expect(focusSequence()).toBe("0")
+        if (!repeat) {
+          await act(async () => button.click())
+          expect(focusSequence()).toBe("0")
+        }
+      }
+      const release = new KeyboardEvent("keyup", { key: "Enter", bubbles: true, cancelable: true })
+      await act(async () => {
+        button.dispatchEvent(release)
+      })
+      expect(release.defaultPrevented).toBe(true)
+      expect(focusSequence()).toBe("1")
+      expect(otherHistory.getAttribute("aria-pressed")).toBe("true")
+      expect(element<HTMLSelectElement>(".session-thinking-select").disabled).toBe(true)
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+      expect(api.setTerminalPrimaryProviderPin).not.toHaveBeenCalled()
+      expect(
+        invokeMock.mock.calls.some(
+          ([name]) => name === "write_terminal" || String(name).includes("clipboard"),
+        ),
+      ).toBe(false)
+    },
+  )
+
   // Controlled scheduler / mock IPC only: these are committed React-state checks, not native timing.
   function runtimeScheduler() {
     let nextId = 8000
@@ -9698,15 +9794,21 @@ describe("App lifecycle serialization", () => {
   it("resumes the same transcript with an explicit one-time effort, never using archived effort as live proof", async () => {
     const session = {
       ...bootstrap.sessions[0],
+      filePath: "C:/fixture/.omp/agent/sessions/session.jsonl",
       model: "provider/old",
       thinkingLevel: "high",
       configuredThinkingLevel: "high",
     }
     const snapshot = config("new-model")
     const model = { ...snapshot.models[0], reasoning: true, thinking: ["medium", "high"] }
-    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [session] })
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      runtime: { ...bootstrap.runtime, ompVersion: "omp/19.8.6" },
+      sessions: [session],
+    })
     vi.mocked(api.loadOmpConfig).mockResolvedValue({
       ...snapshot,
+      resumeProfileScope: { profilesRoot: "C:/fixture/.omp/profiles", catalogProfile: null },
       models: [model, { ...model, id: "other", selector: "provider/other", thinking: ["low"] }],
     })
     invokeMock.mockImplementation((command: string) => {
@@ -9759,7 +9861,17 @@ describe("App lifecycle serialization", () => {
     const liveEffort = element<HTMLSelectElement>(".session-thinking-select")
     expect(liveEffort.disabled).toBe(true)
     expect(liveEffort.value).toBe("")
-    expect(liveEffort.title).toContain("/effort")
+    const activePane = element<HTMLElement>("[data-active=true][data-focus-sequence]")
+    expect(activePane.dataset.runtimeModel).toBe("")
+    expect(activePane.dataset.focusSequence).toBe("0")
+    const manualFocus = element<HTMLButtonElement>(".session-effort-help button")
+    expect(liveEffort.title).toContain("Если модель и версия OMP поддерживают /effort")
+    await act(async () => manualFocus.click())
+    expect(activePane.dataset.focusSequence).toBe("1")
+    expect(liveEffort.disabled).toBe(true)
+    expect(liveEffort.value).toBe("")
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    expect(invokeMock.mock.calls.some(([name]) => name === "write_terminal")).toBe(false)
     const discover = vi
       .mocked(listen)
       .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
@@ -9803,6 +9915,7 @@ describe("App lifecycle serialization", () => {
     })
     expect(liveEffort.disabled).toBe(false)
     expect(liveEffort.value).toBe("medium")
+    expect(container.querySelector(".session-effort-help")).toBeNull()
     expect(api.switchTerminal).not.toHaveBeenCalled()
   })
 

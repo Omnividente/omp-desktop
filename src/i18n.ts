@@ -1073,7 +1073,7 @@ export const UI_TEXT = {
     savedSessionModelPreview: "{model} (из истории)",
     requestedSessionThinking: "Запрошен: {level}",
     startupThinkingUnconfirmedHint:
-      "Уровень ещё не подтверждён. Введите /effort в терминале этой сессии и выберите доступный уровень.",
+      "Уровень ещё не подтверждён. Если модель и версия OMP поддерживают /effort, введите команду в терминале этой сессии.",
     requestedSessionModel: "Запрошена: {model}",
     requestedSessionModelHint: "Запрошенная модель ещё не подтверждена. Проверьте её в терминале.",
     resumeOtherProfile: "Профиль сессии: {profile}. Проверяйте и меняйте модель в терминале.",
@@ -1095,6 +1095,10 @@ export const UI_TEXT = {
     thinkingUnavailable: "Не поддерживается",
     thinkingUnconfirmed: "Не подтверждён",
     thinkingUnconfirmedHint: "Выберите уровень рассуждений в терминале",
+    manualEffortIfSupported: "Если доступно:",
+    manualEffortHint:
+      "Если модель и версия OMP поддерживают /effort, введите команду в терминале этой сессии.",
+    manualEffortFocusTerminal: "Перейти в терминал",
     switchingSession: "Переключаем…",
     switchRecoveryTitle: "Сохранённый ввод",
     switchRecoveryPending:
@@ -2528,7 +2532,7 @@ export const UI_TEXT = {
     savedSessionModelPreview: "{model} (saved)",
     requestedSessionThinking: "Requested: {level}",
     startupThinkingUnconfirmedHint:
-      "The level is not confirmed yet. Enter /effort in this session’s terminal to choose an available level.",
+      "The level is not confirmed yet. If the model and OMP version support /effort, type it in this session’s terminal.",
     requestedSessionModel: "Requested: {model}",
     requestedSessionModelHint: "The requested model is not confirmed. Check the terminal.",
     resumeOtherProfile: "Session profile: {profile}. Check or change the model in the terminal.",
@@ -2549,6 +2553,10 @@ export const UI_TEXT = {
     thinkingUnavailable: "Not supported",
     thinkingUnconfirmed: "Not confirmed",
     thinkingUnconfirmedHint: "Choose the reasoning level in the terminal",
+    manualEffortIfSupported: "If supported:",
+    manualEffortHint:
+      "If the model and OMP version support /effort, type it in this session’s terminal.",
+    manualEffortFocusTerminal: "Focus terminal",
     switchingSession: "Switching…",
     switchRecoveryTitle: "Preserved input",
     switchRecoveryPending:
@@ -3932,7 +3940,7 @@ export const UI_TEXT = {
     savedSessionModelPreview: "{model}（已保存）",
     requestedSessionThinking: "已请求：{level}",
     startupThinkingUnconfirmedHint:
-      "推理级别尚未确认。请在当前会话的终端中输入 /effort，选择可用级别。",
+      "推理级别尚未确认。如果模型和 OMP 版本支持 /effort，请在当前会话的终端中输入该命令。",
     requestedSessionModel: "已请求：{model}",
     requestedSessionModelHint: "尚未确认请求的模型，请查看终端。",
     resumeOtherProfile: "会话配置档案：{profile}。请在终端查看或更改模型。",
@@ -3947,6 +3955,9 @@ export const UI_TEXT = {
     thinkingUnavailable: "不支持",
     thinkingUnconfirmed: "尚未确认",
     thinkingUnconfirmedHint: "请在终端中选择推理级别",
+    manualEffortIfSupported: "若支持：",
+    manualEffortHint: "如果模型和 OMP 版本支持 /effort，请在当前会话的终端中输入该命令。",
+    manualEffortFocusTerminal: "转到终端",
     switchingSession: "正在切换…",
     switchRecoveryTitle: "保留的输入",
     switchRecoveryPending: "模型切换未完成。已保留 {count} 字节输入且未发送。",
