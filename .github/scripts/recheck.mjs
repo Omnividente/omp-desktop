@@ -14,14 +14,19 @@ function sameRevision(row, pr) {
 // previous build is still the only one visible in the Actions index.
 async function lifecycle(pr, get) {
   let since = Date.parse(pr.created_at)
+  const ids = []
   for (let page = 1; page <= 10; page++) {
     const events = await get(`issues/${pr.number}/timeline?per_page=100&page=${page}`)
     for (const row of events) {
       if (["reopened", "base_ref_changed", "head_ref_force_pushed"].includes(row.event)) {
-        since = Math.max(since, Date.parse(row.created_at))
+        if (!Number.isSafeInteger(row.id)) throw Error("Missing PR event identity")
+        ids.push(row.id)
+        // Timestamps have second precision. A run in the same second cannot
+        // be ordered relative to a reset; never reuse an ambiguous pass.
+        since = Math.max(since, Date.parse(row.created_at) + 1000)
       }
     }
-    if (events.length < 100 && Number.isFinite(since)) return since
+    if (events.length < 100 && Number.isFinite(since)) return { since, events: ids.join(",") }
   }
   throw Error("Incomplete pull request history")
 }
@@ -37,7 +42,7 @@ export async function recheck(pr, check, get, pause = sleep) {
   if (!trusted || trusted !== await blob(pr.head.sha)) {
     throw Error("Workflow changed. Reopen this PR for a full build instead of reusing checks.")
   }
-  const since = await lifecycle(pr, get)
+  const { since, events } = await lifecycle(pr, get)
   async function newest() {
     let candidate
     for (let page = 1; page <= 10; page++) {
@@ -95,7 +100,8 @@ export async function recheck(pr, check, get, pause = sleep) {
     }
     await current()
     const final = await newest()
-    if (await lifecycle(pr, get) !== since) throw Error("PR lifecycle changed")
+    const latest = await lifecycle(pr, get)
+    if (latest.since !== since || latest.events !== events) throw Error("PR lifecycle changed")
     if (final?.id !== run.id || final.run_number !== run.run_number || final.run_attempt !== run.run_attempt ||
         final.status !== "completed" || final.conclusion !== "success") throw Error("Full check changed during verification")
     return attempt

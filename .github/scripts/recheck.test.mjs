@@ -43,7 +43,9 @@ test("#522: edit 1999 appears before build 2000, which finishes after discovery"
 })
 test("a previous pass cannot authorize a reopened, retargeted or force-pushed PR before its new build is visible", async () => {
   for (const event of ["reopened", "base_ref_changed", "head_ref_force_pushed"]) {
-    const timeline = () => [{ event, created_at: "2026-12-20T09:01:48Z" }]
+    const timeline = () => [{ id: 21, event, created_at: "2026-12-20T09:01:48Z" }]
+    await assert.rejects(run([[build]], { timeline: () => [{ id: 21, event, created_at: build.created_at }] }), /No matching/)
+    await assert.rejects(run([[build]], { timeline: i => [{ ...timeline()[0], id: 21 + i }] }), /lifecycle changed/)
     const jobs = [{ ...job, run_id: old.id }]
     await assert.rejects(run([[old]], { timeline, jobs }), /No matching/)
     assert.equal(await run([[old], [old], [old], [old, build]], { timeline }), "actions/runs/50605051870/attempts/1")
