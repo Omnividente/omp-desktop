@@ -55,6 +55,8 @@ cargo check --manifest-path src-tauri/Cargo.toml --features updater-e2e
 
 Use `npm ci` rather than updating the lockfile unless dependency changes are part of the pull request.
 
+For workflow changes, run `bash .github/scripts/lint-workflows.sh` on x86-64 Linux. The Linux gate checks every workflow with pinned actionlint, ShellCheck and offline zizmor. Verify the upstream archive digest before changing a pin. Any exception must be local to the affected line, with a reason and a description of the trust boundary.
+
 Dependabot keeps npm production and development minor/patch updates separate.
 When combining them, preserve unrelated locked versions and verify the resulting
 graph with `npm ci`; do not use `--force` or `--legacy-peer-deps`. ESLint major

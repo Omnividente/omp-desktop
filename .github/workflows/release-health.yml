@@ -4,7 +4,9 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "17 8 * * *"
-  workflow_run:
+  # Completion only wakes the check. Never load triggering code or artifacts:
+  # check out the default-branch SHA and query repository state with contents:read.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows:
       - Build and Publish Release
       - Promote Release to Stable
@@ -26,6 +28,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Load repository release state
         env:

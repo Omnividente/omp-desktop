@@ -128,7 +128,7 @@ jobs:
           rm -rf release-assets
           mkdir -p release-assets
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir release-assets --clobber
-          RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_TAG="$RELEASE_TAG" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
+          RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --verify-candidate-prerelease release-assets
 
       - name: Promote release to stable
@@ -168,7 +168,7 @@ jobs:
           rm -rf release-assets
           mkdir -p release-assets
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir release-assets --clobber
-          RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_TAG="$RELEASE_TAG" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
+          RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --verify-candidate-prerelease release-assets
 
           notes=$(jq -er '.body | select(type == "string" and length > 0)' "$metadata")
@@ -200,7 +200,7 @@ jobs:
           fi
           RELEASE_METADATA="$metadata" RELEASE_TAG="$RELEASE_TAG" \
             node .github/scripts/verify-release-assets.mjs --require-stable
-          RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_TAG="$RELEASE_TAG" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
+          RELEASE_VERSION="${RELEASE_TAG#v}" RELEASE_REPOSITORY="$GITHUB_REPOSITORY" RELEASE_METADATA="$metadata" \
             node .github/scripts/verify-release-assets.mjs --verify-stable release-assets
       - name: Verify latest release endpoint
         env:
