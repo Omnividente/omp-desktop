@@ -36,35 +36,25 @@ jobs:
     timeout-minutes: 50
     permissions:
       actions: read
-      checks: read
+      contents: read
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
+      - name: Load the verifier from the event base, not the PR
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/recheck.mjs
+          sparse-checkout-cone-mode: false
       - name: Verify the full check for this PR, head and base
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BUILD: 'Test PR #${{ github.event.number }} into ${{ github.base_ref }}@${{ github.event.pull_request.base.sha }}'
           CHECK: Checks (${{ matrix.os }})
-        shell: bash
-        run: |
-          set -euo pipefail
-          actions="repos/$GITHUB_REPOSITORY/actions"
-          # Select before testing the conclusion: never fall back to an older pass.
-          run=$(gh api --paginate --slurp "$actions/workflows/pr.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" |
-            jq -er '[.[].workflow_runs[] | select(.display_title == env.BUILD and .head_sha == env.HEAD_SHA
-              and .run_number < (env.GITHUB_RUN_NUMBER | tonumber))] | max_by(.run_number) | .id // empty') || {
-            echo '::error::No matching full check. Reopen this PR or push an updated branch to run it.'
-            exit 1
-          }
-          echo "Checking $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
-          gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status --compact --interval 20
-          gh api "$actions/runs/$run/jobs?filter=latest&per_page=100" |
-            jq -e '[.jobs[] | select(.name == env.CHECK and .head_sha == env.HEAD_SHA)] |
-              length == 1 and .[0].conclusion == "success" and
-              any(.[0].steps[]; .name == "Check updater E2E feature" and .conclusion == "success")'
+        run: node .github/scripts/recheck.mjs
 
   checks:
     if: github.event.action != 'edited' || github.event.changes.base != null
@@ -100,6 +90,10 @@ jobs:
       - name: Check Rust formatting
         working-directory: src-tauri
         run: cargo fmt --all -- --check
+
+      - name: Test PR metadata rechecks
+        if: runner.os == 'Linux'
+        run: node --test .github/scripts/recheck.test.mjs
 
       - name: Install frontend dependencies
         run: npm ci

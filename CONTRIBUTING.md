@@ -35,7 +35,7 @@ Changes to session handling must preserve the existing JSONL record format and b
 
 ## Checks
 
-Pushes, reopened pull requests and base branch changes run the full checks on Ubuntu and Windows. Editing only the title or description rechecks the latest full run for that pull request, head and base without rebuilding. If there is no matching run, update the branch or reopen the pull request.
+Pushes, reopened pull requests and base branch changes run the full checks on Ubuntu and Windows. Editing only the title or description waits briefly for a concurrent build, then rechecks the newest full run for that pull request, head and base without rebuilding. A failed or cancelled run cannot fall back to an earlier success. If there is no matching run, update the branch or reopen the pull request. Run `node --test .github/scripts/recheck.test.mjs` when changing this admission logic.
 
 Before requesting review, run the checks relevant to your change:
 

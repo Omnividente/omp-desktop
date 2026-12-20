@@ -1,0 +1,95 @@
+import { readFile } from "node:fs/promises"
+import { setTimeout as sleep } from "node:timers/promises"
+import { pathToFileURL } from "node:url"
+
+const workflow = ".github/workflows/pr.yml"
+
+function sameRevision(row, pr) {
+  return row.number === pr.number && ["head", "base"].every((side) =>
+    row[side]?.sha === pr[side].sha && row[side].ref === pr[side].ref &&
+    row[side].repo?.id === pr[side].repo.id)
+}
+
+// Runs created by simultaneous edited/synchronize events can arrive in either order.
+// The generated title pins the original base (the live PR association can change).
+export async function recheck(pr, check, get, pause = sleep) {
+  const title = `Test PR #${pr.number} into ${pr.base.ref}@${pr.base.sha}`
+  const { id, path } = await get("actions/workflows/pr.yml")
+  if (!Number.isSafeInteger(id) || path !== workflow) throw Error("Unknown quality workflow")
+  async function newest() {
+    let candidate
+    for (let page = 1; page <= 10; page++) {
+      const { workflow_runs: rows, total_count: total } = await get(
+        `actions/workflows/${id}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=100&page=${page}`,
+      )
+      for (const run of rows) {
+        if (run.display_title !== title || run.head_sha !== pr.head.sha ||
+            run.workflow_id !== id || run.path !== workflow || run.event !== "pull_request") continue
+        if (!candidate || run.run_number > candidate.run_number) candidate = run
+      }
+      if (page * 100 >= total) return candidate
+    }
+    throw Error("Incomplete workflow history")
+  }
+  async function current() {
+    const live = await get(`pulls/${pr.number}`)
+    if (live.state !== "open" || !sameRevision(live, pr)) throw Error("PR, head or base changed")
+  }
+  await current()
+  let previous
+  // Bound discovery separately from the 45-minute build. Require a second observation
+  // even when an older successful build for this exact revision is already visible.
+  for (let poll = 0; poll < 150; poll++) {
+    const run = await newest()
+    if (!run) {
+      if (previous || poll >= 6) throw Error("No matching full check. Update the branch or reopen this PR.")
+      await pause(5000)
+      continue
+    }
+    if (run.repository?.id !== pr.base.repo.id || run.head_repository?.id !== pr.head.repo.id ||
+        run.head_branch !== pr.head.ref || !Number.isSafeInteger(run.id) ||
+        !Number.isSafeInteger(run.run_number) || !(run.run_attempt > 0) ||
+        (run.pull_requests.length && !run.pull_requests.some((row) => sameRevision(row, pr)))) {
+      throw Error("Full check identity mismatch")
+    }
+    if (previous && (run.run_number < previous.run_number ||
+        (run.run_number === previous.run_number && (run.id !== previous.id || run.run_attempt < previous.run_attempt)))) {
+      throw Error("Inconsistent full check history")
+    }
+    if (!previous || run.id !== previous.id || run.run_attempt !== previous.run_attempt || run.status !== "completed") {
+      previous = run
+      await pause(run.status === "completed" ? 5000 : 20000)
+      continue
+    }
+    if (run.conclusion !== "success") throw Error(`Full check ${run.id} did not pass`)
+    const attempt = `actions/runs/${run.id}/attempts/${run.run_attempt}`
+    const { jobs, total_count: total } = await get(`${attempt}/jobs?per_page=100`)
+    const matches = jobs.filter((job) => job.name === check)
+    const [job] = matches
+    if (jobs.length !== total || matches.length !== 1 || job.run_id !== run.id ||
+        job.run_attempt !== run.run_attempt || job.head_sha !== pr.head.sha || job.conclusion !== "success" ||
+        !job.steps.some((step) => step.name === "Check updater E2E feature" && step.conclusion === "success")) {
+      throw Error(`Missing completed ${check} for ${attempt}`)
+    }
+    await current()
+    const final = await newest()
+    if (final?.id === run.id && final.run_attempt === run.run_attempt &&
+        final.status === "completed" && final.conclusion === "success") return attempt
+    previous = run
+  }
+  throw Error("Full check timed out")
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GH_TOKEN, CHECK } = process.env
+  const { pull_request: pr } = JSON.parse(await readFile(GITHUB_EVENT_PATH, "utf8"))
+  const attempt = await recheck(pr, CHECK, async (path) => {
+    const response = await fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/${path}`, {
+      headers: { Authorization: `Bearer ${GH_TOKEN}`, Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(15000), redirect: "error",
+    })
+    if (!response.ok) throw Error(`GitHub returned HTTP ${response.status} for ${path}`)
+    return response.json()
+  })
+  console.log(`Verified https://github.com/${GITHUB_REPOSITORY}/${attempt}`)
+}
