@@ -6,6 +6,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'n
 import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
+import { geometry } from './visual/regions.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
@@ -20,7 +21,8 @@ if (local) {
   await mkdir('native-diagnostics')
 } else {
   requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
-    env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
+    env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
+      (env.GITHUB_EVENT_NAME === 'schedule' && env.SOURCE_BRANCH === 'main' && env.SOURCE_SHA === env.GITHUB_SHA && env.SCENARIO === 'all')) &&
     env.GITHUB_REF === 'refs/heads/main' && /^[a-f0-9]{40}$/.test(env.SOURCE_SHA) &&
     (windows ? env.RUNNER_OS === 'Windows' : env.RUNNER_OS === 'Linux' && /^:\d+$/.test(env.DISPLAY)), 'hosted-only')
 }
@@ -135,11 +137,24 @@ async function click(selector) {
   await host.click(selector)
 }
 
-async function capture(name) {
+async function capture(name, reference) {
   // Only successful fixture states. Never dump a desktop, error page, console or DOM.
   const origin = windows ? 'http://tauri.localhost/' : 'tauri://localhost/'
   await wait('owned-frame', `location.href.startsWith('${origin}') && (document.title === 'OMP Desktop' || document.title.endsWith(' — OMP Desktop')) && ${visible('.app-shell')}`)
-  const bytes = await host.screenshot()
+  let bytes
+  if (env.SCENARIO === 'all') {
+    result.visual ??= {}
+    const expression = geometry(name)
+    // WebKit can reflow after resize, between a successful DOM probe and the X11 capture.
+    result.visual[name] = await until('geometry', async () => {
+      const before = await host.evaluate(expression)
+      if (!before || (reference && (before.width !== reference.width || before.height !== reference.height))) return false
+      bytes = await host.screenshot()
+      const after = await host.evaluate(expression)
+      return after && after.width === before.width && after.height === before.height &&
+        JSON.stringify(after.boxes) === JSON.stringify(before.boxes) && after
+    })
+  } else bytes = await host.screenshot()
   requireThat(bytes.length > 1024 && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a', 'png')
   save(evidence(name + '.png'), bytes)
   result.screenshots.push(name + '.png')
@@ -168,8 +183,26 @@ async function layout() {
       }
       return {width:innerWidth,height:innerHeight}
     })()`)
+    const name = `interface-${width}`
+    await capture(name, size)
     sizes.push(size)
-    await capture(`interface-${width}`)
+  }
+  if (env.SCENARIO === 'all') {
+    const initial = await readFile(settings, 'utf8')
+    for (const [language, desktopTheme, width, height, label] of [
+      ['ru', 'light', 1040, 710, 'Новая сессия'], ['zh', 'dark', 1400, 880, '新建会话'], ['en', 'dark', 1400, 880, 'New session'],
+    ]) {
+      await host.stop()
+      host = undefined
+      save(settings, { ...JSON.parse(initial), language, desktopTheme })
+      await open()
+      await host.resize(width, height)
+      // SetWindowPos includes the Windows frame. Wait for the same client area as the English capture.
+      const client = result.visual[`interface-${width}`]
+      await wait('localized-layout', `document.documentElement.dataset.desktopTheme === '${desktopTheme}' &&
+        ${query('.workspace-new')}?.textContent === '${label}' && innerWidth === ${client.width} && innerHeight === ${client.height}`)
+      if (language !== 'en') await capture(`${language}-${desktopTheme}-${width}`, client)
+    }
   }
   return { sizes }
 }

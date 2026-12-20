@@ -3,7 +3,8 @@ import { lstatSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { readEvidence } from './evidence.mjs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { crc32 } from 'node:zlib'
+import { crc32, inflateSync } from 'node:zlib'
+import { regions, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
 const plans = { all, Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
@@ -59,7 +60,7 @@ const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-inval
   webview-probe-executable webview-probe-command webview-probe-result webview-listener desktop-exit webview-page
   ambiguous-page webview-target cdp-timeout cdp-command webview-evaluation webview-version click-target unsupported-key
   webkit-listener wry-session desktop-child webkit-library gtk-ready gtk-window gtk-element gtk-foreground shutdown
-  desktop-shutdown`.split(/\s+/))
+  desktop-shutdown localized-layout geometry`.split(/\s+/))
 
 export function failureCode(message) {
   return codes.has(message) ? message : 'native-operation'
@@ -120,33 +121,55 @@ const captures = {
   Markdown: ['markdown.png'], Resume: [], Settings: ['settings-restarted.png'], Navigation: ['navigation-focus.png'],
   Terminal: ['terminal-unicode-exit.png'],
 }
-const images = Object.values(captures).flat()
+const images = Object.keys(regions).map(name => name + '.png')
 
 function completeEvidence(result) {
   const expected = plans[result.requested]
   return result.binarySha256 && result.engine &&
-    isDeepStrictEqual(result.screenshots, expected.flatMap(name => captures[name])) &&
+    (result.requested === 'all' ? isDeepStrictEqual(result.screenshots, images) &&
+      Object.keys(regions).every(name => validScene(result.visual?.[name], name)) :
+      isDeepStrictEqual(result.screenshots, expected.flatMap(name => captures[name]))) &&
     expected.every(name => name === 'Interface' ? result.scenarios.Interface.sizes?.length === 2 :
       isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...observations[name] }))
 }
 
-// Validate the full PNG envelope before exposing a capture to upload-artifact.
-function validCapture(bytes) {
-  if (bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return false
-  let pixels = false
+// CDP and ImageMagick png24 produce non-interlaced, 8-bit RGB(A) scans.
+// Validate the bounded pixel stream and strip metadata before artifact upload.
+function cleanCapture(bytes, scene) {
+  if (bytes.length < 45 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return
+  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20)
+  if (!width || !height || width > 2048 || height > 1400 || bytes[24] !== 8 || ![2, 6].includes(bytes[25]) ||
+      bytes[26] || bytes[27] || bytes[28] || (scene && (width !== scene.width || height !== scene.height))) return
+  const pixels = [], chunks = [bytes.subarray(0, 8)]
   for (let offset = 8; offset + 12 <= bytes.length;) {
     const size = bytes.readUInt32BE(offset)
     const end = offset + 8 + size
-    if (end + 4 > bytes.length || crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return false
+    if (end + 4 > bytes.length || crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return
     const type = bytes.toString('latin1', offset + 4, offset + 8)
     if (offset === 8) {
-      if (type !== 'IHDR' || size !== 13 || ![16, 20].every(i => bytes.readUInt32BE(i) > 0 && bytes.readUInt32BE(i) <= 4096)) return false
-    } else if (type === 'IHDR') return false
-    if (type === 'IDAT' && size) pixels = true
-    if (type === 'IEND') return pixels && size === 0 && end + 4 === bytes.length
+      if (type !== 'IHDR' || size !== 13) return
+    } else if (type === 'IDAT') {
+      if (pixels.length >= 2048) return
+      pixels.push(bytes.subarray(offset + 8, end))
+    } else if (type === 'IEND') {
+      if (!pixels.length || size || end + 4 !== bytes.length) return
+      const stride = 1 + width * (bytes[25] === 2 ? 3 : 4)
+      const compressed = Buffer.concat(pixels)
+      let decoded
+      try {
+        decoded = inflateSync(compressed, { maxOutputLength: stride * height, info: true })
+      } catch (error) {
+        if (error.code === 'ERR_BUFFER_TOO_LARGE' || error.code?.startsWith('Z_')) return
+        throw error
+      }
+      if (decoded.engine.bytesWritten !== compressed.length || decoded.buffer.length !== stride * height) return
+      for (let i = 0; i < decoded.buffer.length; i += stride) if (decoded.buffer[i] > 4) return
+      chunks.push(bytes.subarray(offset))
+      return Buffer.concat(chunks)
+    } else if (!/^[a-z][A-Za-z]{3}$/.test(type)) return
+    if (type === 'IHDR' || type === 'IDAT') chunks.push(bytes.subarray(offset, end + 4))
     offset = end + 4
   }
-  return false
 }
 
 function readJson(path) {
@@ -187,15 +210,28 @@ export function finalize(env, outcome) {
       if (error.code === 'ENOENT') continue
       throw new Error('unsafe-image', { cause: error })
     }
-    if (!bytes || !validCapture(bytes)) {
+    const name = image.slice(0, -4)
+    const scene = env.SCENARIO === 'all' && raw?.visual?.[name]
+    const clean = bytes && cleanCapture(bytes, validScene(scene, name) && scene)
+    if (!clean) {
       // Upload paths are explicit. Never leave damaged data under a published name.
       renameSync(capture, `${capture}.${randomUUID()}.invalid`)
       brokenCapture = true
-    } else result.screenshots.push(image)
+      ;(result.invalidScreenshots ??= []).push(image)
+    } else {
+      if (bytes.length !== clean.length) save(capture, clean)
+      result.screenshots.push(image)
+    }
   }
   const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
   if (bound) {
     result.scenarios = cleanScenarios(raw.scenarios)
+    if (env.SCENARIO === 'all' && raw.visual) {
+      result.visual = {}
+      for (const name of Object.keys(regions)) {
+        if (validScene(raw.visual[name], name)) result.visual[name] = raw.visual[name]
+      }
+    }
     if (typeof raw.binarySha256 === 'string' && /^[a-f0-9]{64}$/.test(raw.binarySha256)) result.binarySha256 = raw.binarySha256
     if (raw.engine === (env.RUNNER_OS === 'Windows' ? 'WebView2' : 'WebKitGTK') &&
       typeof raw.version === 'string' && /^\d+(?:\.\d+){1,3}(?:-\d+(?:ubuntu[\d.]+)?)?$/.test(raw.version)) {

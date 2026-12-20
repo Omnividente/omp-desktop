@@ -4,8 +4,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { beginScenario, completeScenarios, finalize, identity, save } from './report.mjs'
+import { regions } from './visual/regions.mjs'
+import { crc32, deflateSync } from 'node:zlib'
 
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+function chunk(name, bytes) {
+  const data = Buffer.alloc(12 + bytes.length)
+  data.writeUInt32BE(bytes.length)
+  data.write(name, 4)
+  bytes.copy(data, 8)
+  data.writeUInt32BE(crc32(data.subarray(4, -4)), data.length - 4)
+  return data
+}
+const header = Buffer.from('89504e470d0a1a0a', 'hex')
+const ihdr = chunk('IHDR', Buffer.from('00000190000000280802000000', 'hex'))
+const idat = chunk('IDAT', deflateSync(Buffer.alloc(40 * 1201)))
+const iend = chunk('IEND', Buffer.alloc(0))
+const png = Buffer.concat([header, ihdr, idat, iend])
 const plans = {
   all: ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal'],
   Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'], Interface: ['Interface'],
@@ -35,12 +49,16 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   const result = { ...identity(env), status: 'passed', scenarios: {}, screenshots: [],
     binarySha256: 'c'.repeat(64), terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
     ...platform === 'Linux' ? { engine: 'WebKitGTK', version: '2.50.4-0ubuntu0.24.04.1' } : { engine: 'WebView2', version: '142.0.3100.4' } }
+  if (requested === 'all') result.visual = Object.fromEntries(Object.entries(regions).map(([name, selectors]) =>
+    [name, { width: 400, height: 40, boxes: selectors.map((_, i) => [120 * i, 0, 100, 30]) }]))
   const steps = [{ step: 'fixture' }, { step: 'launch' }]
   for (const name of plans[requested]) {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
     if (name === 'Settings') steps.push({ step: 'saved-on-disk' })
-    for (const image of images[name] ?? []) {
+    const captures = name === 'Interface' && requested === 'all'
+      ? [...images.Interface, 'ru-light-1040.png', 'zh-dark-1400.png'] : images[name] ?? []
+    for (const image of captures) {
       result.screenshots.push(image)
       save(join(evidence, image), png)
     }
@@ -222,6 +240,27 @@ test('a linked report cannot certify success or overwrite the other file', t => 
   const original = readFileSync(linked)
   assert.equal(finish().final.failure, 'result-invalid')
   assert.deepEqual(readFileSync(linked), original)
+})
+test('a wrong viewport or damaged pixel stream cannot pass; metadata is removed', t => {
+  const { path, result, evidence, finish } = fixture(t, 'all')
+  result.visual.markdown.width++
+  save(path, result)
+  const filtered = join(evidence, 'sessions-filtered.png')
+  save(filtered, Buffer.concat([header, ihdr, chunk('tEXt', Buffer.from('secret')), idat, iend]))
+  save(join(evidence, 'sessions-opened.png'), Buffer.concat([header, ihdr, chunk('IDAT', Buffer.of(1)), iend]))
+  const { final } = finish()
+  assert.equal(final.failure, 'png')
+  assert.deepEqual(final.invalidScreenshots, ['sessions-opened.png', 'markdown.png'])
+  assert.deepEqual(readFileSync(filtered), png)
+})
+
+test('invalid geometry prevents success without leaking arbitrary data', t => {
+  for (const patch of [{ boxes: [] }, { width: 1 }, { extra: 'private' }]) {
+    const { path, result, finish } = fixture(t, 'all')
+    Object.assign(result.visual.markdown, patch)
+    save(path, result)
+    assert.equal(finish().final.failure, 'result-invalid')
+  }
 })
 
 test('an aliased screenshot blocks publication rather than uploading unrelated data', t => {
