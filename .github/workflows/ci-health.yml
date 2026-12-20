@@ -42,7 +42,8 @@ jobs:
 
   notify:
     needs: report
-    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/main' && needs.report.outputs.incidents == 'true'
+    # A failed artifact upload must not hide an incident already confirmed by monitor.
+    if: ${{ !cancelled() && github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/main' && needs.report.outputs.incidents == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     permissions:
