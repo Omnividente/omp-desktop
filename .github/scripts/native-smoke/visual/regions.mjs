@@ -27,10 +27,28 @@ function measure(selectors) {
     if (style.visibility !== 'visible' || Number(style.opacity) === 0 || r.width < 5 || r.height < 5 ||
         r.x < 0 || r.y < 0 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1 ||
         (el.clientWidth && el.scrollWidth > el.clientWidth + 1) ||
-        (el.clientHeight && el.scrollHeight > el.clientHeight + 1) ||
         !el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) return false
-    const box = [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]
-    if (boxes.some(([x, y, w, h]) => x < r.right - 1 && x + w > r.x + 1 && y < r.bottom - 1 && y + h > r.y + 1)) return false
+    let top = r.top, bottom = r.bottom
+    if (el.clientHeight && el.scrollHeight > el.clientHeight + 1) {
+      // Chromium counts Segoe UI glyph overhang in scrollHeight. Include the
+      // entire visible text run, but never accept clipping or an extra line.
+      if (style.overflowY !== 'visible' || el.childElementCount ||
+          !(Math.abs(parseFloat(style.lineHeight) - r.height) <= 1)) return false
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const lines = range.getClientRects()
+      if (lines.length !== 1 || lines[0].left < r.left - 1 || lines[0].right > r.right + 1) return false
+      top = Math.floor(Math.min(top, lines[0].top))
+      bottom = Math.ceil(Math.max(bottom, lines[0].bottom))
+      if (top < 0 || bottom > innerHeight || bottom < r.top + el.scrollHeight - 1) return false
+      for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflowY === 'visible') continue
+        const start = parent.getBoundingClientRect().top + parent.clientTop
+        if (top < start || bottom > start + parent.clientHeight) return false
+      }
+    }
+    const box = [Math.round(r.x), Math.round(top), Math.round(r.width), Math.round(bottom - top)]
+    if (boxes.some(([x, y, w, h]) => x < r.right - 1 && x + w > r.x + 1 && y < bottom - 1 && y + h > top + 1)) return false
     boxes.push(box)
   }
   return { width: innerWidth, height: innerHeight, boxes }
