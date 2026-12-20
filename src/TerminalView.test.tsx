@@ -1319,12 +1319,12 @@ it("reports buffered terminal text as unavailable until the attachment replay is
   expect(read?.("snapshot marker", "en")).toBe("unavailable")
 })
 
-async function renderMotionTerminal(platform = "windows", fontSize = 14) {
+async function renderMotionTerminal(platform = "windows", fontSize = 14, active = true) {
   await act(async () =>
     root.render(
       <TerminalView
         tab={tab}
-        active
+        active={active}
         focusRequestSequence={0}
         language="en"
         terminalFontFamily="monospace"
@@ -1962,6 +1962,95 @@ it("keeps the normal-buffer mark during find and clears both on a fullscreen tra
   expect(panel.querySelector('[role="status"]')?.textContent).toBe("")
   expect(document.activeElement).toBe(input)
   expect(writeTerminal).not.toHaveBeenCalled()
+})
+
+it("prioritizes Linux replies after Enter without speeding up typing or logs", async () => {
+  vi.useFakeTimers()
+  try {
+    const output = (seq: number, text: string) => {
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq, data: btoa(text) },
+      })
+    }
+    act(() => {
+      output(1, "log")
+      terminalState.dataHandler!("q")
+      output(2, " pending")
+      vi.advanceTimersByTime(10)
+    })
+    expect(terminalState.written.join("")).toBe("log")
+    act(() => {
+      terminalState.dataHandler!("\r")
+      output(3, "q")
+      output(4, "reply")
+      vi.advanceTimersByTime(20)
+    })
+    expect(terminalState.written.join("")).toBe("log pendingqreply")
+    await renderMotionTerminal("linux", 14, false)
+    act(() => {
+      output(5, "bg")
+      output(6, " pending")
+      vi.advanceTimersByTime(20)
+    })
+    expect(terminalState.written.join("")).toBe("log pendingqreply")
+    await renderMotionTerminal("linux")
+    act(() => {
+      terminalState.dataHandler!("\r")
+      output(7, "r")
+      vi.advanceTimersByTime(20)
+    })
+    expect(terminalState.written.join("")).toBe("log pendingqreplybg pendingr")
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    terminalKey("PageUp", { key: "PageUp", shiftKey: true })
+    act(() => {
+      terminalState.dataHandler!("\x1b[1;1R")
+      output(8, "log")
+      output(9, " more")
+      output(10, " text")
+      vi.advanceTimersByTime(20)
+    })
+    expect(terminalState.written.at(-1)).toBe("log")
+    act(() => {
+      vi.advanceTimersByTime(40)
+    })
+    expect(terminalState.written.at(-1)).toBe(" more text")
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(["expired", "bulk", "used"])("resumes Linux batching: %s", (reason) => {
+  vi.useFakeTimers()
+  try {
+    let seq = 0
+    const output = (text: string) => {
+      terminalState.outputListener?.({
+        payload: { terminalId: tab.id, generation: 1, seq: ++seq, data: btoa(text) },
+      })
+    }
+    act(() => {
+      terminalState.dataHandler!("\r")
+      if (reason === "expired") vi.advanceTimersByTime(150)
+      if (reason === "bulk") output("x".repeat(4096))
+      if (reason === "used") {
+        output("echo")
+        output("reply")
+      }
+      output("line")
+      output(" tail")
+      vi.advanceTimersByTime(20)
+    })
+    expect(terminalState.written.join("")).not.toContain(" tail")
+    if (reason === "used") expect(terminalState.written.join("")).toBe("echoreply")
+    act(() => {
+      vi.advanceTimersByTime(40)
+    })
+    expect(terminalState.written.join("")).toMatch(/line tail$/)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it("counts only new normal-buffer line feeds while reading and resets at the bottom", () => {

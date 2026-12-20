@@ -48,6 +48,10 @@ import { findTerminalOutputRow, type TerminalOutputReader } from "./terminalOutp
 // The xterm addon adds its own global flag when scanning wrapped lines.
 const TERMINAL_URL_PATTERN = new RegExp(CONTENT_URL_PATTERN.source, "i")
 
+// PTY echo and the first reply can arrive in separate events. Never accelerate a bulk stream.
+const INTERACTIVE_OUTPUT_MS = 100
+const INTERACTIVE_OUTPUT_BYTES = 1024
+
 interface TerminalViewProps {
   tab: TerminalTab
   active: boolean
@@ -430,6 +434,8 @@ export function TerminalView({
     }
     let connectionFailed = false
     let onExplicitTerminalInput: (() => void) | undefined
+    let interactiveUntil = 0
+    let replies = 0
     const sendInput = (data: string, explicit = false) => {
       if (
         connectionFailed ||
@@ -440,6 +446,11 @@ export function TerminalView({
       )
         return
       if (explicit) onExplicitTerminalInput?.()
+      // Only a submitted line, not every character or terminal status reply, can break a batch.
+      if (isLinuxRuntime && activeRef.current && data === "\r") {
+        interactiveUntil = performance.now() + INTERACTIVE_OUTPUT_MS
+        replies = 2
+      }
       void writeTerminal(tab.id, data).catch((error) => {
         onErrorRef.current(errorMessage(error, languageRef.current))
       })
@@ -1055,7 +1066,15 @@ export function TerminalView({
         loseOutputMark()
         reportOutputGap(decision.expectedSeq, decision.receivedSeq)
       }
-      if (decision.accept && event.data) outputBatcher.enqueue(decodeBase64(event.data))
+      if (!decision.accept || !event.data) return
+      const bytes = decodeBase64(event.data)
+      const immediate =
+        replies > 0 &&
+        activeRef.current &&
+        bytes.length <= INTERACTIVE_OUTPUT_BYTES &&
+        performance.now() < interactiveUntil
+      replies = immediate ? replies - 1 : 0
+      outputBatcher.enqueue(bytes, immediate)
     }
     const queueOutput = (event: PtyOutputEvent) => {
       if (outputReady) handleOutputEvent(event)
