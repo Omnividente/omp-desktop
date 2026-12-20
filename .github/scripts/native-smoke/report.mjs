@@ -1,0 +1,218 @@
+import { randomUUID } from 'node:crypto'
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { crc32 } from 'node:zlib'
+
+const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
+const plans = { all, Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
+  Interface: ['Interface'], Settings: ['Settings'], Navigation: ['Navigation'], Terminal: ['Terminal'] }
+
+export function beginScenario(result, name) {
+  if (!Object.hasOwn(plans, result.requested) || !plans[result.requested].includes(name) || Object.hasOwn(result.scenarios, name)) {
+    throw new Error('scenario-contract')
+  }
+  result.scenarios[name] = { status: 'running' }
+}
+
+export function completeScenarios({ requested, scenarios }, steps) {
+  if (typeof requested !== 'string' || !Object.hasOwn(plans, requested) || !scenarios || typeof scenarios !== 'object' || Array.isArray(scenarios)) return false
+  const expected = plans[requested]
+  const pending = new Set(expected)
+  const active = new Set()
+  for (const [index, row] of steps.entries()) {
+    const step = row?.step
+    if (typeof step !== 'string') return false
+    if (step === 'complete' && index === steps.length - 1) continue
+    if (['fixture', 'launch', 'saved-on-disk'].includes(step)) continue
+    if (step.endsWith('-passed')) {
+      if (!active.delete(step.slice(0, -7))) return false
+    } else if (pending.delete(step)) active.add(step)
+    else return false
+  }
+  return !pending.size && !active.size && Object.keys(scenarios).length === expected.length &&
+    expected.every(name => Object.hasOwn(scenarios, name) && scenarios[name]?.status === 'passed')
+}
+
+export function identity(env, local = false) {
+  return { schema: 1, source: env.SOURCE_SHA, witness: local ? 'local-linux' : env.GITHUB_SHA,
+    branch: env.SOURCE_BRANCH, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+    platform: env.RUNNER_OS, requested: env.SCENARIO }
+}
+
+// A killed writer leaves the previous complete checkpoint and an unlisted temporary file.
+export function save(path, data) {
+  const staging = `${path}.${randomUUID()}`
+  writeFileSync(staging, Buffer.isBuffer(data) ? data : JSON.stringify(data, null, 2), { flag: 'wx', mode: 0o600 })
+  renameSync(staging, path)
+}
+
+const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-invalid result-missing diagnostics-invalid
+  scenario-contract native-operation fixture launch saved-on-disk cleanup cleanup-failure failure complete
+  nonempty-profile known-folders synthetic-surface action-ready owned-frame png viewport-overflow filtered-session
+  opened-history markdown-structure dom-code copy-confirmed clipboard-read clipboard-code initial-option option-changed
+  save-acknowledged option-persisted process-reused option-after-restart settings-closed resume-target terminal-focus
+  pty-receipt input-focused pty-routing successful-exit buffer-focus unicode-roundtrip duplicate-pty picker-shortcut
+  picker-open picker-closed tab-focus history-closed driver-request webview-probe-input webview-listener-address
+  webview-browser-missing webview-browser-name webview-listener-ancestry webview-probe-query webview-probe-timeout
+  webview-probe-executable webview-probe-command webview-probe-result webview-listener desktop-exit webview-page
+  ambiguous-page webview-target cdp-timeout cdp-command webview-evaluation webview-version click-target unsupported-key
+  webkit-listener wry-session desktop-child webkit-library gtk-ready gtk-window gtk-element gtk-foreground shutdown
+  desktop-shutdown`.split(/\s+/))
+
+export function failureCode(message) {
+  return codes.has(message) ? message : 'native-operation'
+}
+
+const events = new Set([...codes, ...all, ...all.map(name => name + '-passed')])
+function cleanSteps(raw) {
+  const steps = []
+  if (!Array.isArray(raw)) return steps
+  for (const row of raw.slice(0, 64)) {
+    if (!events.has(row?.step)) continue
+    const item = { step: row.step }
+    if (Number.isSafeInteger(row.elapsedMs) && row.elapsedMs >= 0) item.elapsedMs = row.elapsedMs
+    if (codes.has(row.code)) item.code = row.code
+    if (['host', 'run', 'report', 'clipboard'].includes(row.file) && Number.isSafeInteger(row.line) && row.line > 0) {
+      item.file = row.file
+      item.line = row.line
+    }
+    steps.push(item)
+  }
+  return steps
+}
+
+const observations = {
+  Sessions: { selection: 'Cobalt report', results: 1 },
+  Markdown: { heading: true, fencedCode: true, table: true, clipboard: true },
+  Resume: { selection: 'Cobalt report', exactResumePath: true },
+  Settings: { restarted: true, completedAnswersExpandFill: true },
+  Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
+  Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
+}
+
+function cleanScenarios(raw) {
+  const scenarios = {}
+  for (const name of all) {
+    const item = raw?.[name]
+    if (!item) continue
+    if (item.status !== 'passed') {
+      scenarios[name] = { status: 'failed' }
+      continue
+    }
+    const passed = { status: 'passed' }
+    if (name === 'Interface') {
+      if (Array.isArray(item.sizes) && item.sizes.length === 2 && item.sizes.every(size =>
+        Number.isSafeInteger(size?.width) && Number.isSafeInteger(size?.height))) {
+        passed.sizes = item.sizes.map(({ width, height }) => ({ width, height }))
+      }
+    } else {
+      for (const [field, value] of Object.entries(observations[name])) if (item[field] === value) passed[field] = value
+    }
+    scenarios[name] = passed
+  }
+  return scenarios
+}
+
+const captures = {
+  Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+  Markdown: ['markdown.png'], Resume: [], Settings: ['settings-restarted.png'], Navigation: ['navigation-focus.png'],
+  Terminal: ['terminal-unicode-exit.png'],
+}
+const images = Object.values(captures).flat()
+
+function completeEvidence(result) {
+  const expected = plans[result.requested]
+  return result.binarySha256 && result.engine &&
+    isDeepStrictEqual(result.screenshots, expected.flatMap(name => captures[name])) &&
+    expected.every(name => name === 'Interface' ? result.scenarios.Interface.sizes?.length === 2 :
+      isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...observations[name] }))
+}
+
+// Validate the full PNG envelope before exposing a capture to upload-artifact.
+function validCapture(bytes) {
+  if (bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return false
+  let pixels = false
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const size = bytes.readUInt32BE(offset)
+    const end = offset + 8 + size
+    if (end + 4 > bytes.length || crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return false
+    const type = bytes.toString('latin1', offset + 4, offset + 8)
+    if (offset === 8) {
+      if (type !== 'IHDR' || size !== 13 || ![16, 20].every(i => bytes.readUInt32BE(i) > 0 && bytes.readUInt32BE(i) <= 4096)) return false
+    } else if (type === 'IHDR') return false
+    if (type === 'IDAT' && size) pixels = true
+    if (type === 'IEND') return pixels && size === 0 && end + 4 === bytes.length
+    offset = end + 4
+  }
+  return false
+}
+
+function readJson(path) {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat) return { error: 'result-missing' }
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 65536) return { error: 'result-invalid' }
+  const text = readFileSync(path, 'utf8')
+  try {
+    const data = JSON.parse(text)
+    // Only accept the writer's serialization for success. JSON.parse alone hides duplicate keys.
+    return { data, canonical: JSON.stringify(data, null, 2) === text }
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof RangeError)) throw error
+    return { error: 'result-invalid' }
+  }
+}
+
+// Runs outside the smoke step, also after a hard timeout. Never copy arbitrary driver, JSON or command data.
+export function finalize(env, outcome) {
+  const evidence = join(env.RUNNER_TEMP, 'native-evidence')
+  const diagnostics = join(env.RUNNER_TEMP, 'native-diagnostics')
+  for (const dir of [evidence, diagnostics]) {
+    mkdirSync(dir, { recursive: true })
+    if (!lstatSync(dir).isDirectory()) throw new Error('unsafe-directory')
+  }
+  const path = join(evidence, 'result.json'), log = join(diagnostics, 'steps.json')
+  const report = readJson(path), trace = readJson(log)
+  const raw = report.data, steps = cleanSteps(trace.data)
+  const result = { ...identity(env), status: 'failed', scenarios: {}, screenshots: [],
+    terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope' }
+  let brokenCapture = false
+  for (const image of images) {
+    const stat = lstatSync(join(evidence, image), { throwIfNoEntry: false })
+    if (!stat) continue
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error('unsafe-image')
+    const capture = join(evidence, image)
+    if (stat.size > 8 * 1024 * 1024 || !validCapture(readFileSync(capture))) {
+      // Upload paths are explicit. Never leave damaged data under a published name.
+      renameSync(capture, `${capture}.${randomUUID()}.invalid`)
+      brokenCapture = true
+    } else result.screenshots.push(image)
+  }
+  const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
+  if (bound) {
+    result.scenarios = cleanScenarios(raw.scenarios)
+    if (typeof raw.binarySha256 === 'string' && /^[a-f0-9]{64}$/.test(raw.binarySha256)) result.binarySha256 = raw.binarySha256
+    if (raw.engine === (env.RUNNER_OS === 'Windows' ? 'WebView2' : 'WebKitGTK') &&
+      typeof raw.version === 'string' && /^\d+(?:\.\d+){1,3}(?:-\d+(?:ubuntu[\d.]+)?)?$/.test(raw.version)) {
+      result.engine = raw.engine
+      result.version = raw.version
+    }
+  }
+  let failure
+  if (outcome === 'skipped') failure = 'before-smoke'
+  else if (report.error) failure = report.error
+  else if (!bound) failure = 'result-invalid'
+  else if (raw.status === 'failed') failure = failureCode(raw.failure)
+  else if (outcome !== 'success' || raw.status === 'running') failure = 'smoke-interrupted'
+  else if (!trace.canonical || !isDeepStrictEqual(trace.data, steps) || steps.at(-1)?.step !== 'complete') failure = 'diagnostics-invalid'
+  else if (brokenCapture) failure = 'png'
+  else if (!completeScenarios(raw, steps)) failure = 'scenario-contract'
+  else if (!report.canonical || !completeEvidence(result) || !isDeepStrictEqual(raw, { ...result, status: 'passed' })) failure = 'result-invalid'
+  if (failure) {
+    result.failure = failure
+    if (steps.at(-1)?.step !== failure) steps.push({ step: failure })
+  } else result.status = 'passed'
+  save(log, steps)
+  save(path, result)
+  return result
+}
