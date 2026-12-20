@@ -137,6 +137,10 @@ jobs:
       - name: Test release asset gate
         run: npm run test:release-assets
 
+      - name: Test CI health and incident handling
+        if: runner.os == 'Linux'
+        run: node --test .github/scripts/ci-health.test.mjs
+
       - name: Test production evidence contracts
         run: >-
           node --test
