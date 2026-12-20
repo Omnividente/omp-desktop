@@ -1,0 +1,109 @@
+# Private, non-executable template. GitHub only discovers .yml/.yaml.
+# A separately reviewed activation may rename this to native-578-launch.yml.
+name: One-shot Draft 578 Desktop launch chooser witness
+on:
+  push:
+    branches: [dot/proof-578-launch-native]
+    paths: ['.github/workflows/native-578-launch.yml']
+permissions:
+  contents: read
+jobs:
+  chooser:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-578-launch-native' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '283f9bb85236fb15147edc427b6053e8de8b8dc5' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_BRANCH: dot/one-time-workspace-launch-selection
+      SOURCE_SHA: 7c6f169f86c4e31f3ce2e38504659fb9fff6945c
+      SCENARIO: Launch578
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exactly reviewed proof and Draft source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor=283f9bb85236fb15147edc427b6053e8de8b8dc5
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = 92dc543bdbb924d3ed48953dc9718d818c4ff9c5
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/launch-578.mjs' $'A\t.github/scripts/native-smoke/launch-578.test.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/workflows/native-578-launch.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact activation workflow blob/tree out of band.
+          sha256sum --strict -c <<'LAUNCH578_SHA256'
+          1d25ab7debb48bc8111e5b3010aab1346c2588b21cfbc61726790db879fdf74e  .github/scripts/native-smoke/host.mjs
+          b34ddc0ab97f4261ebdf5d30f60de8717c63f6d40d2e952cf51707829065fad0  .github/scripts/native-smoke/launch-578.mjs
+          8ae9b82e3320918cd779c4aacb3ec38b50172f7b9e2d017b47a31cb8d26a2ee0  .github/scripts/native-smoke/launch-578.test.mjs
+          b6f79e2bd0e3ed43738d00c0c4b3f65ae0ed742ac54f9c1b72ff279ba316ffe4  .github/scripts/native-smoke/receiver.rs
+          d2971f2f8d0e7f25bee4e169d6eab2d14a7e61c4fd1bc8f06ea721c791aa184d  .github/scripts/native-smoke/run.mjs
+          LAUNCH578_SHA256
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "refs/heads/$SOURCE_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = a9b74c80dfe85dc41d6a1421766ab2144c7ca01e
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop and inert test receiver without bundles
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          node --test .github/scripts/native-smoke/launch-578.test.mjs
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Verify only the launch chooser in an isolated synthetic profile
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/run.mjs --launch-578
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/run.mjs --launch-578
+            '
+          fi
+      - name: Retain bounded observations and failure location only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: draft578-launch-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-diagnostics/steps.json
+          if-no-files-found: warn
+          retention-days: 7
