@@ -278,6 +278,32 @@ it.each([
   expect(container.querySelector("pre code")?.textContent).toBe(expected)
 })
 
+it("copies tabbed code through false closers and finds the immediately following paragraph", async () => {
+  const source = "  ````text\r\n  \talpha  \r\n  ```\t\r\n\t````\r\n \t \r\n   ````` \t\r\n**tail**"
+  const literal = "\talpha  \n```\t\n\t````\n\t \n"
+  const content = markdownContent(source)
+  expect(content.text).toBe(literal + "\n\ntail")
+  const search = new TranscriptSearch([content], "tail")
+  expect(search.count).toBe(1)
+  act(() =>
+    root.render(
+      <MarkdownContent
+        content={content}
+        lang="en"
+        onOpen={vi.fn()}
+        onError={vi.fn()}
+        matches={search.matchesForEntry(0, 0)}
+        currentMatch={0}
+      />,
+    ),
+  )
+  expect(container.querySelector("pre code")?.textContent).toBe(literal)
+  expect(container.querySelector("p strong mark.is-current")?.textContent).toBe("tail")
+  await act(async () => container.querySelector<HTMLButtonElement>("button")!.click())
+  expect(writeText).toHaveBeenLastCalledWith(literal)
+  expect(markdownContent(source, true).text).toBe(source)
+})
+
 it.each(["en", "ru"] as const)(
   "keeps deeply nested Markdown readable and searchable after a parser failure (%s)",
   (lang) => {
