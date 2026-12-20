@@ -227,7 +227,7 @@ async function attachLinux(driver, port, base, exe, stop) {
       await post('/execute/async', { args: [], script:
         'const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)))' })
       requireThat(Number(x('getwindowpid', window)) === pid && await realpath(`/proc/${pid}/exe`) === exe, 'gtk-window')
-      return execFileSync('/usr/bin/import', ['-silent', '-window', window, 'png:-'], {
+      return execFileSync('/usr/bin/import', ['-silent', '-window', window, '-strip', 'png24:-'], {
         timeout: 10000, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
       })
     },

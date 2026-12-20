@@ -105,6 +105,13 @@ jobs:
         if: runner.os == 'Linux'
         run: node --test .github/scripts/recheck.test.mjs
 
+      - name: Test native screenshot comparisons
+        if: runner.os == 'Linux'
+        working-directory: .github/scripts/native-smoke/visual
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test compare.test.mjs
+
       - name: Install frontend dependencies
         run: npm ci
 
