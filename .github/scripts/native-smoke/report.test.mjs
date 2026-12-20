@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { beginScenario, completeScenarios, finalize, identity, save } from './report.mjs'
+
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+const plans = {
+  all: ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal'],
+  Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'], Interface: ['Interface'],
+  Settings: ['Settings'], Navigation: ['Navigation'], Terminal: ['Terminal'],
+}
+const observed = {
+  Interface: { sizes: [{ width: 1040, height: 710 }, { width: 1400, height: 880 }] },
+  Sessions: { selection: 'Cobalt report', results: 1 },
+  Markdown: { heading: true, fencedCode: true, table: true, clipboard: true },
+  Resume: { selection: 'Cobalt report', exactResumePath: true },
+  Settings: { restarted: true, completedAnswersExpandFill: true },
+  Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
+  Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
+}
+const images = { Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+  Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
+
+function fixture(t, requested = 'Markdown', platform = 'Linux') {
+  const root = mkdtempSync(join(tmpdir(), 'native-report-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const env = { RUNNER_TEMP: root, RUNNER_OS: platform, SCENARIO: requested, GITHUB_RUN_ATTEMPT: '2',
+    SOURCE_SHA: 'a'.repeat(40), GITHUB_SHA: 'b'.repeat(40), SOURCE_BRANCH: 'main', GITHUB_RUN_ID: '123' }
+  const evidence = join(root, 'native-evidence'), diagnostics = join(root, 'native-diagnostics')
+  mkdirSync(evidence)
+  mkdirSync(diagnostics)
+  const path = join(evidence, 'result.json'), log = join(diagnostics, 'steps.json')
+  const result = { ...identity(env), status: 'passed', scenarios: {}, screenshots: [],
+    binarySha256: 'c'.repeat(64), terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
+    ...platform === 'Linux' ? { engine: 'WebKitGTK', version: '2.50.4-0ubuntu0.24.04.1' } : { engine: 'WebView2', version: '142.0.3100.4' } }
+  const steps = [{ step: 'fixture' }, { step: 'launch' }]
+  for (const name of plans[requested]) {
+    beginScenario(result, name)
+    steps.push({ step: name, elapsedMs: steps.length })
+    if (name === 'Settings') steps.push({ step: 'saved-on-disk' })
+    for (const image of images[name] ?? []) {
+      result.screenshots.push(image)
+      save(join(evidence, image), png)
+    }
+    result.scenarios[name] = { status: 'passed', ...observed[name] }
+    steps.push({ step: name + '-passed', elapsedMs: steps.length })
+  }
+  steps.push({ step: 'complete' })
+  save(log, steps)
+  save(path, result)
+  const finish = (outcome = 'success') => {
+    const final = finalize(env, outcome)
+    const json = readFileSync(path, 'utf8'), trace = readFileSync(log, 'utf8')
+    assert.deepEqual(JSON.parse(json), final)
+    assert.doesNotMatch(json + trace, /running|private/)
+    return { final, trace: JSON.parse(trace) }
+  }
+  return { env, path, log, result, steps, finish, evidence }
+}
+
+for (const [mode, names] of Object.entries(plans)) {
+  test(`${mode}: only the exact, once-passed selection is valid`, t => {
+    const { result, steps, finish } = fixture(t, mode, mode === 'all' ? 'Windows' : 'Linux')
+    assert.equal(completeScenarios(result, steps), true)
+    assert.deepEqual(finish(), { final: result, trace: steps })
+    for (const name of names) {
+      assert.throws(() => beginScenario(result, name), /scenario-contract/)
+      const scenarios = { ...result.scenarios }
+      delete scenarios[name]
+      assert.equal(completeScenarios({ ...result, scenarios }, steps), false)
+      for (const status of ['running', 'failed', undefined, 'Passed']) {
+        scenarios[name] = { status }
+        assert.equal(completeScenarios({ ...result, scenarios }, steps), false)
+      }
+      for (const step of [name, name + '-passed']) {
+        assert.equal(completeScenarios(result, [...steps.slice(0, -1), { step }]), false)
+        assert.equal(completeScenarios(result, steps.filter(e => e.step !== step)), false)
+      }
+      assert.equal(completeScenarios(result, [...steps.slice(0, -1), { step: name }, { step: name + '-passed' }]), false)
+    }
+    const extra = plans.all.find(name => !names.includes(name)) ?? 'Other'
+    assert.throws(() => beginScenario(result, extra), /scenario-contract/)
+    result.scenarios[extra] = { status: 'passed' }
+    assert.equal(completeScenarios(result, steps), false)
+  })
+}
+
+test('unknown modes, including prototype names, never select a scenario', () => {
+  for (const requested of ['Resume', '', 'other', '__proto__', 'constructor']) {
+    const result = { requested, scenarios: {} }
+    assert.throws(() => beginScenario(result, 'Sessions'), /scenario-contract/)
+    assert.equal(completeScenarios(result, []), false)
+  }
+})
+
+for (const [kind, text] of [['missing', undefined], ['truncated', '{"status":"private'], ['empty', ''],
+  ['null', 'null'], ['array', '[]'], ['partial', '{"status":"passed"}'], ['oversized', 'x'.repeat(65537)]]) {
+  test(`recovers ${kind} report even after a zero exit, retaining diagnostics and screenshots`, t => {
+    const { path, steps, finish, evidence, result } = fixture(t)
+    if (text === undefined) rmSync(path)
+    else writeFileSync(path, text)
+    const { final, trace } = finish()
+    assert.equal(final.status, 'failed')
+    assert.equal(final.failure, kind === 'missing' ? 'result-missing' : 'result-invalid')
+    assert.deepEqual(final.screenshots, result.screenshots)
+    assert.deepEqual(trace.slice(0, -1), steps)
+    assert.deepEqual(readFileSync(join(evidence, 'markdown.png')), png)
+  })
+}
+
+test('a skipped smoke step gets setup failure evidence without prior files', t => {
+  const { path, log, finish } = fixture(t)
+  rmSync(path)
+  rmSync(log)
+  const { final, trace } = finish('skipped')
+  assert.equal(final.failure, 'before-smoke')
+  assert.deepEqual(trace, [{ step: 'before-smoke' }])
+})
+
+for (const outcome of ['failure', 'cancelled', 'success']) {
+  test(`interrupt with ${outcome} outcome closes the active scenario and keeps completed observations`, t => {
+    const { path, result, finish, steps, log } = fixture(t)
+    result.status = 'running'
+    result.scenarios.Markdown = { status: 'running' }
+    result.screenshots.pop()
+    save(path, result)
+    save(log, steps.slice(0, -2))
+    const { final, trace } = finish(outcome)
+    assert.equal(final.status, 'failed')
+    assert.equal(final.failure, 'smoke-interrupted')
+    assert.deepEqual(final.scenarios.Sessions, result.scenarios.Sessions)
+    assert.equal(final.scenarios.Markdown.status, 'failed')
+    assert.equal(final.screenshots.at(-1), 'markdown.png')
+    assert.equal(trace.at(-2).step, 'Markdown')
+  })
+}
+
+test('timeout checkpoint and original failure location survive finalization, without arbitrary fields', t => {
+  const { result, path, steps, log, finish } = fixture(t)
+  result.status = 'failed'
+  result.failure = 'smoke-timeout'
+  result.scenarios.Markdown = { status: 'running', raw: 'private' }
+  result.command = 'private'
+  result.scenarios.Sessions.selection = 'private'
+  result.version = '1-private'
+  save(path, result)
+  const location = { step: 'failure', code: 'cdp-timeout', file: 'host', line: 117 }
+  save(log, [...steps.slice(0, -2), { ...location, stdout: 'private' }, { step: 'private' }, { step: 'cleanup-failure' }])
+  const { final, trace } = finish('failure')
+  assert.equal(final.failure, 'smoke-timeout')
+  assert.deepEqual(trace.slice(-3), [location, { step: 'cleanup-failure' }, { step: 'smoke-timeout' }])
+  assert.equal(final.scenarios.Markdown.status, 'failed')
+})
+
+test('never trusts stale success after a failed step, a mismatched run or a duplicate JSON key', t => {
+  const { path, result, finish } = fixture(t)
+  assert.equal(finish('failure').final.failure, 'smoke-interrupted')
+  save(path, { ...result, run: 'other' })
+  assert.equal(finish().final.failure, 'result-invalid')
+  const { path: duplicate, finish: check } = fixture(t)
+  writeFileSync(duplicate, JSON.stringify(result, null, 2).replace('"Markdown": {', '"Markdown": {"status":"failed"}, "Markdown": {'))
+  assert.equal(check().final.failure, 'result-invalid')
+})
+
+test('a malformed, incomplete or duplicated ledger cannot corroborate a passed report', t => {
+  for (const kind of ['truncated', 'missing', 'incomplete', 'duplicate']) {
+    const { finish, log, steps } = fixture(t)
+    if (kind === 'truncated') writeFileSync(log, '[{"step":"private')
+    if (kind === 'missing') rmSync(log)
+    if (kind === 'incomplete') save(log, steps.slice(0, -1))
+    if (kind === 'duplicate') save(log, [...steps.slice(0, -1), ...steps.slice(-3)])
+    const { final } = finish()
+    assert.equal(final.failure, kind === 'duplicate' ? 'scenario-contract' : 'diagnostics-invalid')
+  }
+})
+
+test('a passed status cannot substitute for missing observations or missing evidence', t => {
+  for (const kind of ['observation', 'image', 'image-list']) {
+    const { path, result, evidence, finish } = fixture(t)
+    if (kind === 'observation') delete result.scenarios.Markdown.clipboard
+    else {
+      rmSync(join(evidence, 'markdown.png'))
+      if (kind === 'image-list') result.screenshots.pop()
+    }
+    save(path, result)
+    assert.equal(finish().final.failure, 'result-invalid')
+  }
+})
+
+test('cleanup failure does not replace the original native error or disclose commands', t => {
+  for (const code of ['webview-listener-ancestry', 'private']) {
+    const { path, result, finish, log, steps } = fixture(t)
+    result.status = 'failed'
+    result.failure = code
+    save(path, result)
+    save(log, [...steps.slice(0, -1), { step: 'failure', code, file: 'host', line: 117 }, { step: 'cleanup-failure' }])
+    const { final, trace } = finish('failure')
+    assert.equal(final.failure, code === 'private' ? 'native-operation' : code)
+    assert.equal(trace.at(-2).step, 'cleanup-failure')
+  }
+})
+test('truncated, altered, oversized and non-PNG screenshots are not uploaded; other captures survive', t => {
+  const corrupt = Buffer.from(png)
+  corrupt[42] ^= 1
+  for (const data of [png.subarray(0, -1), corrupt, Buffer.concat([png, Buffer.of(0)]), 'private', Buffer.alloc(8388609)]) {
+    const { evidence, finish } = fixture(t)
+    const path = join(evidence, 'markdown.png')
+    writeFileSync(path, data)
+    const { final } = finish()
+    assert.equal(final.failure, 'png')
+    assert.deepEqual(final.screenshots, images.Sessions)
+    assert.throws(() => readFileSync(path), { code: 'ENOENT' })
+  }
+})
+
+test('a linked report cannot certify success or overwrite the other file', t => {
+  const { path, evidence, finish } = fixture(t)
+  const linked = join(evidence, 'sibling.json')
+  linkSync(path, linked)
+  const original = readFileSync(linked)
+  assert.equal(finish().final.failure, 'result-invalid')
+  assert.deepEqual(readFileSync(linked), original)
+})
+
+test('an aliased screenshot blocks publication rather than uploading unrelated data', t => {
+  const { log, evidence, finish } = fixture(t)
+  linkSync(log, join(evidence, 'interface-1040.png'))
+  assert.throws(() => finish(), /unsafe-image/)
+})

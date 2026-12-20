@@ -1,3 +1,4 @@
+import { beginScenario, completeScenarios, failureCode, identity, save } from './report.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
@@ -33,19 +34,17 @@ const targetDir = local ? env.CARGO_TARGET_DIR : 'product/src-tauri/target'
 const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' : 'omp-desktop'))
 const receiver = await realpath(join(temp, windows ? 'receiver.exe' : 'receiver'))
 const result = {
-  schema: 1, source: env.SOURCE_SHA, witness: local ? 'local-linux' : env.GITHUB_SHA, branch: env.SOURCE_BRANCH,
-  run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, platform: env.RUNNER_OS,
-  requested: env.SCENARIO, status: 'running', scenarios: {}, screenshots: [],
+  ...identity(env, local), status: 'running', scenarios: {}, screenshots: [],
   terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
 }
 const started = Date.now()
 const steps = []
 let current, host, settings, appEnv, sessionName
 
-async function record(step) {
+function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
-  await writeFile(diagnostics, JSON.stringify(steps))
-  await writeFile(evidence('result.json'), JSON.stringify(result, null, 2))
+  save(diagnostics, steps)
+  save(evidence('result.json'), result)
 }
 
 async function missing(path) {
@@ -142,18 +141,18 @@ async function capture(name) {
   await wait('owned-frame', `location.href.startsWith('${origin}') && (document.title === 'OMP Desktop' || document.title.endsWith(' — OMP Desktop')) && ${visible('.app-shell')}`)
   const bytes = await host.screenshot()
   requireThat(bytes.length > 1024 && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a', 'png')
-  await writeFile(evidence(name + '.png'), bytes, { flag: 'wx' })
+  save(evidence(name + '.png'), bytes)
   result.screenshots.push(name + '.png')
 }
 
 async function run(name, action) {
+  beginScenario(result, name)
   current = name
-  result.scenarios[name] = { status: 'running' }
-  await record(name)
+  record(name)
   const observations = await action()
   result.scenarios[name] = { status: 'passed', ...observations }
   current = undefined
-  await record(name + '-passed')
+  record(name + '-passed')
 }
 
 async function layout() {
@@ -215,7 +214,7 @@ async function preferences() {
   await click('.workspace-settings-footer .settings-actions .primary')
   await wait('save-acknowledged', `!${query('.settings-save-error')} && ${query('.settings-save-status')}?.textContent.includes('were saved')`)
   await until('option-persisted', async () => JSON.parse(await readFile(settings, 'utf8')).completedAnswersExpandFill === true)
-  await record('saved-on-disk')
+  record('saved-on-disk')
   const previous = host.pid
   await host.stop()
   host = undefined
@@ -305,10 +304,17 @@ async function navigation() {
 }
 
 const selected = name => env.SCENARIO === 'all' || env.SCENARIO === name
+// The workflow enforces a six-minute hard stop. Checkpoint the deadline before the runner kills the process.
+const deadline = local ? undefined : setTimeout(() => {
+  result.status = 'failed'
+  result.failure ??= 'smoke-timeout'
+  process.exitCode = 1
+  record('smoke-timeout')
+}, 330000)
 try {
-  await record('fixture')
+  record('fixture')
   await seed()
-  await record('launch')
+  record('launch')
   await open()
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
@@ -335,23 +341,28 @@ try {
     }
     await run('Terminal', terminal)
   }
-  requireThat(Object.keys(result.scenarios).length > 0, 'empty-run')
+  requireThat(!result.failure, 'smoke-timeout')
+  requireThat(completeScenarios(result, steps), 'scenario-contract')
   result.status = 'passed'
 } catch (error) {
   result.status = 'failed'
   if (current) result.scenarios[current].status = 'failed'
-  result.failure = /^[a-z][a-z-]{1,48}$/.test(error.message) ? error.message : 'native-operation'
+  result.failure ??= failureCode(error.message)
   // Retain only file/line coordinates from our own witness, never native command arguments.
-  const location = error.stack?.match(/native-smoke\/(host|run)\.mjs:(\d+):\d+/)
+  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/)
   steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
   if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
   process.exitCode = 1
+  // Cleanup can itself hang or be interrupted. Keep the primary failure and location.
+  record(result.failure)
 } finally {
   try { await host?.stop() } catch {
     result.status = 'failed'
     result.failure ??= 'cleanup'
+    steps.push({ step: 'cleanup-failure' })
     process.exitCode = 1
   }
-  await record(result.failure ?? 'complete')
+  clearTimeout(deadline)
+  if (!result.failure || steps.at(-1)?.step !== result.failure) record(result.failure ?? 'complete')
   console.log(result.status === 'passed' ? 'Native smoke passed.' : 'Native smoke failed. See the diagnostics artifact.')
 }
