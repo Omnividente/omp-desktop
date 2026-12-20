@@ -47,22 +47,51 @@ async function request(url, method = 'GET', body) {
   return response.json()
 }
 
+// Only a successful query with zero listeners may retry. Never log shell output.
+export function probeWindowsListener(pid, port, shell = ps) {
+  requireThat(Number.isSafeInteger(pid) && pid > 0 && Number.isInteger(port) && port > 0 && port <= 65535, 'webview-probe-input')
+  let verdict
+  try {
+    verdict = shell(`
+      try {
+        # MSFT_NetTCPConnection.State = 2 means Listen. An empty CIM result is not a provider error.
+        $rows=@(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter 'State=2 AND LocalPort=${port}' -Property LocalAddress,OwningProcess)
+        if (!$rows.Count) { return 'pending' }
+        foreach ($r in $rows) {
+          if ($r.LocalAddress -notin @('127.0.0.1','::1')) { return 'webview-listener-address' }
+          $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$r.OwningProcess)
+          if (!$p) { return 'webview-browser-missing' }
+          if ($p.Name -ine 'msedgewebview2.exe') { return 'webview-browser-name' }
+          for ($i=0; $p -and $p.ProcessId -ne ${pid} -and $i -lt 12; $i++) {
+            $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId)
+          }
+          if (!$p -or $p.ProcessId -ne ${pid}) { return 'webview-listener-ancestry' }
+        }
+        'owned'
+      } catch { 'webview-probe-query' }`)
+  } catch (error) {
+    // execFileSync errors can contain the script, stdout, executable and arguments.
+    if (error.code === 'ETIMEDOUT') throw new Error('webview-probe-timeout')
+    if (error.code === 'ENOENT' || error.code === 'EACCES') throw new Error('webview-probe-executable')
+    throw new Error('webview-probe-command')
+  }
+  if (verdict === 'owned') return true
+  if (verdict === 'pending') return false
+  if (['webview-listener-address', 'webview-browser-missing', 'webview-browser-name',
+    'webview-listener-ancestry', 'webview-probe-query'].includes(verdict)) throw new Error(verdict)
+  throw new Error('webview-probe-result')
+}
+
+// A failed taskkill must not replace the attach diagnosis with its command line.
+export async function failWindowsAttach(error, stop) {
+  try { await stop() } catch { error.cleanupFailed = true }
+  throw error
+}
+
 async function attachWindows(app, port, base, stop) {
   await until('webview-listener', () => {
     requireThat(app.exitCode === null, 'desktop-exit')
-    return ps(`
-      $rows=@(Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction SilentlyContinue)
-      if (!$rows) { return }
-      foreach ($r in $rows) {
-        if ($r.LocalAddress -notin @('127.0.0.1','::1')) { throw 'not local' }
-        $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$r.OwningProcess)
-        if ($p.Name -ine 'msedgewebview2.exe') { throw 'wrong browser' }
-        for ($i=0; $p -and $p.ProcessId -ne ${app.pid} -and $i -lt 12; $i++) {
-          $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId)
-        }
-        if (!$p -or $p.ProcessId -ne ${app.pid}) { throw 'wrong process' }
-      }
-      'owned'`) === 'owned'
+    return probeWindowsListener(app.pid, port)
   }, 45000)
   const page = await until('webview-page', async () => {
     const targets = (await request(base + '/json/list')).filter(t => t.type === 'page' &&
@@ -240,6 +269,7 @@ export async function launch(root, env, exe) {
       })
     } }
   } catch (error) {
+    if (windows) return failWindowsAttach(error, stop)
     await stop()
     throw error
   }

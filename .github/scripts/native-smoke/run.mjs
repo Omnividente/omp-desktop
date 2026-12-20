@@ -342,6 +342,7 @@ try {
   // Retain only file/line coordinates from our own witness, never native command arguments.
   const location = error.stack?.match(/native-smoke\/(host|run)\.mjs:(\d+):\d+/)
   steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
+  if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
   process.exitCode = 1
 } finally {
   try { await host?.stop() } catch {
