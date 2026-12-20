@@ -100,6 +100,7 @@ import { projectDraftMessageText } from "./projectPromptDraft"
 import {
   hasMatchingProjectPresetEvidence,
   launchPresetIsAvailable,
+  presetThinkingLevels,
   projectPresetEvidence,
   ProjectLaunchPresetDialog,
   sameProjectLaunchPreset,
@@ -238,6 +239,26 @@ function reconnectPathMatches(left: string, right: string, platform: string): bo
   return platform === "windows"
     ? normalizedPath(left, platform) === normalizedPath(right, platform)
     : left.replace(/\/+$/, "") === right.replace(/\/+$/, "")
+}
+
+function explicitResumeModelAvailable(
+  snapshot: OmpConfigSnapshot | null,
+  override: StartupModelSelection,
+): boolean {
+  const candidates = snapshot?.models.filter(
+    (model) =>
+      (model.kind ?? "chat") === "chat" &&
+      model.selector.toLowerCase() === override.selector.toLowerCase(),
+  )
+  if (!candidates || candidates.length !== 1) return false
+  const [model] = candidates
+  return (
+    model.available &&
+    model.selector === override.selector &&
+    model.selector === `${model.provider}/${model.id}` &&
+    (override.thinkingLevel === null ||
+      (model.reasoning !== false && presetThinkingLevels(model).includes(override.thinkingLevel)))
+  )
 }
 
 const MAX_ENDED_RUNTIME_TERMINALS = 256
@@ -1733,7 +1754,11 @@ function App() {
           ) {
             tab = clearSessionSelection(tab, "unconfirmed")
           }
+          // An explicit resume effort is a request, never validate it against a saved snapshot.
+          const awaitExplicitPair =
+            tab.requiresLiveSelection && explicitResumeTerminalIdsRef.current.has(tab.id)
           const useSavedEffort =
+            !awaitExplicitPair &&
             !reset &&
             !partial &&
             !keepVerifiedSwitch &&
@@ -1741,7 +1766,10 @@ function App() {
             (!sameSession || tab.currentThinkingReset === undefined)
           return settleProjectPresetRequest({
             ...tab,
-            ...(selectorBinding === "restored" && !partial && !keepVerifiedSwitch
+            ...(selectorBinding === "restored" &&
+            !partial &&
+            !keepVerifiedSwitch &&
+            !awaitExplicitPair
               ? { selection: { phase: "bound" as const } }
               : {}),
             firstVerifiedSwitch: keepVerifiedSwitch ? verified : undefined,
@@ -2728,12 +2756,32 @@ function App() {
     payload?.runtime.platform ?? "",
   )
 
+  const viewedResumeIdentity =
+    !transcriptReadOnly &&
+    !transcriptLoading &&
+    !transcriptError &&
+    transcript &&
+    transcriptRequestedPath === transcript.session.filePath
+      ? savedSessionIdentity(transcript.session)
+      : undefined
+  const resumeTranscriptIdentity =
+    viewedResumeIdentity && resolveClosedSavedTab(viewedResumeIdentity, payload?.sessions ?? [])
+      ? viewedResumeIdentity
+      : undefined
+  const resumeTranscriptKey = resumeTranscriptIdentity
+    ? closedSessionKey(resumeTranscriptIdentity)
+    : null
+  const resumeTranscriptKeyRef = useRef(resumeTranscriptKey)
+  useLayoutEffect(() => {
+    resumeTranscriptKeyRef.current = resumeTranscriptKey
+  }, [resumeTranscriptKey])
+
   const launchSession = useCallback(
     async (
       session?: SessionLaunchTarget,
       initialInput?: string,
       startupModel?: StartupModelSelection,
-      resumeModelSelector?: string,
+      resumeOverride?: StartupModelSelection,
       onStarted?: () => void,
       resumeIdentity?: SavedSessionIdentity & { copyWriteNonce?: string; fileStamp?: string },
     ) => {
@@ -2761,7 +2809,10 @@ function App() {
         showError(t(lang, "projectLaunchPresetUnavailable"))
         return
       }
-      if (resumeModelSelector !== undefined) {
+      const resumeModelSelector = resumeOverride?.selector
+      const resumeEffort = resumeOverride?.thinkingLevel ?? null
+      const explicitIdentityKey = resumeIdentity ? closedSessionKey(resumeIdentity) : null
+      if (resumeOverride) {
         const otherProfile = differentResumeProfile(
           ompConfig?.resumeProfileScope,
           session?.filePath ?? null,
@@ -2771,20 +2822,16 @@ function App() {
           showNotice(t(lang, "resumeOtherProfile").replace("{profile}", () => otherProfile))
           return
         }
-        const candidates = ompConfig?.models.filter(
-          (model) =>
-            (model.kind ?? "chat") === "chat" &&
-            model.selector.toLowerCase() === resumeModelSelector.toLowerCase(),
-        )
+        const viewed = savedSessionIdentity(session ?? null)
         if (
-          !session ||
-          initialInput ||
-          !candidates ||
-          candidates.length !== 1 ||
-          candidates[0].selector !== resumeModelSelector ||
-          !candidates[0].available
+          !viewed ||
+          !explicitIdentityKey ||
+          closedSessionKey(viewed) !== explicitIdentityKey ||
+          resumeTranscriptKeyRef.current !== explicitIdentityKey ||
+          initialInput
         )
           return
+        if (!explicitResumeModelAvailable(ompConfig, resumeOverride)) return
       }
       if (session && !resumeIdentity?.copyWriteNonce && !resumeIdentity?.fileStamp) {
         const platform = payload.runtime.platform
@@ -2836,8 +2883,56 @@ function App() {
         const started = await runWithSessionLeaseReclaim(
           lang,
           "reclaimSessionLeaseConfirm",
-          (forceSessionLease) =>
-            startupModel
+          async (forceSessionLease): Promise<TerminalStarted | null> => {
+            if (forceSessionLease && resumeOverride && resumeIdentity) {
+              const canRetry = () =>
+                mountedRef.current &&
+                resumeTranscriptKeyRef.current === explicitIdentityKey &&
+                !startupWorkspaceWarningRef.current &&
+                !isInstallingClientUpdate() &&
+                !tabsRef.current.some(
+                  (tab) =>
+                    tab.status === "running" &&
+                    session &&
+                    tabMatchesSession(tab, session, payload.runtime.platform),
+                )
+              const rejectRetry = () => {
+                showError(t(lang, "transcriptResumeSelectionChanged"))
+                return null
+              }
+              if (!canRetry()) return rejectRetry()
+              // The confirmation may outlive the selected journal or OMP configuration.
+              // Do not change lease ownership until both were reread against that request.
+              const fresh = await loadBootstrap()
+              if (!canRetry() || !resolveClosedSavedTab(resumeIdentity, fresh.sessions))
+                return rejectRetry()
+              if (
+                !fresh.runtime.ompAvailable ||
+                fresh.runtime.ompVersion !== payload.runtime.ompVersion ||
+                fresh.runtime.ompExecutable !== payload.runtime.ompExecutable ||
+                fresh.runtime.platform !== payload.runtime.platform
+              )
+                return rejectRetry()
+              const snapshot = await loadOmpConfig(fresh.runtime)
+              const priorScope = ompConfig?.resumeProfileScope
+              const currentScope = snapshot.resumeProfileScope
+              if (
+                !canRetry() ||
+                !priorScope ||
+                !currentScope ||
+                currentScope.profilesRoot !== priorScope.profilesRoot ||
+                currentScope.catalogProfile !== priorScope.catalogProfile ||
+                differentResumeProfile(
+                  currentScope,
+                  resumeIdentity.filePath,
+                  fresh.runtime.platform,
+                ) ||
+                snapshot.warnings.some((warning) => warning.source === "models") ||
+                !explicitResumeModelAvailable(snapshot, resumeOverride)
+              )
+                return rejectRetry()
+            }
+            return startupModel
               ? startTerminal(cwd, null, 120, 36, null, forceSessionLease, startupModel)
               : resumeModelSelector !== undefined || resumeIdentity
                 ? startTerminal(
@@ -2848,7 +2943,7 @@ function App() {
                     null,
                     forceSessionLease,
                     null,
-                    resumeModelSelector,
+                    resumeOverride,
                     resumeIdentity && {
                       id: resumeIdentity.id,
                       cwd: resumeIdentity.cwd,
@@ -2859,7 +2954,8 @@ function App() {
                       ...(resumeIdentity.fileStamp && { fileStamp: resumeIdentity.fileStamp }),
                     },
                   )
-                : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+                : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease)
+          },
         )
         if (!started) return
         onStarted?.()
@@ -2867,9 +2963,12 @@ function App() {
         const discoveredSession = discoveredSessionsRef.current.get(started.terminalId) ?? null
         const runtimeSession = session ?? discoveredSession
         const binding = discoveredSession?.selectorBinding
+        const pairRequested =
+          !!resumeOverride && resumeEffort !== null && (!binding || binding === "restored")
         const restoring = !!(
           (!binding || binding === "restored") &&
-          (runtimeSession?.selectionTruncated ||
+          (pairRequested ||
+            runtimeSession?.selectionTruncated ||
             started.restoringSelection ||
             // A plain resume may silently substitute the saved model. A subsequent
             // effort receipt proves only effort, not the model to cycle against.
@@ -2917,17 +3016,19 @@ function App() {
           kind: "agent",
           switching: false,
           switchRecovery: null,
-          currentModel: initialSelector.base || undefined,
+          currentModel: pairRequested ? undefined : initialSelector.base || undefined,
           requiresLiveSelection: restoring,
-          selection: restoring
-            ? { phase: "unconfirmed" }
-            : !scoped
-              ? undefined
-              : binding
-                ? { phase: binding === "fresh" ? "fresh" : "bound" }
-                : startupModel
-                  ? { phase: "requested", requested: startupModel }
-                  : { phase: "waiting" },
+          selection: pairRequested
+            ? { phase: "requested", requested: resumeOverride }
+            : restoring
+              ? { phase: "unconfirmed" }
+              : !scoped
+                ? undefined
+                : binding
+                  ? { phase: binding === "fresh" ? "fresh" : "bound" }
+                  : startupModel
+                    ? { phase: "requested", requested: startupModel }
+                    : { phase: "waiting" },
           requestedStartupModel: binding === "handoff" ? undefined : startupModel,
           resumeModelUnconfirmed:
             resumeModelSelector === undefined
@@ -5433,6 +5534,7 @@ function App() {
               : undefined
           }
           resumeModels={
+            resumeTranscriptIdentity &&
             !transcriptOtherProfile &&
             !transcriptReadOnly &&
             !ompConfigLoading &&
@@ -5445,8 +5547,10 @@ function App() {
               ? (ompConfig?.models ?? [])
               : []
           }
-          onResumeWithModel={(model) => {
+          onResumeWithModel={(selector, thinkingLevel, identity) => {
             if (
+              !resumeTranscriptKey ||
+              closedSessionKey(identity) !== resumeTranscriptKey ||
               transcriptOtherProfile ||
               transcriptBookmarkReader ||
               transcriptReadOnly ||
@@ -5467,8 +5571,9 @@ function App() {
               transcriptSession,
               undefined,
               undefined,
-              model,
+              { selector, thinkingLevel },
               prepareCloseCurrentTranscript(),
+              identity,
             )
           }}
           initialBookmarkEntryId={transcriptBookmarkEntryId}

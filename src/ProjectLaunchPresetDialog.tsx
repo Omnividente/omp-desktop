@@ -37,7 +37,7 @@ function usablePresetModel(model: OmpModelInfo): boolean {
   return model.available && (model.kind ?? "chat") === "chat" && safeSelector(model.selector)
 }
 
-function presetThinkingLevels(model: OmpModelInfo | undefined): string[] {
+export function presetThinkingLevels(model: OmpModelInfo | undefined): string[] {
   if (!model) return []
   const available = new Set(model.thinking.filter((level) => effortNames.includes(level)))
   if (available.size > 0 && model.reasoning !== false) available.add("auto")

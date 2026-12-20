@@ -1018,6 +1018,8 @@ pub struct LaunchRequest {
     #[serde(default)]
     pub resume_model_selector: Option<String>,
     #[serde(default)]
+    pub resume_thinking_level: Option<String>,
+    #[serde(default)]
     pub resume_identity: Option<ResumeIdentity>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
@@ -1676,11 +1678,14 @@ fn start_terminal_blocking(
         ));
     }
 
-    let resume_model_selector = validate_resume_model_override(
+    let resume_args = resume_override_args(
         request.resume_model_selector.as_deref(),
+        request.resume_thinking_level.as_deref(),
         resume_path.as_deref(),
         restartable,
+        request.resume_identity.is_some(),
     )?;
+    let has_resume_override = !resume_args.is_empty();
     let proxy_overlay = if restartable {
         ensure_proxy_provider_overlay(&app, &settings.proxy_providers)?
     } else {
@@ -1706,9 +1711,7 @@ fn start_terminal_blocking(
             &config_paths,
             &session_root,
         )?;
-        if let Some(selector) = resume_model_selector {
-            args.extend(["--model".to_owned(), selector.to_owned()]);
-        }
+        args.extend(resume_args);
         args
     } else {
         request.args.unwrap_or_default()
@@ -1721,7 +1724,7 @@ fn start_terminal_blocking(
     if let Some(startup_model) = startup_model {
         startup_model.append_args(&mut args);
     }
-    let restore = if restartable && resume_model_selector.is_none() {
+    let restore = if restartable && !has_resume_override {
         resume_path
             .as_deref()
             .zip(request.resume_path.as_deref())
@@ -3050,6 +3053,33 @@ fn validate_resume_model_override<'a>(
     }
     validate_resume_selector(selector)?;
     Ok(Some(selector))
+}
+
+fn resume_override_args(
+    selector: Option<&str>,
+    level: Option<&str>,
+    resume_path: Option<&str>,
+    restartable: bool,
+    has_exact_identity: bool,
+) -> Result<Vec<String>, String> {
+    if selector.is_some() && !has_exact_identity {
+        return Err(REOPEN_SESSION_UNAVAILABLE.to_owned());
+    }
+    let selector = validate_resume_model_override(selector, resume_path, restartable)?;
+    let mut args = Vec::new();
+    if let Some(selector) = selector {
+        args.extend(["--model".to_owned(), selector.to_owned()]);
+    }
+    if let Some(level) = level {
+        if selector.is_none() || !THINKING_LEVELS.contains(&level) {
+            return Err(
+                "Уровень рассуждений можно указать только с выбранной моделью при возобновлении"
+                    .to_owned(),
+            );
+        }
+        args.extend(["--thinking".to_owned(), level.to_owned()]);
+    }
+    Ok(args)
 }
 
 fn validate_resume_selector(selector: &str) -> Result<(), String> {
@@ -8872,6 +8902,44 @@ mod tests {
         }
         let overlong = format!("provider/{}", "a".repeat(600));
         assert!(super::validate_resume_model_override(Some(&overlong), file, true).is_err());
+    }
+
+    #[test]
+    fn resume_effort_is_optional_separate_argv_only_for_an_explicit_saved_model() {
+        let path = Some("/tmp/synthetic journal.jsonl");
+        let model = Some("fixture/nested/chat:variant");
+        assert_eq!(
+            super::resume_override_args(None, None, path, true, false),
+            Ok(vec![])
+        );
+        assert_eq!(
+            super::resume_override_args(model, None, path, true, true).unwrap(),
+            ["--model", "fixture/nested/chat:variant"]
+        );
+        assert_eq!(
+            super::resume_override_args(model, Some("medium"), path, true, true).unwrap(),
+            [
+                "--model",
+                "fixture/nested/chat:variant",
+                "--thinking",
+                "medium"
+            ]
+        );
+        for effort in [None, Some("medium")] {
+            assert!(super::resume_override_args(model, effort, path, true, false).is_err());
+        }
+        for (selector, level, target, restartable) in [
+            (None, "high", path, true),
+            (model, "high", None, true),
+            (model, "high", path, false),
+            (model, "high --other", path, true),
+            (model, "", path, true),
+        ] {
+            assert!(
+                super::resume_override_args(selector, Some(level), target, restartable, true)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

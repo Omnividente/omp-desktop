@@ -746,6 +746,9 @@ export const UI_TEXT = {
     openTranscript: "Читать историю",
     transcriptTitle: "История сессии",
     transcriptRefresh: "Перечитать файл",
+    transcriptResumeNoEffortOverride: "Не переопределять уровень",
+    transcriptResumeSelectionChanged:
+      "Сессия или настройки OMP изменились. Откройте историю и заново выберите модель и уровень.",
     transcriptResumeModel: "Продолжить с другой моделью",
     transcriptResumeModelHelp:
       "Откроется та же сессия. Запросы могут передавать её историю выбранному провайдеру.",
@@ -1070,7 +1073,7 @@ export const UI_TEXT = {
     savedSessionModelPreview: "{model} (из истории)",
     requestedSessionThinking: "Запрошен: {level}",
     startupThinkingUnconfirmedHint:
-      "Уровень ещё не подтверждён. Задайте его в терминале или в пресете запуска новой сессии.",
+      "Уровень ещё не подтверждён. Введите /effort в терминале этой сессии и выберите доступный уровень.",
     requestedSessionModel: "Запрошена: {model}",
     requestedSessionModelHint: "Запрошенная модель ещё не подтверждена. Проверьте её в терминале.",
     resumeOtherProfile: "Профиль сессии: {profile}. Проверяйте и меняйте модель в терминале.",
@@ -2200,6 +2203,9 @@ export const UI_TEXT = {
     openTranscript: "Read history",
     transcriptTitle: "Session history",
     transcriptRefresh: "Reread file",
+    transcriptResumeNoEffortOverride: "Do not override effort",
+    transcriptResumeSelectionChanged:
+      "The session or OMP settings changed. Reopen the history and choose the model and effort again.",
     transcriptResumeModel: "Resume with a different model",
     transcriptResumeModelHelp:
       "This opens the same session. Requests may send its history to the selected provider.",
@@ -2522,7 +2528,7 @@ export const UI_TEXT = {
     savedSessionModelPreview: "{model} (saved)",
     requestedSessionThinking: "Requested: {level}",
     startupThinkingUnconfirmedHint:
-      "The level is not confirmed yet. Set it in the terminal or in a launch preset for a new session.",
+      "The level is not confirmed yet. Enter /effort in this session’s terminal to choose an available level.",
     requestedSessionModel: "Requested: {model}",
     requestedSessionModelHint: "The requested model is not confirmed. Check the terminal.",
     resumeOtherProfile: "Session profile: {profile}. Check or change the model in the terminal.",
@@ -3635,6 +3641,9 @@ export const UI_TEXT = {
     openTranscript: "打开会话记录",
     transcriptTitle: "会话记录",
     transcriptRefresh: "重新读取文件",
+    transcriptResumeNoEffortOverride: "不覆盖推理级别",
+    transcriptResumeSelectionChanged:
+      "会话或 OMP 设置已更改。请重新打开历史记录并选择模型和推理级别。",
     transcriptResumeModel: "使用其他模型继续",
     transcriptResumeModelHelp: "将打开同一会话。请求可能会将对话历史发送给选定的提供商。",
     transcriptResumeScheduleWarning:
@@ -3923,7 +3932,7 @@ export const UI_TEXT = {
     savedSessionModelPreview: "{model}（已保存）",
     requestedSessionThinking: "已请求：{level}",
     startupThinkingUnconfirmedHint:
-      "推理级别尚未确认。请在终端中设置，或在新会话的启动预设中指定。",
+      "推理级别尚未确认。请在当前会话的终端中输入 /effort，选择可用级别。",
     requestedSessionModel: "已请求：{model}",
     requestedSessionModelHint: "尚未确认请求的模型，请查看终端。",
     resumeOtherProfile: "会话配置档案：{profile}。请在终端查看或更改模型。",

@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { SavedAnswerOutcome } from "./SavedAnswerOutcome"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import type { OmpModelInfo, SessionSummary, SessionTranscript, TranscriptEntry } from "./types"
+import type {
+  OmpModelInfo,
+  SavedSessionIdentity,
+  SessionSummary,
+  SessionTranscript,
+  TranscriptEntry,
+} from "./types"
 import type { Lang } from "./i18n"
 import { Icon } from "./Icon"
-import { t } from "./i18n"
+import { t, thinkingLevelLabel } from "./i18n"
+import { presetThinkingLevels } from "./ProjectLaunchPresetDialog"
+import { closedSessionKey, savedSessionIdentity } from "./closedSavedTab"
 import { localeTag } from "./uiUtils"
 import { useVirtualList } from "./useVirtualList"
 import { MarkdownContent } from "./MarkdownContent"
@@ -49,7 +57,11 @@ interface TranscriptModalProps {
   runtimeAvailable: boolean
   resumeModels?: OmpModelInfo[]
   resumeProfileNote?: string
-  onResumeWithModel?: (selector: string) => void
+  onResumeWithModel?: (
+    selector: string,
+    thinkingLevel: string | null,
+    identity: SavedSessionIdentity,
+  ) => void
   bookmarkReader?: boolean
   visibleEntries: Array<SessionTranscript["entries"][number]>
   onClose: () => void
@@ -137,11 +149,20 @@ export function TranscriptModal({
   const boundedWarningId = useId()
   const sessionDetailsRef = useRef<HTMLDetailsElement>(null)
   const returnToDraftSource = useRef<HTMLButtonElement | null>(null)
-  const [resumeSelection, setResumeSelection] = useState<{ path: string; selector: string } | null>(
-    null,
-  )
+  const [resumeSelection, setResumeSelection] = useState<{
+    identityKey: string
+    selector: string
+    thinkingLevel: string | null
+  } | null>(null)
+  const viewedResumeIdentity =
+    !transcriptLoading && !transcriptError
+      ? savedSessionIdentity(transcript?.session ?? null)
+      : undefined
+  const viewedResumeKey = viewedResumeIdentity ? closedSessionKey(viewedResumeIdentity) : null
   const resumeSelector =
-    resumeSelection?.path === transcriptSession.filePath ? resumeSelection.selector : ""
+    resumeSelection && resumeSelection.identityKey === viewedResumeKey
+      ? resumeSelection.selector
+      : ""
   const resumeChoices = useMemo(() => {
     const catalog = resumeModels?.filter((model) => (model.kind ?? "chat") === "chat") ?? []
     const counts = new Map<string, number>()
@@ -158,6 +179,15 @@ export function TranscriptModal({
         /^[A-Za-z0-9][^\s,*?\[\]]*\/[^\s,*?\[\]]+$/.test(model.selector),
     )
   }, [resumeModels])
+  const chosenResumeModel = resumeChoices.find((model) => model.selector === resumeSelector)
+  const resumeLevels =
+    chosenResumeModel?.reasoning === false ? [] : presetThinkingLevels(chosenResumeModel)
+  const resumeEffort =
+    resumeSelection && resumeSelection.identityKey === viewedResumeKey
+      ? resumeSelection.thinkingLevel
+      : null
+  const resumeCanLaunch =
+    !!chosenResumeModel && (resumeEffort === null || resumeLevels.includes(resumeEffort))
   const [sourceMode, setSourceMode] = useState(initialSourceMode)
   const [wrapCode, setWrapCode] = useState(false)
   const wrappingCode = wrapCode && !sourceMode
@@ -956,6 +986,8 @@ export function TranscriptModal({
           transcript &&
           runtimeAvailable &&
           onResumeWithModel &&
+          viewedResumeIdentity &&
+          viewedResumeKey &&
           resumeChoices.length > 0 && (
             <details className="session-details transcript-resume-model">
               <summary>{t(lang, "transcriptResumeModel")}</summary>
@@ -970,8 +1002,9 @@ export function TranscriptModal({
                     disabled={launching !== null}
                     onChange={(event) =>
                       setResumeSelection({
-                        path: transcriptSession.filePath,
+                        identityKey: viewedResumeKey,
                         selector: event.target.value,
+                        thinkingLevel: null,
                       })
                     }
                     value={
@@ -990,14 +1023,42 @@ export function TranscriptModal({
                     ))}
                   </select>
                 </label>
+                {chosenResumeModel && (resumeLevels.length > 0 || resumeEffort !== null) && (
+                  <label className="transcript-resume-effort">
+                    <span>{t(lang, "projectLaunchPresetThinking")}</span>
+                    <select
+                      disabled={launching !== null}
+                      value={resumeEffort ?? ""}
+                      onChange={(event) =>
+                        setResumeSelection({
+                          identityKey: viewedResumeKey,
+                          selector: resumeSelector,
+                          thinkingLevel: event.target.value || null,
+                        })
+                      }
+                    >
+                      <option value="">{t(lang, "transcriptResumeNoEffortOverride")}</option>
+                      {resumeEffort && !resumeLevels.includes(resumeEffort) && (
+                        <option disabled value={resumeEffort}>
+                          {thinkingLevelLabel(lang, resumeEffort)} ·{" "}
+                          {t(lang, "thinkingUnavailable")}
+                        </option>
+                      )}
+                      {resumeLevels.map((level) => (
+                        <option key={level} value={level}>
+                          {thinkingLevelLabel(lang, level)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <button
                   className="button secondary"
-                  disabled={
-                    launching !== null ||
-                    !resumeChoices.some((model) => model.selector === resumeSelector)
-                  }
+                  disabled={launching !== null || !resumeCanLaunch}
                   aria-describedby={`${resumeHelpId} ${resumeScheduleWarningId}`}
-                  onClick={() => onResumeWithModel(resumeSelector)}
+                  onClick={() =>
+                    onResumeWithModel(resumeSelector, resumeEffort, viewedResumeIdentity)
+                  }
                   type="button"
                 >
                   {t(lang, "transcriptResumeModelConfirm")}

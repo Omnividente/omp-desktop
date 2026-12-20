@@ -2536,6 +2536,26 @@ it("does not jump to a replaced or partially loaded same-path transcript", async
   expect(container.textContent).toContain("different version of this session")
 })
 
+it("clears the resume selection when a refreshed transcript has a different identity at the same path", async () => {
+  await act(async () => root.render(<Harness withResumeModel />))
+  const select = () =>
+    container.querySelector<HTMLSelectElement>(".transcript-resume-model select")!
+  const confirm = () =>
+    container.querySelector<HTMLButtonElement>(".transcript-resume-model button")!
+  await act(async () => {
+    select().value = "fixture/chat"
+    select().dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(confirm().disabled).toBe(false)
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    session: { ...session, id: "replacement", createdAt: "2026-02-01" },
+  })
+  await click("Open transcript")
+  expect(select().value).toBe("")
+  expect(confirm().disabled).toBe(true)
+})
+
 it("jumps to the verified bookmark and does not offer a terminal launch from that reader", async () => {
   await act(async () => root.render(<Harness withResumeModel />))
   vi.mocked(readSessionTranscript).mockResolvedValue({

@@ -257,7 +257,7 @@ export function startTerminal(
   args: string[] | null = null,
   forceSessionLease = false,
   startupModel: StartupModelSelection | null = null,
-  resumeModelSelector?: string,
+  resumeOverride?: StartupModelSelection,
   resumeIdentity?: {
     id: string
     cwd: string
@@ -275,8 +275,11 @@ export function startTerminal(
       args,
       forceSessionLease,
       ...(startupModel ? { startupModel } : {}),
-      ...(resumeModelSelector === undefined ? {} : { resumeModelSelector }),
+      ...(resumeOverride && { resumeModelSelector: resumeOverride.selector }),
       ...(resumeIdentity && { resumeIdentity }),
+      ...(resumeOverride?.thinkingLevel != null && {
+        resumeThinkingLevel: resumeOverride.thinkingLevel,
+      }),
     },
   })
 }
