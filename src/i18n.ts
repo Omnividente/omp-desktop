@@ -66,7 +66,7 @@ export const UI_TEXT = {
     projectDialogueMatchMissing:
       "Найденное сообщение больше не доступно в загруженной истории. Закройте окно и повторите поиск.",
     modelContextManualHelp:
-      "Desktop проверит точную модель и подготовит вставку в файл моделей, не редактируя его. Это окно контекста в новых сессиях OMP, а не лимит Sub2API.",
+      "Desktop проверит точную модель и подготовит вставку в файл моделей, не редактируя его. Это окно контекста в новых сессиях OMP, а не лимит Sub2API. Если план недоступен, проверьте, не задаёт ли шаблон со * в modelOverrides тип (api или kind) либо лимиты контекста или ответа для этой модели.",
     modelContextManualPosition:
       "Вставьте блок перед строкой {line}, не меняя отступы. Путь взят из последнего успешного чтения настроек OMP, значения из файла. После смены OMP или профиля перечитайте настройки. Если файл менялся, подготовьте новый план.",
     modelContextCopyInsertion: "Скопировать блок YAML",
@@ -1520,7 +1520,7 @@ export const UI_TEXT = {
     projectDialogueMatchMissing:
       "The matched message is no longer in the loaded history. Close this window and search again.",
     modelContextManualHelp:
-      "Desktop checks the exact model and prepares an insertion for the model file without editing it. This is the context window for new OMP sessions, not a Sub2API limit.",
+      "Desktop checks the exact model and prepares an insertion for the model file without editing it. This is the context window for new OMP sessions, not a Sub2API limit. If no plan is available, check modelOverrides for a matching * pattern that sets api, kind, or a context or output limit.",
     modelContextManualPosition:
       "Insert before line {line} without changing indentation. The file path is from the last successful OMP settings load; the values are from the file. Reload settings after changing OMP or its profile. If the file changed, prepare a new plan.",
     modelContextCopyInsertion: "Copy YAML insertion",
@@ -2960,7 +2960,7 @@ export const UI_TEXT = {
     otherProjectHistoryChanged: "无法验证所选会话。请刷新项目列表并重试。",
     projectDialogueMatchMissing: "已匹配的消息不在当前加载的历史记录中。请关闭此窗口并重新搜索。",
     modelContextManualHelp:
-      "Desktop 会检查确切的模型并准备模型文件的插入片段，不会编辑文件。这是新 OMP 会话的上下文窗口，不是 Sub2API 限制。",
+      "Desktop 会检查确切的模型并准备模型文件的插入片段，不会编辑文件。这是新 OMP 会话的上下文窗口，不是 Sub2API 限制。如果无法生成方案，请检查 modelOverrides 中是否有匹配的 * 模式设置了 api、kind、上下文上限或输出上限。",
     modelContextManualPosition:
       "在第 {line} 行之前插入，不要更改缩进。文件路径来自上次成功加载的 OMP 设置，数值来自文件。更改 OMP 或配置后请重新加载设置。如果文件已更改，请重新生成方案。",
     modelContextCopyInsertion: "复制 YAML 插入片段",
