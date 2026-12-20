@@ -4745,6 +4745,13 @@ label.project-dialogue-workspace {
   white-space: nowrap;
 }
 
+.terminal-meta > span.session-startup-pending {
+  min-inline-size: 0;
+  max-inline-size: min(100%, 52ch);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .terminal-stack {
   position: relative;
   min-width: 0;

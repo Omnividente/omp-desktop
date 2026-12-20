@@ -35,6 +35,7 @@ export function SessionControls({
   const [modelQuery, setModelQuery] = useState("")
   const [modelSearchOpen, setModelSearchOpen] = useState(false)
   const modelSearchId = useId()
+  const startupPendingId = useId()
   const modelControlRef = useRef<HTMLDivElement>(null)
   const modelSearchRef = useRef<HTMLInputElement>(null)
   const modelSearchButtonRef = useRef<HTMLButtonElement>(null)
@@ -239,13 +240,29 @@ export function SessionControls({
       )
     }
   }
+  const startupPending =
+    scopedUnconfirmed &&
+    (tab.selection?.phase === "waiting" || tab.selection?.phase === "fresh") &&
+    !requested &&
+    !tab.requiresLiveSelection &&
+    !resumeUnconfirmed &&
+    !tab.resumeThinkingUnconfirmed &&
+    !tab.currentModel &&
+    !tab.switching &&
+    !tab.primaryProviderPinPending &&
+    !recoveryPending &&
+    !installingDesktopUpdate &&
+    runtimeStatus === "normal" &&
+    tab.activity !== "error"
   const statusMessage = tab.primaryProviderPinPending
     ? t(lang, "restartingSession")
     : tab.switching
       ? t(lang, "switchingSession")
       : showFallback
         ? t(lang, "fallbackActive")
-        : startupMessage
+        : startupPending
+          ? t(lang, "freshSelectionPending")
+          : startupMessage
 
   return (
     <>
@@ -296,6 +313,7 @@ export function SessionControls({
           )}
           <div className="session-model-choice">
             <select
+              aria-describedby={startupPending ? startupPendingId : undefined}
               aria-label={modelTitle}
               className="session-model-select"
               disabled={modelControlsDisabled}
@@ -352,6 +370,7 @@ export function SessionControls({
           </div>
         </div>
         <select
+          aria-describedby={startupPending ? startupPendingId : undefined}
           aria-label={t(lang, "sessionThinking")}
           className="session-thinking-select"
           disabled={
@@ -468,8 +487,15 @@ export function SessionControls({
         aria-live="polite"
         aria-atomic="true"
         className={
-          showFallback ? "session-fallback" : statusMessage ? "session-switching" : "sr-only"
+          showFallback
+            ? "session-fallback"
+            : startupPending
+              ? "session-startup-pending"
+              : statusMessage
+                ? "session-switching"
+                : "sr-only"
         }
+        id={startupPending ? startupPendingId : undefined}
         role="status"
       >
         {statusMessage}

@@ -1069,6 +1069,8 @@ export const UI_TEXT = {
     awaitingSessionModel: "Модель не подтверждена",
     savedSessionModelPreview: "{model} (из истории)",
     requestedSessionThinking: "Запрошен: {level}",
+    freshSelectionPending:
+      "Ждём подтверждения модели и уровня от OMP. Это не значит, что настройки не применились.",
     startupThinkingUnconfirmedHint:
       "Уровень ещё не подтверждён. Задайте его в терминале или в пресете запуска новой сессии.",
     requestedSessionModel: "Запрошена: {model}",
@@ -2521,6 +2523,8 @@ export const UI_TEXT = {
     awaitingSessionModel: "Model not confirmed",
     savedSessionModelPreview: "{model} (saved)",
     requestedSessionThinking: "Requested: {level}",
+    freshSelectionPending:
+      "Waiting for OMP to confirm the model and reasoning level. This doesn’t mean your settings were ignored.",
     startupThinkingUnconfirmedHint:
       "The level is not confirmed yet. Set it in the terminal or in a launch preset for a new session.",
     requestedSessionModel: "Requested: {model}",
@@ -3922,6 +3926,7 @@ export const UI_TEXT = {
     awaitingSessionModel: "尚未确认模型",
     savedSessionModelPreview: "{model}（已保存）",
     requestedSessionThinking: "已请求：{level}",
+    freshSelectionPending: "正在等待 OMP 确认模型和推理级别。这不表示你的设置未生效。",
     startupThinkingUnconfirmedHint:
       "推理级别尚未确认。请在终端中设置，或在新会话的启动预设中指定。",
     requestedSessionModel: "已请求：{model}",

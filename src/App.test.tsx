@@ -1775,6 +1775,42 @@ describe("App lifecycle serialization", () => {
         expect(api.switchTerminal).not.toHaveBeenCalled()
       },
     )
+    it("explains ordinary fresh startup without making a model or effort claim", async () => {
+      await start()
+      const pending = () => container.querySelector<HTMLElement>(".session-startup-pending")
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        started.cwd,
+        null,
+        120,
+        36,
+        null,
+        false,
+      )
+      expect(pending()?.textContent).toBe(
+        "Ждём подтверждения модели и уровня от OMP. Это не значит, что настройки не применились.",
+      )
+      expect(pending()?.getAttribute("role")).toBe("status")
+      await act(async () => model().focus())
+      expect(document.activeElement).toBe(model())
+      expect(model().getAttribute("aria-describedby")).toBe(pending()?.id)
+      expect(pair()).toEqual(["", ""])
+      expect(effort().disabled).toBe(true)
+      await choose(effort(), "high")
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+
+      await emit("pty-session", binding)
+      await emit("pty-selection", { ...observation, scope: 79 })
+      expect(pending()).not.toBeNull()
+      expect(effort().disabled).toBe(true)
+      await emit("pty-selection", observation)
+      expect(pending()).toBeNull()
+      expect(model().hasAttribute("aria-describedby")).toBe(false)
+      expect(pair()).toEqual([selected.model, "high"])
+      expect(effort().disabled).toBe(false)
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+    })
+
     it("switches only the model before a preset reports its actual model and level", async () => {
       await start()
       vi.mocked(api.switchTerminal).mockResolvedValueOnce({
