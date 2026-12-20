@@ -13,8 +13,8 @@ test('only the Windows clipboard may use consistent CRLF instead of LF', () => {
   assert.equal(clipboardMatches('win32', () => codeBlock), true)
   assert.equal(clipboardMatches('linux', () => codeBlock), true)
   for (const changed of [codeBlock.trimStart(), codeBlock.trimEnd(), codeBlock + '\n', codeBlock.replace('  \n', '\n'),
-    codeBlock.replace('\t', '    '), codeBlock.replace('\n\n', '\n'), codeBlock.replace('Привет', 'Привeт'),
-    codeBlock.replace('世界', '?'), codeBlock.normalize('NFD'), codeBlock.replace('\n', '\r\n'),
+    codeBlock.replaceAll('\t', '    '), codeBlock.replace('\n\n', '\n'), codeBlock.replace('Привет', 'Привeт'),
+    codeBlock.replace('世界', '?'), codeBlock.normalize('NFD'), codeBlock.slice(0, -1) + '\r\n',
     codeBlock.replaceAll('\n', '\r'), crlf + '\r\n', crlf.slice(0, -2), '\ufeff' + codeBlock]) {
     assert.equal(matchesCode(changed), false)
     for (const platform of ['win32', 'linux']) assert.equal(clipboardMatches(platform, () => changed), false)
