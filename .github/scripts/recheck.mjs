@@ -10,12 +10,34 @@ function sameRevision(row, pr) {
     row[side].repo?.id === pr[side].repo.id)
 }
 
+// A reopen or a forced return to the same SHA needs a new build, even if the
+// previous build is still the only one visible in the Actions index.
+async function lifecycle(pr, get) {
+  let since = Date.parse(pr.created_at)
+  for (let page = 1; page <= 10; page++) {
+    const events = await get(`issues/${pr.number}/timeline?per_page=100&page=${page}`)
+    for (const row of events) {
+      if (["reopened", "base_ref_changed", "head_ref_force_pushed"].includes(row.event)) {
+        since = Math.max(since, Date.parse(row.created_at))
+      }
+    }
+    if (events.length < 100 && Number.isFinite(since)) return since
+  }
+  throw Error("Incomplete pull request history")
+}
+
 // Runs created by simultaneous edited/synchronize events can arrive in either order.
 // The generated title pins the original base (the live PR association can change).
 export async function recheck(pr, check, get, pause = sleep) {
   const title = `Test PR #${pr.number} into ${pr.base.ref}@${pr.base.sha}`
   const { id, path } = await get("actions/workflows/pr.yml")
   if (!Number.isSafeInteger(id) || path !== workflow) throw Error("Unknown quality workflow")
+  const blob = async ref => (await get(`contents/${workflow}?ref=${ref}`)).sha
+  const trusted = await blob(pr.base.sha)
+  if (!trusted || trusted !== await blob(pr.head.sha)) {
+    throw Error("Workflow changed. Reopen this PR for a full build instead of reusing checks.")
+  }
+  const since = await lifecycle(pr, get)
   async function newest() {
     let candidate
     for (let page = 1; page <= 10; page++) {
@@ -23,7 +45,7 @@ export async function recheck(pr, check, get, pause = sleep) {
         `actions/workflows/${id}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=100&page=${page}`,
       )
       for (const run of rows) {
-        if (run.display_title !== title || run.head_sha !== pr.head.sha ||
+        if (!(Date.parse(run.created_at) >= since) || run.display_title !== title || run.head_sha !== pr.head.sha ||
             run.workflow_id !== id || run.path !== workflow || run.event !== "pull_request") continue
         if (!candidate || run.run_number > candidate.run_number) candidate = run
       }
@@ -73,9 +95,10 @@ export async function recheck(pr, check, get, pause = sleep) {
     }
     await current()
     const final = await newest()
-    if (final?.id === run.id && final.run_attempt === run.run_attempt &&
-        final.status === "completed" && final.conclusion === "success") return attempt
-    previous = run
+    if (await lifecycle(pr, get) !== since) throw Error("PR lifecycle changed")
+    if (final?.id !== run.id || final.run_number !== run.run_number || final.run_attempt !== run.run_attempt ||
+        final.status !== "completed" || final.conclusion !== "success") throw Error("Full check changed during verification")
+    return attempt
   }
   throw Error("Full check timed out")
 }
