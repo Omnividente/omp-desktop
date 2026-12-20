@@ -1,0 +1,69 @@
+name: Private #564 Linux admission only
+on:
+  push:
+    branches: [dot/proof-564-linux-admission]
+    paths: ['.github/workflows/native-564-linux-admission.yml']
+permissions:
+  contents: read
+
+jobs:
+  inert-admission:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/dot/proof-564-linux-admission' &&
+          github.run_attempt == '1' && github.event.created == false &&
+          github.event.deleted == false && github.event.forced == false &&
+          github.event.before == 'f2da400bb7b0353009ac4d70776d575d163f18fe' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    env:
+      ADMISSION_BASE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      ADMISSION_CONFIG: sha256:6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969
+    steps:
+      - name: Require stock hosted Ubuntu runner before checkout
+        env:
+          ADMISSION_HOSTED: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$ADMISSION_HOSTED" = github-hosted
+          test "$RUNNER_OS" = Linux && test "$RUNNER_ARCH" = X64
+          grep -qx 'ID=ubuntu' /etc/os-release
+          grep -qx 'VERSION_ID="24.04"' /etc/os-release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify fixed scripts and run the offline gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd .github/scripts/native-smoke/resume-564-linux-admission
+          sha256sum --strict -c - <<'PINS'
+          a4e1915daed66dce2e8f65cfac8ab257550057c909b0aa69eac486bdd6a65e3e  Dockerfile
+          7cc6d89146b584c74706a5635c80f666eb7814c3e3d4ffad8fe97d2fdc075158  inner.sh
+          907e6cacefacf538e4a391db6a7a5342e0c54210112de038a0e6df52d8df84e2  host.py
+          2c087896e37f7c25c5cec7c295a178475893641047bd90b2dbd1e83c31dbe512  test_host.py
+          c33ff419b6cad82eae17f0ded7671c414b5835176b02b4d956a19eeead5ee014  probe.py
+          397efa76ee79e80fb0f6515785b13fe69dcaf91b19a8458ec02c1d9fdb2049f7  test_probe.py
+          PINS
+          /usr/bin/python3 -B -m unittest -v
+          /usr/bin/bash -n inner.sh
+      - name: Observe stock MiniBrowser and owned synthetic GTK only
+        env:
+          ADMISSION_HOSTED: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B .github/scripts/native-smoke/resume-564-linux-admission/host.py \
+            --checkout "$GITHUB_WORKSPACE" --base "$ADMISSION_BASE" --config "$ADMISSION_CONFIG" \
+            --receipt "$RUNNER_TEMP/omp564-admission-only.json"
+      - name: Save only the bounded admission receipt
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: omp564-linux-admission-only
+          path: ${{ runner.temp }}/omp564-admission-only.json
+          if-no-files-found: ignore
+          retention-days: 2
