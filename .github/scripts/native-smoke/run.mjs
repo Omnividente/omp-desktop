@@ -7,10 +7,24 @@ import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
 import { geometry } from './visual/regions.mjs'
+import { focus564, focusBranch, focusMetadataPreflight, focusProduct, focusTree } from './focus-564.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
-if (local) {
+const focusOnly = process.argv[2] === '--focus-564'
+if (focusOnly) {
+  requireThat(windows && env.RUNNER_OS === 'Windows' && env.RUNNER_ARCH === 'X64' &&
+    env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_RUN_ATTEMPT === '1' && env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' &&
+    env.GITHUB_REF === `refs/heads/${focusBranch}` && env.GITHUB_WORKFLOW_REF ===
+      `Omnividente/omp-desktop/.github/workflows/native-564-focus.yml@refs/heads/${focusBranch}` &&
+    env.SOURCE_SHA === focusProduct && env.SOURCE_BRANCH === 'dot/resume-with-reasoning-level', 'focus-admission')
+  const revision = (dir, ref) => execFileSync('git', ['-C', dir, 'rev-parse', ref], { encoding: 'utf8' }).trim()
+  requireThat(revision('product', 'HEAD') === focusProduct && revision('product', 'HEAD^{tree}') === focusTree &&
+    revision('.', 'HEAD') === env.GITHUB_SHA && revision('.', 'HEAD^') ===
+      'f2da400bb7b0353009ac4d70776d575d163f18fe', 'focus-exact-source')
+  env.SCENARIO = 'Focus564'
+} else if (local) {
   requireThat(!env.GITHUB_ACTIONS && process.platform === 'linux' && /^:\d+$/.test(env.DISPLAY) &&
     env.OMP_DEV_RUN_DIR && await realpath(env.OMP_DEV_RUN_DIR) === process.cwd(), 'local-sandbox')
   env.RUNNER_TEMP = process.cwd()
@@ -41,7 +55,7 @@ const result = {
 }
 const started = Date.now()
 const steps = []
-let current, host, settings, appEnv, sessionName
+let current, host, settings, appEnv, sessionName, sessionDir = file('sessions')
 
 function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
@@ -86,6 +100,17 @@ async function seed() {
     requireThat(folders.Home === env.USERPROFILE && folders.Local === env.LOCALAPPDATA && folders.Roaming === env.APPDATA, 'known-folders')
     for (const p of [join(folders.Local, 'com.ompdesk.desktop'), join(folders.Home, '.omp'), join(folders.Home, '.codex')]) await missing(p)
     config = folders.Roaming
+    if (focusOnly) {
+      const configName = `.omp-focus-${randomUUID()}`
+      const fixtureProfile = join(folders.Home, configName)
+      await missing(fixtureProfile)
+      await mkdir(fixtureProfile, { mode: 0o700 })
+      const fixtureAgent = join(fixtureProfile, 'agent')
+      await mkdir(fixtureAgent, { mode: 0o700 })
+      sessionDir = join(fixtureAgent, 'sessions')
+      await mkdir(sessionDir, { mode: 0o700 })
+      Object.assign(appEnv, { NATIVE_FOCUS_564: '1', PI_CONFIG_DIR: configName, PI_CODING_AGENT_DIR: fixtureAgent })
+    }
   } else {
     Object.assign(appEnv, { XDG_CONFIG_HOME: config, XDG_DATA_HOME: file('data'), XDG_CACHE_HOME: file('cache'),
       XDG_RUNTIME_DIR: file('tmp'), GDK_BACKEND: 'x11', GDK_SCALE: '1', GDK_DPI_SCALE: '1', LANG: 'C.UTF-8',
@@ -95,7 +120,7 @@ async function seed() {
   await mkdir(folder, { mode: 0o700 })
   settings = join(folder, 'settings.json')
   const workspace = file('workspace')
-  await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
+  await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: sessionDir,
     lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
     desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
   for (const [title, text] of [
@@ -109,8 +134,14 @@ async function seed() {
         message: { role: 'user', content: [{ type: 'text', text }], timestamp: Date.parse(timestamp) } },
     ]
     const name = `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`
-    if (title === 'Cobalt report') sessionName = name
-    await writeFile(file(`sessions/${name}`),
+    if (title === 'Cobalt report') {
+      sessionName = name
+      if (focusOnly) rows.splice(1, 0,
+        { type: 'model_change', id: 'a5640001', parentId: null, timestamp, model: 'fixture/reason', role: 'default' },
+        { type: 'thinking_level_change', id: 'a5640002', parentId: 'a5640001', timestamp, thinkingLevel: null, configured: null })
+      if (focusOnly) rows.at(-1).parentId = 'a5640002'
+    }
+    await writeFile(join(sessionDir, name),
       rows.map(row => JSON.stringify(row)).join('\n') + '\n', { flag: 'wx' })
   }
 }
@@ -347,8 +378,24 @@ const deadline = local ? undefined : setTimeout(() => {
 try {
   record('fixture')
   await seed()
+  if (focusOnly) {
+    result.fixtureMetadata = focusMetadataPreflight(args => execFileSync(receiver, args, {
+      cwd: root, env: appEnv, encoding: 'utf8', windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 16384,
+    }), appEnv.PI_CODING_AGENT_DIR)
+    record('focus-metadata-preflight')
+    requireThat(Object.values(result.fixtureMetadata).every(status => status === 'ok'), 'focus-fixture-metadata')
+  }
   record('launch')
   await open()
+  if (focusOnly) {
+    current = 'Focus564'
+    result.scenarios.Focus564 = { status: 'running' }
+    result.isolation = 'fresh fixture profile; stock loopback proxy/offline configuration; no OS-wide egress claim'
+    result.scenarios.Focus564 = await focus564({ host, root, sessionDir, sessionName, exe, receiver, startTab, record,
+      noteFixture: snapshot => { result.activeFixture = snapshot },
+    })
+  }
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
     await run('Sessions', sessions)
@@ -375,16 +422,19 @@ try {
     await run('Terminal', terminal)
   }
   requireThat(!result.failure, 'smoke-timeout')
-  requireThat(completeScenarios(result, steps), 'scenario-contract')
+  requireThat(focusOnly ? result.scenarios.Focus564?.status === 'passed' : completeScenarios(result, steps), 'scenario-contract')
   result.status = 'passed'
 } catch (error) {
   result.status = 'failed'
   if (current) result.scenarios[current].status = 'failed'
-  result.failure ??= failureCode(error.message)
+  result.failure ??= focusOnly && /^focus-[a-z0-9-]{1,48}$/.test(error.message) ? error.message : failureCode(error.message)
   // Retain only file/line coordinates from our own witness, never native command arguments.
-  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/)
+  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report|focus-564)\.mjs:(\d+):\d+/)
   steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
   if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
+  if (focusOnly && Number.isSafeInteger(error.observedBeforeControlBytes)) {
+    result.observedBeforeControlBytes = error.observedBeforeControlBytes
+  }
   process.exitCode = 1
   // Cleanup can itself hang or be interrupted. Keep the primary failure and location.
   record(result.failure)

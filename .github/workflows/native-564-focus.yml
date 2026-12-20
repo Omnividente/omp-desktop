@@ -1,0 +1,83 @@
+name: One-shot PR 564 native focus witness with metadata preflight
+on:
+  push:
+    branches: [dot/proof-564-focus-r3]
+    paths: ['.github/workflows/native-564-focus.yml']
+permissions:
+  contents: read
+jobs:
+  windows-focus:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-564-focus-r3' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'f2da400bb7b0353009ac4d70776d575d163f18fe' && github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      SOURCE_BRANCH: dot/resume-with-reasoning-level
+      SOURCE_SHA: d55c24750ec8d2f990c9a3e75fd97f4462fbbbc4
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact proof and reviewed PR head without provider credentials
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor=f2da400bb7b0353009ac4d70776d575d163f18fe
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = 25badba4e98058518ffc19fa511687db81de8eba
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/focus-564.mjs' $'A\t.github/scripts/native-smoke/focus-564.test.mjs' $'M\t.github/scripts/native-smoke/host.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/workflows/native-564-focus.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # Bind executable proof inputs. The coordinator must verify the reviewed
+          # commit and workflow blob/tree out of band before its fast-forward.
+          sha256sum --strict -c <<'FOCUS564_SHA256'
+          e81f931353b8b9dfab5a526f1a0f4ff4d29c694f3d794c35a3e4d8d9efc38914  .github/scripts/native-smoke/focus-564.mjs
+          9956ef7914390d74a0d2dfa8267d418fb3002c911eea40d82d27f07a350752da  .github/scripts/native-smoke/focus-564.test.mjs
+          40627d1df2f0f0d116ff2bb8e4216df2d7b2f109da3578ee4a51804037f70840  .github/scripts/native-smoke/host.mjs
+          fddf863c2e645ba00ed259c6dc65f85c73e66815ed4a83ad880122f90e1ba089  .github/scripts/native-smoke/receiver.rs
+          0506257e53e4a545f24a0efd00b69914271d8c322b8af0dfe99f5e6911411d61  .github/scripts/native-smoke/run.mjs
+          FOCUS564_SHA256
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "refs/heads/$SOURCE_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = 91132929dd1dfcb4fad8a44c6da3bc5d294fc73a
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Prepare locked product and inert receiver (no bundles)
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          node --test .github/scripts/native-smoke/focus-564.test.mjs
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Exercise only the isolated focus-only path
+        shell: bash
+        timeout-minutes: 6
+        run: node .github/scripts/native-smoke/run.mjs --focus-564
+      - name: Keep only bounded result and diagnostics (no raw keys, profiles, or binaries)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr564-focus-windows
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-diagnostics/steps.json
+          if-no-files-found: warn
+          retention-days: 7
