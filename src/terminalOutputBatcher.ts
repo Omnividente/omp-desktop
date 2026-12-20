@@ -8,7 +8,7 @@ export interface TerminalOutputScheduler {
 }
 
 export interface TerminalOutputBatcher {
-  enqueue: (output: Uint8Array) => void
+  enqueue: (output: Uint8Array, immediate?: boolean) => void
   hasBufferedOutput: () => boolean
   flush: () => void
   dispose: () => void
@@ -69,7 +69,7 @@ export function createTerminalOutputBatcher(
     writePending()
   }
 
-  const enqueue = (output: Uint8Array) => {
+  const enqueue = (output: Uint8Array, immediate = false) => {
     if (disposed || output.length === 0) return
     if (timer === null && length === 0) {
       write(output)
@@ -79,7 +79,8 @@ export function createTerminalOutputBatcher(
 
     chunks.push(output)
     length += output.length
-    if (length >= maxBytes) {
+    // An interactive write drains older bytes first and starts a normal window.
+    if (immediate || length >= maxBytes) {
       clearTimer()
       writePending()
       scheduleWindow()

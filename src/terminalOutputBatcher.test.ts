@@ -68,6 +68,22 @@ describe("terminal output batching", () => {
     expect(Array.from(writes[1])).toEqual([2, 3, 4, 5])
   })
 
+  it("drains queued bytes with a reply and starts a full window for subsequent logs", () => {
+    const writes: number[][] = []
+    const clock = schedulerHarness()
+    const batcher = createTerminalOutputBatcher((buf) => writes.push([...buf]), clock.scheduler, 50)
+    batcher.enqueue(Uint8Array.of(1))
+    batcher.enqueue(Uint8Array.of(2))
+    clock.advance(40)
+    batcher.enqueue(Uint8Array.of(3), true)
+    batcher.enqueue(Uint8Array.of(4))
+    clock.advance(49)
+    expect(writes).toEqual([[1], [2, 3]])
+    clock.advance(1)
+    expect(writes).toEqual([[1], [2, 3], [4]])
+    batcher.dispose()
+  })
+
   it("drops only pending output after disposal", () => {
     const writes: Uint8Array[] = []
     const { scheduler, runNext } = schedulerHarness()
