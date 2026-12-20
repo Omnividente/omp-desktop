@@ -582,7 +582,7 @@ test("legacy collection leaves optional job and artifact head_branch unexamined"
 
 function promotionFixture(
   t,
-  { badTree = false, changeManifest = () => {}, chosenHarnessRef = approved } = {},
+  { badTree = false, changeManifest = () => {}, chosenHarnessRef = approved, target = 2 } = {},
 ) {
   const repositoryDirectory = mkdtempSync(join(tmpdir(), "omp-promotion-acceptance-"))
   t.after(() => rmSync(repositoryDirectory, { recursive: true, force: true }))
@@ -612,7 +612,7 @@ function promotionFixture(
   const harnessSha = git("rev-parse", "HEAD")
   const separate = ({ assets, ...identity }) => identity
   const baseline = release(1)
-  const candidate = release(2)
+  const candidate = release(target)
   const pin = join(repositoryDirectory, ".github", "production-acceptance")
   mkdirSync(pin)
   writeFileSync(
@@ -1063,8 +1063,8 @@ test("exact attempt-1 origin cannot reuse run-scoped approval after a newer run 
   assert(!f.calls.some(({ url }) => url === f.approvalsUrl || url === f.assetUrl))
 })
 
-function stableFixture(t) {
-  const f = promotionFixture(t)
+function stableFixture(t, options) {
+  const f = promotionFixture(t, options)
   const { expected: pins, routes, source, repositoryDirectory: dir } = f
   const p = `https://api.github.com/repos/${project}`
   const hName = harnessName
@@ -1261,6 +1261,75 @@ test("protected future Stable gate verifies the exact original and all five rece
   assert(f.reads.some(({ hostname }) => hostname === productionDeliveryHosts.step[0]))
 })
 
+// A competing writer can still land during the final approval and E2E reads.
+function duringFinalUpgrade(f, change) {
+  const jobs = `${api}/runs/7001/attempts/1/jobs?per_page=100&page=1`
+  const respond = f.routes.get(jobs)
+  let first = true
+  f.routes.set(jobs, async () => {
+    if (!first) await change()
+    first = false
+    return respond()
+  })
+}
+
+const latestUrl = `https://api.github.com/repos/${project}/releases/latest`
+for (const [winner, loser] of [[3, 2], [2, 3]]) {
+  test(`Stable v1.0.${winner} wins while v1.0.${loser} still has approval for v1.0.1`, async (t) => {
+    const first = stableFixture(t, { target: winner })
+    const stale = stableFixture(t, { target: loser })
+    let latest = first.source.baseline.release
+    for (const f of [first, stale]) f.routes.set(latestUrl, () => Response.json(latest))
+    duringFinalUpgrade(stale, async () => {
+      await first.promotion()
+      latest = { ...first.source.candidate.release, prerelease: false }
+    })
+    await assert.rejects(stale.promotion(), /Latest changed from the approved baseline/)
+    assert.deepEqual(first.patches, [first.env.EXPECTED_RELEASE_ID])
+    assert.deepEqual(stale.patches, [])
+  })
+}
+
+for (const target of [0, 1]) {
+  test(`Stable refuses non-advancing v1.0.${target} before provider access`, async (t) => {
+    const f = stableFixture(t, { target })
+    await assert.rejects(f.promotion(), /non-advancing target/)
+    assert.deepEqual(f.reads, [])
+    assert.deepEqual(f.patches, [])
+  })
+}
+
+test("Stable rejects a replacement asset under the same Latest release ID and tag", async (t) => {
+  const f = stableFixture(t)
+  duringFinalUpgrade(f, () => {
+    const asset = f.source.baseline.release.assets[0]
+    asset.id = 901
+    asset.url = `https://api.github.com/repos/${project}/releases/assets/${asset.id}`
+  })
+  await assert.rejects(f.promotion(), /Latest changed from the approved baseline/)
+  assert.deepEqual(f.patches, [])
+})
+
+test("Stable refuses a failed final Latest read without using a previous response", async (t) => {
+  const f = stableFixture(t)
+  duringFinalUpgrade(f, () => f.routes.set(latestUrl, () => new Response(null, { status: 503 })))
+  await assert.rejects(f.promotion())
+  assert.equal(f.reads.at(-1).href, latestUrl)
+  assert.deepEqual(f.patches, [])
+})
+
+test("Stable rejects a changed owner selection after receipt verification", async (t) => {
+  const f = stableFixture(t)
+  const approvals = `${api}/runs/${f.env.GITHUB_RUN_ID}/approvals`
+  f.routes.set(approvals, () => {
+    const response = Response.json([f.review])
+    f.review.comment = f.review.comment.replace(" I=51/2 ", " I=51/3 ")
+    return response
+  })
+  await assert.rejects(f.promotion(), /protected Stable approval changed/)
+  assert.deepEqual(f.patches, [])
+})
+
 test("a later manual upgrade cannot mask or replace the published upgrade", async (t) => {
   const f = stableFixture(t)
   const manual = {
@@ -1362,11 +1431,12 @@ test("the actual Stable Bash step invokes the real configured reader before its 
   writeFileSync(
     preload,
     `
-    import { readFileSync } from 'node:fs'
+    import { readFileSync, writeFileSync } from 'node:fs'
     const replies=JSON.parse(readFileSync(process.env.TEST_RESPONSES))
     globalThis.fetch=async (url, opts) => {
       const reply=replies[new URL(url).href]
       if (!reply || opts.method!=='GET') throw Error('unexpected network request')
+      writeFileSync(process.env.TEST_LAST_READ, new URL(url).pathname)
       return new Response(Buffer.from(reply.bytes,'base64'), {status:reply.status,headers:reply.headers})
     }
   `,
@@ -1438,12 +1508,13 @@ test("the actual Stable Bash step invokes the real configured reader before its 
     case "$1/$2" in
       api/--method)
         [ "$3" = PATCH ]
+        [ "$(cat "$TEST_LAST_READ")" = "/repos/Omnividente/omp-desktop/releases/latest" ]
         [ "$4" = "repos/Omnividente/omp-desktop/releases/$EXPECTED_RELEASE_ID" ]
         printf '%s\\n' "$*" >> "$TEST_PATCH"
         ;;
-      api/*/status) printf 'success\\n' ;;
-      api/*/releases/*) printf '{"id":%s,"body":"Original notes"}\n' "$EXPECTED_RELEASE_ID" ;;
-      release/download) ;;
+      api/*/status) echo status > "$TEST_LAST_READ"; printf 'success\\n' ;;
+      api/*/releases/*) echo release > "$TEST_LAST_READ"; printf '{"id":%s,"body":"Original notes"}\n' "$EXPECTED_RELEASE_ID" ;;
+      release/download) echo download > "$TEST_LAST_READ" ;;
       *) exit 88 ;;
     esac
   `,
@@ -1459,6 +1530,7 @@ test("the actual Stable Bash step invokes the real configured reader before its 
         PATH: `${bin}:${process.env.PATH}`,
         TEST_RESPONSES: responses,
         TEST_PATCH: patchPath,
+        TEST_LAST_READ: join(temp, "last-read"),
         NODE_OPTIONS: "--import " + pathToFileURL(preload).href,
       },
       encoding: "utf8",
