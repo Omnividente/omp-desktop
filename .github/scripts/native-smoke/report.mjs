@@ -4,7 +4,7 @@ import { readEvidence } from './evidence.mjs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { crc32, inflateSync } from 'node:zlib'
-import { regions, validScene } from './visual/regions.mjs'
+import { regions, validFrame, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
 const plans = { all, Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
@@ -138,7 +138,7 @@ function completeEvidence(result) {
 function cleanCapture(bytes, scene) {
   if (bytes.length < 45 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return
   const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20)
-  if (!width || !height || width > 2048 || height > 1400 || bytes[24] !== 8 || ![2, 6].includes(bytes[25]) ||
+  if (!validFrame(width, height) || bytes[24] !== 8 || ![2, 6].includes(bytes[25]) ||
       bytes[26] || bytes[27] || bytes[28] || (scene && (width !== scene.width || height !== scene.height))) return
   const pixels = [], chunks = [bytes.subarray(0, 8)]
   for (let offset = 8; offset + 12 <= bytes.length;) {
