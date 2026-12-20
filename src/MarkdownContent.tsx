@@ -97,6 +97,30 @@ function codeBody(token: Tokens.Code): string {
     : literal
 }
 
+// Marked tests each block against the entire remaining document. In WebKit even
+// failed matches can scan that suffix. Only reject impossible starts; let Marked
+// handle indentation, nested blocks and references in the original document.
+class MarkdownTokenizer extends marked.Tokenizer {
+  override hr(src: string) {
+    return " -*_".includes(src[0]) ? super.hr(src) : undefined
+  }
+
+  override blockquote(src: string) {
+    return src[0] === " " || src[0] === ">" ? super.blockquote(src) : undefined
+  }
+
+  override html(src: string) {
+    return src[0] === " " || src[0] === "<" ? super.html(src) : undefined
+  }
+
+  override lheading(src: string) {
+    // A Setext underline can follow multiple lines, but never a blank line.
+    const newline = src.indexOf("\n")
+    if (newline < 0 || src[newline + 1] === "\n") return undefined
+    return super.lheading(src)
+  }
+}
+
 /** Parse once per entry. Search, displayed-message copy and highlights share these leaves. */
 export function markdownContent(source: string, sourceMode = false): MarkdownDocument {
   const chunks: string[] = []
@@ -252,7 +276,9 @@ export function markdownContent(source: string, sourceMode = false): MarkdownDoc
     return nodes
   }
   try {
-    const nodes = sourceMode ? [leaf(source)] : blocks(marked.lexer(source, { gfm: true }))
+    const nodes = sourceMode
+      ? [leaf(source)]
+      : blocks(marked.lexer(source, { gfm: true, tokenizer: new MarkdownTokenizer() }))
     return { text: chunks.join(""), nodes, sourceMode }
   } catch {
     // One unreadable Markdown structure must not take down the reader or terminal.
