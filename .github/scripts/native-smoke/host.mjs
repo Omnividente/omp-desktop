@@ -148,7 +148,6 @@ async function attachWindows(app, port, base, stop) {
       }
     },
     text: text => send('Input.insertText', { text }),
-    clipboard: () => ps('Get-Clipboard -Raw'),
     async key(chord) {
       const key = chord === 'Control+Shift+F6' ? 'F6' : chord
       const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
@@ -215,7 +214,6 @@ async function attachLinux(driver, port, base, exe, stop) {
       if (/^[a-z]+$/.test(text)) x('type', '--', text)
       else await post(await element('document.activeElement') + '/value', { text })
     },
-    clipboard: () => command('/usr/bin/xclip', ['-selection', 'clipboard', '-out']),
     key(key) {
       const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
       requireThat(chord, 'unsupported-key')

@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
+import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
@@ -97,7 +98,7 @@ async function seed() {
     lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
     desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
   for (const [title, text] of [
-    ['Cobalt report', '## Native report\n\n```js\nconst count = 42;\n```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
+    ['Cobalt report', '## Native report\n\n```js\n' + codeBlock + '```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
     ['Amber notes', 'Unrelated saved text'],
   ]) {
     const timestamp = new Date().toISOString(), id = randomUUID()
@@ -190,15 +191,16 @@ async function markdown() {
   if (await host.evaluate(`${query(mode)}.getAttribute('aria-pressed') === 'false'`)) await click(mode)
   await wait('markdown-structure', `(() => {
     const md = document.querySelector('.transcript-entry .markdown-content')
-    return ${query(mode)}.getAttribute('aria-pressed') === 'true' && md?.querySelector('h2')?.textContent.trim() === 'Native report' &&
-      md.querySelector('pre code')?.textContent.trim() === 'const count = 42;' &&
-      [...md.querySelectorAll('table th,table td')].map(e => e.textContent.trim()).join('|') === 'Name|Count|Pear|42' &&
+    return ${query(mode)}.getAttribute('aria-pressed') === 'true' && md?.querySelector('h2')?.textContent === 'Native report' &&
+      md.querySelectorAll('.markdown-code-block pre code').length === 1 &&
+      [...md.querySelectorAll('table th,table td')].map(e => e.textContent).join('|') === 'Name\\t|Count\\n|Pear\\t|42' &&
       ['h2','pre code','table'].every(css => md.querySelector(css).getClientRects().length > 0)
   })()`)
+  requireThat(matchesCode(await host.evaluate(`${query('.transcript-entry .markdown-content .markdown-code-block pre code')}.textContent`)), 'dom-code')
   const copy = '.transcript-entry .markdown-code-block .markdown-copy-button[aria-label="Copy block"]'
   await click(copy)
   await wait('copy-confirmed', `${query(copy + ' [role=status]')}.textContent === 'Copied'`)
-  requireThat(host.clipboard() === 'const count = 42;', 'clipboard-code')
+  requireThat(clipboardMatches(), 'clipboard-code')
   await capture('markdown')
   return { heading: true, fencedCode: true, table: true, clipboard: true }
 }
