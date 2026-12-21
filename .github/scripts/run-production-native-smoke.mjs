@@ -19,7 +19,7 @@ import {
 } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { readPinnedInstaller } from "./production-smoke-guards.mjs"
+import { normalAppImageHost, readPinnedInstaller } from "./production-smoke-guards.mjs"
 import { productionSmokeIdentity } from "./future-smoke-run.mjs"
 import { verifyFutureProbeBinary } from "./future-smoke-probe.mjs"
 
@@ -1024,6 +1024,13 @@ async function main() {
   )
   assert(await absent(work))
   assert(same(await realpath(evidence), evidence))
+  if (mode === "normal") {
+    stage = "normal-appimage-host"
+    const release = await readFile("/etc/os-release", "utf8").catch(() => "")
+    result.linuxHost = normalAppImageHost(release, process.arch)
+    assert(result.linuxHost.admitted, "Normal AppImage requires Ubuntu 22.04 x64")
+    stage = "admission"
+  }
   await mkdir(work)
   assert(same(await realpath(work), work))
   env = cleanEnvironment()
