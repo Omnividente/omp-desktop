@@ -1,11 +1,16 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { Session } from "node:inspector/promises"
 import test from "node:test"
 import {
   BASE_IDENTITY,
   callWebviewFunction,
+  normalAppImageHost,
   readPinnedInstaller,
   TARGET_TAG,
   TARGET_VERSION,
@@ -128,4 +133,79 @@ test("rejects an evaluation exception instead of treating it as an observation",
     ),
     /Native WebView evaluation failed/,
   )
+})
+
+test("admits only unambiguous Jammy x64 facts, without interpreting shell text", () => {
+  const expected = { id: "ubuntu", versionId: "22.04", arch: "x64", admitted: true }
+  for (const quote of ["", "'", '"']) {
+    const source = `# ID=not-used\r\nID=${quote}ubuntu${quote}\r\nVERSION_ID=${quote}22.04${quote}\r\nID_LIKE=debian`
+    assert.deepEqual(normalAppImageHost(source, "x64"), expected)
+  }
+  const jammy = 'ID=ubuntu\nVERSION_ID="22.04"'
+  for (const source of [
+    "",
+    "ID=ubuntu",
+    "ID_LIKE=ubuntu\nVERSION_ID=22.04",
+    "ID=debian\nVERSION_ID=22.04",
+    "ID=ubuntu\nVERSION_ID=24.04",
+    jammy + "\nID=ubuntu",
+    'VERSION_ID="22.04"\n' + jammy,
+    jammy + "\nID =debian",
+    'NAME="incomplete\n' + jammy,
+    'ID="ubuntu\nVERSION_ID=22.04',
+    "ID=$(echo ubuntu)\nVERSION_ID=22.04",
+    "ID=ubuntu\nVERSION_ID=22.04-extra",
+  ]) {
+    assert.equal(normalAppImageHost(source, "x64").admitted, false)
+  }
+  assert.equal(normalAppImageHost(jammy, "arm64").admitted, false)
+  const unsafe = normalAppImageHost(`ID=ubuntu\nVERSION_ID="${"private".repeat(100)}"`, "bad/arch")
+  assert.deepEqual(unsafe, { id: "ubuntu", versionId: null, arch: null, admitted: false })
+})
+
+// Use the shipped CLI entry, the actual OS file and no assets/token. Receipt lookup
+// is the stopping point for admitted hosts; nothing is available to install or run.
+test("normal AppImage checks the actual host before setup; updater still reaches receipt", async (t) => {
+  if (!["linux", "win32"].includes(process.platform)) return t.skip("No production scenario here")
+  const temp = await realpath(await mkdtemp(join(tmpdir(), "omp-appimage-host-")))
+  t.after(() => rm(temp, { recursive: true, force: true }))
+  for (const mode of process.platform === "win32" ? ["updater"] : ["normal", "updater"]) {
+    const evidence = join(temp, mode)
+    const work = join(temp, mode + "-scenario")
+    await mkdir(evidence)
+    const script = fileURLToPath(new URL("./run-production-native-smoke.mjs", import.meta.url))
+    const run = spawnSync(process.execPath, [script], {
+      env: {
+        ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+        GITHUB_ACTIONS: "true",
+        RUNNER_ENVIRONMENT: "github-hosted",
+        RUNNER_TEMP: temp,
+        GITHUB_SHA: "a".repeat(40),
+        PRODUCTION_HARNESS_SHA: "a".repeat(40),
+        PRODUCTION_NATIVE_MODE: mode,
+        PRODUCTION_SMOKE_WORK_DIR: work,
+        PRODUCTION_EVIDENCE_DIR: evidence,
+      },
+      timeout: 10000,
+    })
+    assert.ifError(run.error)
+    assert.equal(run.status, 1)
+    const proof = JSON.parse(
+      await readFile(join(evidence, "production-native-result.json"), "utf8"),
+    )
+    let stage = "receipt"
+    if (mode === "normal") {
+      const release = await readFile("/etc/os-release", "utf8").catch(() => "")
+      const host = normalAppImageHost(release, process.arch)
+      assert.deepEqual(proof.linuxHost, host)
+      if (!host.admitted) {
+        stage = "normal-appimage-host"
+        await assert.rejects(readdir(work), { code: "ENOENT" })
+      }
+    } else assert.equal(Object.hasOwn(proof, "linuxHost"), false)
+    assert.equal(proof.status, "FAIL")
+    assert.equal(proof.failure.stage, stage)
+    assert.deepEqual(proof.launches, [])
+    assert.deepEqual(proof.installers, [])
+  }
 })

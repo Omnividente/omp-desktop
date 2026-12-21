@@ -242,6 +242,17 @@ for (let index = 0; index < roles.length; index++) {
   })
 }
 
+test("normal AppImage host facts do not change either promotion receipt format", () => {
+  const { env, records, nativeFile } = fixture(2)
+  const enriched = structuredClone(records)
+  enriched[nativeFile].linuxHost = { id: "ubuntu", versionId: "22.04", arch: "x64", admitted: true }
+  for (const mode of ["legacy-v1", "future-v2"])
+    assert.deepEqual(
+      productionReceipt(env, encode(enriched), mode),
+      productionReceipt(env, encode(records), mode),
+    )
+})
+
 function checkReceiptFormat(mode, schemaVersion) {
   const names = [
     "Production normal NSIS clean startup/state (Windows Server 2022)",
