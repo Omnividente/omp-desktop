@@ -1,0 +1,147 @@
+name: Windows optimized Settings verification for 559
+on:
+  push:
+    branches: [dot/proof-559-opt-settings]
+    paths: [.github/workflows/proof-559-opt-settings.yml]
+permissions: { contents: read }
+concurrency:
+  group: proof-559-optimized-settings-9e237ff8
+  cancel-in-progress: false
+jobs:
+  optimized-settings:
+    if: >-
+      github.server_url == 'https://github.com' &&
+      github.repository == 'Omnividente/omp-desktop' &&
+      github.ref == 'refs/heads/dot/proof-559-opt-settings' &&
+      github.event_name == 'push' &&
+      toJSON(github.event.created) == 'false' && toJSON(github.event.deleted) == 'false' &&
+      toJSON(github.event.forced) == 'false' &&
+      github.event.before == '684a14354720606d0fa5b8bbf059994dded3db3e' &&
+      github.event.after == github.sha &&
+      github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 65
+    env:
+      BASE: 684a14354720606d0fa5b8bbf059994dded3db3e
+      BASE_TREE: 04e5c8ada00ef4745d8192e09a05d1507ed99705
+      HEAD559: 050e04a41c99c1d60b946800f4be680604af3062
+      SOURCE_SHA: 9e237ff8555781a323a4e5a490a246bbc7a18021
+      PRODUCT_TREE: a89e421493efa0881934e15daac1ef932577e21f
+      LOCK_BLOB: 9678fd335cd093c6175af88687857fd9eb8542de
+      SOURCE_BRANCH: refs/pull/559/merge
+      EVENT_BEFORE: ${{ github.event.before }}
+      EVENT_AFTER: ${{ github.event.after }}
+      SCENARIO: Settings
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '3'
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'false'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Require hosted Windows and exact push before checkout
+        shell: bash
+        env:
+          PUSH_FLAGS: ${{ format('{0}/{1}/{2}', toJSON(github.event.created), toJSON(github.event.deleted), toJSON(github.event.forced)) }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_ACTIONS/$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" == true/github-hosted/Windows/X64 ]]
+          [[ "$GITHUB_SERVER_URL/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" == https://github.com/push/1 ]]
+          [[ "$PUSH_FLAGS" == false/false/false ]]
+          [[ "$EVENT_BEFORE" == "$BASE" && "$EVENT_AFTER" == "$GITHUB_SHA" && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_BRANCH/$SCENARIO" == refs/pull/559/merge/Settings ]]
+          [[ "$GITHUB_REPOSITORY/$GITHUB_REF" == Omnividente/omp-desktop/refs/heads/dot/proof-559-opt-settings ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "Omnividente/omp-desktop/.github/workflows/proof-559-opt-settings.yml@$GITHUB_REF" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          github-server-url: https://github.com
+          persist-credentials: false
+      - id: admit
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EVENT_AFTER" && "$(git show -s --format=%P HEAD)" == "$BASE" ]]
+          [[ "$(git rev-parse "$BASE^{tree}")" == "$BASE_TREE" ]]
+          [[ "$(git diff --no-renames --name-status "$BASE" HEAD)" == $'A\t.github/workflows/proof-559-opt-settings.yml' ]]
+          [[ "$(git ls-tree HEAD -- .github/workflows/proof-559-opt-settings.yml)" == "100644 blob "* ]]
+          remote=$(git remote get-url origin)
+          [[ "$remote" == https://github.com/Omnividente/omp-desktop || "$remote" == https://github.com/Omnividente/omp-desktop.git ]]
+          git fetch --no-tags --depth=2 origin refs/heads/main:refs/check/base \
+            "$GITHUB_REF:refs/check/witness" refs/pull/559/head:refs/check/pr refs/pull/559/merge:refs/check/merge
+          [[ "$(git rev-parse refs/check/base)" == "$BASE" && "$(git rev-parse refs/check/witness)" == "$EVENT_AFTER" ]]
+          [[ "$(git rev-parse refs/check/pr)" == "$HEAD559" && "$(git rev-parse refs/check/merge)" == "$SOURCE_SHA" ]]
+          [[ "$(git show -s --format=%P "$SOURCE_SHA")" == "$BASE $HEAD559" && "$(git rev-parse "$SOURCE_SHA^{tree}")" == "$PRODUCT_TREE" ]]
+          [[ "$(git diff --no-renames --name-status "$BASE" "$SOURCE_SHA")" == $'M\tsrc-tauri/Cargo.lock' ]]
+          [[ "$(git rev-parse "$SOURCE_SHA:src-tauri/Cargo.lock")" == "$LOCK_BLOB" ]]
+          [[ "$(git rev-parse HEAD:.github/scripts/native-smoke/run.mjs)" == d64cdd288dd6dd6124d02b77f503e24cc4d48ee7 ]]
+          git worktree add --detach product "$SOURCE_SHA"
+          [[ "$(git -C product rev-parse HEAD)" == "$SOURCE_SHA" && -z "$(git -C product status --porcelain)" && ! -e product/src-tauri/target ]]
+          mkdir "$RUNNER_TEMP/native-evidence" "$RUNNER_TEMP/native-diagnostics"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: '22.22.2', package-manager-cache: false }
+      - id: build
+        shell: bash
+        timeout-minutes: 52
+        run: |
+          set -euo pipefail
+          rustc +stable -Vv
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --release --locked --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target --bin omp-desktop --features tauri/custom-protocol
+          git diff --exit-code HEAD --
+          exe=src-tauri/target/release/omp-desktop.exe
+          test -s "$exe"
+          digest=$(sha256sum "$exe" | cut -d' ' -f1)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "binary=$digest" >> "$GITHUB_OUTPUT"
+      - id: exercise
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process'
+          import {writeFileSync} from 'node:fs'
+          const path='.github/scripts/native-smoke/'
+          const source=execFileSync('git',['cat-file','blob','d64cdd288dd6dd6124d02b77f503e24cc4d48ee7'],{encoding:'utf8'})
+          const start=source.indexOf('const local = '), end=source.indexOf('const temp = await realpath')
+          const old="const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' : 'omp-desktop'))"
+          if (!(start>0 && end>start && source.split(old).length===2)) throw Error('witness-preimage')
+          const guard=[
+            "const local = false",
+            "requireThat(windows && process.argv.length === 2 && env.GITHUB_ACTIONS === 'true' &&",
+            "  env.GITHUB_SERVER_URL === 'https://github.com' && env.GITHUB_EVENT_NAME === 'push' &&",
+            "  env.GITHUB_REF === 'refs/heads/dot/proof-559-opt-settings' &&",
+            "  env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&",
+            "  env.RUNNER_OS === 'Windows' && env.RUNNER_ARCH === 'X64' && env.GITHUB_RUN_ATTEMPT === '1' &&",
+            "  env.EVENT_BEFORE === '684a14354720606d0fa5b8bbf059994dded3db3e' &&",
+            "  /^[a-f0-9]{40}$/.test(env.EVENT_AFTER) && env.EVENT_AFTER === env.GITHUB_SHA && env.SCENARIO === 'Settings' &&",
+            "  env.SOURCE_SHA === '9e237ff8555781a323a4e5a490a246bbc7a18021' && env.SOURCE_BRANCH === 'refs/pull/559/merge', 'hosted-only')",
+            "",
+          ].join('\n')
+          const source559=source.slice(0,start)+guard+source.slice(end).replace(old,"const exe = await realpath(join(targetDir, 'release', 'omp-desktop.exe'))")
+          writeFileSync(path+'run-optimized559.mjs',source559,{flag:'wx'})
+          JS
+          node .github/scripts/native-smoke/run-optimized559.mjs
+      - if: always() && steps.admit.outcome == 'success'
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.exercise.outcome }}
+          EXPECTED_BINARY: ${{ steps.build.outputs.binary }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import {finalize} from './.github/scripts/native-smoke/report.mjs'
+          import {createHash} from 'node:crypto'
+          import {createReadStream} from 'node:fs'
+          const e=process.env, result=finalize(e,e.OUTCOME)
+          if (result.status!=='passed') throw Error(result.failure)
+          const h=createHash('sha256')
+          for await (const chunk of createReadStream('product/src-tauri/target/release/omp-desktop.exe')) h.update(chunk)
+          if (h.digest('hex')!==e.EXPECTED_BINARY || result.binarySha256!==e.EXPECTED_BINARY ||
+              result.engine!=='WebView2' || result.scenarios.Settings?.restarted!==true ||
+              result.scenarios.Settings.completedAnswersExpandFill!==true) throw Error('wrong-optimized-receipt')
+          console.log(JSON.stringify({base:e.BASE, baseTree:e.BASE_TREE, head:e.HEAD559, tree:e.PRODUCT_TREE, lock:e.LOCK_BLOB,
+            build:'cargo release opt=3 custom-protocol; no bundle',notTested:['second-instance handoff','PTY','updater','real OMP'],...result},null,2))
+          JS
