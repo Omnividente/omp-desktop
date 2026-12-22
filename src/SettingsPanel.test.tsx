@@ -3666,6 +3666,65 @@ describe("SettingsPanel configuration generations", () => {
     expect(saveSettingsBundleMock.mock.lastCall![0].update).not.toHaveProperty("providerEnv")
   })
 
+  it.each([
+    { choices: ["global", "project"], current: "global", selected: "project" },
+    { choices: ["global", "project", "session"], current: "project", selected: "session" },
+  ])(
+    "saves only the advertised /models role storage policy: $selected",
+    async ({ choices, current, selected }) => {
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        operationalSettings: [
+          {
+            key: "modelRoleStorage",
+            type: "enum",
+            category: "agent",
+            value: current,
+            choices,
+            description: "",
+          },
+        ],
+      }
+      await renderPanel(runtime, { ...settings, language: "ru" }, false, snapshot)
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-operations")!.click())
+      const field = container.querySelector<HTMLSelectElement>("#operation-modelRoleStorage")!
+      expect(field.labels![0].textContent).toContain("/models")
+      const help = container.querySelector("#operation-modelRoleStorage-description")!.textContent
+      expect(help?.includes("переключение пресета не меняет стартовый пресет")).toBe(
+        choices.includes("session"),
+      )
+      expect(field.value).toBe(current)
+      expect([...field.options].map((o) => o.value)).toEqual(choices)
+      expect([...field.options].find((o) => o.value === "project")?.text).toBe(
+        "Выбирать проект или профиль",
+      )
+      expect(
+        container.querySelector("#operation-modelRoleStorage-description")?.textContent,
+      ).toContain("не меняет модель открытой сессии")
+      expect(
+        container.querySelector<HTMLButtonElement>(".settings-actions .primary")!.disabled,
+      ).toBe(true)
+      changeField("#operation-modelRoleStorage", selected)
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+      saveSettingsBundleMock.mockResolvedValueOnce(saveResult(snapshot))
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>(".settings-actions .primary")!.click(),
+      )
+      const updated = saveSettingsBundleMock.mock.lastCall![0].ompConfig
+      expect(updated.operationalChanges).toEqual({
+        modelRoleStorage: { expectedValue: current, value: selected, reset: false },
+      })
+      expect(updated.roles).toEqual({})
+    },
+  )
+
+  it("does not offer /models role storage on a runtime without that setting", async () => {
+    await renderPanel(runtime, settings, false, { ...ompConfig, operationalSettings: [] })
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-operations")!.click())
+    expect(container.querySelector("#operation-modelRoleStorage")).toBeNull()
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
   it("finds localized OMP input confirmations and only saves the chosen control", async () => {
     const snapshot: OmpConfigSnapshot = {
       ...ompConfig,
