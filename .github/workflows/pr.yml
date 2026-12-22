@@ -180,6 +180,13 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # --locked accepts reordered entries, but the production probe requires identical bytes.
+      - name: Check that Cargo preserves the committed lockfile
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          cargo tree --offline --depth 0 --features updater-e2e
+          git diff --exit-code HEAD -- Cargo.lock
       - name: Test Rust
         working-directory: src-tauri
         run: cargo test --locked
