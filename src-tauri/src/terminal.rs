@@ -5886,6 +5886,7 @@ fn close_saved_terminal_in_state(
     terminals: &TerminalState,
     timeout: Duration,
 ) -> Result<SavedTerminalClose, String> {
+    let mut stop_error = None;
     let (exit_waiter, writer) = {
         let mut processes = lock_processes(terminals);
         let process = processes
@@ -5904,13 +5905,23 @@ fn close_saved_terminal_in_state(
                 .killer
                 .as_mut()
                 .ok_or_else(|| "Процесс OMP нельзя остановить".to_owned())?;
-            killer
-                .kill()
-                .map_err(|error| format!("Не удалось остановить процесс OMP: {error}"))?;
-            process.saved_stop_requested = true;
-            process.exit_pending = true;
+            // TerminateProcess can fail with access denied if the child has
+            // already exited. Let the waiter resolve the race before reporting it.
+            if let Err(error) = killer.kill() {
+                stop_error = Some(error);
+            } else {
+                process.saved_stop_requested = true;
+                process.exit_pending = true;
+            }
         }
-        (process.exit_waiter.take(), process.writer.clone())
+        (
+            process.exit_waiter.take(),
+            process
+                .writer
+                .as_ref()
+                .filter(|_| stop_error.is_none())
+                .cloned(),
+        )
     };
     if let Some(writer) = writer {
         writer.close();
@@ -5925,6 +5936,9 @@ fn close_saved_terminal_in_state(
     if !process.exited {
         // A timeout is not permission to drop a still-tracked process/lease.
         process.exit_waiter = Some(exit_waiter);
+        if let Some(error) = stop_error {
+            return Err(format!("Не удалось остановить процесс OMP: {error}"));
+        }
         return Err("Завершение процесса OMP не подтверждено".to_owned());
     }
     // An already finalized wait error can be dismissed like an ordinary close,
@@ -6360,6 +6374,32 @@ fn release_terminal_io_after_wait(
     true
 }
 
+fn record_child_wait(
+    process: &mut TerminalProcess,
+    status: &std::io::Result<portable_pty::ExitStatus>,
+) {
+    process.wait_returned = true;
+    // Sending SIGHUP to a zombie can succeed. Only suppress a failure when
+    // the observed status matches the termination used by our PTY backend.
+    if process.saved_stop_requested {
+        process.saved_stop_requested = status.as_ref().is_ok_and(|status| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                let hangup = portable_pty::ExitStatus::from(std::process::ExitStatus::from_raw(
+                    libc::SIGHUP,
+                ));
+                status.signal() == hangup.signal()
+            }
+            #[cfg(windows)]
+            {
+                // WinChildKiller calls TerminateProcess(handle, 1).
+                status.exit_code() == 1
+            }
+        });
+    }
+}
+
 fn spawn_waiter<F>(
     app: AppHandle,
     terminal_id: String,
@@ -6379,7 +6419,7 @@ where
                 .get_mut(&terminal_id)
                 .filter(|process| Arc::ptr_eq(&process.output, &exit_signal.output))
             {
-                process.wait_returned = true;
+                record_child_wait(process, &status);
             }
             let wait_failed = status.is_err();
             let event = terminal_child_exit_event(&terminal_id, status);
@@ -11362,13 +11402,17 @@ mod tests {
             .is_some());
         assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_err());
 
-        let confirmed = PtyExitEvent {
-            terminal_id: id.to_owned(),
-            exit_code: Some(1),
-            success: false,
-            error: None,
-            output_truncated: false,
+        #[cfg(unix)]
+        let status = {
+            use std::os::unix::process::ExitStatusExt;
+            Ok(portable_pty::ExitStatus::from(
+                std::process::ExitStatus::from_raw(libc::SIGHUP),
+            ))
         };
+        #[cfg(windows)]
+        let status = Ok(portable_pty::ExitStatus::with_exit_code(1));
+        super::record_child_wait(lock_processes(&state).get_mut(id).unwrap(), &status);
+        let confirmed = super::terminal_child_exit_event(id, status);
         assert!(super::finalize_terminal_exit_in_state(
             &state, id, &output, &confirmed
         ));
@@ -11379,6 +11423,65 @@ mod tests {
         assert!(lock_processes(&state).get(id).is_none());
         assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saved_terminal_close_preserves_a_racing_exit_even_after_kill_succeeds() {
+        let state = TerminalState::default();
+        let id = "exited-during-stop";
+        let mut process = terminal_process(None, None);
+        process.saved_stop_requested = true;
+        let output = process.output.clone();
+        let status = Ok(portable_pty::ExitStatus::with_exit_code(7));
+        super::record_child_wait(&mut process, &status);
+        lock_processes(&state).insert(id.to_owned(), process);
+        let event = super::terminal_child_exit_event(id, status);
+        assert!(super::finalize_terminal_exit_in_state(
+            &state, id, &output, &event
+        ));
+        let result = super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap();
+        assert_eq!(result.independent_failure.unwrap().exit_code, Some(7));
+    }
+
+    #[test]
+    fn saved_terminal_close_waits_for_a_racing_exit_after_kill_fails() {
+        #[derive(Debug)]
+        struct AlreadyExited(mpsc::Sender<()>);
+        impl portable_pty::ChildKiller for AlreadyExited {
+            fn kill(&mut self) -> std::io::Result<()> {
+                self.0.send(()).unwrap();
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+                Box::new(Self(self.0.clone()))
+            }
+        }
+        let state = TerminalState::default();
+        let id = "exited-before-kill";
+        let mut process = terminal_process(None, None);
+        let output = process.output.clone();
+        let (stop, attempted) = mpsc::channel();
+        let (done, waiter) = mpsc::channel();
+        process.killer = Some(Box::new(AlreadyExited(stop)));
+        process.exit_waiter = Some(waiter);
+        lock_processes(&state).insert(id.to_owned(), process);
+        std::thread::scope(|scope| {
+            let terminals = &state;
+            scope.spawn(move || {
+                attempted.recv_timeout(Duration::from_secs(3)).unwrap();
+                let event = super::terminal_child_exit_event(
+                    id,
+                    Ok(portable_pty::ExitStatus::with_exit_code(1)),
+                );
+                assert!(super::finalize_terminal_exit_in_state(
+                    terminals, id, &output, &event
+                ));
+                done.send(()).unwrap();
+            });
+            let result =
+                super::close_saved_terminal_in_state(id, &state, Duration::from_secs(3)).unwrap();
+            assert_eq!(result.independent_failure.unwrap().exit_code, Some(1));
+        });
     }
 
     #[test]

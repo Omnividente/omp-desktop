@@ -2466,6 +2466,32 @@ fn transcript_page_message(value: &Value, row_offset: usize) -> Option<Transcrip
     })
 }
 
+// Keep the scanner's spelling of an aliased root across ordinary and scoped
+// reads, without accepting aliases inside the root or changing the file we open.
+fn preserve_transcript_root_alias(
+    session: &mut SessionSummary,
+    requested: &str,
+    session_root: &Path,
+    path: &Path,
+) {
+    if requested == session.file_path {
+        return;
+    }
+    let Ok(relative) = Path::new(requested).strip_prefix(session_root) else {
+        return;
+    };
+    if relative
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+        && session_root
+            .canonicalize()
+            .map(normalize_windows_verbatim_path)
+            .is_ok_and(|root| root.join(relative) == path)
+    {
+        requested.clone_into(&mut session.file_path);
+    }
+}
+
 fn read_session_transcript_with_filter(
     path: &str,
     session_root: &Path,
@@ -2474,10 +2500,11 @@ fn read_session_transcript_with_filter(
     entry_filter: TranscriptEntryFilter,
     anchor: Option<&ProjectDialogueAnchor>,
 ) -> Result<SessionTranscript, String> {
-    let requested = Path::new(path);
-    let path = validated_session_file(path, session_root)?;
-    let session = parse_session(&path)?
+    let requested = path;
+    let path = validated_session_file(requested, session_root)?;
+    let mut session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
+    preserve_transcript_root_alias(&mut session, requested, session_root, &path);
     let (regions, source_binding) = if entry_filter == TranscriptEntryFilter::All {
         read_transcript_with_source_binding(&path, prefix_limit, tail_limit, &session)?
     } else {
@@ -2487,22 +2514,6 @@ fn read_session_transcript_with_filter(
         )
     };
     let mut result = assemble_session_transcript(&path, session, regions, entry_filter, anchor);
-    // Keep the scanner's spelling of an aliased root for saved tabs. Only the
-    // root may be an alias: all file access and identity checks use the real path.
-    if requested != path {
-        if let Ok(relative) = requested.strip_prefix(session_root) {
-            if relative
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-                && session_root
-                    .canonicalize()
-                    .map(normalize_windows_verbatim_path)
-                    .is_ok_and(|root| root.join(relative) == path)
-            {
-                result.session.file_path = requested.to_string_lossy().into_owned();
-            }
-        }
-    }
     result.source_identity_verified =
         source_binding && result.malformed_records == 0 && !result.incomplete_last_record;
     Ok(result)
@@ -2532,7 +2543,8 @@ fn read_scoped_session_transcript_with_limits(
     use crate::{models::ScopedTranscriptView, saved_branch};
     let path = validated_session_file(&expected.file_path, session_root)?;
     let unavailable = || "Could not verify the selected session snapshot".to_owned();
-    let session = parse_session(&path)?.ok_or_else(unavailable)?;
+    let mut session = parse_session(&path)?.ok_or_else(unavailable)?;
+    preserve_transcript_root_alias(&mut session, &expected.file_path, session_root, &path);
     if expected.file_path != session.file_path
         || expected.id != session.id
         || expected.cwd != session.cwd
@@ -7416,7 +7428,16 @@ mod tests {
         let alias = root.join("alias");
         fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &alias).unwrap();
-        fs::write(real.join("test.jsonl"), b"{\"type\":\"session\",\"id\":\"test\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-12-01T10:00:00Z\"}\n").unwrap();
+        fs::write(real.join("test.jsonl"), concat!(
+            r#"{"type":"session","version":3,"id":"test","cwd":"/tmp/project","timestamp":"2026-12-01T10:00:00Z"}"#,
+            "\n",
+            r#"{"type":"message","id":"first","parentId":null,"message":{"role":"user","content":"first"}}"#,
+            "\n",
+            r#"{"type":"message","id":"old","parentId":"first","message":{"role":"assistant","content":"old"}}"#,
+            "\n",
+            r#"{"type":"message","id":"current","parentId":"first","message":{"role":"assistant","content":"current"}}"#,
+            "\n",
+        )).unwrap();
         let scan = super::scan_sessions(&alias).unwrap();
         let session = &scan.sessions[0];
         let transcript =
@@ -7428,6 +7449,35 @@ mod tests {
         );
         assert_eq!(session.file_path, transcript.session.file_path);
         assert_eq!(session.id, transcript.session.id);
+        use crate::models::{SavedBranchIdentity, ScopedTranscriptView};
+        let mut expected = SavedBranchIdentity {
+            file_path: transcript.session.file_path,
+            id: transcript.session.id,
+            cwd: transcript.session.cwd,
+            created_at: transcript.session.created_at,
+        };
+        for view in [
+            ScopedTranscriptView::SavedBranch,
+            ScopedTranscriptView::Ordinary,
+        ] {
+            let ordinary = view == ScopedTranscriptView::Ordinary;
+            let scoped = super::read_scoped_session_transcript(&expected, view, &alias)
+                .unwrap()
+                .unwrap();
+            assert_eq!(scoped.session.file_path, session.file_path);
+            assert!(scoped.entries.iter().any(|entry| entry.id == "current"));
+            assert_eq!(
+                scoped.entries.iter().any(|entry| entry.id == "old"),
+                ordinary
+            );
+        }
+        expected.id.push_str("-other");
+        assert!(super::read_scoped_session_transcript(
+            &expected,
+            ScopedTranscriptView::SavedBranch,
+            &alias
+        )
+        .is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
