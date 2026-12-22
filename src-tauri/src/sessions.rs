@@ -2474,6 +2474,7 @@ fn read_session_transcript_with_filter(
     entry_filter: TranscriptEntryFilter,
     anchor: Option<&ProjectDialogueAnchor>,
 ) -> Result<SessionTranscript, String> {
+    let requested = Path::new(path);
     let path = validated_session_file(path, session_root)?;
     let session = parse_session(&path)?
         .ok_or_else(|| format!("Не удалось найти session header в {}", path.display()))?;
@@ -2486,6 +2487,22 @@ fn read_session_transcript_with_filter(
         )
     };
     let mut result = assemble_session_transcript(&path, session, regions, entry_filter, anchor);
+    // Keep the scanner's spelling of an aliased root for saved tabs. Only the
+    // root may be an alias: all file access and identity checks use the real path.
+    if requested != path {
+        if let Ok(relative) = requested.strip_prefix(session_root) {
+            if relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+                && session_root
+                    .canonicalize()
+                    .map(normalize_windows_verbatim_path)
+                    .is_ok_and(|root| root.join(relative) == path)
+            {
+                result.session.file_path = requested.to_string_lossy().into_owned();
+            }
+        }
+    }
     result.source_identity_verified =
         source_binding && result.malformed_records == 0 && !result.incomplete_last_record;
     Ok(result)
@@ -5183,17 +5200,6 @@ fn scan_sessions_with_mode(root: &Path, recover_history: bool) -> Result<Session
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    // Use the same path identity as validated_session_file, including aliased roots.
-    let canonical_root = root
-        .canonicalize()
-        .map(normalize_windows_verbatim_path)
-        .map_err(|error| {
-            format!(
-                "Не удалось открыть папку сессий {}: {error}",
-                root.display()
-            )
-        })?;
-    let root = canonical_root.as_path();
     let mut scan = SessionScan::default();
     let mut blocked = HashSet::new();
     if recover_history {
@@ -7416,6 +7422,10 @@ mod tests {
         let transcript =
             super::read_session_transcript_with_limits(&session.file_path, &alias, 4096, 4096)
                 .unwrap();
+        assert_eq!(
+            session.file_path,
+            alias.join("test.jsonl").to_string_lossy()
+        );
         assert_eq!(session.file_path, transcript.session.file_path);
         assert_eq!(session.id, transcript.session.id);
         fs::remove_dir_all(root).unwrap();

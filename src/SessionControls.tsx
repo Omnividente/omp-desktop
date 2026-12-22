@@ -275,6 +275,16 @@ export function SessionControls({
       }
     }
   }
+  const resumeRequest = tab.selection?.requested
+  if (!requested && resumeRequest && tab.requiresLiveSelection && thinkingUnconfirmed) {
+    startupMessage = t(lang, "projectLaunchPresetRequested").replace(
+      "{model}",
+      () => resumeRequest.selector,
+    )
+    if (resumeRequest.thinkingLevel)
+      startupMessage += ` · ${thinkingLevelLabel(lang, resumeRequest.thinkingLevel)}`
+    requestedPairPending = true
+  }
   const startupPending =
     scopedUnconfirmed &&
     (tab.selection?.phase === "waiting" || tab.selection?.phase === "fresh") &&

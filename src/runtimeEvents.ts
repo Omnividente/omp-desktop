@@ -123,6 +123,22 @@ export function selectorFollows(event: PtyRuntimeEvent, through?: number, genera
   )
 }
 
+// A level is not evidence of a model. Keep the display hint separate from
+// the live fields used to calculate relative terminal commands.
+export function selectionAfterReceipt(
+  previous: TerminalTab["selection"],
+  receipt: NonNullable<TerminalTab["selection"]>,
+  model: string | null | undefined,
+  hasLevel: boolean,
+): NonNullable<TerminalTab["selection"]> {
+  if (!previous || receipt.phase !== "bound") return receipt
+  if (!model) return { ...previous, ...receipt, phase: previous.phase }
+  const request = previous.requested
+  return !hasLevel && request?.thinkingLevel && request.selector === model
+    ? { ...receipt, requested: request }
+    : receipt
+}
+
 export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
   tab: T,
   event: PtyRuntimeEvent,
@@ -182,15 +198,17 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
     ...tab,
     ...(selectorEvent && scoped
       ? {
-          selection: {
-            phase: temporary ? "temporary" : "bound",
-            ...(!temporary && !changedJournal && !event.model && tab.selection?.requested
-              ? { phase: "requested", requested: tab.selection.requested }
-              : {}),
-            through: event.selectorThrough,
-            generation: event.selectorGeneration,
-            scope: event.toolApprovalScope,
-          },
+          selection: selectionAfterReceipt(
+            changedJournal ? undefined : tab.selection,
+            {
+              phase: temporary ? "temporary" : "bound",
+              through: event.selectorThrough,
+              generation: event.selectorGeneration,
+              scope: event.toolApprovalScope,
+            },
+            event.model ?? tab.currentModel,
+            event.kind === "thinkingLevelChange",
+          ),
         }
       : {}),
     currentModel: event.model ?? (changedJournal ? undefined : tab.currentModel),

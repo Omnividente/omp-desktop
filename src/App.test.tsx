@@ -2042,6 +2042,31 @@ describe("App lifecycle serialization", () => {
       },
     )
     it.each(["before", "after"])(
+      "keeps waiting for a model on effort alone %s launch ACK",
+      async (order) => {
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await start()
+        const scheduler = runtimeScheduler()
+        if (order === "after") await act(async () => pending.resolve(launch))
+        await act(async () => {
+          runtimeInput()({
+            kind: "thinkingLevelChange",
+            activity: null,
+            thinkingLevel: "high",
+            toolApprovalScope: 1,
+            selectorThrough: 75,
+          })
+          scheduler.flush()
+        })
+        if (order === "before") await act(async () => pending.resolve(launch))
+        expect(element(".session-startup-pending").textContent).toContain("Ждём подтверждения")
+        expect(pair()).toEqual(["", ""])
+        expect(effort().disabled).toBe(true)
+      },
+    )
+
+    it.each(["before", "after"])(
       "waits for OMP evidence when the catalogue arrives %s launch ACK",
       async (order) => {
         const pending = deferred<TerminalStarted>(),
@@ -2809,6 +2834,7 @@ describe("App lifecycle serialization", () => {
         await choose(effort(), "medium")
         expect(api.switchTerminal).not.toHaveBeenCalled()
         if (kind === "thinkingLevelChange") {
+          expectSavedPair()
           await send({ ...modelEvent, selectorThrough: 5_000_200 })
           expect(effort().disabled).toBe(true)
           expect(primaryPin().disabled).toBe(true)
@@ -3680,7 +3706,7 @@ describe("App lifecycle serialization", () => {
     }
 
     it("waits for native close acknowledgement, then resumes the file without sending input", async () => {
-      const close = deferred<boolean>()
+      const close = deferred<api.SavedTerminalClose>()
       invokeMock.mockImplementation((command: string) =>
         command === "close_saved_terminal" ? close.promise : Promise.resolve(undefined),
       )
@@ -3690,7 +3716,7 @@ describe("App lifecycle serialization", () => {
       expect(container.querySelector(control)).toBeNull()
       expect(container.querySelector(".terminal-tab")).not.toBeNull()
       expect(api.startTerminal).toHaveBeenCalledTimes(1)
-      await act(async () => close.resolve(true))
+      await act(async () => close.resolve({ confirmedExit: true, independentFailure: null }))
       expect(container.querySelector(".terminal-tab")).toBeNull()
       const original = bootstrap.sessions[0]
       const restarted = { ...started, terminalId: "terminal-reopened", processId: 103 }
@@ -3714,9 +3740,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("can pick an older closed session without opening the newer one", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       const projects = workspacePayload("Alpha", "Beta")
       vi.mocked(api.bootstrap).mockResolvedValue(projects)
       await act(async () => root.render(<App />))
@@ -3782,9 +3805,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("retains the terminal’s original identity if the saved file is replaced before close", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       await mountAndResume()
       vi.mocked(api.bootstrap).mockResolvedValue({
         ...bootstrap,
@@ -3799,9 +3819,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("keeps a failed reopen available rather than opening a new blank session", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       await mountAndResume()
       await act(async () => element(".tab-close").click())
       vi.mocked(api.startTerminal).mockRejectedValueOnce(new Error("Synthetic unavailable session"))
@@ -3814,9 +3831,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("does not reactivate the old project terminal after newer project navigation", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       const projects = workspacePayload("Alpha", "Beta")
       vi.mocked(api.bootstrap).mockResolvedValue(projects)
       await act(async () => root.render(<App />))
@@ -3839,7 +3853,7 @@ describe("App lifecycle serialization", () => {
     })
 
     it("dismisses a finalized wait error without offering to reopen the session", async () => {
-      invokeMock.mockResolvedValue(false)
+      invokeMock.mockResolvedValue({ confirmedExit: false, independentFailure: null })
       await mountAndResume()
       await act(async () => element(".tab-close").click())
       expect(container.querySelector(".terminal-tab")).toBeNull()
@@ -3849,9 +3863,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("does not remember a closed new tab without a saved session", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       await act(async () => root.render(<App />))
       await act(async () => element(".workspace-heading .workspace-new").click())
       await act(async () => element(".tab-close").click())
@@ -6946,7 +6957,13 @@ describe("App lifecycle serialization", () => {
   beforeEach(() => {
     previousDocumentLanguage = document.documentElement.getAttribute("lang")
     vi.clearAllMocks()
-    invokeMock.mockReset()
+    invokeMock
+      .mockReset()
+      .mockImplementation((command) =>
+        command === "close_saved_terminal"
+          ? Promise.resolve({ confirmedExit: true, independentFailure: null })
+          : undefined,
+      )
     terminalReady.clear()
     terminalExits.clear()
     vi.mocked(open).mockReset()
@@ -10594,6 +10611,10 @@ describe("App lifecycle serialization", () => {
     })
     expect(liveEffort.disabled).toBe(true)
     expect(liveEffort.value).toBe("")
+    expect(element(".session-startup-request").textContent).toBe(
+      `Запрошено при запуске: ${model.selector} · Средний`,
+    )
+    expect(liveEffort.selectedOptions[0].textContent).toContain("Средний")
     await act(async () => {
       receive({
         kind: "thinkingLevelChange",
@@ -10607,6 +10628,7 @@ describe("App lifecycle serialization", () => {
     })
     expect(liveEffort.disabled).toBe(false)
     expect(liveEffort.value).toBe("medium")
+    expect(container.querySelector(".session-startup-request")).toBeNull()
     expect(container.querySelector(".session-effort-help")).toBeNull()
     expect(api.switchTerminal).not.toHaveBeenCalled()
   })

@@ -113,6 +113,7 @@ import {
 } from "./ProjectLaunchPresetDialog"
 import {
   applyRuntimeEventToTab,
+  selectionAfterReceipt,
   selectorFollows,
   rememberPendingRuntimeTab,
   type PendingRuntimeTab,
@@ -333,6 +334,17 @@ function rememberEndedRuntimeTerminal(terminalIds: string[], terminalId: string)
 function forgetEndedRuntimeTerminal(terminalIds: string[], terminalId: string): void {
   const existing = terminalIds.indexOf(terminalId)
   if (existing >= 0) terminalIds.splice(existing, 1)
+}
+
+function notifyBackgroundExit(
+  tab: TerminalTab,
+  event: PtyExitEvent,
+  activeId: string | null,
+  lang: Lang,
+) {
+  const viewing =
+    activeId === event.terminalId && document.visibilityState === "visible" && document.hasFocus()
+  if (tab.kind === "agent" && !viewing) void notifyTerminalCompletion(tab, event, lang)
 }
 
 async function notifyTerminalCompletion(
@@ -3122,7 +3134,8 @@ function App() {
             : early
         const pendingSelection = earlySelectionRef.current.get(tab.id)
         const initial =
-          pendingSelection && !(pendingSelection.kind === "restored" && earlyProof)
+          pendingSelection &&
+          !(pendingSelection.kind === "restored" && earlyProof && earlyState.currentModel)
             ? applySessionSelection(tab, pendingSelection)
             : tab
         const publishedTab = settleProjectPresetRequest({
@@ -3130,12 +3143,17 @@ function App() {
           ...Object.fromEntries(
             Object.entries(earlyRuntime).filter(([, value]) => value !== undefined),
           ),
-          ...(earlyProof &&
-          earlyState.selection?.phase === "bound" &&
-          !earlyState.selection.generation &&
-          !earlyState.currentModel &&
-          tab.selection?.requested
-            ? { selection: { ...earlyState.selection, ...tab.selection } }
+          ...(earlyProof && earlyState.selection && !earlyState.selection.generation
+            ? {
+                selection: selectionAfterReceipt(
+                  initial.selection,
+                  earlyState.selection,
+                  earlyState.currentModel,
+                  earlyState.currentThinking != null ||
+                    earlyState.currentThinkingConfigured != null ||
+                    !!earlyState.currentThinkingReset,
+                ),
+              }
             : {}),
           requestedStartupModel: startupPresetAttested ? undefined : tab.requestedStartupModel,
           startupPresetAutoSeen: startupPresetAttested ? undefined : startupPresetAutoSeen,
@@ -4147,8 +4165,16 @@ function App() {
         closingSavedTerminalIds.current.set(terminalId, null)
         setSavedCloseCount(closingSavedTerminalIds.current.size)
         void closeSavedTerminal(terminalId)
-          .then((confirmedExit) => {
+          .then(({ confirmedExit, independentFailure }) => {
             if (!mountedRef.current) return
+            if (independentFailure && !endedRuntimeTerminalIdsRef.current.includes(terminalId)) {
+              notifyBackgroundExit(
+                current,
+                independentFailure,
+                activeTabIdRef.current,
+                langRef.current,
+              )
+            }
             if (latestCloseAttempt.current.get(identityKey) === sequence) {
               setRecentlyClosedTabs((current) =>
                 recordClosedTab(current, { identity: closedSession, sequence }, confirmedExit),
@@ -4393,13 +4419,7 @@ function App() {
         ),
       )
 
-      const viewingCompletedTab =
-        activeTabId === event.terminalId &&
-        document.visibilityState === "visible" &&
-        document.hasFocus()
-      if (target?.kind === "agent" && !viewingCompletedTab) {
-        void notifyTerminalCompletion(target, event, lang)
-      }
+      if (target) notifyBackgroundExit(target, event, activeTabId, lang)
 
       if (event.success) {
         if (pendingUpdate) {

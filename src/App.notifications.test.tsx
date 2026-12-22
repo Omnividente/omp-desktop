@@ -295,9 +295,9 @@ describe("terminal completion notification payloads", () => {
   })
 
   async function beginSavedClose() {
-    let resolve!: (confirmed: boolean) => void
+    let resolve!: (result: api.SavedTerminalClose) => void
     let reject!: (error: Error) => void
-    const pending = new Promise<boolean>((accept, fail) => {
+    const pending = new Promise<api.SavedTerminalClose>((accept, fail) => {
       resolve = accept
       reject = fail
     })
@@ -323,7 +323,9 @@ describe("terminal completion notification payloads", () => {
     await exit(false, stop.error, stop.code)
     expect(container.querySelector(".terminal-tab.is-exited")).toBeNull()
     expect(isPermissionGranted).not.toHaveBeenCalled()
-    await act(async () => close.resolve(stop.confirmed))
+    await act(async () =>
+      close.resolve({ confirmedExit: stop.confirmed, independentFailure: null }),
+    )
     expect(container.querySelector(".terminal-tab")).toBeNull()
     expect(sendNotification).not.toHaveBeenCalled()
     if (!stop.confirmed) {
@@ -334,11 +336,37 @@ describe("terminal completion notification payloads", () => {
   it("ignores a queued exit delivered after close acknowledgement", async () => {
     await launch("en", "Stopped session")
     const close = await beginSavedClose()
-    await act(async () => close.resolve(true))
+    await act(async () => close.resolve({ confirmedExit: true, independentFailure: null }))
     await exit(false, null, 1)
     expect(container.querySelector(".terminal-tab")).toBeNull()
     expect(isPermissionGranted).not.toHaveBeenCalled()
   })
+
+  it.each(["before", "after"])(
+    "reports independent failure once when exit arrives %s successful close",
+    async (order) => {
+      await launch("en", "Failed session")
+      const close = await beginSavedClose()
+      if (order === "before") await exit(false, null, 7)
+      await act(async () =>
+        close.resolve({
+          confirmedExit: true,
+          independentFailure: {
+            terminalId: "terminal-notification",
+            success: false,
+            exitCode: 7,
+            error: null,
+          },
+        }),
+      )
+      if (order === "after") await exit(false, null, 7)
+      expect(container.querySelector(".terminal-tab")).toBeNull()
+      expect(sendNotification).toHaveBeenCalledExactlyOnceWith({
+        title: t("en", "notificationFailureTitle"),
+        body: "Session “Failed session” exited with code 7.",
+      })
+    },
+  )
 
   it.each(["before", "after"])("reports a real exit %s close rejection once", async (order) => {
     await launch("en", "Failed session")

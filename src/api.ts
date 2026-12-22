@@ -12,6 +12,7 @@ import type {
   ProjectDialogueAnchor,
   ProjectDialogueReadScope,
   ProjectDialogueSearch,
+  PtyExitEvent,
   SessionSummary,
   SavedAnswerPreview,
   SessionTranscript,
@@ -382,7 +383,12 @@ export function closeTerminal(terminalId: string): Promise<void> {
   return invoke("close_terminal", { terminalId })
 }
 
-export function closeSavedTerminal(terminalId: string): Promise<boolean> {
+export interface SavedTerminalClose {
+  confirmedExit: boolean
+  independentFailure: PtyExitEvent | null
+}
+
+export function closeSavedTerminal(terminalId: string): Promise<SavedTerminalClose> {
   return invoke("close_saved_terminal", { terminalId })
 }
 

@@ -627,6 +627,8 @@ struct TerminalProcess {
     breadcrumb_name: String,
     output: SharedTerminalOutput,
     exit_pending: bool,
+    wait_returned: bool,
+    saved_stop_requested: bool,
     exited: bool,
     exit_code: Option<u32>,
     exit_success: bool,
@@ -3234,7 +3236,7 @@ fn spawn_terminal_process(
     // Freeze only the file and EOF anchor here; parse history on the watcher thread.
     let resume_baseline = resume_path
         .as_deref()
-        .filter(|_| restartable && scoped_selection)
+        .filter(|_| restartable)
         .and_then(|path| fs::File::open(path).ok())
         .and_then(RuntimeWatchCursor::capture);
     let launched_at = OffsetDateTime::now_utc();
@@ -3369,6 +3371,8 @@ fn spawn_terminal_process(
         breadcrumb_name,
         output: output.clone(),
         exit_pending: false,
+        wait_returned: false,
+        saved_stop_requested: false,
         exited: false,
         exit_code: None,
         exit_success: false,
@@ -5835,11 +5839,33 @@ pub fn close_terminal(
     close_terminal_in_state(&terminal_id, &terminals)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTerminalClose {
+    confirmed_exit: bool,
+    independent_failure: Option<PtyExitEvent>,
+}
+
+fn saved_close_result(terminal_id: &str, process: &mut TerminalProcess) -> SavedTerminalClose {
+    SavedTerminalClose {
+        confirmed_exit: process.exit_code.is_some(),
+        independent_failure: (!process.saved_stop_requested && !process.exit_success).then(|| {
+            PtyExitEvent {
+                terminal_id: terminal_id.to_owned(),
+                exit_code: process.exit_code,
+                success: false,
+                error: process.exit_error.take(),
+                output_truncated: false,
+            }
+        }),
+    }
+}
+
 #[tauri::command]
 pub async fn close_saved_terminal(
     terminal_id: String,
     app: AppHandle,
-) -> Result<bool, crate::models::AppError> {
+) -> Result<SavedTerminalClose, crate::models::AppError> {
     crate::run_blocking(
         "закрытия сохранённой сессии",
         "saved_terminal_close_failed",
@@ -5859,21 +5885,21 @@ fn close_saved_terminal_in_state(
     terminal_id: &str,
     terminals: &TerminalState,
     timeout: Duration,
-) -> Result<bool, String> {
+) -> Result<SavedTerminalClose, String> {
     let (exit_waiter, writer) = {
         let mut processes = lock_processes(terminals);
         let process = processes
             .get_mut(terminal_id)
             .ok_or_else(|| "Терминал больше не открыт".to_owned())?;
         if process.exited {
-            let confirmed = process.exit_code.is_some();
+            let result = saved_close_result(terminal_id, process);
             drop(processes.remove(terminal_id));
-            return Ok(confirmed);
+            return Ok(result);
         }
         if process.exit_waiter.is_none() {
             return Err("Остановка процесса OMP уже выполняется".to_owned());
         }
-        if !process.exit_pending {
+        if !process.exit_pending && !process.wait_returned {
             let killer = process
                 .killer
                 .as_mut()
@@ -5881,6 +5907,7 @@ fn close_saved_terminal_in_state(
             killer
                 .kill()
                 .map_err(|error| format!("Не удалось остановить процесс OMP: {error}"))?;
+            process.saved_stop_requested = true;
             process.exit_pending = true;
         }
         (process.exit_waiter.take(), process.writer.clone())
@@ -5902,9 +5929,9 @@ fn close_saved_terminal_in_state(
     }
     // An already finalized wait error can be dismissed like an ordinary close,
     // but the caller must not offer reopening without a confirmed process exit.
-    let confirmed = process.exit_code.is_some();
+    let result = saved_close_result(terminal_id, process);
     drop(processes.remove(terminal_id));
-    Ok(confirmed)
+    Ok(result)
 }
 
 fn close_terminal_in_state(terminal_id: &str, terminals: &TerminalState) -> Result<(), String> {
@@ -6346,6 +6373,14 @@ where
         .name(format!("pty-waiter-{terminal_id}"))
         .spawn(move || {
             let status = wait();
+            // Do not mistake a completed child for a requested stop while we resolve
+            // its last session or drain output. exit_pending would block that lookup.
+            if let Some(process) = lock_processes(&app.state::<TerminalState>())
+                .get_mut(&terminal_id)
+                .filter(|process| Arc::ptr_eq(&process.output, &exit_signal.output))
+            {
+                process.wait_returned = true;
+            }
             let wait_failed = status.is_err();
             let event = terminal_child_exit_event(&terminal_id, status);
 
@@ -7722,6 +7757,8 @@ mod tests {
             breadcrumb_name: "apple-terminal-1".to_owned(),
             output: Arc::new(Mutex::new(TerminalOutputState::new(7))),
             exit_pending: false,
+            wait_returned: false,
+            saved_stop_requested: false,
             exited: false,
             exit_code: None,
             exit_success: false,
@@ -11311,6 +11348,7 @@ mod tests {
             Some(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).unwrap());
         // Controlled boundary: stop already requested, wait/exit acknowledgement withheld.
         process.exit_pending = true;
+        process.saved_stop_requested = true;
         let (sender, receiver) = mpsc::sync_channel(1);
         process.exit_waiter = Some(receiver);
         let output = process.output.clone();
@@ -11335,10 +11373,29 @@ mod tests {
             &state, id, &output, &confirmed
         ));
         sender.send(()).unwrap();
-        assert!(super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap());
+        let result = super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap();
+        assert!(result.confirmed_exit);
+        assert!(result.independent_failure.is_none());
         assert!(lock_processes(&state).get(id).is_none());
         assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saved_terminal_close_preserves_failure_before_a_stop_request() {
+        let state = TerminalState::default();
+        let id = "exited-before-stop";
+        let mut process = terminal_process(None, None);
+        process.exited = true;
+        process.exit_code = Some(7);
+        process.exit_success = false;
+        process.exit_error = Some("independent failure".into());
+        lock_processes(&state).insert(id.to_owned(), process);
+        let result = super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap();
+        assert!(result.confirmed_exit);
+        let failure = result.independent_failure.unwrap();
+        assert_eq!(failure.exit_code, Some(7));
+        assert_eq!(failure.error.as_deref(), Some("independent failure"));
     }
 
     #[test]
@@ -11349,7 +11406,11 @@ mod tests {
         process.exited = true;
         process.exit_code = None;
         lock_processes(&state).insert(id.to_owned(), process);
-        assert!(!super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap());
+        assert!(
+            !super::close_saved_terminal_in_state(id, &state, Duration::ZERO)
+                .unwrap()
+                .confirmed_exit
+        );
         assert!(lock_processes(&state).get(id).is_none());
     }
 
