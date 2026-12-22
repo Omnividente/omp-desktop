@@ -68,6 +68,20 @@ def wait_for(read, seconds=5):
         time.sleep(.05)
 
 
+def atspi_snapshot(read, clear_cache, transient_errors):
+    """Retry only stale tree reads. A successful empty result is authoritative."""
+    def snapshot():
+        try:
+            return (read(),)
+        except transient_errors:
+            clear_cache()
+            return None
+
+    result = wait_for(snapshot)
+    require(result is not None, "native-atspi-tree-unavailable")
+    return result[0]
+
+
 def copy_selection(anchor, select_all, copy, deselect, clear, read):
     selection_started = False
     try:
@@ -592,11 +606,18 @@ def main(q):
             guard(handle)
             run("xdotool", "type", "--clearmodifiers", "--delay", "0", "--", text)
 
+        def snapshot(read):
+            return atspi_snapshot(read, app.clear_cache, (GLib.Error, ValueError))
+
         def terminal_focus():
             guard()
-            inputs = wait_for(lambda: [n for n in nodes() if name(n) == "Terminal input"
-                                       and enabled(n) and state(n, pyatspi.STATE_EDITABLE)
-                                       and state(n, pyatspi.STATE_FOCUSABLE)])
+
+            def inputs_now():
+                return [n for n in nodes() if name(n) == "Terminal input"
+                        and enabled(n) and state(n, pyatspi.STATE_EDITABLE)
+                        and state(n, pyatspi.STATE_FOCUSABLE)]
+
+            inputs = wait_for(lambda: snapshot(inputs_now))
             require(len(inputs) == 1, "native-terminal-input-count")
             field = inputs[0]
             if not state(field, pyatspi.STATE_FOCUSED):
@@ -615,7 +636,7 @@ def main(q):
             guard()
 
             def anchor():
-                current = [n for n in nodes() if visible(n)]
+                current = snapshot(lambda: [n for n in nodes() if visible(n)])
                 dialogs = [n for n in current if n.getRoleName() == "dialog"]
                 require(len(dialogs) <= 1 and not (dialogs and expected_version), "native-copy-dialog")
                 if dialogs:
@@ -839,9 +860,12 @@ def main(q):
                 "native-invalid-terminal-text")
         # Only close the session-scoped OMP toast, if it is covering this fixture.
         # Do not dismiss the Desktop updater or change notification settings.
-        def runtime_notice_buttons():
+        def read_notice_buttons():
             return [n for n in nodes() if visible(n) and name(n) == "Do not remind me in this session"
                     and (n.element_info.control_type == "Button" if windows else n.getRoleName() == "push button")]
+
+        def runtime_notice_buttons():
+            return read_notice_buttons() if windows else snapshot(read_notice_buttons)
 
         guard()
         buttons = runtime_notice_buttons()

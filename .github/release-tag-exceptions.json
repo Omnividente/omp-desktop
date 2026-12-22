@@ -45,5 +45,11 @@
     "kind": "opt-in-prerelease",
     "releaseId": 484406887,
     "reason": "Keep this immutable preview off Stable: the two production acceptance runs are missing. The next release must qualify directly from v0.11.5."
+  },
+  {
+    "tag": "v0.11.8",
+    "kind": "opt-in-prerelease",
+    "releaseId": 492430779,
+    "reason": "Keep the immutable v0.11.8 preview off Stable. Cargo reordered two lockfile entries during the production probe build, invalidating source verification. Qualify its successor directly from v0.11.7."
   }
 ]
