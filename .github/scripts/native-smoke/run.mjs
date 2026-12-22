@@ -7,9 +7,13 @@ import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
 import { geometry } from './visual/regions.mjs'
+import { launch584, launch584Metadata, product584, tree584, witness584, seedPresets584 } from './launch-584.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
+const only584 = process.argv[2] === '--launch-584'
+const hostedOs = windows ? env.RUNNER_OS === 'Windows' : process.platform === 'linux' &&
+  env.RUNNER_OS === 'Linux' && /^:\d+$/.test(env.DISPLAY)
 if (local) {
   requireThat(!env.GITHUB_ACTIONS && process.platform === 'linux' && /^:\d+$/.test(env.DISPLAY) &&
     env.OMP_DEV_RUN_DIR && await realpath(env.OMP_DEV_RUN_DIR) === process.cwd(), 'local-sandbox')
@@ -19,6 +23,15 @@ if (local) {
   env.SOURCE_SHA = execFileSync('git', ['-C', 'product', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
   await mkdir('native-evidence')
   await mkdir('native-diagnostics')
+} else if (only584) {
+  requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.RUNNER_ARCH === 'X64' && env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' &&
+    env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_REF === `refs/heads/${witness584}` && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? '') &&
+    env.SOURCE_SHA === product584 && env.SCENARIO === 'Launch584' && hostedOs &&
+    (!windows || env.NATIVE_584_WV2), 'launch-584-admission')
+  const git = ref => execFileSync('git', ['-C', 'product', 'rev-parse', ref], { encoding: 'utf8' }).trim()
+  requireThat(git('HEAD') === product584 && git('HEAD^{tree}') === tree584, 'launch-584-product')
 } else {
   requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
@@ -35,9 +48,12 @@ const diagnostics = join(temp, 'native-diagnostics', 'steps.json')
 const targetDir = local ? env.CARGO_TARGET_DIR : 'product/src-tauri/target'
 const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' : 'omp-desktop'))
 const receiver = await realpath(join(temp, windows ? 'receiver.exe' : 'receiver'))
+const expectedWebView2 = only584 && windows ? await realpath(env.NATIVE_584_WV2) : undefined
+if (expectedWebView2 !== undefined) requireThat(expectedWebView2.toLowerCase() === env.NATIVE_584_WV2.toLowerCase(), 'launch-584-webview-pin')
 const result = {
   ...identity(env, local), status: 'running', scenarios: {}, screenshots: [],
   terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
+  ...(only584 && { sourceTree: tree584 }),
 }
 const started = Date.now()
 const steps = []
@@ -76,6 +92,7 @@ async function seed() {
     HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost',
     OMP_OFFLINE: '1', NO_UPDATE_NOTIFIER: '1',
   }
+  if (only584) appEnv.NATIVE_LAUNCH_584 = '1'
   let config = file('config')
   if (windows) {
     // Tauri uses Known Folders, not necessarily APPDATA overrides. Fail closed on
@@ -96,7 +113,7 @@ async function seed() {
   settings = join(folder, 'settings.json')
   const workspace = file('workspace')
   await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
-    lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
+    lastWorkspace: workspace, recentWorkspaces: [workspace], ...(only584 && { workspaceLaunchPresets: seedPresets584(await realpath(workspace), windows) }), language: 'en', railMode: 'expanded',
     desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
   for (const [title, text] of [
     ['Cobalt report', '## Native report\n\n```js\n' + codeBlock + '```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
@@ -126,8 +143,9 @@ const active = '.terminal-pane.is-active'
 const focused = `document.hasFocus() && document.activeElement === ${query(active + ' .xterm-helper-textarea')}`
 
 async function open() {
-  host = await launch(root, appEnv, exe)
+  host = await launch(root, appEnv, exe, expectedWebView2)
   result.engine = host.engine
+  if (expectedWebView2 !== undefined) result.webview2ExecutableBoundToEffectiveRule = true
   result.version = host.version
   await wait('synthetic-surface', `document.title === 'OMP Desktop' && ${visible(target)} && ${visible(other)} && ${visible('.runtime-pill.is-ready')}`)
 }
@@ -347,8 +365,23 @@ const deadline = local ? undefined : setTimeout(() => {
 try {
   record('fixture')
   await seed()
+  if (only584) {
+    result.fixtureMetadata = launch584Metadata(args => execFileSync(receiver, args, {
+      cwd: root, env: appEnv, encoding: 'utf8', windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 16384,
+    }), appEnv.PI_CODING_AGENT_DIR)
+    record('launch-584-preflight')
+    requireThat(Object.values(result.fixtureMetadata).every(status => status === 'ok'), 'launch-584-metadata')
+  }
   record('launch')
   await open()
+  if (only584) {
+    current = 'Launch584'
+    result.scenarios.Launch584 = { status: 'running' }
+    result.isolation = windows ? 'synthetic receiver and fresh hosted profile; verified per-program outbound block' :
+      'synthetic receiver and fresh hosted profile; loopback-only network namespace'
+    result.scenarios.Launch584 = await launch584({ host, root, settings, exe, receiver, record })
+  }
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
     await run('Sessions', sessions)
@@ -375,14 +408,14 @@ try {
     await run('Terminal', terminal)
   }
   requireThat(!result.failure, 'smoke-timeout')
-  requireThat(completeScenarios(result, steps), 'scenario-contract')
+  requireThat(only584 ? result.scenarios.Launch584?.status === 'passed' : completeScenarios(result, steps), 'scenario-contract')
   result.status = 'passed'
 } catch (error) {
   result.status = 'failed'
   if (current) result.scenarios[current].status = 'failed'
-  result.failure ??= failureCode(error.message)
+  result.failure ??= only584 && (error.message === 'webview-browser-path' || /^launch-584-[a-z0-9-]{1,48}$/.test(error.message)) ? error.message : failureCode(error.message)
   // Retain only file/line coordinates from our own witness, never native command arguments.
-  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/)
+  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report|launch-584)\.mjs:(\d+):\d+/)
   steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
   if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
   process.exitCode = 1
