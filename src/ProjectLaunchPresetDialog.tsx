@@ -22,6 +22,19 @@ const effortNames = [
   "auto",
 ]
 
+export function presetModelSummary(
+  language: Lang,
+  { selector, thinkingLevel }: StartupModelSelection,
+): string {
+  const level =
+    thinkingLevel === null
+      ? t(language, "projectLaunchPresetRuntimeDefault")
+      : effortNames.includes(thinkingLevel)
+        ? thinkingLevelLabel(language, thinkingLevel)
+        : thinkingLevel
+  return `${selector} · ${level}`
+}
+
 function safeSelector(selector: string): boolean {
   const slash = selector.indexOf("/")
   if (slash < 1 || slash === selector.length - 1 || selector.startsWith("-")) return false
