@@ -6386,10 +6386,16 @@ fn record_child_wait(
             #[cfg(unix)]
             {
                 use std::os::unix::process::ExitStatusExt;
-                let hangup = portable_pty::ExitStatus::from(std::process::ExitStatus::from_raw(
-                    libc::SIGHUP,
-                ));
-                status.signal() == hangup.signal()
+                // OMP's postmortem handler exits normally with 128 + SIGHUP.
+                // Before it is installed, wait reports the signal itself.
+                if let Some(signal) = status.signal() {
+                    let hangup = portable_pty::ExitStatus::from(
+                        std::process::ExitStatus::from_raw(libc::SIGHUP),
+                    );
+                    Some(signal) == hangup.signal()
+                } else {
+                    status.exit_code() == 128 + libc::SIGHUP as u32
+                }
             }
             #[cfg(windows)]
             {
@@ -11423,6 +11429,28 @@ mod tests {
         assert!(lock_processes(&state).get(id).is_none());
         assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_terminal_close_recognizes_handled_hangup_only_for_requested_stop() {
+        for requested in [false, true] {
+            let state = TerminalState::default();
+            let id = "handled-hangup";
+            let mut process = terminal_process(None, None);
+            process.saved_stop_requested = requested;
+            let output = process.output.clone();
+            let status = Ok(portable_pty::ExitStatus::with_exit_code(129));
+            super::record_child_wait(&mut process, &status);
+            lock_processes(&state).insert(id.to_owned(), process);
+            let event = super::terminal_child_exit_event(id, status);
+            assert!(super::finalize_terminal_exit_in_state(
+                &state, id, &output, &event
+            ));
+            let result = super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap();
+            assert!(result.confirmed_exit);
+            assert_eq!(result.independent_failure.is_some(), !requested);
+        }
     }
 
     #[test]
