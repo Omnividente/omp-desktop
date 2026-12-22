@@ -84,16 +84,19 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
         // A read-only plan deliberately doesn't run the runtime's model listing:
         // it can load extensions and do network discovery on an empty cache.
         Edit::DeclaredLower { requested } => {
+            // The suggested key must affect only this model; YAML quoting does
+            // not escape OMP's wildcard.
+            if model_id.contains('*') {
+                return None;
+            }
             let api = model
                 .get("api")
                 .or_else(|| provider.value.get("api"))
                 .and_then(Value::as_str);
-            if !matches!(
-                api,
-                Some("openai-completions" | "openai-responses" | "anthropic-messages")
-            ) || model
-                .get("kind")
-                .is_some_and(|kind| kind.as_str() != Some("chat"))
+            if !supported_manual_api(api)
+                || model
+                    .get("kind")
+                    .is_some_and(|kind| kind.as_str() != Some("chat"))
             {
                 return None;
             }
@@ -115,6 +118,15 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
         // reserialized subtree). Reject explicit null/flow/aliased mappings.
         spans = serde_saphyr::from_str::<SpannedProviders>(source).ok()?;
         let overrides = spans.providers.get(provider_id)?.model_overrides.as_ref()?;
+        // OMP layers all matching wildcards. Without a live observation,
+        // refuse any layer that could invalidate the static model or its limits.
+        if manual_only
+            && overrides.value.iter().any(|(key, entry)| {
+                wildcard_matches(key, model_id) && blocks_manual_plan(&entry.value)
+            })
+        {
+            return None;
+        }
         let line = first_block_line(source, overrides)?;
         if line.indent.len() <= provider_line.indent.len() {
             return None;
@@ -228,6 +240,44 @@ pub(super) fn plan(source: &str, provider_id: &str, model_id: &str, edit: Edit) 
         output_tokens: output,
         manual_insertion,
     })
+}
+
+fn supported_manual_api(api: Option<&str>) -> bool {
+    matches!(
+        api,
+        Some("openai-completions" | "openai-responses" | "anthropic-messages")
+    )
+}
+
+fn blocks_manual_plan(override_value: &Value) -> bool {
+    !override_value.is_object()
+        || ["contextWindow", "maxContextWindow", "maxTokens"]
+            .iter()
+            .any(|field| override_value.get(*field).is_some())
+        || override_value
+            .get("api")
+            .is_some_and(|api| !supported_manual_api(api.as_str()))
+        || override_value
+            .get("kind")
+            .is_some_and(|kind| kind.as_str() != Some("chat"))
+}
+
+// OMP matches the whole ID case-sensitively: only '*' is special, including across '/'.
+fn wildcard_matches(key: &str, id: &str) -> bool {
+    let mut parts = key.split('*');
+    let (Some(head), Some(tail)) = (parts.next(), parts.next_back()) else {
+        return false;
+    };
+    let Some(mut middle) = id.strip_prefix(head).and_then(|s| s.strip_suffix(tail)) else {
+        return false;
+    };
+    for part in parts {
+        let Some((_, rest)) = middle.split_once(part) else {
+            return false;
+        };
+        middle = rest;
+    }
+    true
 }
 
 #[derive(Deserialize)]
@@ -380,6 +430,143 @@ mod tests {
             assert!(next_row.yaml.starts_with("      \"neighbour\": "));
             assert!(!next_row.yaml.contains("modelOverrides"));
         }
+    }
+
+    const STATIC: &str = "\
+providers:
+  alpha:
+    api: openai-completions
+    models:
+      - id: family/a
+        contextWindow: 1000000
+        maxTokens: 8192
+";
+
+    fn with_overrides(rows: &str) -> String {
+        format!("{STATIC}    modelOverrides:\n{rows}")
+    }
+
+    const MANUAL: Edit = Edit::DeclaredLower { requested: 400_000 };
+
+    #[test]
+    fn manual_refuses_sizing_from_any_matching_wildcard_layer() {
+        for field in [
+            "contextWindow: 500000",
+            "maxContextWindow: 1200000",
+            "maxTokens: 480000",
+        ] {
+            let source = with_overrides(&format!(
+                "      'family/*': {{{field}}}\n      '*/a': {{headers: {{x-test: local}}}}\n"
+            ));
+            assert!(
+                plan(&source, "alpha", "family/a", MANUAL).is_none(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_refuses_nonchat_or_unrecognized_matching_wildcard_layers() {
+        for row in [
+            "{api: openai-embeddings}",
+            "{api: openai-speech, kind: chat}",
+            "{api: unrecognized}",
+            "{api: null}",
+            "{api: 42}",
+            "{kind: embedding}",
+            "{kind: null}",
+            "{kind: [chat]}",
+            "null",
+        ] {
+            let source = with_overrides(&format!("      'family/*': {row}\n"));
+            assert!(
+                plan(&source, "alpha", "family/a", MANUAL).is_none(),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_admits_compatible_wildcard_api_and_kind() {
+        for api in [
+            "openai-completions",
+            "openai-responses",
+            "anthropic-messages",
+        ] {
+            let source = with_overrides(&format!(
+                "      'family/*': {{api: {api}}}\n      '*/a': {{kind: chat}}\n      'other/*': {{api: openai-embeddings}}\n"
+            ));
+            let change = plan(&source, "alpha", "family/a", MANUAL).unwrap();
+            assert_eq!(change.expected_window, 400_000);
+            assert!(change
+                .contents
+                .contains(&format!("'family/*': {{api: {api}}}")));
+        }
+    }
+
+    #[test]
+    fn manual_preserves_unrelated_overrides_and_never_replaces_an_existing_exact_key() {
+        let rows = "      'other/*': {contextWindow: 500000} # keep\n      'family/*': {name: Alias, headers: {x-test: local}}\n";
+        let source = with_overrides(rows);
+        let change = plan(&source, "alpha", "family/a", MANUAL).unwrap();
+        assert_eq!(
+            (change.declared_window, change.expected_window),
+            (1_000_000, 400_000)
+        );
+        let insertion = change.manual_insertion.unwrap();
+        assert_eq!(
+            change.contents,
+            source.replacen(rows, &format!("{}{rows}", insertion.yaml), 1)
+        );
+        assert!(plan(
+            &with_overrides(&format!("{rows}      family/a: {{name: Exact}}\n")),
+            "alpha",
+            "family/a",
+            MANUAL
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn wildcard_keys_match_the_whole_model_id_with_literal_nonstar_text() {
+        for (key, id, matched) in [
+            ("*", "a/b", true),
+            ("org/*", "org/a/b", true),
+            ("a**c", "ac", true),
+            ("a*b*c", "abc", true),
+            ("a*b*b", "ab", false),
+            ("aba*aba", "ababa", false),
+            ("a?*[b]", "a?中/b[b]", true),
+            ("a?*[b]", "ab", false),
+            ("org/*", "prefix/org/a", false),
+            ("*/a", "org/abc", false),
+            ("ORG/*", "org/a", false),
+            ("family/a", "family/a", false), // Exact keys are handled separately.
+        ] {
+            assert_eq!(wildcard_matches(key, id), matched, "{key}: {id}");
+        }
+    }
+
+    #[test]
+    fn manual_never_inserts_a_model_id_as_a_wildcard_over_other_models() {
+        let source = STATIC.replace("family/a", "family/*")
+            + "      - id: family/b\n        contextWindow: 1000000\n        maxTokens: 8192\n";
+        assert!(plan(&source, "alpha", "family/*", MANUAL).is_none());
+    }
+
+    #[test]
+    fn observed_edit_still_refuses_a_window_different_from_the_static_declaration() {
+        let source = with_overrides("      'family/*': {contextWindow: 500000}\n");
+        assert!(plan(
+            &source,
+            "alpha",
+            "family/a",
+            Edit::Lower {
+                observed: 500_000,
+                requested: 400_000
+            }
+        )
+        .is_none());
     }
 
     #[test]

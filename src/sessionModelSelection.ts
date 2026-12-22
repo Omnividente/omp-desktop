@@ -33,6 +33,7 @@ export function sessionControlSelection(tab: TerminalTab, ompConfig: OmpConfigSn
       ? ""
       : (tab.currentModel ??
         scoped?.requested?.selector ??
+        (scoped?.phase === "fresh" ? requested?.selector : undefined) ??
         (scoped ? "" : (requested?.selector ?? defaultSelector)))
   const { model: selectedModel, base, thinking } = sessionModelSelection(chatModels, selector)
   const exact = !!selectedModel?.available && selectedModel.selector === selector
@@ -171,7 +172,7 @@ export function applySessionSelection(tab: TerminalTab, event: PtySelectionEvent
   const state = event.state
   return {
     ...tab,
-    selection: { phase: "bound", through: event.through },
+    selection: { phase: state.model ? "bound" : "fresh", through: event.through },
     firstVerifiedSwitch: undefined,
     currentModel: state.model ?? undefined,
     currentModelRole: state.modelRole,

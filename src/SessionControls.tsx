@@ -4,6 +4,7 @@ import { Icon } from "./Icon"
 import { normalizeThinkingLevel, thinkingOptionsForModel } from "./ModelPicker"
 import { t, thinkingLevelLabel, type Lang } from "./i18n"
 import { sessionControlSelection } from "./sessionModelSelection"
+import { isWaitingForToolApproval } from "./runtimeEvents"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { OmpConfigSnapshot, TerminalTab } from "./types"
 
@@ -14,6 +15,7 @@ interface SessionControlsProps {
   otherProfile?: string | null
   runtimeStatus: RuntimeHealthStatus
   installingDesktopUpdate: boolean
+  onFocusTerminal?: (tabId: string) => void
   onDiscardSwitchRecovery: (tabId: string) => void
   onSendSwitchRecovery: (tabId: string) => void
   onSwitch: (tabId: string, model: string, thinking: string | null) => void
@@ -26,6 +28,7 @@ export function SessionControls({
   otherProfile,
   lang,
   onDiscardSwitchRecovery,
+  onFocusTerminal,
   onSendSwitchRecovery,
   runtimeStatus,
   installingDesktopUpdate,
@@ -36,6 +39,9 @@ export function SessionControls({
   const [modelSearchOpen, setModelSearchOpen] = useState(false)
   const modelSearchId = useId()
   const startupRequestId = useId()
+  const manualEffortHintId = useId()
+  const focusOnEnterRelease = useRef<string | null>(null)
+  const startupPendingId = useId()
   const modelControlRef = useRef<HTMLDivElement>(null)
   const modelSearchRef = useRef<HTMLInputElement>(null)
   const modelSearchButtonRef = useRef<HTMLButtonElement>(null)
@@ -121,7 +127,9 @@ export function SessionControls({
         ? "sessionDetailsModel"
         : "sessionModel",
   )
-  const requestedLevel = tab.selection?.requested?.thinkingLevel
+  const requestedLevel =
+    tab.selection?.requested?.thinkingLevel ??
+    (tab.selection?.phase === "fresh" ? requested?.thinkingLevel : null)
   const scopedUnconfirmed = !!tab.selection && thinkingUnconfirmed
 
   const normalizedQuery = modelQuery.trim().normalize("NFC").toLocaleLowerCase()
@@ -204,6 +212,28 @@ export function SessionControls({
     tab.primaryProviderPinned ? "primaryProviderPinOn" : "primaryProviderPinOff",
   )
   const startupEvidence = projectPresetEvidence(tab)
+  // selectedModel may come from the request or catalog default, not the live terminal.
+  const exactCurrentModel = selectedModel?.selector === tab.currentModel ? selectedModel : null
+  const offerManualEffort =
+    !!onFocusTerminal &&
+    thinkingUnconfirmed &&
+    !!tab.processId &&
+    !!tab.sessionPath &&
+    (!exactCurrentModel ||
+      (exactCurrentModel.available &&
+        exactCurrentModel.reasoning === true &&
+        thinkingOptions.length > 0)) &&
+    !installingDesktopUpdate &&
+    !startupEvidence.pending &&
+    !tab.switching &&
+    !tab.primaryProviderPinPending &&
+    !recoveryPending &&
+    tab.selection?.phase !== "changing" &&
+    tab.selection?.phase !== "temporary" &&
+    tab.currentModelRole !== "fallback" &&
+    tab.activity === "idle" &&
+    runtimeStatus === "normal" &&
+    !isWaitingForToolApproval(tab)
   const providerPinTitle = startupEvidence.pending
     ? t(lang, "projectLaunchPresetPinPending")
     : awaitingLiveSelection
@@ -245,13 +275,43 @@ export function SessionControls({
       }
     }
   }
+  const resumeRequest = tab.selection?.requested
+  if (!requested && resumeRequest && tab.requiresLiveSelection && thinkingUnconfirmed) {
+    startupMessage = t(lang, "projectLaunchPresetRequested").replace(
+      "{model}",
+      () => resumeRequest.selector,
+    )
+    if (resumeRequest.thinkingLevel)
+      startupMessage += ` · ${thinkingLevelLabel(lang, resumeRequest.thinkingLevel)}`
+    requestedPairPending = true
+  }
+  const startupPending =
+    scopedUnconfirmed &&
+    (tab.selection?.phase === "waiting" || tab.selection?.phase === "fresh") &&
+    !requested &&
+    !tab.requiresLiveSelection &&
+    !resumeUnconfirmed &&
+    !tab.resumeThinkingUnconfirmed &&
+    !tab.currentModel &&
+    !tab.switching &&
+    !tab.primaryProviderPinPending &&
+    !recoveryPending &&
+    !installingDesktopUpdate &&
+    runtimeStatus === "normal" &&
+    tab.activity !== "error"
+  const savedPreview =
+    saved?.model && !tab.currentModel && !startupMessage
+      ? `${t(lang, "sessionDetailsModel")}: ${saved.model}${savedLevel ? ` · ${thinkingLevelLabel(lang, savedLevel)}` : ""}`
+      : ""
   const statusMessage = tab.primaryProviderPinPending
     ? t(lang, "restartingSession")
     : tab.switching
       ? t(lang, "switchingSession")
       : showFallback
         ? t(lang, "fallbackActive")
-        : startupMessage
+        : startupPending
+          ? t(lang, "freshSelectionPending")
+          : startupMessage || savedPreview
   const showRequestedPair = requestedPairPending && statusMessage === startupMessage
 
   return (
@@ -304,6 +364,7 @@ export function SessionControls({
           )}
           <div className="session-model-choice">
             <select
+              aria-describedby={startupPending ? startupPendingId : undefined}
               aria-label={modelTitle}
               className="session-model-select"
               disabled={modelControlsDisabled}
@@ -360,6 +421,7 @@ export function SessionControls({
           </div>
         </div>
         <select
+          aria-describedby={startupPending ? startupPendingId : undefined}
           aria-label={t(lang, "sessionThinking")}
           className="session-thinking-select"
           disabled={
@@ -376,9 +438,11 @@ export function SessionControls({
               ? "recordedModelsConfigured"
               : scopedUnconfirmed
                 ? "startupThinkingUnconfirmedHint"
-                : thinkingUnconfirmed && thinkingOptions.length > 0
-                  ? "thinkingUnconfirmedHint"
-                  : "sessionThinking",
+                : offerManualEffort
+                  ? "manualEffortHint"
+                  : thinkingUnconfirmed && thinkingOptions.length > 0
+                    ? "thinkingUnconfirmedHint"
+                    : "sessionThinking",
           )}
           value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
         >
@@ -404,6 +468,47 @@ export function SessionControls({
             ))
           )}
         </select>
+        {offerManualEffort && (
+          <span className="session-effort-help">
+            <span aria-hidden="true" title={t(lang, "manualEffortHint")}>
+              {t(lang, "manualEffortIfSupported")} <code>/effort</code>
+            </span>
+            <button
+              aria-describedby={manualEffortHintId}
+              aria-label={t(lang, "manualEffortFocusTerminal")}
+              className="icon-button compact"
+              onBlur={() => {
+                focusOnEnterRelease.current = null
+              }}
+              onClick={() => {
+                // A pointer or assistive activation can arrive during an Enter hold.
+                if (focusOnEnterRelease.current === null) onFocusTerminal?.(tab.id)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229)
+                  return
+                // Wait for release so a held activation key never repeats inside the PTY.
+                event.preventDefault()
+                if (!event.repeat) focusOnEnterRelease.current = tab.id
+              }}
+              onKeyUp={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229)
+                  return
+                event.preventDefault()
+                const target = focusOnEnterRelease.current
+                focusOnEnterRelease.current = null
+                if (target === tab.id) onFocusTerminal?.(tab.id)
+              }}
+              title={t(lang, "manualEffortFocusTerminal")}
+              type="button"
+            >
+              <Icon name="terminal" size={13} />
+            </button>
+            <span className="sr-only" id={manualEffortHintId}>
+              {t(lang, "manualEffortHint")}
+            </span>
+          </span>
+        )}
         <button
           aria-busy={tab.primaryProviderPinPending}
           aria-checked={tab.primaryProviderPinned}
@@ -480,11 +585,15 @@ export function SessionControls({
             ? "session-fallback"
             : showRequestedPair
               ? "session-switching session-startup-request"
-              : statusMessage
-                ? "session-switching"
-                : "sr-only"
+              : startupPending
+                ? "session-startup-pending"
+                : savedPreview && statusMessage === savedPreview
+                  ? "session-saved-preview"
+                  : statusMessage
+                    ? "session-switching"
+                    : "sr-only"
         }
-        id={showRequestedPair ? startupRequestId : undefined}
+        id={showRequestedPair ? startupRequestId : startupPending ? startupPendingId : undefined}
         role="status"
       >
         {statusMessage}

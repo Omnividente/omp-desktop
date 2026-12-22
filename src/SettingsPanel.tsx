@@ -50,8 +50,10 @@ import type {
   RuntimeInfo,
 } from "./types"
 
-function inputConfirmationLabels(key: string): [UiKey, UiKey] | undefined {
+function operationLabels(key: string): [UiKey, UiKey] | undefined {
   switch (key) {
+    case "modelRoleStorage":
+      return ["operationRoleStorage", "operationRoleStorageHelp"]
     case "input.confirmClear":
       return ["operationConfirmClear", "operationConfirmClearHelp"]
     case "input.confirmExit":
@@ -61,7 +63,26 @@ function inputConfirmationLabels(key: string): [UiKey, UiKey] | undefined {
   }
 }
 
-function inputConfirmationChoice(language: Lang, choice: string): string {
+function operationHelp(language: Lang, setting: OmpOperationalSetting, key: UiKey): string {
+  const help = t(language, key)
+  return setting.key === "modelRoleStorage" && setting.choices.includes("session")
+    ? help + (language === "zh" ? "" : " ") + t(language, "operationRoleStoragePresetHelp")
+    : help
+}
+
+function operationChoice(language: Lang, key: string, choice: string): string {
+  if (key === "modelRoleStorage") {
+    switch (choice) {
+      case "global":
+        return t(language, "operationRoleStorageGlobal")
+      case "project":
+        return t(language, "operationRoleStorageProject")
+      case "session":
+        return t(language, "operationRoleStorageSession")
+      default:
+        return choice
+    }
+  }
   switch (choice) {
     case "off":
       return t(language, "operationConfirmOff")
@@ -923,14 +944,15 @@ export function SettingsPanel({
   const operationGroups = useMemo(() => {
     const query = operationSearch.trim().toLocaleLowerCase()
     const visible = (ompConfig?.operationalSettings ?? []).filter((setting) => {
-      const localized = inputConfirmationLabels(setting.key)
-        ?.map((key) => t(language, key))
-        .join(" ")
+      const labels = operationLabels(setting.key)
+      const localized = labels
+        ? t(language, labels[0]) + " " + operationHelp(language, setting, labels[1])
+        : ""
       return (
         (operationCategory === "all" || setting.category === operationCategory) &&
         (!operationsModifiedOnly || operationDrafts[setting.key] !== undefined) &&
         (!query ||
-          `${setting.key} ${setting.description} ${localized ?? ""} ${t(language, OPERATION_LABELS[setting.category])}`
+          `${setting.key} ${setting.description} ${localized} ${t(language, OPERATION_LABELS[setting.category])}`
             .toLocaleLowerCase()
             .includes(query))
       )
@@ -2166,7 +2188,7 @@ export function SettingsPanel({
                         </legend>
                         {group.settings.map((setting) => {
                           const draft = operationDrafts[setting.key]
-                          const confirmation = inputConfirmationLabels(setting.key)
+                          const labels = operationLabels(setting.key)
                           const value =
                             draft && !draft.reset
                               ? draft.value
@@ -2182,8 +2204,8 @@ export function SettingsPanel({
                               key={setting.key}
                             >
                               <label className="field-label" htmlFor={inputId}>
-                                {confirmation
-                                  ? `${t(language, confirmation[0])} (${setting.key})`
+                                {labels
+                                  ? `${t(language, labels[0])} (${setting.key})`
                                   : setting.key}
                               </label>
                               {setting.type === "number" ? (
@@ -2222,8 +2244,8 @@ export function SettingsPanel({
                                   ) : (
                                     setting.choices.map((choice) => (
                                       <option key={choice} value={choice}>
-                                        {confirmation
-                                          ? inputConfirmationChoice(language, choice)
+                                        {labels
+                                          ? operationChoice(language, setting.key, choice)
                                           : choice}
                                       </option>
                                     ))
@@ -2231,14 +2253,16 @@ export function SettingsPanel({
                                 </select>
                               )}
                               <p className="field-help" id={descriptionId}>
-                                {confirmation ? t(language, confirmation[1]) : setting.description}
+                                {labels
+                                  ? operationHelp(language, setting, labels[1])
+                                  : setting.description}
                               </p>
                               <small className="settings-operation-effective">
                                 {t(language, "operationsEffective")}:{" "}
                                 {setting.value === null
                                   ? t(language, "operationsUnset")
-                                  : confirmation && setting.type === "enum"
-                                    ? inputConfirmationChoice(language, String(setting.value))
+                                  : labels && setting.type === "enum"
+                                    ? operationChoice(language, setting.key, String(setting.value))
                                     : String(setting.value)}
                                 {draft?.reset && ` · ${t(language, "operationsResetPending")}`}
                               </small>

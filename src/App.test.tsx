@@ -1201,6 +1201,102 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).toHaveBeenCalledTimes(1)
   }
 
+  it.each([
+    ["omp/19.8.6", null, "agent/sessions", true, false],
+    ["19.6.0", "work", "profiles/work/agent/sessions", true, false],
+    ["omp/19.5.9", null, "agent/sessions", false, false],
+    ["19.8.6-canary.1", null, "agent/sessions", false, false],
+    [null, null, "agent/sessions", false, false],
+    ["19.8.6", undefined, "agent/sessions", false, false],
+    ["19.8.6", null, "profiles/work/agent/sessions", false, false],
+    ["19.8.6", "work", "agent/sessions", false, false],
+    ["19.8.6", null, "custom", false, false],
+    ["omp/19.8.6", null, "agent/sessions", true, true],
+    ["omp/19.8.6", undefined, "agent/sessions", false, true],
+    ["omp/19.5.9", null, "agent/sessions", false, true],
+  ] as const)(
+    "routes manual effort to focus only for supported OMP in its catalog profile (%s, %s, %s; available %s, restoring %s)",
+    async (ompVersion, catalogProfile, sessionDir, available, restoring) => {
+      const snapshot = config("Fixture")
+      snapshot.models[0].reasoning = true
+      if (catalogProfile !== undefined) {
+        snapshot.resumeProfileScope = {
+          profilesRoot: "C:/fixture/.omp/profiles",
+          catalogProfile,
+        }
+      }
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(snapshot)
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        runtime: { ...bootstrap.runtime, ompVersion },
+        sessions: [
+          {
+            ...bootstrap.sessions[0],
+            filePath: `C:/fixture/.omp/${sessionDir}/session.jsonl`,
+            model: snapshot.models[0].selector,
+            thinkingReset: true,
+          },
+          {
+            ...bootstrap.sessions[0],
+            id: "second-session",
+            title: "Second session",
+            filePath: `C:/fixture/.omp/${sessionDir}/second.jsonl`,
+            updatedAt: 0,
+          },
+        ],
+      })
+      if (restoring)
+        vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, restoringSelection: true })
+      await mountAndResume()
+      if (restoring)
+        expect(element<HTMLElement>("[data-active=true]").dataset.runtimeModel).toBe("")
+      const focusSequence = () =>
+        element<HTMLElement>("[data-active=true][data-focus-sequence]").dataset.focusSequence
+      expect(focusSequence()).toBe("0")
+      const button = container.querySelector<HTMLButtonElement>(".session-effort-help button")
+      expect(!!button).toBe(available)
+      if (!button) return
+      const otherHistory = element('.session-select[aria-label="Second session"]')
+      await act(async () => otherHistory.click())
+      expect(otherHistory.getAttribute("aria-pressed")).toBe("true")
+      await act(async () => button.focus())
+      expect(document.activeElement).toBe(button)
+      for (const repeat of [false, true]) {
+        const press = new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+          repeat,
+        })
+        await act(async () => {
+          button.dispatchEvent(press)
+        })
+        expect(press.defaultPrevented).toBe(true)
+        expect(focusSequence()).toBe("0")
+        if (!repeat) {
+          await act(async () => button.click())
+          expect(focusSequence()).toBe("0")
+        }
+      }
+      const release = new KeyboardEvent("keyup", { key: "Enter", bubbles: true, cancelable: true })
+      await act(async () => {
+        button.dispatchEvent(release)
+      })
+      expect(release.defaultPrevented).toBe(true)
+      expect(focusSequence()).toBe("1")
+      expect(otherHistory.getAttribute("aria-pressed")).toBe("true")
+      expect(element<HTMLSelectElement>(".session-thinking-select").disabled).toBe(true)
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+      expect(api.setTerminalPrimaryProviderPin).not.toHaveBeenCalled()
+      expect(
+        invokeMock.mock.calls.some(
+          ([name]) => name === "write_terminal" || String(name).includes("clipboard"),
+        ),
+      ).toBe(false)
+    },
+  )
+
   // Controlled scheduler / mock IPC only: these are committed React-state checks, not native timing.
   function runtimeScheduler() {
     let nextId = 8000
@@ -1440,6 +1536,8 @@ describe("App lifecycle serialization", () => {
           expect(container.querySelector(".session-switching")?.textContent).toBe(
             `Запрошено при запуске: ${initialModel} · Высокий`,
           )
+          expect(model().selectedOptions[0].textContent).toContain("Запрошена")
+          expect(effort().selectedOptions[0].textContent).toContain("Запрошен")
           expect(effort().value).toBe("")
           expect(effort().disabled).toBe(true)
           await choose(effort(), "low")
@@ -1944,6 +2042,31 @@ describe("App lifecycle serialization", () => {
       },
     )
     it.each(["before", "after"])(
+      "keeps waiting for a model on effort alone %s launch ACK",
+      async (order) => {
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await start()
+        const scheduler = runtimeScheduler()
+        if (order === "after") await act(async () => pending.resolve(launch))
+        await act(async () => {
+          runtimeInput()({
+            kind: "thinkingLevelChange",
+            activity: null,
+            thinkingLevel: "high",
+            toolApprovalScope: 1,
+            selectorThrough: 75,
+          })
+          scheduler.flush()
+        })
+        if (order === "before") await act(async () => pending.resolve(launch))
+        expect(element(".session-startup-pending").textContent).toContain("Ждём подтверждения")
+        expect(pair()).toEqual(["", ""])
+        expect(effort().disabled).toBe(true)
+      },
+    )
+
+    it.each(["before", "after"])(
       "waits for OMP evidence when the catalogue arrives %s launch ACK",
       async (order) => {
         const pending = deferred<TerminalStarted>(),
@@ -2158,6 +2281,66 @@ describe("App lifecycle serialization", () => {
         expect(api.switchTerminal).not.toHaveBeenCalled()
       },
     )
+    it("explains ordinary fresh startup without making a model or effort claim", async () => {
+      await start()
+      const pending = () => container.querySelector<HTMLElement>(".session-startup-pending")
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        started.cwd,
+        null,
+        120,
+        36,
+        null,
+        false,
+      )
+      expect(pending()?.textContent).toBe(
+        "Ждём подтверждения модели и уровня от OMP. Это не значит, что настройки не применились.",
+      )
+      expect(pending()?.getAttribute("role")).toBe("status")
+      await act(async () => model().focus())
+      expect(document.activeElement).toBe(model())
+      expect(model().getAttribute("aria-describedby")).toBe(pending()?.id)
+      expect(pair()).toEqual(["", ""])
+      expect(effort().disabled).toBe(true)
+      await choose(effort(), "high")
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+
+      await emit("pty-session", binding)
+      await emit("pty-selection", { ...observation, scope: 79 })
+      expect(pending()).not.toBeNull()
+      expect(effort().disabled).toBe(true)
+      await emit("pty-selection", observation)
+      expect(pending()).toBeNull()
+      expect(model().hasAttribute("aria-describedby")).toBe(false)
+      expect(pair()).toEqual([selected.model, "high"])
+      expect(effort().disabled).toBe(false)
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+    })
+
+    it("keeps waiting after a header-only snapshot until OMP reports a model", async () => {
+      await start()
+      await emit("pty-session", binding)
+      await emit("pty-selection", {
+        ...observation,
+        state: { model: null, modelRole: null, thinkingLevel: null, configuredThinkingLevel: null },
+      })
+      expect(container.querySelector(".session-startup-pending")).not.toBeNull()
+      expect(pair()).toEqual(["", ""])
+      const scheduler = runtimeScheduler()
+      await act(async () => {
+        runtimeInput()({
+          kind: "modelChange",
+          model: selected.model,
+          toolApprovalScope: 2,
+          selectorThrough: 120,
+        })
+        scheduler.flush()
+      })
+      expect(container.querySelector(".session-startup-pending")).toBeNull()
+      expect(pair()).toEqual([selected.model, ""])
+      expect(effort().disabled).toBe(true)
+    })
+
     it("switches only the model before a preset reports its actual model and level", async () => {
       await start()
       vi.mocked(api.switchTerminal).mockResolvedValueOnce({
@@ -2348,10 +2531,200 @@ describe("App lifecycle serialization", () => {
       },
       state: { ...selected, modelRole: "temporary" },
     } as const
+    const continuation = {
+      ...session,
+      id: "continuation",
+      filePath: "C:/fixture/sessions/continuation.jsonl",
+      title: "Continuation B",
+      createdAt: "2026-09-13T00:01:00Z",
+    }
+    const handoff = { ...binding, selectorBinding: "handoff", session: continuation } as const
+    it.each([
+      ["before", false],
+      ["after", false],
+      ["before", true],
+      ["after", true],
+    ] as const)(
+      "reads the continuation and waits for its model when handoff arrives %s resume ACK (historical retry effort: %s)",
+      async (order, historicalRetryEffort) => {
+        const previous = {
+          ...session,
+          model: initialModel,
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+          historicalRetryEffort,
+        }
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [previous] })
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await mountAndResume()
+        if (order === "after") await act(async () => pending.resolve(launch))
+        await emit("pty-session", handoff)
+        // A late event from the previous journal has a higher byte offset than B.
+        const scheduler = runtimeScheduler()
+        const send = async (event: Partial<PtyRuntimeEvent>) => {
+          await act(async () => {
+            runtimeInput()({ activity: null, ...event })
+            scheduler.flush()
+          })
+        }
+        await send({
+          kind: "modelChange",
+          model: initialModel,
+          toolApprovalScope: 1,
+          selectorThrough: 5_000_100,
+        })
+        await send({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+          toolApprovalScope: 1,
+          selectorThrough: 5_000_120,
+        })
+        if (order === "before") await act(async () => pending.resolve(launch))
+
+        expect(element(".terminal-tab.is-active").textContent).toContain(continuation.title)
+        expect(pair()).toEqual(["", ""])
+        expect(model().selectedOptions[0].textContent).toBe(t("ru", "awaitingSessionModel"))
+        expect(effort().disabled).toBe(true)
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          previous.cwd,
+          previous.filePath,
+          120,
+          36,
+          null,
+          false,
+        )
+        await choose(effort(), "low")
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+
+        await send({
+          kind: "modelChange",
+          model: selected.model,
+          toolApprovalScope: 2,
+          selectorThrough: 110,
+        })
+        expect(pair()).toEqual([selected.model, ""])
+        expect(effort().disabled).toBe(true)
+        await send({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "low",
+          configuredThinkingLevel: "low",
+          toolApprovalScope: 2,
+          selectorThrough: 120,
+        })
+        expect(pair()).toEqual([selected.model, "low"])
+        expect(effort().disabled).toBe(false)
+        vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+          ...selected,
+          terminalId: started.terminalId,
+          thinkingLevel: "medium",
+          configuredThinkingLevel: "medium",
+          sessionPath: continuation.filePath,
+          verifiedThrough: 200,
+        })
+        await choose(effort(), "medium")
+        expect(api.switchTerminal).toHaveBeenCalledExactlyOnceWith(
+          started.terminalId,
+          selected.model,
+          "medium",
+          expect.arrayContaining(["low", "medium"]),
+          selected.model,
+          "low",
+          "low",
+          false,
+          2,
+          0,
+        )
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+
+        invokeMock.mockImplementation(async (command: string, { path }: { path: string }) => {
+          if (command !== "read_session_transcript") throw new Error(command)
+          const next = path === continuation.filePath
+          const text = next ? "B-only" : "A-only"
+          return {
+            session: next ? continuation : previous,
+            entries: [
+              {
+                id: "marker",
+                timestamp: "",
+                role: "assistant",
+                text,
+                dialogueText: text,
+                category: "dialogue",
+              },
+            ],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          } satisfies SessionTranscript
+        })
+        await act(async () => element(`[title="${t("ru", "transcriptReadHint")}"]`).click())
+        expect(invokeMock).toHaveBeenCalledExactlyOnceWith(
+          "read_session_transcript",
+          { path: continuation.filePath },
+          undefined,
+        )
+        expect(element(".transcript-panel").textContent).toContain("B-only")
+      },
+    )
+    it("keeps live evidence from an early handoff without borrowing the old archive or effort", async () => {
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions: [archived] })
+      const pending = deferred<TerminalStarted>()
+      vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+      await mountAndResume()
+      const oldSelection = { ...restored, state: { ...restored.state, model: initialModel } }
+      await emit("pty-selection", oldSelection)
+      await emit("pty-session", handoff)
+      await emit("pty-session", { ...handoff, session, toolApprovalScope: 1 })
+      const scheduler = runtimeScheduler()
+      const send = runtimeInput()
+      await act(async () =>
+        send({
+          kind: "modelChange",
+          activity: null,
+          model: selected.model,
+          toolApprovalScope: 2,
+          selectorThrough: 110,
+        }),
+      )
+      await act(async () => pending.resolve({ ...launch, restoringSelection: true }))
+      await emit("pty-selection", oldSelection)
+      const reportEffort = async (
+        toolApprovalScope: number,
+        selectorThrough: number,
+        level: string,
+      ) =>
+        act(async () => {
+          send({
+            kind: "thinkingLevelChange",
+            activity: null,
+            thinkingLevel: level,
+            configuredThinkingLevel: level,
+            toolApprovalScope,
+            selectorThrough,
+          })
+          scheduler.flush()
+        })
+      await reportEffort(1, 5_000_100, "high")
+      expect(pair()).toEqual([selected.model, ""])
+      expect(effort().disabled).toBe(true)
+      await reportEffort(2, 120, "low")
+      expect(pair()).toEqual([selected.model, "low"])
+      expect(element(".session-item.is-selected .workspace-session-model").textContent).toBe(
+        "Actual",
+      )
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).not.toHaveBeenCalled()
+    })
     const primaryPin = () => element<HTMLButtonElement>(".primary-provider-pin")
     const expectSavedPair = () => {
       expect(pair()).toEqual(["", ""])
       expect(model().selectedOptions[0].textContent).toBe("Actual (из истории)")
+      expect(element(".session-saved-preview").textContent).toBe(
+        `Сохранённая модель: ${selected.model} · Высокий`,
+      )
       expect(effort().selectedOptions[0].textContent).toBe("Высокий")
       expect(element(".workspace-session-model").textContent).toBe("Actual (из истории)")
       expect(model().disabled).toBe(false)
@@ -2461,6 +2834,7 @@ describe("App lifecycle serialization", () => {
         await choose(effort(), "medium")
         expect(api.switchTerminal).not.toHaveBeenCalled()
         if (kind === "thinkingLevelChange") {
+          expectSavedPair()
           await send({ ...modelEvent, selectorThrough: 5_000_200 })
           expect(effort().disabled).toBe(true)
           expect(primaryPin().disabled).toBe(true)
@@ -2598,7 +2972,37 @@ describe("App lifecycle serialization", () => {
           await emit("pty-session", { ...binding, selectorBinding: "restored" })
         }
         await emit("pty-selection", { ...observation, scope: mode === "explicit" ? 1 : 2 })
-        expect(pair()).toEqual([initialModel, "medium"])
+        expect(pair()).toEqual(["", ""])
+        expect(model().selectedOptions[0].textContent).toBe("Initial (из истории)")
+        expect(effort().disabled).toBe(true)
+        const scheduler = runtimeScheduler()
+        const scope = mode === "explicit" ? 1 : 2
+        await act(async () => {
+          runtimeInput()({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "low",
+            toolApprovalScope: scope,
+            selectorThrough: 120,
+          })
+          scheduler.flush()
+        })
+        expect(effort().disabled).toBe(true)
+        await act(async () => {
+          runtimeInput()({
+            kind: "modelChange",
+            model: selected.model,
+            toolApprovalScope: scope,
+            selectorThrough: 130,
+          })
+          runtimeInput()({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "high",
+            toolApprovalScope: scope,
+            selectorThrough: 140,
+          })
+          scheduler.flush()
+        })
+        expect(pair()).toEqual([selected.model, "high"])
         expect(api.switchTerminal).not.toHaveBeenCalled()
       },
     )
@@ -3302,7 +3706,7 @@ describe("App lifecycle serialization", () => {
     }
 
     it("waits for native close acknowledgement, then resumes the file without sending input", async () => {
-      const close = deferred<boolean>()
+      const close = deferred<api.SavedTerminalClose>()
       invokeMock.mockImplementation((command: string) =>
         command === "close_saved_terminal" ? close.promise : Promise.resolve(undefined),
       )
@@ -3312,7 +3716,7 @@ describe("App lifecycle serialization", () => {
       expect(container.querySelector(control)).toBeNull()
       expect(container.querySelector(".terminal-tab")).not.toBeNull()
       expect(api.startTerminal).toHaveBeenCalledTimes(1)
-      await act(async () => close.resolve(true))
+      await act(async () => close.resolve({ confirmedExit: true, independentFailure: null }))
       expect(container.querySelector(".terminal-tab")).toBeNull()
       const original = bootstrap.sessions[0]
       const restarted = { ...started, terminalId: "terminal-reopened", processId: 103 }
@@ -3336,9 +3740,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("can pick an older closed session without opening the newer one", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       const projects = workspacePayload("Alpha", "Beta")
       vi.mocked(api.bootstrap).mockResolvedValue(projects)
       await act(async () => root.render(<App />))
@@ -3404,9 +3805,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("retains the terminal’s original identity if the saved file is replaced before close", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       await mountAndResume()
       vi.mocked(api.bootstrap).mockResolvedValue({
         ...bootstrap,
@@ -3421,9 +3819,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("keeps a failed reopen available rather than opening a new blank session", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       await mountAndResume()
       await act(async () => element(".tab-close").click())
       vi.mocked(api.startTerminal).mockRejectedValueOnce(new Error("Synthetic unavailable session"))
@@ -3436,9 +3831,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("does not reactivate the old project terminal after newer project navigation", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       const projects = workspacePayload("Alpha", "Beta")
       vi.mocked(api.bootstrap).mockResolvedValue(projects)
       await act(async () => root.render(<App />))
@@ -3461,7 +3853,7 @@ describe("App lifecycle serialization", () => {
     })
 
     it("dismisses a finalized wait error without offering to reopen the session", async () => {
-      invokeMock.mockResolvedValue(false)
+      invokeMock.mockResolvedValue({ confirmedExit: false, independentFailure: null })
       await mountAndResume()
       await act(async () => element(".tab-close").click())
       expect(container.querySelector(".terminal-tab")).toBeNull()
@@ -3471,9 +3863,6 @@ describe("App lifecycle serialization", () => {
     })
 
     it("does not remember a closed new tab without a saved session", async () => {
-      invokeMock.mockImplementation((command) =>
-        Promise.resolve(command === "close_saved_terminal"),
-      )
       await act(async () => root.render(<App />))
       await act(async () => element(".workspace-heading .workspace-new").click())
       await act(async () => element(".tab-close").click())
@@ -6568,7 +6957,13 @@ describe("App lifecycle serialization", () => {
   beforeEach(() => {
     previousDocumentLanguage = document.documentElement.getAttribute("lang")
     vi.clearAllMocks()
-    invokeMock.mockReset()
+    invokeMock
+      .mockReset()
+      .mockImplementation((command) =>
+        command === "close_saved_terminal"
+          ? Promise.resolve({ confirmedExit: true, independentFailure: null })
+          : undefined,
+      )
     terminalReady.clear()
     terminalExits.clear()
     vi.mocked(open).mockReset()
@@ -9988,6 +10383,256 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
+  it.each([
+    "replaced on disk",
+    "replaced during confirmation",
+    "effort disappeared",
+    "profile changed",
+    "runtime changed",
+    "replaced after fresh scan",
+    "same target and effort",
+  ] as const)(
+    "does not retarget an explicit resume after a same-path change or a stale lease (%s)",
+    async (mode) => {
+      const session = bootstrap.sessions[0]
+      const replacement = { ...session, id: "other-journal", createdAt: "2026-01-03T00:00:00Z" }
+      let onDisk = session
+      let scanned = session
+      let runtime = bootstrap.runtime
+      let catalog: OmpConfigSnapshot = {
+        ...config("new-model"),
+        resumeProfileScope: { profilesRoot: "C:/fixture/profiles", catalogProfile: null },
+      }
+      const snapshot = () => ({ ...bootstrap, runtime, sessions: [scanned] })
+      vi.mocked(api.bootstrap).mockImplementation(async () => snapshot())
+      vi.mocked(api.loadOmpConfig).mockImplementation(async () => {
+        if (mode === "replaced after fresh scan" && vi.mocked(confirm).mock.calls.length > 0)
+          onDisk = replacement
+        return catalog
+      })
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "read_session_transcript")
+          return Promise.resolve({
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          })
+        throw new Error(`Unexpected explicit session resume command: ${command}`)
+      })
+      const consent = deferred<boolean>()
+      vi.mocked(confirm).mockReturnValueOnce(consent.promise)
+      const launched: string[] = []
+      vi.mocked(api.startTerminal).mockImplementation(async (...args) => {
+        const identity = args[8]
+        if (
+          identity &&
+          (identity.id !== onDisk.id ||
+            identity.cwd !== onDisk.cwd ||
+            identity.createdAt !== onDisk.createdAt)
+        ) {
+          throw new Error("[reopen_session_unavailable] Synthetic replacement")
+        }
+        if (mode !== "replaced on disk" && !args[5])
+          throw new Error("[session_lease_stale] Synthetic stale lease")
+        launched.push(onDisk.id)
+        return started
+      })
+      await act(async () => root.render(<App />))
+      await act(async () =>
+        element(".workspace-continuation-actions button:not(.workspace-resume)").click(),
+      )
+      const panel = element<HTMLDetailsElement>(".transcript-resume-model")
+      panel.open = true
+      const choose = async (control: HTMLSelectElement, value: string) =>
+        act(async () => {
+          control.value = value
+          control.dispatchEvent(new Event("change", { bubbles: true }))
+        })
+      await choose(
+        element<HTMLSelectElement>(".transcript-resume-model select"),
+        catalog.models[0].selector,
+      )
+      await choose(element<HTMLSelectElement>(".transcript-resume-effort select"), "medium")
+      if (mode === "replaced on disk") onDisk = replacement
+      await act(async () => element<HTMLButtonElement>(".transcript-resume-model button").click())
+      if (mode !== "replaced on disk") {
+        expect(confirm).toHaveBeenCalledOnce()
+        if (mode === "replaced during confirmation") scanned = onDisk = replacement
+        if (mode === "effort disappeared")
+          catalog = { ...catalog, models: [{ ...catalog.models[0], thinking: ["high"] }] }
+        if (mode === "profile changed")
+          catalog = {
+            ...catalog,
+            resumeProfileScope: {
+              profilesRoot: "C:/fixture/profiles",
+              catalogProfile: "test-other",
+            },
+          }
+        if (mode === "runtime changed") runtime = { ...runtime, ompVersion: "19.9.9" }
+        await act(async () => consent.resolve(true))
+      }
+      expect(api.startTerminal).toHaveBeenCalledTimes(
+        mode === "same target and effort" || mode === "replaced after fresh scan" ? 2 : 1,
+      )
+      expect(launched).toEqual(mode === "same target and effort" ? [session.id] : [])
+      expect(vi.mocked(api.startTerminal).mock.calls[0]?.[8]).toEqual({
+        id: session.id,
+        cwd: session.cwd,
+        createdAt: session.createdAt,
+      })
+    },
+  )
+
+  it("resumes the same transcript with an explicit one-time effort, never using archived effort as live proof", async () => {
+    const session = {
+      ...bootstrap.sessions[0],
+      filePath: "C:/fixture/.omp/agent/sessions/session.jsonl",
+      model: "provider/old",
+      thinkingLevel: "high",
+      configuredThinkingLevel: "high",
+    }
+    const snapshot = config("new-model")
+    const model = { ...snapshot.models[0], reasoning: true, thinking: ["medium", "high"] }
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      runtime: { ...bootstrap.runtime, ompVersion: "omp/19.8.6" },
+      sessions: [session],
+    })
+    vi.mocked(api.loadOmpConfig).mockResolvedValue({
+      ...snapshot,
+      resumeProfileScope: { profilesRoot: "C:/fixture/.omp/profiles", catalogProfile: null },
+      models: [model, { ...model, id: "other", selector: "provider/other", thinking: ["low"] }],
+    })
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "read_session_transcript")
+        return Promise.resolve({
+          session,
+          entries: [],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+        })
+      throw new Error(`Unexpected explicit session resume command: ${command}`)
+    })
+    await act(async () => root.render(<App />))
+    await act(async () =>
+      element(".workspace-continuation-actions button:not(.workspace-resume)").click(),
+    )
+    const panel = element<HTMLDetailsElement>(".transcript-resume-model")
+    panel.open = true
+    const select = element<HTMLSelectElement>(".transcript-resume-model select")
+    const choose = async (control: HTMLSelectElement, value: string) =>
+      act(async () => {
+        control.value = value
+        control.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+    await choose(select, model.selector)
+    const effort = element<HTMLSelectElement>(".transcript-resume-effort select")
+    expect(effort.value).toBe("")
+    expect([...effort.options].map((option) => option.value)).not.toContain("persistent")
+    await choose(effort, "high")
+    await choose(select, "provider/other")
+    expect(effort.value).toBe("")
+    expect([...effort.options].map((option) => option.value)).not.toContain("high")
+    await choose(select, model.selector)
+    await choose(effort, "medium")
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () => element<HTMLButtonElement>(".transcript-resume-model button").click())
+    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+      session.cwd,
+      session.filePath,
+      120,
+      36,
+      null,
+      false,
+      null,
+      { selector: model.selector, thinkingLevel: "medium" },
+      { id: session.id, cwd: session.cwd, createdAt: session.createdAt },
+    )
+    const liveEffort = element<HTMLSelectElement>(".session-thinking-select")
+    expect(liveEffort.disabled).toBe(true)
+    expect(liveEffort.value).toBe("")
+    const activePane = element<HTMLElement>("[data-active=true][data-focus-sequence]")
+    expect(activePane.dataset.runtimeModel).toBe("")
+    expect(activePane.dataset.focusSequence).toBe("0")
+    const manualFocus = element<HTMLButtonElement>(".session-effort-help button")
+    expect(liveEffort.title).toContain("Если модель и версия OMP поддерживают /effort")
+    await act(async () => manualFocus.click())
+    expect(activePane.dataset.focusSequence).toBe("1")
+    expect(liveEffort.disabled).toBe(true)
+    expect(liveEffort.value).toBe("")
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    expect(invokeMock.mock.calls.some(([name]) => name === "write_terminal")).toBe(false)
+    const discover = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
+    const receive = runtimeInput()
+    const scheduler = runtimeScheduler()
+    await act(async () =>
+      discover({
+        event: "pty-session",
+        id: 1,
+        payload: {
+          terminalId: started.terminalId,
+          session,
+          toolApprovalScope: 1,
+          selectorBinding: "restored",
+          runtimeSnapshotEnd: 50,
+        },
+      }),
+    )
+    await act(async () => {
+      receive({
+        kind: "thinkingLevelChange",
+        thinkingLevel: "high",
+        toolApprovalScope: 1,
+        selectorThrough: 80,
+      })
+      scheduler.flush()
+    })
+    const requested = element<HTMLSelectElement>(".session-model-select")
+    expect(requested.value).toBe(model.selector)
+    expect(requested.selectedOptions[0].textContent).toContain("Запрошена")
+    expect(liveEffort.disabled).toBe(true)
+    expect(liveEffort.value).toBe("")
+    await act(async () => {
+      receive({
+        kind: "modelChange",
+        model: model.selector,
+        toolApprovalScope: 1,
+        selectorThrough: 100,
+        selectorGeneration: 0,
+      })
+      scheduler.flush()
+    })
+    expect(liveEffort.disabled).toBe(true)
+    expect(liveEffort.value).toBe("")
+    expect(element(".session-startup-request").textContent).toBe(
+      `Запрошено при запуске: ${model.selector} · Средний`,
+    )
+    expect(liveEffort.selectedOptions[0].textContent).toContain("Средний")
+    await act(async () => {
+      receive({
+        kind: "thinkingLevelChange",
+        thinkingLevel: "medium",
+        configuredThinkingLevel: "medium",
+        toolApprovalScope: 1,
+        selectorThrough: 120,
+        selectorGeneration: 0,
+      })
+      scheduler.flush()
+    })
+    expect(liveEffort.disabled).toBe(false)
+    expect(liveEffort.value).toBe("medium")
+    expect(container.querySelector(".session-startup-request")).toBeNull()
+    expect(container.querySelector(".session-effort-help")).toBeNull()
+    expect(api.switchTerminal).not.toHaveBeenCalled()
+  })
+
   it.each(["started", "active external lease"] as const)(
     "resumes the same transcript only after an explicit model choice (%s)",
     async (outcome) => {
@@ -10081,8 +10726,8 @@ describe("App lifecycle serialization", () => {
         null,
         false,
         null,
-        model.selector,
-        undefined,
+        { selector: model.selector, thinkingLevel: null },
+        { id: session.id, cwd: session.cwd, createdAt: session.createdAt },
       )
       if (launch) {
         const discover = vi

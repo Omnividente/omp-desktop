@@ -66,7 +66,7 @@ export const UI_TEXT = {
     projectDialogueMatchMissing:
       "Найденное сообщение больше не доступно в загруженной истории. Закройте окно и повторите поиск.",
     modelContextManualHelp:
-      "Desktop проверит точную модель и подготовит вставку в файл моделей, не редактируя его. Это окно контекста в новых сессиях OMP, а не лимит Sub2API.",
+      "Desktop проверит точную модель и подготовит вставку в файл моделей, не редактируя его. Это окно контекста в новых сессиях OMP, а не лимит Sub2API. Если план недоступен, проверьте, не задаёт ли шаблон со * в modelOverrides тип (api или kind) либо лимиты контекста или ответа для этой модели.",
     modelContextManualPosition:
       "Вставьте блок перед строкой {line}, не меняя отступы. Путь взят из последнего успешного чтения настроек OMP, значения из файла. После смены OMP или профиля перечитайте настройки. Если файл менялся, подготовьте новый план.",
     modelContextCopyInsertion: "Скопировать блок YAML",
@@ -507,6 +507,14 @@ export const UI_TEXT = {
     operationsRetry: "Повторы и ожидание",
     operationsTools: "Инструменты и выполнение",
     operationsTerminal: "Терминал и вывод",
+    operationRoleStorage: "Куда /models сохраняет изменения ролей",
+    operationRoleStorageHelp:
+      "Правило для последующих изменений ролей через /models без активного пресета. Desktop сохраняет это правило в профиле OMP, не меняет модель открытой сессии и не записывает роли в проект.",
+    operationRoleStoragePresetHelp:
+      "В режиме «Только в сессию» переключение пресета не меняет стартовый пресет для новых сессий.",
+    operationRoleStorageGlobal: "В профиль OMP",
+    operationRoleStorageProject: "Выбирать проект или профиль",
+    operationRoleStorageSession: "Только в сессию",
     operationConfirmClear: "Очистка черновика",
     operationConfirmClearHelp:
       "Что делать, когда пользователь очищает черновик. По умолчанию это Ctrl+C.",
@@ -753,6 +761,9 @@ export const UI_TEXT = {
     openTranscript: "Читать историю",
     transcriptTitle: "История сессии",
     transcriptRefresh: "Перечитать файл",
+    transcriptResumeNoEffortOverride: "Не переопределять уровень",
+    transcriptResumeSelectionChanged:
+      "Сессия или настройки OMP изменились. Откройте историю и заново выберите модель и уровень.",
     transcriptResumeModel: "Продолжить с другой моделью",
     transcriptResumeModelHelp:
       "Откроется та же сессия. Запросы могут передавать её историю выбранному провайдеру.",
@@ -1076,8 +1087,10 @@ export const UI_TEXT = {
     awaitingSessionModel: "Модель не подтверждена",
     savedSessionModelPreview: "{model} (из истории)",
     requestedSessionThinking: "Запрошен: {level}",
+    freshSelectionPending:
+      "Ждём подтверждения модели и уровня от OMP. Это не значит, что настройки не применились.",
     startupThinkingUnconfirmedHint:
-      "Уровень ещё не подтверждён. Задайте его в терминале или в пресете запуска новой сессии.",
+      "Уровень ещё не подтверждён. Если модель и версия OMP поддерживают /effort, введите команду в терминале этой сессии.",
     requestedSessionModel: "Запрошена: {model}",
     requestedSessionModelHint: "Запрошенная модель ещё не подтверждена. Проверьте её в терминале.",
     resumeOtherProfile: "Профиль сессии: {profile}. Проверяйте и меняйте модель в терминале.",
@@ -1099,6 +1112,10 @@ export const UI_TEXT = {
     thinkingUnavailable: "Не поддерживается",
     thinkingUnconfirmed: "Не подтверждён",
     thinkingUnconfirmedHint: "Выберите уровень рассуждений в терминале",
+    manualEffortIfSupported: "Если доступно:",
+    manualEffortHint:
+      "Если модель и версия OMP поддерживают /effort, введите команду в терминале этой сессии.",
+    manualEffortFocusTerminal: "Перейти в терминал",
     switchingSession: "Переключаем…",
     switchRecoveryTitle: "Сохранённый ввод",
     switchRecoveryPending:
@@ -1527,7 +1544,7 @@ export const UI_TEXT = {
     projectDialogueMatchMissing:
       "The matched message is no longer in the loaded history. Close this window and search again.",
     modelContextManualHelp:
-      "Desktop checks the exact model and prepares an insertion for the model file without editing it. This is the context window for new OMP sessions, not a Sub2API limit.",
+      "Desktop checks the exact model and prepares an insertion for the model file without editing it. This is the context window for new OMP sessions, not a Sub2API limit. If no plan is available, check modelOverrides for a matching * pattern that sets api, kind, or a context or output limit.",
     modelContextManualPosition:
       "Insert before line {line} without changing indentation. The file path is from the last successful OMP settings load; the values are from the file. Reload settings after changing OMP or its profile. If the file changed, prepare a new plan.",
     modelContextCopyInsertion: "Copy YAML insertion",
@@ -1970,6 +1987,14 @@ export const UI_TEXT = {
     operationsRetry: "Retry and waiting",
     operationsTools: "Tools and execution",
     operationsTerminal: "Terminal and output",
+    operationRoleStorage: "Where /models saves role edits",
+    operationRoleStorageHelp:
+      "Applies to later role edits in /models when no preset is active. Desktop saves this policy in the OMP profile. It does not change the open session’s model or write roles to the project.",
+    operationRoleStoragePresetHelp:
+      "With Session only, switching presets does not change the preset that new sessions start with.",
+    operationRoleStorageGlobal: "OMP profile",
+    operationRoleStorageProject: "Choose project or profile",
+    operationRoleStorageSession: "Session only",
     operationConfirmClear: "Clear a draft",
     operationConfirmClearHelp: "What happens when clearing a draft (Ctrl+C by default).",
     operationConfirmExit: "Exit OMP",
@@ -2214,6 +2239,9 @@ export const UI_TEXT = {
     openTranscript: "Read history",
     transcriptTitle: "Session history",
     transcriptRefresh: "Reread file",
+    transcriptResumeNoEffortOverride: "Do not override effort",
+    transcriptResumeSelectionChanged:
+      "The session or OMP settings changed. Reopen the history and choose the model and effort again.",
     transcriptResumeModel: "Resume with a different model",
     transcriptResumeModelHelp:
       "This opens the same session. Requests may send its history to the selected provider.",
@@ -2535,8 +2563,10 @@ export const UI_TEXT = {
     awaitingSessionModel: "Model not confirmed",
     savedSessionModelPreview: "{model} (saved)",
     requestedSessionThinking: "Requested: {level}",
+    freshSelectionPending:
+      "Waiting for OMP to confirm the model and reasoning level. This doesn’t mean your settings were ignored.",
     startupThinkingUnconfirmedHint:
-      "The level is not confirmed yet. Set it in the terminal or in a launch preset for a new session.",
+      "The level is not confirmed yet. If the model and OMP version support /effort, type it in this session’s terminal.",
     requestedSessionModel: "Requested: {model}",
     requestedSessionModelHint: "The requested model is not confirmed. Check the terminal.",
     resumeOtherProfile: "Session profile: {profile}. Check or change the model in the terminal.",
@@ -2557,6 +2587,10 @@ export const UI_TEXT = {
     thinkingUnavailable: "Not supported",
     thinkingUnconfirmed: "Not confirmed",
     thinkingUnconfirmedHint: "Choose the reasoning level in the terminal",
+    manualEffortIfSupported: "If supported:",
+    manualEffortHint:
+      "If the model and OMP version support /effort, type it in this session’s terminal.",
+    manualEffortFocusTerminal: "Focus terminal",
     switchingSession: "Switching…",
     switchRecoveryTitle: "Preserved input",
     switchRecoveryPending:
@@ -2974,7 +3008,7 @@ export const UI_TEXT = {
     otherProjectHistoryChanged: "无法验证所选会话。请刷新项目列表并重试。",
     projectDialogueMatchMissing: "已匹配的消息不在当前加载的历史记录中。请关闭此窗口并重新搜索。",
     modelContextManualHelp:
-      "Desktop 会检查确切的模型并准备模型文件的插入片段，不会编辑文件。这是新 OMP 会话的上下文窗口，不是 Sub2API 限制。",
+      "Desktop 会检查确切的模型并准备模型文件的插入片段，不会编辑文件。这是新 OMP 会话的上下文窗口，不是 Sub2API 限制。如果无法生成方案，请检查 modelOverrides 中是否有匹配的 * 模式设置了 api、kind、上下文上限或输出上限。",
     modelContextManualPosition:
       "在第 {line} 行之前插入，不要更改缩进。文件路径来自上次成功加载的 OMP 设置，数值来自文件。更改 OMP 或配置后请重新加载设置。如果文件已更改，请重新生成方案。",
     modelContextCopyInsertion: "复制 YAML 插入片段",
@@ -3434,6 +3468,13 @@ export const UI_TEXT = {
     operationsRetry: "重试与等待",
     operationsTools: "工具与执行",
     operationsTerminal: "终端与输出",
+    operationRoleStorage: "/models 将角色更改保存到哪里",
+    operationRoleStorageHelp:
+      "此规则适用于未启用预设时，之后在 /models 中所做的角色更改。Desktop 将规则保存到 OMP 配置中，不会更改当前会话的模型，也不会将角色写入项目。",
+    operationRoleStoragePresetHelp: "选择“仅当前会话”时，切换预设不会改变新会话的启动预设。",
+    operationRoleStorageGlobal: "OMP 配置",
+    operationRoleStorageProject: "选择项目或 OMP 配置",
+    operationRoleStorageSession: "仅当前会话",
     operationConfirmClear: "清除草稿",
     operationConfirmClearHelp: "清除草稿时的操作（默认快捷键为 Ctrl+C）。",
     operationConfirmExit: "退出 OMP",
@@ -3655,6 +3696,9 @@ export const UI_TEXT = {
     openTranscript: "打开会话记录",
     transcriptTitle: "会话记录",
     transcriptRefresh: "重新读取文件",
+    transcriptResumeNoEffortOverride: "不覆盖推理级别",
+    transcriptResumeSelectionChanged:
+      "会话或 OMP 设置已更改。请重新打开历史记录并选择模型和推理级别。",
     transcriptResumeModel: "使用其他模型继续",
     transcriptResumeModelHelp: "将打开同一会话。请求可能会将对话历史发送给选定的提供商。",
     transcriptResumeScheduleWarning:
@@ -3942,8 +3986,9 @@ export const UI_TEXT = {
     awaitingSessionModel: "尚未确认模型",
     savedSessionModelPreview: "{model}（已保存）",
     requestedSessionThinking: "已请求：{level}",
+    freshSelectionPending: "正在等待 OMP 确认模型和推理级别。这不表示你的设置未生效。",
     startupThinkingUnconfirmedHint:
-      "推理级别尚未确认。请在终端中设置，或在新会话的启动预设中指定。",
+      "推理级别尚未确认。如果模型和 OMP 版本支持 /effort，请在当前会话的终端中输入该命令。",
     requestedSessionModel: "已请求：{model}",
     requestedSessionModelHint: "尚未确认请求的模型，请查看终端。",
     resumeOtherProfile: "会话配置档案：{profile}。请在终端查看或更改模型。",
@@ -3958,6 +4003,9 @@ export const UI_TEXT = {
     thinkingUnavailable: "不支持",
     thinkingUnconfirmed: "尚未确认",
     thinkingUnconfirmedHint: "请在终端中选择推理级别",
+    manualEffortIfSupported: "若支持：",
+    manualEffortHint: "如果模型和 OMP 版本支持 /effort，请在当前会话的终端中输入该命令。",
+    manualEffortFocusTerminal: "转到终端",
     switchingSession: "正在切换…",
     switchRecoveryTitle: "保留的输入",
     switchRecoveryPending: "模型切换未完成。已保留 {count} 字节输入且未发送。",

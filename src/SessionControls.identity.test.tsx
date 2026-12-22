@@ -103,6 +103,79 @@ describe("running-session catalog identity", () => {
     })
   }
 
+  it("explains ordinary startup in another project without using loaded catalog values", () => {
+    const waiting: TerminalTab = {
+      ...tab,
+      cwd: "/synthetic/project-b",
+      sessionPath: null,
+      sessionId: null,
+      currentModel: undefined,
+      currentThinking: undefined,
+      currentThinkingConfigured: undefined,
+      selection: { phase: "waiting" },
+    }
+    const settings = { ...props.ompConfig!, models: [initial] }
+    settings.roles = [
+      {
+        role: "default",
+        selector: initial.selector,
+        model: initial,
+        available: true,
+        status: "ready",
+        detail: null,
+      },
+    ]
+    const locales = {
+      en: "Waiting for OMP",
+      ru: "Ждём подтверждения",
+      zh: "正在等待 OMP",
+    } as const
+    for (const [lang, text] of Object.entries(locales) as [keyof typeof locales, string][]) {
+      act(() =>
+        root.render(<SessionControls {...props} lang={lang} tab={waiting} ompConfig={settings} />),
+      )
+      const status = container.querySelector<HTMLElement>(".session-startup-pending")!
+      expect(status.textContent).toContain(text)
+      expect(status.textContent).not.toContain(initial.selector)
+      expect(select().getAttribute("aria-describedby")).toBe(status.id)
+      expect(thinking().getAttribute("aria-describedby")).toBe(status.id)
+      expect(select().value).toBe("")
+      expect(thinking().value).toBe("")
+      expect(thinking().disabled).toBe(true)
+    }
+  })
+
+  it("keeps the ordinary-start explanation out of preset, resumed, fallback and failed states", () => {
+    const waiting: TerminalTab = {
+      ...tab,
+      sessionPath: null,
+      sessionId: null,
+      currentModel: undefined,
+      currentThinking: undefined,
+      currentThinkingConfigured: undefined,
+      selection: { phase: "waiting" },
+    }
+    const exceptions: Partial<ComponentProps<typeof SessionControls>>[] = [
+      {
+        tab: {
+          ...waiting,
+          requestedStartupModel: { selector: initial.selector, thinkingLevel: "high" },
+        },
+      },
+      { tab: { ...waiting, selection: { phase: "requested" } } },
+      { tab: { ...waiting, requiresLiveSelection: true, sessionPath: tab.sessionPath } },
+      { tab: { ...waiting, activity: "error" } },
+      { tab: { ...waiting, status: "exited" } },
+      { runtimeStatus: "fallback" },
+      { runtimeStatus: "error" },
+      { otherProfile: "other-profile" },
+    ]
+    for (const exception of exceptions) {
+      act(() => root.render(<SessionControls {...props} tab={waiting} {...exception} />))
+      expect(container.querySelector(".session-startup-pending")).toBeNull()
+    }
+  })
+
   it.each([false, true])(
     "honors the explicitly chosen qualified option independent of catalog order (%s)",
     (reverse) => {

@@ -627,6 +627,8 @@ struct TerminalProcess {
     breadcrumb_name: String,
     output: SharedTerminalOutput,
     exit_pending: bool,
+    wait_returned: bool,
+    saved_stop_requested: bool,
     exited: bool,
     exit_code: Option<u32>,
     exit_success: bool,
@@ -1017,6 +1019,8 @@ pub struct LaunchRequest {
     pub resume_path: Option<String>,
     #[serde(default)]
     pub resume_model_selector: Option<String>,
+    #[serde(default)]
+    pub resume_thinking_level: Option<String>,
     #[serde(default)]
     pub resume_identity: Option<ResumeIdentity>,
     #[serde(default)]
@@ -1676,11 +1680,14 @@ fn start_terminal_blocking(
         ));
     }
 
-    let resume_model_selector = validate_resume_model_override(
+    let resume_args = resume_override_args(
         request.resume_model_selector.as_deref(),
+        request.resume_thinking_level.as_deref(),
         resume_path.as_deref(),
         restartable,
+        request.resume_identity.is_some(),
     )?;
+    let has_resume_override = !resume_args.is_empty();
     let proxy_overlay = if restartable {
         ensure_proxy_provider_overlay(&app, &settings.proxy_providers)?
     } else {
@@ -1706,9 +1713,7 @@ fn start_terminal_blocking(
             &config_paths,
             &session_root,
         )?;
-        if let Some(selector) = resume_model_selector {
-            args.extend(["--model".to_owned(), selector.to_owned()]);
-        }
+        args.extend(resume_args);
         args
     } else {
         request.args.unwrap_or_default()
@@ -1721,7 +1726,7 @@ fn start_terminal_blocking(
     if let Some(startup_model) = startup_model {
         startup_model.append_args(&mut args);
     }
-    let restore = if restartable && resume_model_selector.is_none() {
+    let restore = if restartable && !has_resume_override {
         resume_path
             .as_deref()
             .zip(request.resume_path.as_deref())
@@ -3052,6 +3057,33 @@ fn validate_resume_model_override<'a>(
     Ok(Some(selector))
 }
 
+fn resume_override_args(
+    selector: Option<&str>,
+    level: Option<&str>,
+    resume_path: Option<&str>,
+    restartable: bool,
+    has_exact_identity: bool,
+) -> Result<Vec<String>, String> {
+    if selector.is_some() && !has_exact_identity {
+        return Err(REOPEN_SESSION_UNAVAILABLE.to_owned());
+    }
+    let selector = validate_resume_model_override(selector, resume_path, restartable)?;
+    let mut args = Vec::new();
+    if let Some(selector) = selector {
+        args.extend(["--model".to_owned(), selector.to_owned()]);
+    }
+    if let Some(level) = level {
+        if selector.is_none() || !THINKING_LEVELS.contains(&level) {
+            return Err(
+                "Уровень рассуждений можно указать только с выбранной моделью при возобновлении"
+                    .to_owned(),
+            );
+        }
+        args.extend(["--thinking".to_owned(), level.to_owned()]);
+    }
+    Ok(args)
+}
+
 fn validate_resume_selector(selector: &str) -> Result<(), String> {
     let Some((provider, model)) = selector.split_once('/') else {
         return Err("Selector модели должен иметь формат provider/model".to_owned());
@@ -3200,6 +3232,13 @@ fn spawn_terminal_process(
             ));
         }
     };
+    // OMP can append its activation and selectors before spawn_command returns.
+    // Freeze only the file and EOF anchor here; parse history on the watcher thread.
+    let resume_baseline = resume_path
+        .as_deref()
+        .filter(|_| restartable)
+        .and_then(|path| fs::File::open(path).ok())
+        .and_then(RuntimeWatchCursor::capture);
     let launched_at = OffsetDateTime::now_utc();
     let mut child = pair
         .slave
@@ -3332,6 +3371,8 @@ fn spawn_terminal_process(
         breadcrumb_name,
         output: output.clone(),
         exit_pending: false,
+        wait_returned: false,
+        saved_stop_requested: false,
         exited: false,
         exit_code: None,
         exit_success: false,
@@ -3376,6 +3417,7 @@ fn spawn_terminal_process(
                 output,
                 tool_approval_scope,
                 false,
+                resume_baseline,
             );
         }
         spawn_session_watcher(app.clone(), terminal_id.clone());
@@ -3905,6 +3947,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
             output,
             scope,
             binding == Some("fresh"),
+            None,
         );
     }
     false
@@ -4213,16 +4256,27 @@ impl RuntimeWatchCursor {
         (generated.or(fallback), generated_seen)
     }
 
+    fn capture(mut file: fs::File) -> Option<(fs::File, Self)> {
+        let length = file.metadata().ok()?.len();
+        let cursor = Self::at_offset(&mut file, length)?;
+        Some((file, cursor))
+    }
+
     fn baseline(
-        mut file: fs::File,
+        file: fs::File,
+        approvals: Option<&mut RuntimeApprovals>,
+        startup: Option<&mut SessionRuntimeState>,
+    ) -> Option<Self> {
+        Self::read_baseline(Self::capture(file)?, approvals, startup)
+    }
+
+    fn read_baseline(
+        (mut file, mut cursor): (fs::File, Self),
         mut approvals: Option<&mut RuntimeApprovals>,
         mut startup: Option<&mut SessionRuntimeState>,
     ) -> Option<Self> {
-        let metadata = file.metadata().ok()?;
-        let identity = RuntimeFileIdentity::from_file(&file, &metadata);
-        let length = metadata.len();
-        // Capture the old EOF before reading. Appends during initialization remain live input.
-        let mut cursor = Self::at_offset(&mut file, length)?;
+        let identity = cursor.identity?;
+        let length = cursor.offset;
         let prefix_end = length.min(RUNTIME_BASELINE_REGION_BYTES);
         let tail_start = length
             .saturating_sub(RUNTIME_BASELINE_REGION_BYTES)
@@ -4996,6 +5050,7 @@ fn spawn_runtime_watcher(
     output: SharedTerminalOutput,
     scope: u64,
     fresh_binding: bool,
+    resume_baseline: Option<(fs::File, RuntimeWatchCursor)>,
 ) {
     let error_app = app.clone();
     let error_terminal_id = terminal_id.clone();
@@ -5054,6 +5109,9 @@ fn spawn_runtime_watcher(
                         }
                     }
                     cursor
+                } else if let Some(baseline) = resume_baseline {
+                    RuntimeWatchCursor::read_baseline(baseline, Some(&mut approvals), None)
+                        .unwrap_or_default()
                 } else {
                     RuntimeWatchCursor::at_end(&path, Some(&mut approvals))
                 };
@@ -5781,11 +5839,33 @@ pub fn close_terminal(
     close_terminal_in_state(&terminal_id, &terminals)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTerminalClose {
+    confirmed_exit: bool,
+    independent_failure: Option<PtyExitEvent>,
+}
+
+fn saved_close_result(terminal_id: &str, process: &mut TerminalProcess) -> SavedTerminalClose {
+    SavedTerminalClose {
+        confirmed_exit: process.exit_code.is_some(),
+        independent_failure: (!process.saved_stop_requested && !process.exit_success).then(|| {
+            PtyExitEvent {
+                terminal_id: terminal_id.to_owned(),
+                exit_code: process.exit_code,
+                success: false,
+                error: process.exit_error.take(),
+                output_truncated: false,
+            }
+        }),
+    }
+}
+
 #[tauri::command]
 pub async fn close_saved_terminal(
     terminal_id: String,
     app: AppHandle,
-) -> Result<bool, crate::models::AppError> {
+) -> Result<SavedTerminalClose, crate::models::AppError> {
     crate::run_blocking(
         "закрытия сохранённой сессии",
         "saved_terminal_close_failed",
@@ -5805,31 +5885,43 @@ fn close_saved_terminal_in_state(
     terminal_id: &str,
     terminals: &TerminalState,
     timeout: Duration,
-) -> Result<bool, String> {
+) -> Result<SavedTerminalClose, String> {
+    let mut stop_error = None;
     let (exit_waiter, writer) = {
         let mut processes = lock_processes(terminals);
         let process = processes
             .get_mut(terminal_id)
             .ok_or_else(|| "Терминал больше не открыт".to_owned())?;
         if process.exited {
-            let confirmed = process.exit_code.is_some();
+            let result = saved_close_result(terminal_id, process);
             drop(processes.remove(terminal_id));
-            return Ok(confirmed);
+            return Ok(result);
         }
         if process.exit_waiter.is_none() {
             return Err("Остановка процесса OMP уже выполняется".to_owned());
         }
-        if !process.exit_pending {
+        if !process.exit_pending && !process.wait_returned {
             let killer = process
                 .killer
                 .as_mut()
                 .ok_or_else(|| "Процесс OMP нельзя остановить".to_owned())?;
-            killer
-                .kill()
-                .map_err(|error| format!("Не удалось остановить процесс OMP: {error}"))?;
-            process.exit_pending = true;
+            // TerminateProcess can fail with access denied if the child has
+            // already exited. Let the waiter resolve the race before reporting it.
+            if let Err(error) = killer.kill() {
+                stop_error = Some(error);
+            } else {
+                process.saved_stop_requested = true;
+                process.exit_pending = true;
+            }
         }
-        (process.exit_waiter.take(), process.writer.clone())
+        (
+            process.exit_waiter.take(),
+            process
+                .writer
+                .as_ref()
+                .filter(|_| stop_error.is_none())
+                .cloned(),
+        )
     };
     if let Some(writer) = writer {
         writer.close();
@@ -5844,13 +5936,16 @@ fn close_saved_terminal_in_state(
     if !process.exited {
         // A timeout is not permission to drop a still-tracked process/lease.
         process.exit_waiter = Some(exit_waiter);
+        if let Some(error) = stop_error {
+            return Err(format!("Не удалось остановить процесс OMP: {error}"));
+        }
         return Err("Завершение процесса OMP не подтверждено".to_owned());
     }
     // An already finalized wait error can be dismissed like an ordinary close,
     // but the caller must not offer reopening without a confirmed process exit.
-    let confirmed = process.exit_code.is_some();
+    let result = saved_close_result(terminal_id, process);
     drop(processes.remove(terminal_id));
-    Ok(confirmed)
+    Ok(result)
 }
 
 fn close_terminal_in_state(terminal_id: &str, terminals: &TerminalState) -> Result<(), String> {
@@ -6279,6 +6374,38 @@ fn release_terminal_io_after_wait(
     true
 }
 
+fn record_child_wait(
+    process: &mut TerminalProcess,
+    status: &std::io::Result<portable_pty::ExitStatus>,
+) {
+    process.wait_returned = true;
+    // Sending SIGHUP to a zombie can succeed. Only suppress a failure when
+    // the observed status matches the termination used by our PTY backend.
+    if process.saved_stop_requested {
+        process.saved_stop_requested = status.as_ref().is_ok_and(|status| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                // OMP's postmortem handler exits normally with 128 + SIGHUP.
+                // Before it is installed, wait reports the signal itself.
+                if let Some(signal) = status.signal() {
+                    let hangup = portable_pty::ExitStatus::from(
+                        std::process::ExitStatus::from_raw(libc::SIGHUP),
+                    );
+                    Some(signal) == hangup.signal()
+                } else {
+                    status.exit_code() == 128 + libc::SIGHUP as u32
+                }
+            }
+            #[cfg(windows)]
+            {
+                // WinChildKiller calls TerminateProcess(handle, 1).
+                status.exit_code() == 1
+            }
+        });
+    }
+}
+
 fn spawn_waiter<F>(
     app: AppHandle,
     terminal_id: String,
@@ -6292,6 +6419,14 @@ where
         .name(format!("pty-waiter-{terminal_id}"))
         .spawn(move || {
             let status = wait();
+            // Do not mistake a completed child for a requested stop while we resolve
+            // its last session or drain output. exit_pending would block that lookup.
+            if let Some(process) = lock_processes(&app.state::<TerminalState>())
+                .get_mut(&terminal_id)
+                .filter(|process| Arc::ptr_eq(&process.output, &exit_signal.output))
+            {
+                record_child_wait(process, &status);
+            }
             let wait_failed = status.is_err();
             let event = terminal_child_exit_event(&terminal_id, status);
 
@@ -7526,6 +7661,38 @@ mod tests {
     }
 
     #[test]
+    fn resumed_watcher_reads_only_selectors_appended_between_spawn_and_attach_once() {
+        let nonce = super::OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let path =
+            std::env::temp_dir().join(format!("omp-resume-{}-{nonce}.jsonl", std::process::id()));
+        fs::write(
+            &path,
+            b"{\"type\":\"model_change\",\"model\":\"old/model\"}\n",
+        )
+        .unwrap();
+        let captured = RuntimeWatchCursor::capture(fs::File::open(&path).unwrap()).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let model = br#"{"type":"model_change","model":"live/model"}"#;
+        let level = br#"{"type":"thinking_level_change","thinkingLevel":"high"}"#;
+        for row in [model.as_slice(), level.as_slice()] {
+            file.write_all(row).unwrap();
+            file.write_all(b"\n").unwrap();
+        }
+        let mut cursor = RuntimeWatchCursor::read_baseline(captured, None, None).unwrap();
+        let mut lines = Vec::new();
+        for _ in 0..2 {
+            poll_runtime_file(
+                &path,
+                &mut cursor,
+                || panic!("unexpected reset"),
+                |line| lines.push(line.to_vec()),
+            );
+        }
+        assert_eq!(lines, [model.as_slice(), level.as_slice()]);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn watcher_baseline_distinguishes_new_activation_from_an_old_unresolved_approval() {
         let nonce = super::OffsetDateTime::now_utc().unix_timestamp_nanos();
         let path =
@@ -7636,6 +7803,8 @@ mod tests {
             breadcrumb_name: "apple-terminal-1".to_owned(),
             output: Arc::new(Mutex::new(TerminalOutputState::new(7))),
             exit_pending: false,
+            wait_returned: false,
+            saved_stop_requested: false,
             exited: false,
             exit_code: None,
             exit_success: false,
@@ -8872,6 +9041,44 @@ mod tests {
         }
         let overlong = format!("provider/{}", "a".repeat(600));
         assert!(super::validate_resume_model_override(Some(&overlong), file, true).is_err());
+    }
+
+    #[test]
+    fn resume_effort_is_optional_separate_argv_only_for_an_explicit_saved_model() {
+        let path = Some("/tmp/synthetic journal.jsonl");
+        let model = Some("fixture/nested/chat:variant");
+        assert_eq!(
+            super::resume_override_args(None, None, path, true, false),
+            Ok(vec![])
+        );
+        assert_eq!(
+            super::resume_override_args(model, None, path, true, true).unwrap(),
+            ["--model", "fixture/nested/chat:variant"]
+        );
+        assert_eq!(
+            super::resume_override_args(model, Some("medium"), path, true, true).unwrap(),
+            [
+                "--model",
+                "fixture/nested/chat:variant",
+                "--thinking",
+                "medium"
+            ]
+        );
+        for effort in [None, Some("medium")] {
+            assert!(super::resume_override_args(model, effort, path, true, false).is_err());
+        }
+        for (selector, level, target, restartable) in [
+            (None, "high", path, true),
+            (model, "high", None, true),
+            (model, "high", path, false),
+            (model, "high --other", path, true),
+            (model, "", path, true),
+        ] {
+            assert!(
+                super::resume_override_args(selector, Some(level), target, restartable, true)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -11187,6 +11394,7 @@ mod tests {
             Some(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).unwrap());
         // Controlled boundary: stop already requested, wait/exit acknowledgement withheld.
         process.exit_pending = true;
+        process.saved_stop_requested = true;
         let (sender, receiver) = mpsc::sync_channel(1);
         process.exit_waiter = Some(receiver);
         let output = process.output.clone();
@@ -11200,21 +11408,125 @@ mod tests {
             .is_some());
         assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_err());
 
-        let confirmed = PtyExitEvent {
-            terminal_id: id.to_owned(),
-            exit_code: Some(1),
-            success: false,
-            error: None,
-            output_truncated: false,
+        #[cfg(unix)]
+        let status = {
+            use std::os::unix::process::ExitStatusExt;
+            Ok(portable_pty::ExitStatus::from(
+                std::process::ExitStatus::from_raw(libc::SIGHUP),
+            ))
         };
+        #[cfg(windows)]
+        let status = Ok(portable_pty::ExitStatus::with_exit_code(1));
+        super::record_child_wait(lock_processes(&state).get_mut(id).unwrap(), &status);
+        let confirmed = super::terminal_child_exit_event(id, status);
         assert!(super::finalize_terminal_exit_in_state(
             &state, id, &output, &confirmed
         ));
         sender.send(()).unwrap();
-        assert!(super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap());
+        let result = super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap();
+        assert!(result.confirmed_exit);
+        assert!(result.independent_failure.is_none());
         assert!(lock_processes(&state).get(id).is_none());
         assert!(SessionLease::acquire(&path, SessionLeasePurpose::Resume, false).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_terminal_close_recognizes_handled_hangup_only_for_requested_stop() {
+        for requested in [false, true] {
+            let state = TerminalState::default();
+            let id = "handled-hangup";
+            let mut process = terminal_process(None, None);
+            process.saved_stop_requested = requested;
+            let output = process.output.clone();
+            let status = Ok(portable_pty::ExitStatus::with_exit_code(129));
+            super::record_child_wait(&mut process, &status);
+            lock_processes(&state).insert(id.to_owned(), process);
+            let event = super::terminal_child_exit_event(id, status);
+            assert!(super::finalize_terminal_exit_in_state(
+                &state, id, &output, &event
+            ));
+            let result = super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap();
+            assert!(result.confirmed_exit);
+            assert_eq!(result.independent_failure.is_some(), !requested);
+        }
+    }
+
+    #[test]
+    fn saved_terminal_close_preserves_a_racing_exit_even_after_kill_succeeds() {
+        let state = TerminalState::default();
+        let id = "exited-during-stop";
+        let mut process = terminal_process(None, None);
+        process.saved_stop_requested = true;
+        let output = process.output.clone();
+        let status = Ok(portable_pty::ExitStatus::with_exit_code(7));
+        super::record_child_wait(&mut process, &status);
+        lock_processes(&state).insert(id.to_owned(), process);
+        let event = super::terminal_child_exit_event(id, status);
+        assert!(super::finalize_terminal_exit_in_state(
+            &state, id, &output, &event
+        ));
+        let result = super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap();
+        assert_eq!(result.independent_failure.unwrap().exit_code, Some(7));
+    }
+
+    #[test]
+    fn saved_terminal_close_waits_for_a_racing_exit_after_kill_fails() {
+        #[derive(Debug)]
+        struct AlreadyExited(mpsc::Sender<()>);
+        impl portable_pty::ChildKiller for AlreadyExited {
+            fn kill(&mut self) -> std::io::Result<()> {
+                self.0.send(()).unwrap();
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+                Box::new(Self(self.0.clone()))
+            }
+        }
+        let state = TerminalState::default();
+        let id = "exited-before-kill";
+        let mut process = terminal_process(None, None);
+        let output = process.output.clone();
+        let (stop, attempted) = mpsc::channel();
+        let (done, waiter) = mpsc::channel();
+        process.killer = Some(Box::new(AlreadyExited(stop)));
+        process.exit_waiter = Some(waiter);
+        lock_processes(&state).insert(id.to_owned(), process);
+        std::thread::scope(|scope| {
+            let terminals = &state;
+            scope.spawn(move || {
+                attempted.recv_timeout(Duration::from_secs(3)).unwrap();
+                let event = super::terminal_child_exit_event(
+                    id,
+                    Ok(portable_pty::ExitStatus::with_exit_code(1)),
+                );
+                assert!(super::finalize_terminal_exit_in_state(
+                    terminals, id, &output, &event
+                ));
+                done.send(()).unwrap();
+            });
+            let result =
+                super::close_saved_terminal_in_state(id, &state, Duration::from_secs(3)).unwrap();
+            assert_eq!(result.independent_failure.unwrap().exit_code, Some(1));
+        });
+    }
+
+    #[test]
+    fn saved_terminal_close_preserves_failure_before_a_stop_request() {
+        let state = TerminalState::default();
+        let id = "exited-before-stop";
+        let mut process = terminal_process(None, None);
+        process.exited = true;
+        process.exit_code = Some(7);
+        process.exit_success = false;
+        process.exit_error = Some("independent failure".into());
+        lock_processes(&state).insert(id.to_owned(), process);
+        let result = super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap();
+        assert!(result.confirmed_exit);
+        let failure = result.independent_failure.unwrap();
+        assert_eq!(failure.exit_code, Some(7));
+        assert_eq!(failure.error.as_deref(), Some("independent failure"));
     }
 
     #[test]
@@ -11225,7 +11537,11 @@ mod tests {
         process.exited = true;
         process.exit_code = None;
         lock_processes(&state).insert(id.to_owned(), process);
-        assert!(!super::close_saved_terminal_in_state(id, &state, Duration::ZERO).unwrap());
+        assert!(
+            !super::close_saved_terminal_in_state(id, &state, Duration::ZERO)
+                .unwrap()
+                .confirmed_exit
+        );
         assert!(lock_processes(&state).get(id).is_none());
     }
 

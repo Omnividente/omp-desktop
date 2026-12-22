@@ -87,6 +87,155 @@ describe("SessionControls primary provider pin", () => {
     container.remove()
   })
 
+  const manualEffortButton = () =>
+    container.querySelector<HTMLButtonElement>(".session-effort-help button")
+  const unconfirmedEffortTab = { ...tab, currentThinkingReset: true }
+  function renderEffortAssist({
+    runtimeStatus = "normal",
+    installingDesktopUpdate = false,
+    otherProfile,
+    language = "en",
+    target = unconfirmedEffortTab,
+    model = {},
+    onFocusTerminal = vi.fn(),
+    onSwitch = vi.fn(),
+  }: {
+    runtimeStatus?: "normal" | "fallback" | "error"
+    installingDesktopUpdate?: boolean
+    otherProfile?: string
+    language?: "ru" | "en" | "zh"
+    target?: TerminalTab
+    model?: Partial<OmpConfigSnapshot["models"][number]>
+    onFocusTerminal?: (tabId: string) => void
+    onSwitch?: (tabId: string, model: string, thinking: string | null) => void
+  } = {}) {
+    const snapshot = config()
+    snapshot.models[0] = { ...snapshot.models[0], reasoning: true, ...model }
+    act(() =>
+      root.render(
+        <SessionControls
+          installingDesktopUpdate={installingDesktopUpdate}
+          lang={language}
+          ompConfig={snapshot}
+          onDiscardSwitchRecovery={vi.fn()}
+          onFocusTerminal={onFocusTerminal}
+          onSendSwitchRecovery={vi.fn()}
+          onSwitch={onSwitch}
+          onTogglePrimaryProviderPin={vi.fn()}
+          otherProfile={otherProfile}
+          runtimeStatus={runtimeStatus}
+          tab={target}
+        />,
+      ),
+    )
+  }
+
+  it.each([
+    ["ru", "Перейти в терминал"],
+    ["en", "Focus terminal"],
+    ["zh", "转到终端"],
+  ] as const)(
+    "offers accessible /effort instructions and focuses the same tab without switching (%s)",
+    (language, label) => {
+      const focus = vi.fn()
+      const onSwitch = vi.fn()
+      renderEffortAssist({ language, onFocusTerminal: focus, onSwitch })
+      const select = container.querySelector<HTMLSelectElement>(".session-thinking-select")!
+      expect(select.disabled).toBe(true)
+      expect(select.value).toBe("")
+      const button = manualEffortButton()
+      expect(button).not.toBeNull()
+      expect(button!.type).toBe("button")
+      expect(button!.getAttribute("aria-label")).toBe(label)
+      expect(container.querySelector(".session-effort-help code")?.textContent).toBe("/effort")
+      expect(
+        document.getElementById(button!.getAttribute("aria-describedby")!)?.textContent,
+      ).toContain("/effort")
+      act(() => button!.click())
+      expect(focus).toHaveBeenCalledExactlyOnceWith(tab.id)
+      expect(onSwitch).not.toHaveBeenCalled()
+      expect(select.disabled).toBe(true)
+    },
+  )
+
+  it("offers manual effort as conditional help when an explicit pair has no fresh model or level", () => {
+    const focus = vi.fn()
+    const onSwitch = vi.fn()
+    renderEffortAssist({
+      onFocusTerminal: focus,
+      onSwitch,
+      target: {
+        ...tab,
+        currentModel: undefined,
+        currentThinking: null,
+        currentThinkingConfigured: null,
+        requiresLiveSelection: true,
+        resumeModelUnconfirmed: true,
+        selection: {
+          phase: "requested",
+          requested: { selector: "provider/primary", thinkingLevel: "medium" },
+        },
+      },
+    })
+    const select = container.querySelector<HTMLSelectElement>(".session-thinking-select")!
+    expect(select.disabled).toBe(true)
+    expect(select.value).toBe("")
+    expect(select.textContent).toContain("Requested")
+    const button = manualEffortButton()
+    expect(button).not.toBeNull()
+    expect(container.querySelector(".session-effort-help")?.textContent).toContain("If supported:")
+    expect(
+      document.getElementById(button!.getAttribute("aria-describedby")!)?.textContent,
+    ).toContain("If the model and OMP version support /effort")
+    act(() => button!.click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith(tab.id)
+    expect(onSwitch).not.toHaveBeenCalled()
+    expect(select.disabled).toBe(true)
+  })
+
+  it.each([
+    ["confirmed", { target: tab }],
+    ["thinking", { target: { ...unconfirmedEffortTab, activity: "thinking" } }],
+    ["switching", { target: { ...unconfirmedEffortTab, switching: true } }],
+    ["provider restart", { target: { ...unconfirmedEffortTab, primaryProviderPinPending: true } }],
+    [
+      "tool approval",
+      { target: { ...unconfirmedEffortTab, toolApprovalScope: 4, toolApprovalPendingScope: 4 } },
+    ],
+    [
+      "recovery",
+      {
+        target: {
+          ...unconfirmedEffortTab,
+          switchRecovery: {
+            terminalId: tab.id,
+            state: "pending",
+            generation: 1,
+            byteCount: 1,
+            token: "unused",
+          },
+        },
+      },
+    ],
+    ["fallback", { runtimeStatus: "fallback" }],
+    ["installing", { installingDesktopUpdate: true }],
+    ["other profile", { otherProfile: "work" }],
+    ["no supported tiers", { model: { thinking: [] } }],
+    ["non-reasoning", { model: { reasoning: false } }],
+    ["unavailable model", { model: { available: false } }],
+    [
+      "unconfirmed model while busy",
+      { target: { ...unconfirmedEffortTab, currentModel: undefined, activity: "thinking" } },
+    ],
+    ["handoff", { target: { ...unconfirmedEffortTab, selection: { phase: "changing" } } }],
+    ["no bound history", { target: { ...unconfirmedEffortTab, sessionPath: null } }],
+    ["no running process", { target: { ...unconfirmedEffortTab, processId: null } }],
+    ["utility", { target: { ...unconfirmedEffortTab, kind: "utility" } }],
+  ] as const)("does not offer manual effort during %s", (_, overrides) => {
+    renderEffortAssist(overrides as Parameters<typeof renderEffortAssist>[0])
+    expect(manualEffortButton()).toBeNull()
+  })
+
   it.each(["constructor", "__proto__", "toString", "ordinary-provider"])(
     "renders and switches models for provider %s without inherited property collisions",
     (provider) => {

@@ -574,10 +574,15 @@ fn load_models_yaml(agent_directory: &Path) -> BTreeMap<String, ModelsYamlProvid
     let Ok(contents) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
     };
-    serde_saphyr::from_str::<ModelsYamlFile>(&contents)
-        .ok()
-        .and_then(|file| file.providers)
-        .unwrap_or_default()
+    // OMP treats tags on field names as annotations. Match its read-only
+    // metadata behavior without changing how Desktop validates YAML edits.
+    serde_saphyr::from_str_with_options::<ModelsYamlFile>(
+        &contents,
+        serde_saphyr::options! { reject_tagged_field_names: false },
+    )
+    .ok()
+    .and_then(|file| file.providers)
+    .unwrap_or_default()
 }
 
 fn build_credentials(
@@ -3993,6 +3998,81 @@ providers:
         assert!(get("a6api").custom);
         assert_eq!(get("rdsh").key_name, None);
         assert!(!format!("{credentials:?}").contains("secret_token_12345"));
+    }
+
+    #[test]
+    fn credentials_read_tagged_provider_fields_and_keep_normal_neighbors() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("models.yml");
+        let fixture = r#"
+providers:
+  tagged:
+    !acme baseUrl: https://tagged.example.invalid
+    api: openai-completions
+    apiKey: OMP_DESKTOP_PROVIDER_746167676564_API_KEY
+  neighbor:
+    baseUrl: https://neighbor.example.invalid
+    api: openai-responses
+"#;
+        fs::write(&path, fixture).unwrap();
+        let settings = AppSettings {
+            provider_env: HashMap::from([(
+                "OMP_DESKTOP_PROVIDER_746167676564_API_KEY".to_owned(),
+                "synthetic-provider-value".to_owned(),
+            )]),
+            ..AppSettings::default()
+        };
+        let credentials = build_credentials(
+            Some(directory.path()),
+            &settings,
+            &[model("tagged", "primary"), model("neighbor", "secondary")],
+            &HashMap::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(credentials.len(), 2);
+        let tagged = credentials
+            .iter()
+            .find(|row| row.provider == "tagged")
+            .unwrap();
+        let neighbor = credentials
+            .iter()
+            .find(|row| row.provider == "neighbor")
+            .unwrap();
+        assert!(tagged.custom);
+        assert!(neighbor.custom);
+        assert_eq!(tagged.source, "desktop");
+        assert_eq!(
+            tagged.base_url.as_deref(),
+            Some("https://tagged.example.invalid")
+        );
+        assert_eq!(tagged.api.as_deref(), Some("openai-completions"));
+        assert_eq!(neighbor.model_count, 1);
+        assert_eq!(fs::read_to_string(path).unwrap(), fixture);
+    }
+
+    #[test]
+    fn credentials_keep_cli_fallback_for_invalid_models_yaml() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("models.yml");
+        let duplicate_field = r#"
+providers:
+  tagged:
+    !acme baseUrl: https://tagged.example.invalid
+    baseUrl: https://duplicate.example.invalid
+"#;
+        fs::write(&path, duplicate_field).unwrap();
+        let credentials = build_credentials(
+            Some(directory.path()),
+            &AppSettings::default(),
+            &[model("tagged", "primary")],
+            &HashMap::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(credentials.len(), 1);
+        assert_eq!(credentials[0].source, "omp");
+        assert!(!credentials[0].custom);
+        assert!(credentials[0].base_url.is_none());
+        assert_eq!(fs::read_to_string(path).unwrap(), duplicate_field);
     }
 
     #[test]

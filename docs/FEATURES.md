@@ -64,8 +64,11 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Session search matches canonically equivalent Unicode (NFC) without rewriting persisted IDs, paths or titles. Recorded model intersects text search and uses the saved summary model, not every model in a dialogue. Expand all / Collapse all manage session chains; search and model filters disable these actions to preserve manual expansion.
 
+- To change the model and optional reasoning level for one resume, open the saved transcript and expand **Resume with a different model**. Leave effort unchanged to let OMP choose it. This reopens the same history, not a copy or a new preset. OMP may apply the override without writing new model and effort events during startup. The toolbar can remain unconfirmed until it receives fresh runtime evidence. If the running OMP version and model support it, enter `/effort` in the session’s own terminal to choose from the active model’s levels.
 - With OMP 19.6.1 and later, a new tab does not guess the model or reasoning level from saved configuration. Until OMP records the model and level in this session, the reasoning control is disabled. To set a level before the first response, choose **Model and reasoning…** next to **New session** on the workspace overview (OMP 19.6.1+ stable), use a launch preset, or select a level in the OMP terminal. The one-time chooser starts only after you select an available model and reasoning level. It does not show the project’s configured plan or save settings or presets. The toolbar labels your requested model and level as “Requested” until confirmed. The model can also be selected separately without cycling the level.
+- On an ordinary new session, the toolbar explains while it waits for OMP to confirm the model and reasoning level. This waiting state does not indicate that OMP ignored your settings.
 - After `/new`, Desktop clears the previous selection. If the new session does not report its model, the field stays unconfirmed. Desktop sends no synthetic message and does not restart the process. A late refresh from an older terminal cannot reset a newer selection.
+- In an idle terminal in the catalog’s own profile, Desktop can offer a focus shortcut while the level is unconfirmed. The `/effort` hint is conditional: this terminal’s OMP version and model must support it. The button focuses the terminal just like clicking it; it does not type the command, submit input, or change the level.
 
 - Handoff transitions are tracked without restarting: the current session stays at the root of an expandable group, archived predecessors are nested below it, and search preserves the full lineage. Deep chains use iterative processing rather than recursive traversals.
 
@@ -256,6 +259,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - The interface supports Russian, English, and Simplified Chinese. The document language follows the saved Desktop preference; Settings and its discard confirmation follow the local draft. Cancel and a failed Save do not relabel the main interface.
 
 - OMP operation exposes numeric, boolean and enum settings supported by the installed runtime: search, categories, changed-only filtering and reset to the OMP schema default. Saving checks conflicts; project settings retain precedence and running processes are not restarted.
+- **Settings → OMP operation → Agent behavior:** for runtimes advertising `modelRoleStorage`, choose where later role edits in `/models` go when no preset is active. **Choose project or profile** leaves the destination up to the OMP picker. **Session only**, if supported, also keeps preset switches from changing the startup preset. Saving this policy does not edit project roles or change the current model.
 
 ## Resources and diagnostics
 

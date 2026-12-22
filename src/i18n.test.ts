@@ -13,6 +13,14 @@ function placeholders(value: string): string[] {
 }
 
 describe("UI translation catalogs", () => {
+  it.each([
+    ["ru", "Если модель и версия OMP поддерживают /effort"],
+    ["en", "If the model and OMP version support /effort"],
+    ["zh", "如果模型和 OMP 版本支持 /effort"],
+  ] as const)("qualifies the unconfirmed effort hint for %s", (locale, condition) => {
+    expect(t(locale, "startupThinkingUnconfirmedHint")).toContain(condition)
+  })
+
   it("keeps every locale keyed identically", () => {
     const reference = Object.keys(UI_TEXT.ru).sort()
     for (const locale of locales) {

@@ -4571,6 +4571,20 @@ label.project-dialogue-workspace {
   max-width: 100%;
 }
 
+.session-effort-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  color: var(--chrome-text, #b7c0ba);
+  font-size: 0.75rem;
+}
+
+.session-effort-help button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .primary-provider-pin {
   display: inline-flex;
   min-height: 32px;
@@ -4749,6 +4763,14 @@ label.project-dialogue-workspace {
   min-width: 0;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.terminal-meta > span.session-saved-preview,
+.terminal-meta > span.session-startup-pending {
+  min-inline-size: 0;
+  max-inline-size: min(100%, 52ch);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .terminal-stack {

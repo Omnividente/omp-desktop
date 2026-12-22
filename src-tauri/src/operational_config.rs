@@ -35,6 +35,7 @@ fn category(key: &str) -> Option<&'static str> {
             &["advisor.", "prewalk.", "model.", "magicKeywords."],
             &[
                 "git.enabled",
+                "modelRoleStorage",
                 "hideThinkingBlock",
                 "proseOnlyThinking",
                 "omitThinking",
@@ -172,6 +173,18 @@ fn build_catalog(raw: &Value, listing: &str) -> Vec<OmpOperationalSetting> {
             } else {
                 Vec::new()
             };
+            if key == "modelRoleStorage" {
+                // config list --json provides the type; its text form provides the actual
+                // enum. Accept just the two known contracts, never invent a fallback.
+                let has = |value: &str| choices.iter().any(|choice| choice == value);
+                if kind != "enum"
+                    || !has("global")
+                    || !has("project")
+                    || !(choices.len() == 2 || (choices.len() == 3 && has("session")))
+                {
+                    return None;
+                }
+            }
             if let Some(expected_type) = input_confirmation_type(key) {
                 if kind != expected_type
                     || value.is_null()
@@ -1000,6 +1013,73 @@ mod tests {
         });
         assert!(build_catalog(&unsupported, "input.confirmExit = always (off|always)").is_empty());
         assert_eq!(build_catalog(&raw, "").len(), 1);
+    }
+
+    #[test]
+    fn model_role_storage_requires_an_advertised_known_enum() {
+        let key = "modelRoleStorage";
+        let catalog = |kind: &str, value: Value, choices: &str| {
+            build_catalog(
+                &json!({(key): {"type": kind, "value": value}}),
+                &format!("  {key} = value ({choices})"),
+            )
+        };
+        let request = |choice: &str| {
+            BTreeMap::from([(
+                key.to_owned(),
+                OmpOperationalChange {
+                    expected_value: json!("project"),
+                    value: json!(choice),
+                    reset: false,
+                },
+            )])
+        };
+        let old = catalog("enum", json!("project"), "global|project");
+        let new = catalog("enum", json!("project"), "global|project|session");
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].category, "agent");
+        assert_eq!(old[0].choices, ["global", "project"]);
+        assert!(validate_changes(&old, &request("global")).is_ok());
+        assert!(validate_changes(&old, &request("session")).is_err());
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].choices, ["global", "project", "session"]);
+        assert!(validate_changes(&new, &request("session")).is_ok());
+        assert!(validate_changes(&new, &request("unknown")).is_err());
+        assert_eq!(
+            catalog("enum", json!("session"), "global|project|session")[0].value,
+            "session"
+        );
+        for bad in [
+            "",
+            "global",
+            "global|session",
+            "global|project|project",
+            "global|project|other",
+            "global|project|session|other",
+        ] {
+            assert!(catalog("enum", json!("global"), bad).is_empty());
+        }
+        assert!(catalog("enum", json!("other"), "global|project").is_empty());
+        assert!(catalog("boolean", json!(true), "global|project").is_empty());
+        assert!(catalog("number", json!(2), "global|project").is_empty());
+        let human = "modelRoleStorage = global (global|project)";
+        assert!(build_catalog(&json!({}), human).is_empty());
+        assert!(build_catalog(
+            &json!({"modelRoleStorage": {"type":"enum","value":"global"}}),
+            ""
+        )
+        .is_empty());
+        assert!(build_catalog(
+            &json!({"modelRoleStorage": {"type":"enum","value":"global","redacted":true}}),
+            human
+        )
+        .is_empty());
+        assert!(build_catalog(
+            &json!({"modelRoleStorage.other": {"type":"boolean","value":true}}),
+            human
+        )
+        .is_empty());
+        assert!(validate_changes(&[], &request("project")).is_err());
     }
 
     #[test]
