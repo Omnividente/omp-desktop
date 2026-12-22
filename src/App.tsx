@@ -102,6 +102,7 @@ import {
   launchPresetIsAvailable,
   OneTimeLaunchDialog,
   presetModelSummary,
+  presetThinkingLevels,
   projectPresetEvidence,
   ProjectLaunchPresetDialog,
   sameProjectLaunchPreset,
@@ -237,10 +238,46 @@ type SessionLaunchTarget = Pick<
   | "primaryProviderPinned"
 > & { createdAt?: string }
 
+// A complete summary can describe the archive, but it does not confirm the new process.
+function savedSelection(session: SessionLaunchTarget): TerminalTab["selection"] {
+  if (!session.model || session.selectionTruncated || session.historicalRetryEffort)
+    return { phase: "unconfirmed" }
+  return {
+    phase: "unconfirmed",
+    saved: {
+      model: session.model,
+      modelRole: null,
+      thinkingLevel: session.thinkingLevel,
+      configuredThinkingLevel: session.configuredThinkingLevel,
+      thinkingReset: session.thinkingReset,
+    },
+  }
+}
+
 function reconnectPathMatches(left: string, right: string, platform: string): boolean {
   return platform === "windows"
     ? normalizedPath(left, platform) === normalizedPath(right, platform)
     : left.replace(/\/+$/, "") === right.replace(/\/+$/, "")
+}
+
+function explicitResumeModelAvailable(
+  snapshot: OmpConfigSnapshot | null,
+  override: StartupModelSelection,
+): boolean {
+  const candidates = snapshot?.models.filter(
+    (model) =>
+      (model.kind ?? "chat") === "chat" &&
+      model.selector.toLowerCase() === override.selector.toLowerCase(),
+  )
+  if (!candidates || candidates.length !== 1) return false
+  const [model] = candidates
+  return (
+    model.available &&
+    model.selector === override.selector &&
+    model.selector === `${model.provider}/${model.id}` &&
+    (override.thinkingLevel === null ||
+      (model.reasoning !== false && presetThinkingLevels(model).includes(override.thinkingLevel)))
+  )
 }
 
 const MAX_ENDED_RUNTIME_TERMINALS = 256
@@ -410,7 +447,9 @@ function App() {
   const closedSavedTabSequenceRef = useRef(0)
   const latestCloseAttempt = useRef(new Map<string, number>())
   const [savedCloseCount, setSavedCloseCount] = useState(0)
-  const closingSavedTerminalIds = useRef(new Set<string>())
+  // A saved close can receive pty-exit before the native close acknowledgement.
+  // Keep the first exit for replay only if the tab has to stay open.
+  const closingSavedTerminalIds = useRef(new Map<string, (() => void) | null>())
   const reopeningClosedTabRef = useRef(false)
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
@@ -1648,6 +1687,7 @@ function App() {
         })
       }
       const reset = selectorBinding === "handoff" || selectorBinding === "fresh"
+      const restored = selectorBinding === "restored"
       const retryCapture =
         !reset &&
         session.historicalRetryEffort === true &&
@@ -1664,6 +1704,7 @@ function App() {
       if (
         !olderThanVerifiedSwitch(verified) &&
         !reset &&
+        !restored &&
         !partial &&
         session.model &&
         !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
@@ -1736,6 +1777,11 @@ function App() {
             tab.selection?.through !== undefined
           if (reset && !keepVerifiedSwitch) {
             tab = clearSessionSelection(tab, selectorBinding === "fresh" ? "fresh" : "bound")
+          } else if (restored && !keepVerifiedSwitch && !sameSession) {
+            tab = {
+              ...clearSessionSelection(tab, "unconfirmed"),
+              selection: savedSelection(session),
+            }
           } else if (
             partial &&
             !keepLiveRetrySelection &&
@@ -1745,6 +1791,8 @@ function App() {
             tab = clearSessionSelection(tab, "unconfirmed")
           }
           const useSavedEffort =
+            !restored &&
+            !tab.requiresLiveSelection &&
             !reset &&
             !partial &&
             !keepVerifiedSwitch &&
@@ -1752,9 +1800,6 @@ function App() {
             (!sameSession || tab.currentThinkingReset === undefined)
           return settleProjectPresetRequest({
             ...tab,
-            ...(selectorBinding === "restored" && !partial && !keepVerifiedSwitch
-              ? { selection: { phase: "bound" as const } }
-              : {}),
             firstVerifiedSwitch: keepVerifiedSwitch ? verified : undefined,
             label: session.title,
             pinnedTitle: session.pinnedTitle,
@@ -1773,7 +1818,12 @@ function App() {
                 ? tab.savedSessionIdentity
                 : savedSessionIdentity(session),
             currentModel:
-              !reset && !partial && !keepVerifiedSwitch && tab.resumeModelUnconfirmed === undefined
+              !reset &&
+              !restored &&
+              !partial &&
+              !keepVerifiedSwitch &&
+              !tab.requiresLiveSelection &&
+              tab.resumeModelUnconfirmed === undefined
                 ? (session.model ?? tab.currentModel)
                 : tab.currentModel,
             ...(useSavedEffort
@@ -2372,16 +2422,27 @@ function App() {
     },
     [setActiveTabId, tabs],
   )
+  const requestTerminalFocus = useCallback((tabId: string) => {
+    setTerminalFocusRequest((current) => ({
+      terminalId: tabId,
+      sequence: (current?.sequence ?? 0) + 1,
+    }))
+  }, [])
+
   const focusTerminal = useCallback(
     (tabId: string) => {
       if (!tabs.some((tab) => tab.id === tabId)) return
       focusTab(tabId)
-      setTerminalFocusRequest((current) => ({
-        terminalId: tabId,
-        sequence: (current?.sequence ?? 0) + 1,
-      }))
+      requestTerminalFocus(tabId)
     },
-    [focusTab, tabs],
+    [focusTab, requestTerminalFocus, tabs],
+  )
+
+  const focusActiveTerminal = useCallback(
+    (tabId: string) => {
+      if (activeTabIdRef.current === tabId) requestTerminalFocus(tabId)
+    },
+    [requestTerminalFocus],
   )
 
   const focusResourceTerminal = useCallback(
@@ -2739,12 +2800,32 @@ function App() {
     payload?.runtime.platform ?? "",
   )
 
+  const viewedResumeIdentity =
+    !transcriptReadOnly &&
+    !transcriptLoading &&
+    !transcriptError &&
+    transcript &&
+    transcriptRequestedPath === transcript.session.filePath
+      ? savedSessionIdentity(transcript.session)
+      : undefined
+  const resumeTranscriptIdentity =
+    viewedResumeIdentity && resolveClosedSavedTab(viewedResumeIdentity, payload?.sessions ?? [])
+      ? viewedResumeIdentity
+      : undefined
+  const resumeTranscriptKey = resumeTranscriptIdentity
+    ? closedSessionKey(resumeTranscriptIdentity)
+    : null
+  const resumeTranscriptKeyRef = useRef(resumeTranscriptKey)
+  useLayoutEffect(() => {
+    resumeTranscriptKeyRef.current = resumeTranscriptKey
+  }, [resumeTranscriptKey])
+
   const launchSession = useCallback(
     async (
       session?: SessionLaunchTarget,
       initialInput?: string,
       startupModel?: StartupModelSelection,
-      resumeModelSelector?: string,
+      resumeOverride?: StartupModelSelection,
       onStarted?: () => void,
       resumeIdentity?: SavedSessionIdentity & { copyWriteNonce?: string; fileStamp?: string },
     ) => {
@@ -2772,7 +2853,10 @@ function App() {
         showError(t(lang, "projectLaunchPresetUnavailable"))
         return
       }
-      if (resumeModelSelector !== undefined) {
+      const resumeModelSelector = resumeOverride?.selector
+      const resumeEffort = resumeOverride?.thinkingLevel ?? null
+      const explicitIdentityKey = resumeIdentity ? closedSessionKey(resumeIdentity) : null
+      if (resumeOverride) {
         const otherProfile = differentResumeProfile(
           ompConfig?.resumeProfileScope,
           session?.filePath ?? null,
@@ -2782,20 +2866,16 @@ function App() {
           showNotice(t(lang, "resumeOtherProfile").replace("{profile}", () => otherProfile))
           return
         }
-        const candidates = ompConfig?.models.filter(
-          (model) =>
-            (model.kind ?? "chat") === "chat" &&
-            model.selector.toLowerCase() === resumeModelSelector.toLowerCase(),
-        )
+        const viewed = savedSessionIdentity(session ?? null)
         if (
-          !session ||
-          initialInput ||
-          !candidates ||
-          candidates.length !== 1 ||
-          candidates[0].selector !== resumeModelSelector ||
-          !candidates[0].available
+          !viewed ||
+          !explicitIdentityKey ||
+          closedSessionKey(viewed) !== explicitIdentityKey ||
+          resumeTranscriptKeyRef.current !== explicitIdentityKey ||
+          initialInput
         )
           return
+        if (!explicitResumeModelAvailable(ompConfig, resumeOverride)) return
       }
       if (session && !resumeIdentity?.copyWriteNonce && !resumeIdentity?.fileStamp) {
         const platform = payload.runtime.platform
@@ -2850,8 +2930,56 @@ function App() {
           : await runWithSessionLeaseReclaim(
               lang,
               "reclaimSessionLeaseConfirm",
-              (forceSessionLease) =>
-                resumeModelSelector !== undefined || resumeIdentity
+              async (forceSessionLease): Promise<TerminalStarted | null> => {
+                if (forceSessionLease && resumeOverride && resumeIdentity) {
+                  const canRetry = () =>
+                    mountedRef.current &&
+                    resumeTranscriptKeyRef.current === explicitIdentityKey &&
+                    !startupWorkspaceWarningRef.current &&
+                    !isInstallingClientUpdate() &&
+                    !tabsRef.current.some(
+                      (tab) =>
+                        tab.status === "running" &&
+                        session &&
+                        tabMatchesSession(tab, session, payload.runtime.platform),
+                    )
+                  const rejectRetry = () => {
+                    showError(t(lang, "transcriptResumeSelectionChanged"))
+                    return null
+                  }
+                  if (!canRetry()) return rejectRetry()
+                  // The confirmation may outlive the selected journal or OMP configuration.
+                  // Do not change lease ownership until both were reread against that request.
+                  const fresh = await loadBootstrap()
+                  if (!canRetry() || !resolveClosedSavedTab(resumeIdentity, fresh.sessions))
+                    return rejectRetry()
+                  if (
+                    !fresh.runtime.ompAvailable ||
+                    fresh.runtime.ompVersion !== payload.runtime.ompVersion ||
+                    fresh.runtime.ompExecutable !== payload.runtime.ompExecutable ||
+                    fresh.runtime.platform !== payload.runtime.platform
+                  )
+                    return rejectRetry()
+                  const snapshot = await loadOmpConfig(fresh.runtime)
+                  const priorScope = ompConfig?.resumeProfileScope
+                  const currentScope = snapshot.resumeProfileScope
+                  if (
+                    !canRetry() ||
+                    !priorScope ||
+                    !currentScope ||
+                    currentScope.profilesRoot !== priorScope.profilesRoot ||
+                    currentScope.catalogProfile !== priorScope.catalogProfile ||
+                    differentResumeProfile(
+                      currentScope,
+                      resumeIdentity.filePath,
+                      fresh.runtime.platform,
+                    ) ||
+                    snapshot.warnings.some((warning) => warning.source === "models") ||
+                    !explicitResumeModelAvailable(snapshot, resumeOverride)
+                  )
+                    return rejectRetry()
+                }
+                return resumeModelSelector !== undefined || resumeIdentity
                   ? startTerminal(
                       cwd,
                       session?.filePath ?? null,
@@ -2860,7 +2988,7 @@ function App() {
                       null,
                       forceSessionLease,
                       null,
-                      resumeModelSelector,
+                      resumeOverride,
                       resumeIdentity && {
                         id: resumeIdentity.id,
                         cwd: resumeIdentity.cwd,
@@ -2871,25 +2999,34 @@ function App() {
                         ...(resumeIdentity.fileStamp && { fileStamp: resumeIdentity.fileStamp }),
                       },
                     )
-                  : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease),
+                  : startTerminal(cwd, session?.filePath ?? null, 120, 36, null, forceSessionLease)
+              },
             )
         if (!started) return
         onStarted?.()
         forgetEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, started.terminalId)
         const discoveredSession = discoveredSessionsRef.current.get(started.terminalId) ?? null
-        const runtimeSession = session ?? discoveredSession
         const binding = discoveredSession?.selectorBinding
+        // The watcher can rebind a resumed PTY before startTerminal returns.
+        const runtimeSession =
+          binding === "handoff" ? discoveredSession : (session ?? discoveredSession)
+        const requestedResume =
+          resumeOverride &&
+          (started.scopedSelection || resumeEffort !== null) &&
+          (!binding || binding === "restored")
         const restoring = !!(
           (!binding || binding === "restored") &&
-          (runtimeSession?.selectionTruncated ||
+          (requestedResume ||
+            (started.scopedSelection && runtimeSession) ||
+            binding === "restored" ||
+            runtimeSession?.selectionTruncated ||
             started.restoringSelection ||
             // A plain resume may silently substitute the saved model. A subsequent
             // effort receipt proves only effort, not the model to cycle against.
             (resumeModelSelector === undefined && runtimeSession?.historicalRetryEffort))
         )
         const scoped = restoring || (started.scopedSelection && !session)
-        const selectorSession =
-          restoring || (scoped && binding !== "restored") ? null : runtimeSession
+        const selectorSession = scoped ? null : runtimeSession
         const defaultSelector =
           ompConfig?.roles.find((role) => role.role === "default")?.selector ?? ""
         const initialSelector = sessionModelSelection(
@@ -2905,7 +3042,7 @@ function App() {
           (startupModel || scoped ? null : ompConfig?.defaultThinkingLevel) ??
           null
         const initialThinking = selectorSession?.thinkingLevel ?? initialConfiguredThinking
-        const tab: TerminalTab = {
+        const startupTab: TerminalTab = {
           id: started.terminalId,
           ...readStartedApproval(started),
           label:
@@ -2916,8 +3053,8 @@ function App() {
           pinnedTitle: runtimeSession?.pinnedTitle ?? null,
           cwd: started.cwd,
           processId: started.processId,
-          sessionId: session?.id ?? discoveredSession?.id ?? null,
-          sessionPath: session?.filePath ?? discoveredSession?.filePath ?? null,
+          sessionId: runtimeSession?.id ?? null,
+          sessionPath: runtimeSession?.filePath ?? null,
           savedSessionIdentity: savedSessionIdentity(runtimeSession),
           preserveFocusOnAttach:
             resumeIdentity !== undefined &&
@@ -2929,18 +3066,20 @@ function App() {
           kind: "agent",
           switching: false,
           switchRecovery: null,
-          currentModel: initialSelector.base || undefined,
+          currentModel: requestedResume ? undefined : initialSelector.base || undefined,
           requiresLiveSelection: restoring,
-          selection: restoring
-            ? { phase: "unconfirmed" }
-            : !scoped
-              ? undefined
-              : binding
-                ? { phase: binding === "fresh" ? "fresh" : "bound" }
-                : startupModel
-                  ? { phase: "requested", requested: startupModel }
-                  : { phase: "waiting" },
-          requestedStartupModel: binding === "handoff" ? undefined : startupModel,
+          selection: requestedResume
+            ? { phase: "requested", requested: resumeOverride }
+            : restoring && runtimeSession
+              ? savedSelection(runtimeSession)
+              : !scoped
+                ? undefined
+                : binding
+                  ? { phase: binding === "fresh" ? "fresh" : "bound" }
+                  : startupModel
+                    ? { phase: "requested", requested: startupModel }
+                    : { phase: "waiting" },
+          requestedStartupModel: startupModel,
           resumeModelUnconfirmed:
             resumeModelSelector === undefined
               ? undefined
@@ -2960,6 +3099,8 @@ function App() {
           primaryProviderPinPending: false,
           success: null,
         }
+        // Match a published handoff before applying any live evidence for the new scope.
+        const tab = binding === "handoff" ? clearSessionSelection(startupTab, "bound") : startupTab
         if (initialInput) pendingInitialInputRef.current.set(tab.id, initialInput)
         const discovery = pendingLaunchDiscoveriesRef.current.get(pendingDiscovery)
         if (discovery)
@@ -3996,7 +4137,7 @@ function App() {
         const sequence = ++closedSavedTabSequenceRef.current
         const identityKey = closedSessionKey(closedSession)
         latestCloseAttempt.current.set(identityKey, sequence)
-        closingSavedTerminalIds.current.add(terminalId)
+        closingSavedTerminalIds.current.set(terminalId, null)
         setSavedCloseCount(closingSavedTerminalIds.current.size)
         void closeSavedTerminal(terminalId)
           .then((confirmedExit) => {
@@ -4009,7 +4150,13 @@ function App() {
             if (!confirmedExit) showNotice(t(langRef.current, "savedSessionClosedWithoutReopen"))
             performCloseTab(terminalId, true)
           })
-          .catch((error) => showError(errorMessage(error, langRef.current)))
+          .catch((error) => {
+            if (!mountedRef.current) return
+            const replayExit = closingSavedTerminalIds.current.get(terminalId)
+            closingSavedTerminalIds.current.delete(terminalId)
+            replayExit?.()
+            showError(errorMessage(error, langRef.current))
+          })
           .finally(() => {
             if (latestCloseAttempt.current.get(identityKey) === sequence) {
               latestCloseAttempt.current.delete(identityKey)
@@ -4194,7 +4341,7 @@ function App() {
     [submitRenameSession],
   )
 
-  const handleExit = useCallback(
+  const applyTerminalExit = useCallback(
     (event: PtyExitEvent) => {
       earlyRuntimeRef.current.delete(event.terminalId)
       earlyApprovalRef.current.delete(event.terminalId)
@@ -4291,6 +4438,21 @@ function App() {
       showNotice,
       tabs,
     ],
+  )
+
+  const handleExit = useCallback(
+    (event: PtyExitEvent) => {
+      const { terminalId } = event
+      // A listener can still deliver a queued exit after performCloseTab, before unmount.
+      if (endedRuntimeTerminalIdsRef.current.includes(terminalId)) return
+      const pendingClose = closingSavedTerminalIds.current.get(terminalId)
+      if (pendingClose === undefined) {
+        applyTerminalExit(event)
+      } else if (pendingClose === null) {
+        closingSavedTerminalIds.current.set(terminalId, () => applyTerminalExit(event))
+      }
+    },
+    [applyTerminalExit],
   )
 
   const navigationEnterHeld = useRef(false)
@@ -5163,6 +5325,7 @@ function App() {
           onCloseSuccessfulTabs={closeSuccessfulTabs}
           onError={showError}
           onExit={handleExit}
+          onFocusActiveTerminal={focusActiveTerminal}
           onFocusTab={focusTab}
           onFocusTerminal={focusTerminal}
           onShowWorkspace={() => {
@@ -5521,6 +5684,7 @@ function App() {
               : undefined
           }
           resumeModels={
+            resumeTranscriptIdentity &&
             !transcriptOtherProfile &&
             !transcriptReadOnly &&
             !ompConfigLoading &&
@@ -5533,8 +5697,10 @@ function App() {
               ? (ompConfig?.models ?? [])
               : []
           }
-          onResumeWithModel={(model) => {
+          onResumeWithModel={(selector, thinkingLevel, identity) => {
             if (
+              !resumeTranscriptKey ||
+              closedSessionKey(identity) !== resumeTranscriptKey ||
               transcriptOtherProfile ||
               transcriptBookmarkReader ||
               transcriptReadOnly ||
@@ -5555,8 +5721,9 @@ function App() {
               transcriptSession,
               undefined,
               undefined,
-              model,
+              { selector, thinkingLevel },
               prepareCloseCurrentTranscript(),
+              identity,
             )
           }}
           initialBookmarkEntryId={transcriptBookmarkEntryId}

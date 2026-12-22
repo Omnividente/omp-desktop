@@ -24,6 +24,37 @@ afterEach(() => {
   invokeMock.mockReset()
 })
 
+it("passes explicit effort only as a separate optional resume field", async () => {
+  await startTerminal(
+    "/project",
+    "/session.jsonl",
+    120,
+    36,
+    null,
+    false,
+    null,
+    { selector: "provider/model", thinkingLevel: "high" },
+    { id: "session-id", cwd: "/project", createdAt: "2026-01-03T00:00:00Z" },
+  )
+  expect(invokeMock).toHaveBeenCalledExactlyOnceWith(
+    "start_terminal",
+    {
+      request: {
+        cwd: "/project",
+        resumePath: "/session.jsonl",
+        cols: 120,
+        rows: 36,
+        args: null,
+        forceSessionLease: false,
+        resumeModelSelector: "provider/model",
+        resumeIdentity: { id: "session-id", cwd: "/project", createdAt: "2026-01-03T00:00:00Z" },
+        resumeThinkingLevel: "high",
+      },
+    },
+    undefined,
+  )
+})
+
 describe("backend error codes", () => {
   it.each([
     ["ru", "Не удалось зафиксировать название сессии"],
