@@ -5183,6 +5183,17 @@ fn scan_sessions_with_mode(root: &Path, recover_history: bool) -> Result<Session
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
+    // Use the same path identity as validated_session_file, including aliased roots.
+    let canonical_root = root
+        .canonicalize()
+        .map(normalize_windows_verbatim_path)
+        .map_err(|error| {
+            format!(
+                "Не удалось открыть папку сессий {}: {error}",
+                root.display()
+            )
+        })?;
+    let root = canonical_root.as_path();
     let mut scan = SessionScan::default();
     let mut blocked = HashSet::new();
     if recover_history {
@@ -7387,6 +7398,27 @@ mod tests {
         assert!(names4.is_empty());
 
         fs::remove_dir_all(directory).expect("fixture directory should be removable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_sessions_matches_transcript_identity_under_a_symlinked_root() {
+        let nonce = super::OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let root =
+            std::env::temp_dir().join(format!("omp-scan-link-{}-{nonce}", std::process::id()));
+        let real = root.join("real");
+        let alias = root.join("alias");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        fs::write(real.join("test.jsonl"), b"{\"type\":\"session\",\"id\":\"test\",\"cwd\":\"/tmp/project\",\"timestamp\":\"2026-12-01T10:00:00Z\"}\n").unwrap();
+        let scan = super::scan_sessions(&alias).unwrap();
+        let session = &scan.sessions[0];
+        let transcript =
+            super::read_session_transcript_with_limits(&session.file_path, &alias, 4096, 4096)
+                .unwrap();
+        assert_eq!(session.file_path, transcript.session.file_path);
+        assert_eq!(session.id, transcript.session.id);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

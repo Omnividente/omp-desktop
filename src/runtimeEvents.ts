@@ -184,6 +184,9 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
       ? {
           selection: {
             phase: temporary ? "temporary" : "bound",
+            ...(!temporary && !changedJournal && !event.model && tab.selection?.requested
+              ? { phase: "requested", requested: tab.selection.requested }
+              : {}),
             through: event.selectorThrough,
             generation: event.selectorGeneration,
             scope: event.toolApprovalScope,

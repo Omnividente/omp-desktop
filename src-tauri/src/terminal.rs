@@ -3230,6 +3230,13 @@ fn spawn_terminal_process(
             ));
         }
     };
+    // OMP can append its activation and selectors before spawn_command returns.
+    // Freeze only the file and EOF anchor here; parse history on the watcher thread.
+    let resume_baseline = resume_path
+        .as_deref()
+        .filter(|_| restartable && scoped_selection)
+        .and_then(|path| fs::File::open(path).ok())
+        .and_then(RuntimeWatchCursor::capture);
     let launched_at = OffsetDateTime::now_utc();
     let mut child = pair
         .slave
@@ -3406,6 +3413,7 @@ fn spawn_terminal_process(
                 output,
                 tool_approval_scope,
                 false,
+                resume_baseline,
             );
         }
         spawn_session_watcher(app.clone(), terminal_id.clone());
@@ -3935,6 +3943,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
             output,
             scope,
             binding == Some("fresh"),
+            None,
         );
     }
     false
@@ -4243,16 +4252,27 @@ impl RuntimeWatchCursor {
         (generated.or(fallback), generated_seen)
     }
 
+    fn capture(mut file: fs::File) -> Option<(fs::File, Self)> {
+        let length = file.metadata().ok()?.len();
+        let cursor = Self::at_offset(&mut file, length)?;
+        Some((file, cursor))
+    }
+
     fn baseline(
-        mut file: fs::File,
+        file: fs::File,
+        approvals: Option<&mut RuntimeApprovals>,
+        startup: Option<&mut SessionRuntimeState>,
+    ) -> Option<Self> {
+        Self::read_baseline(Self::capture(file)?, approvals, startup)
+    }
+
+    fn read_baseline(
+        (mut file, mut cursor): (fs::File, Self),
         mut approvals: Option<&mut RuntimeApprovals>,
         mut startup: Option<&mut SessionRuntimeState>,
     ) -> Option<Self> {
-        let metadata = file.metadata().ok()?;
-        let identity = RuntimeFileIdentity::from_file(&file, &metadata);
-        let length = metadata.len();
-        // Capture the old EOF before reading. Appends during initialization remain live input.
-        let mut cursor = Self::at_offset(&mut file, length)?;
+        let identity = cursor.identity?;
+        let length = cursor.offset;
         let prefix_end = length.min(RUNTIME_BASELINE_REGION_BYTES);
         let tail_start = length
             .saturating_sub(RUNTIME_BASELINE_REGION_BYTES)
@@ -5026,6 +5046,7 @@ fn spawn_runtime_watcher(
     output: SharedTerminalOutput,
     scope: u64,
     fresh_binding: bool,
+    resume_baseline: Option<(fs::File, RuntimeWatchCursor)>,
 ) {
     let error_app = app.clone();
     let error_terminal_id = terminal_id.clone();
@@ -5084,6 +5105,9 @@ fn spawn_runtime_watcher(
                         }
                     }
                     cursor
+                } else if let Some(baseline) = resume_baseline {
+                    RuntimeWatchCursor::read_baseline(baseline, Some(&mut approvals), None)
+                        .unwrap_or_default()
                 } else {
                     RuntimeWatchCursor::at_end(&path, Some(&mut approvals))
                 };
@@ -7553,6 +7577,38 @@ mod tests {
             current_thinking_configured: Some("xhigh".to_owned()),
             current_thinking_reset: false,
         }
+    }
+
+    #[test]
+    fn resumed_watcher_reads_only_selectors_appended_between_spawn_and_attach_once() {
+        let nonce = super::OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let path =
+            std::env::temp_dir().join(format!("omp-resume-{}-{nonce}.jsonl", std::process::id()));
+        fs::write(
+            &path,
+            b"{\"type\":\"model_change\",\"model\":\"old/model\"}\n",
+        )
+        .unwrap();
+        let captured = RuntimeWatchCursor::capture(fs::File::open(&path).unwrap()).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let model = br#"{"type":"model_change","model":"live/model"}"#;
+        let level = br#"{"type":"thinking_level_change","thinkingLevel":"high"}"#;
+        for row in [model.as_slice(), level.as_slice()] {
+            file.write_all(row).unwrap();
+            file.write_all(b"\n").unwrap();
+        }
+        let mut cursor = RuntimeWatchCursor::read_baseline(captured, None, None).unwrap();
+        let mut lines = Vec::new();
+        for _ in 0..2 {
+            poll_runtime_file(
+                &path,
+                &mut cursor,
+                || panic!("unexpected reset"),
+                |line| lines.push(line.to_vec()),
+            );
+        }
+        assert_eq!(lines, [model.as_slice(), level.as_slice()]);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

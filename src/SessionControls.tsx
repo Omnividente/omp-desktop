@@ -289,6 +289,10 @@ export function SessionControls({
     !installingDesktopUpdate &&
     runtimeStatus === "normal" &&
     tab.activity !== "error"
+  const savedPreview =
+    saved?.model && !tab.currentModel && !startupMessage
+      ? `${t(lang, "sessionDetailsModel")}: ${saved.model}${savedLevel ? ` · ${thinkingLevelLabel(lang, savedLevel)}` : ""}`
+      : ""
   const statusMessage = tab.primaryProviderPinPending
     ? t(lang, "restartingSession")
     : tab.switching
@@ -297,7 +301,7 @@ export function SessionControls({
         ? t(lang, "fallbackActive")
         : startupPending
           ? t(lang, "freshSelectionPending")
-          : startupMessage
+          : startupMessage || savedPreview
   const showRequestedPair = requestedPairPending && statusMessage === startupMessage
 
   return (
@@ -573,9 +577,11 @@ export function SessionControls({
               ? "session-switching session-startup-request"
               : startupPending
                 ? "session-startup-pending"
-                : statusMessage
-                  ? "session-switching"
-                  : "sr-only"
+                : savedPreview && statusMessage === savedPreview
+                  ? "session-saved-preview"
+                  : statusMessage
+                    ? "session-switching"
+                    : "sr-only"
         }
         id={showRequestedPair ? startupRequestId : startupPending ? startupPendingId : undefined}
         role="status"

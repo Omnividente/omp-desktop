@@ -3130,6 +3130,13 @@ function App() {
           ...Object.fromEntries(
             Object.entries(earlyRuntime).filter(([, value]) => value !== undefined),
           ),
+          ...(earlyProof &&
+          earlyState.selection?.phase === "bound" &&
+          !earlyState.selection.generation &&
+          !earlyState.currentModel &&
+          tab.selection?.requested
+            ? { selection: { ...earlyState.selection, ...tab.selection } }
+            : {}),
           requestedStartupModel: startupPresetAttested ? undefined : tab.requestedStartupModel,
           startupPresetAutoSeen: startupPresetAttested ? undefined : startupPresetAutoSeen,
         })

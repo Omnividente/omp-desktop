@@ -2697,6 +2697,9 @@ describe("App lifecycle serialization", () => {
     const expectSavedPair = () => {
       expect(pair()).toEqual(["", ""])
       expect(model().selectedOptions[0].textContent).toBe("Actual (из истории)")
+      expect(element(".session-saved-preview").textContent).toBe(
+        `Сохранённая модель: ${selected.model} · Высокий`,
+      )
       expect(effort().selectedOptions[0].textContent).toBe("Высокий")
       expect(element(".workspace-session-model").textContent).toBe("Actual (из истории)")
       expect(model().disabled).toBe(false)
@@ -10565,6 +10568,20 @@ describe("App lifecycle serialization", () => {
         },
       }),
     )
+    await act(async () => {
+      receive({
+        kind: "thinkingLevelChange",
+        thinkingLevel: "high",
+        toolApprovalScope: 1,
+        selectorThrough: 80,
+      })
+      scheduler.flush()
+    })
+    const requested = element<HTMLSelectElement>(".session-model-select")
+    expect(requested.value).toBe(model.selector)
+    expect(requested.selectedOptions[0].textContent).toContain("Запрошена")
+    expect(liveEffort.disabled).toBe(true)
+    expect(liveEffort.value).toBe("")
     await act(async () => {
       receive({
         kind: "modelChange",

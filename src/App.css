@@ -4765,6 +4765,7 @@ label.project-dialogue-workspace {
   white-space: normal;
 }
 
+.terminal-meta > span.session-saved-preview,
 .terminal-meta > span.session-startup-pending {
   min-inline-size: 0;
   max-inline-size: min(100%, 52ch);
