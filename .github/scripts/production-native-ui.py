@@ -68,14 +68,16 @@ def wait_for(read, seconds=5):
         time.sleep(.05)
 
 
-def atspi_snapshot(read, clear_cache, transient_errors):
-    """Retry only stale tree reads. A successful empty result is authoritative."""
+def atspi_snapshot(read, clear_cache, transient_errors, ready=None):
+    """Share one deadline for stale tree reads and the expected UI state."""
     def snapshot():
         try:
-            return (read(),)
+            value = read()
         except transient_errors:
             clear_cache()
             return None
+        # An empty list can be evidence that the notice closed.
+        return (value,) if ready is None or ready(value) else None
 
     result = wait_for(snapshot)
     require(result is not None, "native-atspi-tree-unavailable")
@@ -606,8 +608,8 @@ def main(q):
             guard(handle)
             run("xdotool", "type", "--clearmodifiers", "--delay", "0", "--", text)
 
-        def snapshot(read):
-            return atspi_snapshot(read, app.clear_cache, (GLib.Error, ValueError))
+        def snapshot(read, ready=None):
+            return atspi_snapshot(read, app.clear_cache, (GLib.Error, ValueError), ready)
 
         def terminal_focus():
             guard()
@@ -617,7 +619,7 @@ def main(q):
                         and enabled(n) and state(n, pyatspi.STATE_EDITABLE)
                         and state(n, pyatspi.STATE_FOCUSABLE)]
 
-            inputs = wait_for(lambda: snapshot(inputs_now))
+            inputs = snapshot(inputs_now, bool)
             require(len(inputs) == 1, "native-terminal-input-count")
             field = inputs[0]
             if not state(field, pyatspi.STATE_FOCUSED):
@@ -864,15 +866,15 @@ def main(q):
             return [n for n in nodes() if visible(n) and name(n) == "Do not remind me in this session"
                     and (n.element_info.control_type == "Button" if windows else n.getRoleName() == "push button")]
 
-        def runtime_notice_buttons():
-            return read_notice_buttons() if windows else snapshot(read_notice_buttons)
-
         guard()
-        buttons = runtime_notice_buttons()
+        buttons = read_notice_buttons() if windows else snapshot(read_notice_buttons)
         require(len(buttons) <= 1, "native-runtime-notice-count")
         if buttons:
             click(buttons[0])
-            require(wait_for(lambda: not runtime_notice_buttons()), "native-runtime-notice-not-closed")
+            if windows:
+                require(wait_for(lambda: not read_notice_buttons()), "native-runtime-notice-not-closed")
+            else:
+                snapshot(read_notice_buttons, lambda rows: not rows)
         identity["runtimeSessionNoticeDismissed"] = bool(buttons)
         terminal_focus()
         terminal_type(text)
