@@ -256,6 +256,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - The interface supports Russian, English, and Simplified Chinese. The document language follows the saved Desktop preference; Settings and its discard confirmation follow the local draft. Cancel and a failed Save do not relabel the main interface.
 
 - OMP operation exposes numeric, boolean and enum settings supported by the installed runtime: search, categories, changed-only filtering and reset to the OMP schema default. Saving checks conflicts; project settings retain precedence and running processes are not restarted.
+- **Settings → OMP operation → Agent behavior:** for runtimes advertising `modelRoleStorage`, choose where later role edits in `/models` go when no preset is active. **Choose project or profile** leaves the destination up to the OMP picker. **Session only**, if supported, also keeps preset switches from changing the startup preset. Saving this policy does not edit project roles or change the current model.
 
 ## Resources and diagnostics
 

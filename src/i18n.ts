@@ -507,6 +507,14 @@ export const UI_TEXT = {
     operationsRetry: "Повторы и ожидание",
     operationsTools: "Инструменты и выполнение",
     operationsTerminal: "Терминал и вывод",
+    operationRoleStorage: "Куда /models сохраняет изменения ролей",
+    operationRoleStorageHelp:
+      "Правило для последующих изменений ролей через /models без активного пресета. Desktop сохраняет это правило в профиле OMP, не меняет модель открытой сессии и не записывает роли в проект.",
+    operationRoleStoragePresetHelp:
+      "В режиме «Только в сессию» переключение пресета не меняет стартовый пресет для новых сессий.",
+    operationRoleStorageGlobal: "В профиль OMP",
+    operationRoleStorageProject: "Выбирать проект или профиль",
+    operationRoleStorageSession: "Только в сессию",
     operationConfirmClear: "Очистка черновика",
     operationConfirmClearHelp:
       "Что делать, когда пользователь очищает черновик. По умолчанию это Ctrl+C.",
@@ -1970,6 +1978,14 @@ export const UI_TEXT = {
     operationsRetry: "Retry and waiting",
     operationsTools: "Tools and execution",
     operationsTerminal: "Terminal and output",
+    operationRoleStorage: "Where /models saves role edits",
+    operationRoleStorageHelp:
+      "Applies to later role edits in /models when no preset is active. Desktop saves this policy in the OMP profile. It does not change the open session’s model or write roles to the project.",
+    operationRoleStoragePresetHelp:
+      "With Session only, switching presets does not change the preset that new sessions start with.",
+    operationRoleStorageGlobal: "OMP profile",
+    operationRoleStorageProject: "Choose project or profile",
+    operationRoleStorageSession: "Session only",
     operationConfirmClear: "Clear a draft",
     operationConfirmClearHelp: "What happens when clearing a draft (Ctrl+C by default).",
     operationConfirmExit: "Exit OMP",
@@ -3434,6 +3450,13 @@ export const UI_TEXT = {
     operationsRetry: "重试与等待",
     operationsTools: "工具与执行",
     operationsTerminal: "终端与输出",
+    operationRoleStorage: "/models 将角色更改保存到哪里",
+    operationRoleStorageHelp:
+      "此规则适用于未启用预设时，之后在 /models 中所做的角色更改。Desktop 将规则保存到 OMP 配置中，不会更改当前会话的模型，也不会将角色写入项目。",
+    operationRoleStoragePresetHelp: "选择“仅当前会话”时，切换预设不会改变新会话的启动预设。",
+    operationRoleStorageGlobal: "OMP 配置",
+    operationRoleStorageProject: "选择项目或 OMP 配置",
+    operationRoleStorageSession: "仅当前会话",
     operationConfirmClear: "清除草稿",
     operationConfirmClearHelp: "清除草稿时的操作（默认快捷键为 Ctrl+C）。",
     operationConfirmExit: "退出 OMP",
