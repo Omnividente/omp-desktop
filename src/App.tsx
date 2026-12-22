@@ -101,6 +101,7 @@ import {
   hasMatchingProjectPresetEvidence,
   launchPresetIsAvailable,
   OneTimeLaunchDialog,
+  presetModelSummary,
   projectPresetEvidence,
   ProjectLaunchPresetDialog,
   sameProjectLaunchPreset,
@@ -4572,6 +4573,9 @@ function App() {
   const showPresetChooser =
     projectPresets.length > 1 ||
     (Boolean(heldPreset) && !savedProjectPreset && projectPresets.length > 0)
+  const presetSummary = savedProjectPreset
+    ? presetModelSummary(lang, savedProjectPreset.model)
+    : undefined
   const canLaunchPreset = savedProjectPreset
     ? launchPresetIsAvailable(ompConfig?.models ?? [], savedProjectPreset.model)
     : false
@@ -5044,9 +5048,7 @@ function App() {
                       void launchSession(undefined, undefined, savedProjectPreset.model)
                     }
                     title={
-                      canLaunchPreset
-                        ? savedProjectPreset.model.selector
-                        : t(lang, "projectLaunchPresetUnavailable")
+                      canLaunchPreset ? presetSummary : t(lang, "projectLaunchPresetUnavailable")
                     }
                     type="button"
                   >
@@ -5055,7 +5057,7 @@ function App() {
                       () => savedProjectPreset.name,
                     )}
                     {" · "}
-                    {savedProjectPreset.model.selector}
+                    {presetSummary}
                   </button>
                 )}
                 <button

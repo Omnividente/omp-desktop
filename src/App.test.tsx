@@ -6727,7 +6727,9 @@ describe("App lifecycle serialization", () => {
       expect(api.startTerminal).not.toHaveBeenCalled()
       expect(container.querySelector(".project-preset-dialog")).toBeNull()
       const start = container.querySelector<HTMLButtonElement>(".project-preset-actions button")!
-      expect(start.textContent).toContain("Review $&")
+      expect(start.textContent).toBe(
+        `Запустить: Review $& · provider/Initial · ${t("ru", level === "auto" ? "thinkingAuto" : "thinkingPersistent")}`,
+      )
       await act(async () => start.click())
       expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
         started.cwd,
@@ -6922,8 +6924,11 @@ describe("App lifecycle serialization", () => {
       first.name,
       second.name,
     ])
+    const start = () => element<HTMLButtonElement>(".project-preset-actions button")
     await act(async () => change(chooser, first.name))
+    expect(start().textContent).toBe("Запустить: Review · provider/Initial · Автоматически")
     await act(async () => change(chooser, second.name))
+    expect(start().textContent).toBe("Запустить: Build · other/Initial · По умолчанию OMP")
     expect(api.startTerminal).not.toHaveBeenCalled()
     await act(async () => element<HTMLButtonElement>(".project-preset-actions button").click())
     expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
@@ -7076,39 +7081,47 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
-  it("keeps a missing preset explicit and allows ordinary launch unchanged", async () => {
-    vi.mocked(api.bootstrap).mockResolvedValue({
-      ...bootstrap,
-      settings: {
-        ...bootstrap.settings,
-        workspaceLaunchPresets: {
-          project: [
-            {
-              name: "Missing",
-              model: { selector: "provider/missing", thinkingLevel: "medium" },
-            },
-          ],
+  it.each([
+    ["medium", "Средний"],
+    ["unsupported", "unsupported"],
+  ])(
+    "keeps a missing preset with %s explicit and allows ordinary launch unchanged",
+    async (level, label) => {
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: {
+          ...bootstrap.settings,
+          workspaceLaunchPresets: {
+            project: [
+              {
+                name: "Missing",
+                model: { selector: "provider/missing", thinkingLevel: level },
+              },
+            ],
+          },
         },
-      },
-    })
-    await act(async () => root.render(<App />))
-    const preset = element<HTMLButtonElement>(".project-preset-actions button")
-    expect(preset.disabled).toBe(true)
-    expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
-      t("ru", "projectLaunchPresetUnavailable"),
-    )
-    await act(async () => preset.click())
-    expect(api.startTerminal).not.toHaveBeenCalled()
-    await act(async () => element<HTMLButtonElement>(".new-session-button").click())
-    expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
-      started.cwd,
-      null,
-      120,
-      36,
-      null,
-      false,
-    )
-  })
+      })
+      await act(async () => root.render(<App />))
+      const preset = element<HTMLButtonElement>(".project-preset-actions button")
+      expect(preset.disabled).toBe(true)
+      expect(preset.textContent).toBe(`Запустить: Missing · provider/missing · ${label}`)
+      expect(preset.title).toBe(t("ru", "projectLaunchPresetUnavailable"))
+      expect(container.querySelector(".project-preset-actions")?.textContent).toContain(
+        t("ru", "projectLaunchPresetUnavailable"),
+      )
+      await act(async () => preset.click())
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      await act(async () => element<HTMLButtonElement>(".new-session-button").click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        started.cwd,
+        null,
+        120,
+        36,
+        null,
+        false,
+      )
+    },
+  )
 
   it.each(["en", "ru", "zh"] as const)(
     "matches canonical session titles without changing identity in %s",
