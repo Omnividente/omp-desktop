@@ -21,6 +21,16 @@ function sameWorkspace(a: WorkspaceSummary, b: WorkspaceSummary) {
   return a.key === b.key && a.path === b.path
 }
 
+function sessionIdentity(session: SessionSummary) {
+  return JSON.stringify([
+    session.projectKey,
+    session.filePath,
+    session.id,
+    session.cwd,
+    session.createdAt,
+  ])
+}
+
 function readDateCutoff(field: HTMLInputElement) {
   return field.validity.badInput ? null : sessionDateCutoff(field.value)
 }
@@ -68,12 +78,9 @@ export function ProjectDialogueSearchDialog({
   const [completed, setCompleted] = useState<{
     workspace: WorkspaceSummary
     allVisible: boolean
+    attempted: ReadonlySet<string>
+    error: string | null
     groups: Array<SearchGroup & { result: ProjectDialogueSearch | null }>
-  } | null>(null)
-  const [failure, setFailure] = useState<{
-    workspace: WorkspaceSummary
-    allVisible: boolean
-    message: string
   } | null>(null)
   const visibleProjects = useMemo(
     () => new Map(workspaces.map((item) => [item.key, item])),
@@ -91,8 +98,7 @@ export function ProjectDialogueSearchDialog({
               ? visibleProjects.has(session.projectKey)
               : session.projectKey === workspace.key),
         )
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, SESSION_LIMIT),
+        .sort((a, b) => b.updatedAt - a.updatedAt),
     [allVisible, cutoff, sessions, visibleProjects, workspace.key],
   )
   const modalKey = useModalFocus(panel, onClose)
@@ -108,13 +114,22 @@ export function ProjectDialogueSearchDialog({
     if (scope && scope !== ALL_VISIBLE && !workspaces.some((item) => sameWorkspace(item, scope))) {
       setScope(null)
       setCompleted(null)
-      setFailure(null)
     }
   }, [scope, workspaces])
   const isCurrentScope = (value: { allVisible: boolean; workspace: WorkspaceSummary }) =>
     value.allVisible === allVisible && (allVisible || sameWorkspace(value.workspace, workspace))
-  const result = completed && isCurrentScope(completed) ? completed : null
-  const error = failure && isCurrentScope(failure) ? failure.message : null
+  const batch = completed && isCurrentScope(completed) ? completed : null
+  const error = batch?.error
+  const result = error ? null : batch
+  const more = useMemo(() => {
+    const next: SessionSummary[] = []
+    if (batch)
+      for (const session of candidates) {
+        if (!batch.attempted.has(sessionIdentity(session))) next.push(session)
+        if (next.length === SESSION_LIMIT) break
+      }
+    return next
+  }, [batch, candidates])
   const hits = (result?.groups ?? [])
     .flatMap((group) => {
       const current = allVisible ? visibleProjects.get(group.workspace.key) : workspace
@@ -153,9 +168,8 @@ export function ProjectDialogueSearchDialog({
   const changeCutoff = (next: ReturnType<typeof sessionDateCutoff>) => {
     setCutoff(next)
     setCompleted(null)
-    setFailure(null)
   }
-  const submit = async () => {
+  const submit = async (continueSearch = false) => {
     const field = dateInput.current
     if (!field || pending.current) return
     // A partially edited OS date can keep an empty DOM value without an input event.
@@ -164,13 +178,17 @@ export function ProjectDialogueSearchDialog({
       changeCutoff(liveCutoff)
       return
     }
-    if (!ready) return
+    if (!ready || (continueSearch && (!batch || !more.length))) return
+    const targets = continueSearch ? more : candidates.slice(0, SESSION_LIMIT)
+    const attempted = new Set(continueSearch ? batch?.attempted : undefined)
+    if (continueSearch) input.current?.focus({ preventScroll: true })
     pending.current = true
     const operation = ++request.current
     const groups = new Map<string, SearchGroup>()
-    for (const session of candidates) {
+    for (const session of targets) {
       const project = allVisible ? visibleProjects.get(session.projectKey) : workspace
       if (!project) continue
+      attempted.add(sessionIdentity(session))
       const group = groups.get(project.key)
       if (group) group.sessions.push(session)
       else groups.set(project.key, { workspace: project, sessions: [session] })
@@ -178,7 +196,6 @@ export function ProjectDialogueSearchDialog({
     const completedGroups: NonNullable<typeof completed>["groups"] = []
     let firstError: string | null = null
     setBusy(true)
-    setFailure(null)
     setCompleted(null)
     try {
       // Retain the existing per-project authorization and reader. The limit
@@ -198,11 +215,13 @@ export function ProjectDialogueSearchDialog({
         }
       }
       if (request.current === operation) {
-        if (firstError && completedGroups.every((group) => !group.result)) {
-          setFailure({ workspace, allVisible, message: firstError })
-        } else {
-          setCompleted({ workspace, allVisible, groups: completedGroups })
-        }
+        setCompleted({
+          workspace,
+          allVisible,
+          groups: completedGroups,
+          attempted,
+          error: completedGroups.every((group) => !group.result) ? firstError : null,
+        })
       }
     } finally {
       pending.current = false
@@ -285,7 +304,6 @@ export function ProjectDialogueSearchDialog({
                 if (!next) return
                 setScope(next)
                 setCompleted(null)
-                setFailure(null)
               }}
               value={allVisible ? ALL_VISIBLE : workspace.key}
             >
@@ -353,12 +371,11 @@ export function ProjectDialogueSearchDialog({
             onChange={(event) => {
               setQuery(event.target.value)
               setCompleted(null)
-              setFailure(null)
             }}
             onKeyDown={(event) => {
               if (
                 event.key === "Enter" &&
-                (event.nativeEvent.isComposing || event.keyCode === 229)
+                (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229)
               ) {
                 event.preventDefault()
               }
@@ -394,6 +411,19 @@ export function ProjectDialogueSearchDialog({
                   : "projectDialogueNoSessionsByDate",
               )}
             </p>
+          )}
+          {batch && (more.length > 0 || batch.attempted.size > SESSION_LIMIT) && (
+            <p className="field-help" role="status">
+              {t(language, error ? "projectDialogueAttempted" : "projectDialogueBatch").replace(
+                "{count}",
+                String(batch.attempted.size),
+              )}
+            </p>
+          )}
+          {more.length > 0 && (
+            <button type="button" className="button secondary" onClick={() => void submit(true)}>
+              {t(language, "projectDialogueMore").replace("{count}", String(more.length))}
+            </button>
           )}
           {result && (
             <>

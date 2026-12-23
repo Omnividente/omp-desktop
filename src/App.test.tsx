@@ -3870,16 +3870,29 @@ describe("App lifecycle serialization", () => {
     })
   })
 
-  it("searches message content in the selected project and opens the matching transcript without a terminal", async () => {
-    const session = bootstrap.sessions[0]
+  it.each([0, 20])("opens a matching transcript past %i newer same-day sessions", async (count) => {
+    const session = { ...bootstrap.sessions[0], updatedAt: new Date(2026, 2, 8, 12).getTime() }
+    const newer = Array.from({ length: count }, (_, i) => ({
+      ...session,
+      id: "newer-" + i,
+      filePath: "/synthetic/newer-" + i + ".jsonl",
+      updatedAt: session.updatedAt + i + 1,
+    }))
     const anchor = { byteOffset: "42", rowSha256: "a".repeat(64) }
     const fixture = workspacePayload("Fixture", "Other")
     vi.mocked(api.bootstrap).mockResolvedValue({
       ...fixture,
       workspaces: [bootstrap.workspaces[0], fixture.workspaces[1]],
-      sessions: [session, fixture.sessions[1]],
+      sessions: [...newer, session, fixture.sessions[1]],
       settings: { ...fixture.settings, language: "en" },
     })
+    if (count)
+      vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
+        hits: [],
+        scannedSessions: count,
+        partialSessions: 0,
+        skippedSessions: 0,
+      })
     vi.mocked(api.searchProjectDialogue).mockResolvedValueOnce({
       hits: [
         {
@@ -3940,7 +3953,22 @@ describe("App lifecycle serialization", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }))
     })
     await act(async () => element(".project-dialogue button[type=submit]").click())
-    expect(api.searchProjectDialogue).toHaveBeenCalledExactlyOnceWith(
+    if (count) {
+      expect(api.searchProjectDialogue).toHaveBeenCalledExactlyOnceWith(
+        session.cwd,
+        [...newer].reverse().map(({ filePath: path, id: sessionId }) => ({ path, sessionId })),
+        "checksum",
+      )
+      expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+      const more = [
+        ...container.querySelectorAll<HTMLButtonElement>(".project-dialogue button"),
+      ].find((button) => button.textContent === "Search more (1)")
+      expect(more, "reach the 21st session updated on the same day").toBeDefined()
+      await act(async () => more!.click())
+      expect(document.activeElement).toBe(input)
+    }
+    expect(api.searchProjectDialogue).toHaveBeenCalledTimes(count ? 2 : 1)
+    expect(api.searchProjectDialogue).toHaveBeenLastCalledWith(
       session.cwd,
       [{ path: session.filePath, sessionId: session.id }],
       "checksum",

@@ -259,3 +259,123 @@ it("keeps a completed hit when newer histories move it below the next search lim
     container.remove()
   }
 })
+
+it.each([
+  [
+    "en",
+    "Search",
+    "Search more (2)",
+    "Sessions submitted so far: 20.",
+    "Sessions submitted so far: 22.",
+    "Results below are for the latest batch.",
+  ],
+  [
+    "ru",
+    "Найти",
+    "Искать ещё (2)",
+    "Всего выбрано для поиска: 20.",
+    "Всего выбрано для поиска: 22.",
+    "Ниже результаты последней группы.",
+  ],
+  [
+    "zh",
+    "搜索",
+    "继续搜索（2）",
+    "目前共已提交 20 个会话。",
+    "目前共已提交 22 个会话。",
+    "下方仅显示本批结果。",
+  ],
+] as const)(
+  "continues after a failed batch using live session identities (%s)",
+  async (language, search, moreLabel, attempted, updated, resultsLabel) => {
+    const mock = vi.mocked(searchProjectDialogue).mockReset()
+    const histories = Array.from({ length: 22 }, (_, i) => ({
+      ...session,
+      updatedAt: 100 - i,
+      id: "s" + i,
+      filePath: "/state/" + i + ".jsonl",
+    }))
+    mock.mockRejectedValueOnce(new Error("Fixture read unavailable"))
+    mock.mockImplementation(async (_project, targets) => ({
+      hits: [],
+      scannedSessions: targets.length,
+      partialSessions: 0,
+      skippedSessions: 0,
+    }))
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const render = (items: SessionSummary[]) =>
+      act(() =>
+        root.render(
+          <ProjectDialogueSearchDialog
+            language={language}
+            workspace={workspace}
+            workspaces={[workspace]}
+            sessions={items}
+            onClose={vi.fn()}
+            onRead={vi.fn()}
+          />,
+        ),
+      )
+    const button = (label: string) =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent === label)
+    const change = (input: HTMLInputElement, value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    try {
+      render(histories)
+      const input = container.querySelector<HTMLInputElement>("input[type=search]")!
+      change(input, "saved answer")
+      await act(async () => button(search)!.click())
+      expect(container.querySelector("[role=alert]")?.textContent).toContain(
+        "Fixture read unavailable",
+      )
+      expect(button(moreLabel)).toBeDefined()
+      expect(container.textContent).toContain(attempted)
+      expect(container.textContent).not.toContain(resultsLabel)
+      // #21 disappeared, the first path was replaced, and a previously attempted session moved to the end.
+      const replacement = { ...histories[0], id: "replacement" }
+      render([
+        replacement,
+        ...histories.slice(1, 19),
+        { ...histories[19], updatedAt: 5 },
+        histories[21],
+      ])
+      expect(mock).toHaveBeenCalledTimes(1)
+      const more = button(moreLabel)!
+      await act(async () => {
+        more.click()
+        more.click()
+      })
+      expect(mock).toHaveBeenCalledTimes(2)
+      expect(mock.mock.calls[1][1].map((s) => s.sessionId)).toEqual(["replacement", "s21"])
+      expect(button(moreLabel)).toBeUndefined()
+      expect(container.textContent).toContain(updated)
+      expect(container.textContent).toContain(resultsLabel)
+      const repeat = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        cancelable: true,
+        bubbles: true,
+      })
+      expect(input.dispatchEvent(repeat)).toBe(false)
+      change(input, "new query")
+      expect(container.textContent).not.toContain(updated)
+      expect(container.textContent).not.toContain(resultsLabel)
+      expect(mock).toHaveBeenCalledTimes(2)
+      await act(async () => button(search)!.click())
+      expect(mock.mock.calls[2][1]).toHaveLength(20)
+      expect(mock.mock.calls[2][1][0].sessionId).toBe("replacement")
+      expect(mock.mock.calls[2][2]).toBe("new query")
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  },
+)
