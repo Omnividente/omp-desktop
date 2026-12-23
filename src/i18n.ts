@@ -796,6 +796,8 @@ export const UI_TEXT = {
     transcriptPageBack: "К обзору истории",
     transcriptPagePosition: "Часть {index} из {total}",
     transcriptPageEarlier: "Раньше",
+    transcriptPartNumber: "Номер части",
+    transcriptGoToPart: "Перейти",
     transcriptPageLater: "Позже",
     transcriptPageScope:
       "Только вопросы и ответы в этой части. Поиск по всей истории и экспорт здесь недоступны.",
@@ -2288,6 +2290,8 @@ export const UI_TEXT = {
     transcriptPageBack: "Back to history overview",
     transcriptPagePosition: "Part {index} of {total}",
     transcriptPageEarlier: "Earlier",
+    transcriptPartNumber: "Part number",
+    transcriptGoToPart: "Go to part",
     transcriptPageLater: "Later",
     transcriptPageScope:
       "Only questions and answers in this part. Full-history search and export are not available here.",
@@ -3754,6 +3758,8 @@ export const UI_TEXT = {
     transcriptPageBack: "返回历史概览",
     transcriptPagePosition: "第 {index} 段，共 {total} 段",
     transcriptPageEarlier: "更早",
+    transcriptPartNumber: "段号",
+    transcriptGoToPart: "跳转",
     transcriptPageLater: "更晚",
     transcriptPageScope: "仅显示本段问答。此处不支持搜索完整历史或导出。",
     transcriptPageEmpty: "本段没有可读的问答。",

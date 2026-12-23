@@ -20,6 +20,8 @@ export function TranscriptPages({
 }) {
   const panel = useRef<HTMLElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
+  const [partNumber, setPartNumber] = useState("")
+  const positionId = useId()
   const titleId = useId()
   const scopeId = useId()
   const keyDown = useModalFocus(panel, onBack)
@@ -55,10 +57,13 @@ export function TranscriptPages({
     },
   )
 
-  const step = (direction: -1 | 1) => {
-    if (!page) return
-    const index = page.index + direction
-    if (index >= 0 && index < page.total) setCursor({ index, snapshot: page.snapshot })
+  const requested = /^[0-9]+$/.test(partNumber) ? Number(partNumber) : NaN
+  const valid = page && Number.isSafeInteger(requested) && requested >= 1 && requested <= page.total
+  const canJump = valid && requested !== page.index + 1
+  const openPart = (index: number) => {
+    if (!page || index < 0 || index >= page.total || index === page.index) return
+    setPartNumber("")
+    setCursor({ index, snapshot: page.snapshot })
   }
 
   return (
@@ -88,7 +93,7 @@ export function TranscriptPages({
           <button
             className="button secondary"
             aria-disabled={!page || page.index === 0}
-            onClick={() => step(-1)}
+            onClick={() => page && openPart(page.index - 1)}
             type="button"
           >
             {t(lang, "transcriptPageEarlier")}
@@ -96,12 +101,12 @@ export function TranscriptPages({
           <button
             className="button secondary"
             aria-disabled={!page || page.index + 1 >= page.total}
-            onClick={() => step(1)}
+            onClick={() => page && openPart(page.index + 1)}
             type="button"
           >
             {t(lang, "transcriptPageLater")}
           </button>
-          <span role="status">
+          <span id={positionId} role="status">
             {page
               ? t(lang, "transcriptPagePosition")
                   .replace("{index}", String(page.index + 1))
@@ -110,6 +115,38 @@ export function TranscriptPages({
                 ? t(lang, "transcriptLoading")
                 : ""}
           </span>
+          <form
+            className="transcript-part-jump"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (canJump) openPart(requested - 1)
+            }}
+          >
+            <label>
+              {t(lang, "transcriptPartNumber")}
+              <input
+                aria-describedby={positionId}
+                aria-invalid={Boolean(page && partNumber && !valid)}
+                inputMode="numeric"
+                onChange={(event) => setPartNumber(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat)
+                  ) {
+                    event.preventDefault()
+                  }
+                }}
+                placeholder={page ? `1–${page.total}` : undefined}
+                readOnly={!page}
+                type="text"
+                value={partNumber}
+              />
+            </label>
+            <button type="submit" className="button secondary" aria-disabled={!canJump}>
+              {t(lang, "transcriptGoToPart")}
+            </button>
+          </form>
         </div>
         {!busy && !page && <p role="alert">{t(lang, "transcriptPageFailed")}</p>}
         {page?.skippedLongRecord && <p role="status">{t(lang, "transcriptPageSkipped")}</p>}

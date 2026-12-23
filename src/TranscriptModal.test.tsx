@@ -2697,6 +2697,61 @@ it("opens only explicitly and navigates independent history parts without retain
   expect(readingRow().dataset.virtualIndex).not.toBe(before)
 })
 
+it("jumps directly to a numbered part with the current snapshot, never reading intermediate parts", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  const read = vi.mocked(readTranscriptPage)
+  read.mockImplementation(async (_transcript, next) => ({
+    index: next?.index ?? 4,
+    total: 60,
+    snapshot: "unchanged-fixture",
+    unreadableRecords: 0,
+    skippedLongRecord: false,
+    dialogue: [{ role: "user", text: "Marker " + ((next?.index ?? 4) + 1) }],
+  }))
+
+  await click("Open transcript")
+  await click("Browse in parts")
+  expect(container.textContent).toContain("Part 5 of 60")
+  const input = Array.from(container.querySelectorAll("input")).find(
+    (field) => field.labels?.[0]?.textContent?.trim() === "Part number",
+  )
+  expect(input, "jump to a distant part by number").toBeDefined()
+  const go = Array.from(container.querySelectorAll("button")).find(
+    (b) => b.textContent === "Go to part",
+  )!
+  expect(go).toBeDefined()
+  const edit = (value: string) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+      input!.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+  for (const invalid of ["", "0", "61", "-1", "3.5", "2e1", "9007199254740993", "5"]) {
+    edit(invalid)
+    await act(async () => go.click())
+    expect(read).toHaveBeenCalledTimes(1)
+  }
+  edit("45")
+  expect(read).toHaveBeenCalledTimes(1)
+  await act(async () => go.click())
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read).toHaveBeenLastCalledWith(overview, { index: 44, snapshot: "unchanged-fixture" })
+  expect(container.textContent).toContain("Part 45 of 60")
+  expect(container.textContent).toContain("Marker 45")
+  expect(container.textContent).not.toContain("Marker 5")
+  await click("Earlier")
+  expect(read).toHaveBeenLastCalledWith(overview, { index: 43, snapshot: "unchanged-fixture" })
+  read.mockRejectedValueOnce(new Error("Snapshot changed"))
+  edit("1")
+  await act(async () => go.click())
+  expect(read).toHaveBeenCalledTimes(4)
+  expect(read).toHaveBeenLastCalledWith(overview, { index: 0, snapshot: "unchanged-fixture" })
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("refresh the overview")
+  expect(container.textContent).not.toContain("Marker 44")
+  expect(container.textContent).not.toContain("Part 1 of 60")
+  expect(writeText).not.toHaveBeenCalled()
+})
+
 function excerptCheckbox(index: number) {
   return container.querySelector<HTMLInputElement>(
     `article[data-virtual-index="${index}"] input[type="checkbox"]`,
