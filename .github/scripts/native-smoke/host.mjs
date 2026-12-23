@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile, readdir, readlink, realpath } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export const windows = process.platform === 'win32'
@@ -48,8 +48,10 @@ async function request(url, method = 'GET', body) {
 }
 
 // Only a successful query with zero listeners may retry. Never log shell output.
-export function probeWindowsListener(pid, port, shell = ps) {
+export function probeWindowsListener(pid, port, shell = ps, expectedExecutable) {
   requireThat(Number.isSafeInteger(pid) && pid > 0 && Number.isInteger(port) && port > 0 && port <= 65535, 'webview-probe-input')
+  const bindPath = expectedExecutable === undefined ? '' :
+    `if ($p.ExecutablePath -ine ${windowsExecutableLiteral(expectedExecutable)}) { return 'webview-browser-path' }`
   let verdict
   try {
     verdict = shell(`
@@ -62,6 +64,7 @@ export function probeWindowsListener(pid, port, shell = ps) {
           $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$r.OwningProcess)
           if (!$p) { return 'webview-browser-missing' }
           if ($p.Name -ine 'msedgewebview2.exe') { return 'webview-browser-name' }
+          ${bindPath}
           for ($i=0; $p -and $p.ProcessId -ne ${pid} -and $i -lt 12; $i++) {
             $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId)
           }
@@ -77,9 +80,15 @@ export function probeWindowsListener(pid, port, shell = ps) {
   }
   if (verdict === 'owned') return true
   if (verdict === 'pending') return false
-  if (['webview-listener-address', 'webview-browser-missing', 'webview-browser-name',
+  if (['webview-listener-address', 'webview-browser-missing', 'webview-browser-name', 'webview-browser-path',
     'webview-listener-ancestry', 'webview-probe-query'].includes(verdict)) throw new Error(verdict)
   throw new Error('webview-probe-result')
+}
+
+function windowsExecutableLiteral(path) {
+  requireThat(typeof path === 'string' && win32.isAbsolute(path) &&
+    win32.basename(path).toLowerCase() === 'msedgewebview2.exe' && !/[\r\n\0]/.test(path), 'webview-probe-input')
+  return "'" + path.replaceAll("'", "''") + "'"
 }
 
 // A failed taskkill must not replace the attach diagnosis with its command line.
@@ -88,10 +97,10 @@ export async function failWindowsAttach(error, stop) {
   throw error
 }
 
-async function attachWindows(app, port, base, stop) {
+async function attachWindows(app, port, base, stop, expectedExecutable) {
   await until('webview-listener', () => {
     requireThat(app.exitCode === null, 'desktop-exit')
-    return probeWindowsListener(app.pid, port)
+    return probeWindowsListener(app.pid, port, ps, expectedExecutable)
   }, 45000)
   const page = await until('webview-page', async () => {
     const targets = (await request(base + '/json/list')).filter(t => t.type === 'page' &&
@@ -120,7 +129,7 @@ async function attachWindows(app, port, base, stop) {
         }, { signal: controller.signal })
         socket.send(JSON.stringify({ id: sequence, method, params }))
       })
-      requireThat(!reply.error, 'cdp-command')
+      if (reply.error) throw Object.assign(new Error('cdp-command'), { proofCdpMethod: method })
       return reply.result
     } finally {
       clearTimeout(timer)
@@ -234,37 +243,49 @@ async function attachLinux(driver, port, base, exe, stop) {
   }
 }
 
-export async function launch(root, env, exe) {
+export async function launch(root, env, exe, expectedExecutable) {
+  if (expectedExecutable !== undefined) {
+    requireThat(windows && await realpath(expectedExecutable) === expectedExecutable, 'webview-probe-input')
+    windowsExecutableLiteral(expectedExecutable)
+  }
   const port = await freePort()
   const base = `http://127.0.0.1:${port}`
   const child = spawn(windows ? exe : '/usr/bin/WebKitWebDriver', windows ? [] : ['--host=127.0.0.1', `--port=${port}`], {
     cwd: root, stdio: 'ignore', detached: !windows,
     env: windows ? { ...env, WEBVIEW2_USER_DATA_FOLDER: join(root, 'wv-data'),
+      ...(expectedExecutable !== undefined && { WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: dirname(expectedExecutable) }),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--disable-background-networking --disable-component-update --force-device-scale-factor=1 --remote-debugging-port=${port}`
     } : { ...env, TAURI_AUTOMATION: 'true', TAURI_WEBVIEW_AUTOMATION: 'true' },
   })
   await once(child, 'spawn')
   const stop = async () => {
+    let action='already-exited'
     try {
       await stop.disconnect?.()
     } finally {
       if (child.exitCode === null && child.signalCode === null) {
-        if (windows) command('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)])
+        if (windows && expectedExecutable !== undefined) {
+          // libuv signals the ORIGINAL CreateProcess handle, never a PID lookup.
+          // The outer exclusive Job verifies the whole owned group after this.
+          action=child.kill('SIGKILL')?'original-handle':'exit-confirmed'
+        } else if (windows) command('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)])
         else process.kill(-child.pid, 'SIGKILL')
       }
       await until('shutdown', () => child.exitCode !== null || child.signalCode !== null)
     }
+    return action
   }
   try {
-    const host = windows ? await attachWindows(child, port, base, stop) : await attachLinux(child, port, base, exe, stop)
-    return { ...host, async stop() {
-      await stop()
+    const host = windows ? await attachWindows(child, port, base, stop, expectedExecutable) : await attachLinux(child, port, base, exe, stop)
+    return { ...host, ...(expectedExecutable !== undefined && {proofPort:port}), async stop() {
+      const stopped=await stop()
       if (!windows) await until('desktop-shutdown', async () => {
         try { return await realpath(`/proc/${host.pid}/exe`) !== exe } catch (error) {
           if (error.code === 'ENOENT') return true
           throw error
         }
       })
+      return stopped
     } }
   } catch (error) {
     if (windows) return failWindowsAttach(error, stop)
