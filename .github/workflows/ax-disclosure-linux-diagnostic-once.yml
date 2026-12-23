@@ -1,0 +1,389 @@
+# Disposable engine diagnostic; no product checkout or build.
+name: One-shot Linux disclosure accessibility diagnostic
+on:
+  push:
+    branches: [dot/proof-ax-disclosure-linux-diagnostic-r2]
+    paths: ['.github/workflows/ax-disclosure-linux-diagnostic-once.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-ax-disclosure-linux-diagnostic-r2' &&
+          github.run_attempt == '1' && !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'e3fb320d764aa3e89cb540736c5723d1fc788a5a' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Admit exact single-parent metadata, without checkout
+        timeout-minutes: 2
+        env:
+          GH_METADATA_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_ADMISSION'
+          import json,os,re,sys,urllib.request,urllib.error
+          e=os.environ;H='e3fb320d764aa3e89cb540736c5723d1fc788a5a';tree='4fc0cf1c103ff76e733b4ea0e3e57cbc4910c09c'
+          repo='Omnividente/omp-desktop';ref='refs/heads/dot/proof-ax-disclosure-linux-diagnostic-r2'
+          path='.github/workflows/ax-disclosure-linux-diagnostic-once.yml'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+           def redirect_request(self,req,fp,code,msg,headers,newurl):
+            # Refuse before creating or sending any redirected request with Authorization.
+            raise urllib.error.HTTPError(req.full_url,code,'redirect refused',headers,None)
+          opener=urllib.request.build_opener(NoRedirect())
+          def metadata(suffix):
+           url='https://api.github.com/repos/'+repo+'/'+suffix
+           req=urllib.request.Request(url,headers={'Accept':'application/vnd.github+json','Authorization':'Bearer '+e['GH_METADATA_TOKEN'],'User-Agent':'isolated-ax-diagnostic','X-GitHub-Api-Version':'2022-11-28'})
+           with opener.open(req,timeout=20) as res:
+            assert res.geturl()==url
+            data=res.read(524289)
+            assert len(data)<=524288
+           return json.loads(data)
+          try:
+           assert e['RUNNER_ENVIRONMENT']=='github-hosted' and e['RUNNER_ARCH']=='X64' and e['RUNNER_OS']=='Linux'
+           assert e['GITHUB_ACTIONS']=='true' and e['GITHUB_REPOSITORY']==repo and e['GITHUB_REF']==ref and e['GITHUB_RUN_ATTEMPT']=='1' and e['GITHUB_EVENT_NAME']=='push'
+           assert re.fullmatch('[a-f0-9]{40}',e['GITHUB_SHA']) and re.fullmatch('[0-9]{1,20}',e['GITHUB_RUN_ID'])
+           with open(e['GITHUB_EVENT_PATH'],'r',encoding='utf-8') as f:ev=json.load(f)
+           assert ev['before']==H and ev['after']==e['GITHUB_SHA'] and ev['ref']==ref and all(ev[k] is False for k in ('created','deleted','forced'))
+           p=metadata('git/commits/'+e['GITHUB_SHA']);base=metadata('git/commits/'+H)
+           assert p['sha']==e['GITHUB_SHA'] and [x['sha'] for x in p['parents']]==[H] and base['sha']==H and base['tree']['sha']==tree
+           diff=metadata('commits/'+e['GITHUB_SHA'])
+           assert diff['sha']==e['GITHUB_SHA'] and len(diff['files'])==1 and diff['files'][0]['filename']==path and diff['files'][0]['status']=='added'
+          except Exception:
+           sys.exit('diagnostic admission blocked')
+          print('Exact metadata admission passed')
+          PY_ADMISSION
+      - name: Admit exact accessibility engine packages
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          grep -qx 'ID=ubuntu' /etc/os-release
+          grep -qx 'VERSION_ID="24.04"' /etc/os-release
+          wk=2.52.6-0ubuntu0.24.04.2
+          ax=2.52.0-1build1
+          sudo apt-get update -qq >/dev/null 2>&1 || { echo 'package index unavailable'; exit 1; }
+          sudo apt-get install -y --no-install-recommends             "libwebkit2gtk-4.1-0=$wk" "gir1.2-webkit2-4.1=$wk"             "libjavascriptcoregtk-4.1-0=$wk" "gir1.2-javascriptcoregtk-4.1=$wk"             "at-spi2-core=$ax" "gir1.2-atspi-2.0=$ax" "libatspi2.0-0t64=$ax" "libatk-adaptor=$ax"             gir1.2-gtk-3.0 python3-gi xvfb xauth xdotool dbus-x11 openbox >/dev/null 2>&1 || { echo 'exact package installation blocked'; exit 1; }
+          for package in libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 libjavascriptcoregtk-4.1-0 gir1.2-javascriptcoregtk-4.1; do
+            test "$(dpkg-query -W -f='${Version}' "$package")" = "$wk"
+          done
+          for package in at-spi2-core gir1.2-atspi-2.0 libatspi2.0-0t64 libatk-adaptor; do
+            test "$(dpkg-query -W -f='${Version}' "$package")" = "$ax"
+          done
+          echo 'Exact WebKitGTK and AT-SPI packages admitted'
+      - name: Observe two isolated disclosure controls
+        id: diag
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          umask 077
+          probe="$(mktemp -d "$RUNNER_TEMP/omp-axdiag-XXXXXXXX")"
+          stage="$RUNNER_TEMP/ax-diagnostic-staged"
+          mkdir "$stage" "$probe/home" "$probe/tmp"
+          cat > "$probe/probe.py" <<'PY_DIAGNOSTIC'
+          # Disposable GTK3/WebKit2 accessibility diagnostic. No product or external URLs.
+          import json, os, re, stat, subprocess, sys, time
+          from pathlib import Path
+
+          H="e3fb320d764aa3e89cb540736c5723d1fc788a5a"
+          TREE="4fc0cf1c103ff76e733b4ea0e3e57cbc4910c09c"
+          WK="2.52.6-0ubuntu0.24.04.2"
+          AX="2.52.0-1build1"
+          TITLE="OMP isolated AX fixture"
+          N=3
+          GROUPS={"native":"Native warning fixture","explicit":"Explicit warning fixture"}
+          LABELS={"native":"Native scan warnings: 3","explicit":"Explicit scan warnings: 3"}
+          ROLE_NAMES={"unknown","push button","toggle button","push button menu","summary","panel","section","grouping","group","list","list item","text","label","static","paragraph","filler","redundant object"}
+          GROUP_ROLES={"panel","section","grouping","group"}
+          BUTTON_ROLES={"push button","toggle button","push button menu","summary"}
+          ACTIONS={"click","press","activate","toggle"}
+          DOM_RE=re.compile(r"axfixture:([01]):([01]):(native|explicit|other):([0-9]|1[0-5]):([0-9]|1[0-5])")
+
+          def need(x,code):
+           if not x:raise RuntimeError(code)
+          def bounded(path,limit):
+           fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+           try:
+            f=os.fstat(fd);p=os.lstat(path)
+            need(stat.S_ISREG(f.st_mode) and f.st_nlink==1 and (p.st_dev,p.st_ino)==(f.st_dev,f.st_ino) and f.st_size<=limit,"unsafe-receipt")
+            b=os.read(fd,f.st_size+1);need(len(b)==f.st_size,"unsafe-receipt");return b
+           finally:os.close(fd)
+          def rows(kind,explicit=False):
+           attr=' role="listitem"' if explicit else ''
+           return ''.join(f'<li{attr}><strong>{kind} path {i}</strong><span>{kind} message {i}</span><button type="button">{kind} reveal {i}</button></li>' for i in range(1,N+1))
+          def fixture(root):
+           import gi
+           gi.require_version("Gtk","3.0");gi.require_version("WebKit2","4.1")
+           from gi.repository import Gtk,WebKit2,GLib
+           GLib.set_application_name(TITLE)
+           w=Gtk.Window(title=TITLE);w.set_default_size(1100,750);w.connect("destroy",Gtk.main_quit)
+           view=WebKit2.WebView();w.add(view)
+           # Same list CSS as the warning route; native list deliberately has no explicit roles.
+           html='''<!doctype html><meta charset="utf-8"><style>
+           body{font:18px sans-serif;margin:24px} section{margin-bottom:20px}
+           ul{display:grid;list-style:none;padding:0;gap:8px} li{display:flex;gap:8px}
+           [hidden]{display:none!important}
+           </style>
+           <section role="group" aria-label="Native warning fixture"><details id="n"><summary id="nt">Native scan warnings: 3</summary><ul>'''+rows("native")+'''</ul></details></section>
+           <section role="group" aria-label="Explicit warning fixture"><button id="et" type="button" aria-expanded="false" aria-controls="el">Explicit scan warnings: 3</button><ul role="list" id="el" hidden>'''+rows("explicit",True)+'''</ul></section>
+           <script>
+           const n=document.getElementById('n'),nt=document.getElementById('nt'),et=document.getElementById('et'),el=document.getElementById('el');
+           let nk=0,ek=0;
+           function publish(){const f=document.activeElement===nt?'native':document.activeElement===et?'explicit':'other';document.title=['axfixture',+n.open,+(et.getAttribute('aria-expanded')==='true'&&!el.hidden),f,nk,ek].join(':')}
+           nt.addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='Enter')nk++;setTimeout(publish,0)})
+           et.addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='Enter')ek++;setTimeout(publish,0)})
+           et.addEventListener('click',()=>{const v=et.getAttribute('aria-expanded')!=='true';et.setAttribute('aria-expanded',String(v));el.hidden=!v;publish()})
+           n.addEventListener('toggle',publish);document.addEventListener('focusin',publish);
+           window.addEventListener('load',()=>{nt.focus();publish()});
+           </script>'''
+           def title(widget,*_):
+            value=widget.get_title()
+            if not isinstance(value,str) or not DOM_RE.fullmatch(value):return
+            p=root/"dom.new";q=root/"dom.state"
+            fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with os.fdopen(fd,"w") as f:f.write(value)
+            os.replace(p,q)
+           view.connect("notify::title",title);w.show_all();view.grab_focus();view.load_html(html,"about:blank");Gtk.main()
+
+          def settled(probe,limit=15):
+           end=time.monotonic()+limit
+           while time.monotonic()<end:
+            v=probe()
+            if v is not None:return v
+            time.sleep(.15)
+           raise RuntimeError("wait-timeout")
+          def dom(root):
+           try:m=DOM_RE.fullmatch(bounded(root/"dom.state",128).decode("ascii"))
+           except FileNotFoundError:return None
+           if not m:return None
+           return {"native":m[1]=="1","explicit":m[2]=="1","focus":m[3],"nativeKeys":int(m[4]),"explicitKeys":int(m[5])}
+          def role(a):
+           r=int(a.get_role());need(0<=r<=1024,"ax-role")
+           n=a.get_role_name().lower();return {"number":r,"name":n if n in ROLE_NAMES else "other"}
+          def state(a,name,Atspi):return bool(a.get_state_set().contains(getattr(Atspi.StateType,name)))
+          def walk(a):
+           out=[];stack=[(a,0)]
+           while stack:
+            n,depth=stack.pop()
+            need(n is not None and depth<=40 and len(out)<500,"ax-tree")
+            out.append(n);count=n.get_child_count();need(0<=count<=500,"ax-tree")
+            stack.extend((n.get_child_at_index(i),depth+1) for i in range(count))
+           return out
+          def matches(a,txt,Atspi):
+           if (a.get_name() or "")==txt:return True
+           if "Text" not in a.get_interfaces():return False
+           n=Atspi.Text.get_character_count(a);need(isinstance(n,int) and n>=0,"ax-text")
+           return 0<n<=128 and Atspi.Text.get_text(a,0,n)==txt
+          def actions(a,Atspi):
+           out=[]
+           if "Action" in a.get_interfaces():
+            n=Atspi.Action.get_n_actions(a);need(0<=n<=16,"ax-actions")
+            for i in range(n):
+             name=Atspi.Action.get_action_name(a,i);out.append(name if name in ACTIONS else "other")
+           return out
+          def control(a,A):
+           return {**role(a),"expandable":state(a,"EXPANDABLE",A),"expanded":state(a,"EXPANDED",A),"focusable":state(a,"FOCUSABLE",A),"focused":state(a,"FOCUSED",A),"actions":actions(a,A)}
+          def snapshot(app,kind,A):
+           scope=[a for a in walk(app) if a.get_name()==GROUPS[kind]]
+           empty={"scope":"absent" if not scope else "ambiguous","scopeRole":None,"controls":[],"lists":0,"listItems":0,"paths":0,"messages":0,"reveals":0}
+           if len(scope)!=1:return empty
+           g=scope[0];r=role(g);nodes=walk(g)
+           candidates=[a for a in nodes if matches(a,LABELS[kind],A)]
+           need(len(candidates)<=8,"ax-tree")
+           rows={k:0 for k in ("paths","messages","reveals")}
+           for i in range(1,N+1):
+            for key,word in (("paths","path"),("messages","message"),("reveals","reveal")):
+             found=[a for a in nodes if matches(a,f"{kind} {word} {i}",A) and (key!="reveals" or role(a)["name"] in BUTTON_ROLES and state(a,"FOCUSABLE",A))]
+             if len(found)==1:rows[key]+=1
+           return {"scope":"known" if r["name"] in GROUP_ROLES else "other-role","scopeRole":r,
+            "controls":[control(a,A) for a in candidates],"lists":sum(role(a)["name"]=="list" for a in nodes),
+            "listItems":sum(role(a)["name"]=="list item" for a in nodes),**rows}
+          def stable(app,kind,A,want):
+           # Wait for the independent accessibility representation to settle after DOM commit.
+           last=None;repeat=0;start=time.monotonic();end=start+12
+           while time.monotonic()<end:
+            now=snapshot(app,kind,A)
+            repeat=repeat+1 if now==last else 1;last=now
+            expected=N if want else 0
+            fresh=now["scope"]=="known" and len(recognized(now,want))==1 and all(now[k]==expected for k in ("paths","messages","reveals","listItems"))
+            # Do not misclassify an early stale closed AX snapshot after open. Unknown
+            # semantics are diagnostic only after repeated stable reads, not a latency gate.
+            if repeat>=3 and (fresh or time.monotonic()-start>=4):return {**now,"sampling":"settled-expected" if fresh else "settled-observed"}
+            time.sleep(.2)
+           if last is not None:return {**last,"sampling":"deadline-sampled"}
+           raise RuntimeError("ax-unstable")
+          def recognized(snapshot,expanded):
+           return [c for c in snapshot["controls"] if c["name"] in BUTTON_ROLES and c["expandable"] and c["expanded"] is expanded and c["focusable"] and any(a in ACTIONS for a in c["actions"])]
+          def semantics_good(case):
+           if not all(k in case for k in ("closed","opened","reclosed")):return False
+           for key,opened in (("closed",False),("opened",True),("reclosed",False)):
+            s=case[key]
+            if s["scope"]!="known" or s["sampling"]=="deadline-sampled" or len(recognized(s,opened))!=1:return False
+            expected=N if opened else 0
+            if any(s[k]!=expected for k in ("paths","messages","reveals","listItems")) or s["lists"]!=(1 if opened else 0):return False
+           return True
+          def ax_state_change(case):
+           # Open must be independently distinguishable from both closed samples.
+           # A repeated stale closed AX view after successful DOM opening is inconclusive.
+           if not all(k in case for k in ("closed","opened","reclosed")):return False
+           closed,opened,reclosed=(case[k] for k in ("closed","opened","reclosed"))
+           if any(v["scope"]!="known" or v["sampling"]=="deadline-sampled" for v in (closed,opened,reclosed)):return False
+           if any(opened[k]>max(closed[k],reclosed[k]) for k in ("lists","listItems","paths","messages","reveals")):return True
+           # An expanded-state cycle of the same role signature is also independently
+           # observable, but an unknown role remains only a diagnostic observation.
+           def roles(v,expanded):return {(x["number"],x["name"]) for x in v["controls"] if x["expanded"] is expanded}
+           return bool(roles(closed,False)&roles(opened,True)&roles(reclosed,False))
+          def classify(cases):
+           if set(cases)!=set(GROUPS) or not all(ax_state_change(c) for c in cases.values()):return "inconclusive"
+           a=semantics_good(cases["native"]);b=semantics_good(cases["explicit"])
+           return "both-valid" if a and b else "explicit-valid-native-observed-gap" if b else "native-valid-explicit-observed-gap" if a else "both-observed-gap"
+          def x(*args):
+           return subprocess.check_output(["/usr/bin/xdotool",*map(str,args)],timeout=6,stderr=subprocess.DEVNULL,text=True).strip()
+          def perform(root,app,pid,window,kind,want,A):
+           before=dom(root);need(before and before["focus"]==kind,"focus")
+           method="keyboard"
+           # Explicit button may use a uniquely supported AT-SPI action only if its role and
+           # state are actually recognized. Unknown native summary is never directly acted on via AX.
+           if kind=="explicit":
+            scopes=[a for a in walk(app) if a.get_name()==GROUPS[kind] and role(a)["name"] in GROUP_ROLES]
+            cs=[a for a in walk(scopes[0]) if matches(a,LABELS[kind],A) and role(a)["name"] in BUTTON_ROLES and state(a,"EXPANDABLE",A) and state(a,"FOCUSABLE",A) and state(a,"EXPANDED",A)==(not want)] if len(scopes)==1 else []
+            if len(cs)==1:
+             aa=actions(cs[0],A);indices=[i for i,v in enumerate(aa) if v in ACTIONS]
+             if len(indices)==1:
+              need(AtspiAction(A,cs[0],indices[0]),"ax-action");method="atspi"
+           if method=="keyboard":
+            need(x("getwindowpid",window)==str(pid) and x("getwindowfocus")==window,"focus")
+            x("key","Return")
+           key=kind+"Keys"
+           after=settled(lambda:(d if (d:=dom(root)) and d[kind] is want and d["focus"]==kind and (method=="atspi" or d[key]==before[key]+1) else None))
+           return {"method":method,"domExpanded":after[kind],"trustedKey":method=="keyboard" and after[key]==before[key]+1}
+          def AtspiAction(A,a,i):return bool(A.Action.do_action(a,i))
+          STAGES={"environment","binding","fixture","owned-app","native-closed","native-open","native-reclose","explicit-focus","explicit-closed","explicit-open","explicit-reclose","cleanup","complete"}
+          def probe(root,receipt):
+           import gi
+           gi.require_version("Atspi","2.0")
+           from gi.repository import Atspi
+           Atspi.set_timeout(1500,1500)
+           receipt["stage"]="fixture"
+           p=subprocess.Popen([sys.executable,__file__,"--fixture",str(root)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+           try:
+            def find_window():
+             try:s=x("search","--onlyvisible","--pid",p.pid,"--name","^"+TITLE+"$")
+             except subprocess.CalledProcessError:return None
+             return s if re.fullmatch(r"[0-9]+",s) else None
+            window=settled(find_window)
+            need(x("getwindowpid",window)==str(p.pid),"owned-window")
+            x("windowfocus","--sync",window)
+            settled(lambda:(d if (d:=dom(root)) and d["focus"]=="native" and not d["native"] and not d["explicit"] else None))
+            receipt["stage"]="owned-app"
+            def owned():
+             desk=Atspi.get_desktop(0);count=desk.get_child_count();need(0<=count<=16,"owned-app");apps=[desk.get_child_at_index(i) for i in range(count)]
+             own=[a for a in apps if a and a.get_process_id()==p.pid]
+             return own[0] if len(own)==1 else None
+            app=settled(owned)
+            for kind in ("native","explicit"):
+             need(p.poll() is None and app.get_process_id()==p.pid,"owned-app")
+             if kind=="explicit":
+              receipt["stage"]="explicit-focus"
+              need(x("getwindowfocus")==window and x("getwindowpid",window)==str(p.pid),"focus")
+              x("key","Tab");settled(lambda:(d if (d:=dom(root)) and d["focus"]=="explicit" else None))
+             case={};receipt["cases"][kind]=case
+             receipt["stage"]=kind+"-closed";case["closed"]=stable(app,kind,Atspi,False)
+             receipt["stage"]=kind+"-open";case["openAction"]=perform(root,app,p.pid,window,kind,True,Atspi);case["opened"]=stable(app,kind,Atspi,True)
+             receipt["stage"]=kind+"-reclose";case["closeAction"]=perform(root,app,p.pid,window,kind,False,Atspi);case["reclosed"]=stable(app,kind,Atspi,False)
+             case["semanticControlAndList"]=semantics_good(case)
+             case["axStateChangeObserved"]=ax_state_change(case)
+            receipt["stage"]="cleanup"
+           finally:
+            if p.poll() is None:p.terminate()
+            try:p.wait(5)
+            except subprocess.TimeoutExpired:p.kill();p.wait(5)
+           receipt["stage"]="complete"
+           receipt["diagnosis"]=classify(receipt["cases"])
+           receipt["status"]="completed"
+
+          def main(root,staged,run,witness):
+           need(re.fullmatch(r"[0-9]{1,20}",run) and re.fullmatch(r"[a-f0-9]{40}",witness),"identity")
+           r={"schema":1,"product":H,"productTree":TREE,"witness":witness,"run":run,"attempt":1,"os":"ubuntu-24.04","webkit":WK,"atspi":AX,
+           "status":"blocked","stage":"binding","diagnosis":"inconclusive","cases":{}}
+           try:probe(root,r)
+           except Exception:pass # stage and bounded constructed observations only; no traceback
+           p=staged/"result.json"
+           with open(p,"x",encoding="utf-8") as f:json.dump(r,f,ensure_ascii=True,separators=(",",":"))
+           return 0 if r["status"]=="completed" else 2
+          def check_receipt(path,run,witness):
+           b=bounded(path,32768);r=json.loads(b);need(json.dumps(r,ensure_ascii=True,separators=(",",":"))==b.decode("ascii"),"receipt")
+           id={"schema":1,"product":H,"productTree":TREE,"witness":witness,"run":run,"attempt":1,"os":"ubuntu-24.04","webkit":WK,"atspi":AX}
+           need(set(r)==set(id)|{"status","stage","diagnosis","cases"} and all(r[k]==v for k,v in id.items()),"identity")
+           need(r["status"] in ("completed","blocked") and r["stage"] in STAGES and r["diagnosis"] in ("inconclusive","both-valid","explicit-valid-native-observed-gap","native-valid-explicit-observed-gap","both-observed-gap"),"receipt")
+           def integer(x,n):return type(x) is int and 0<=x<=n
+           def good_role(x):return isinstance(x,dict) and set(x)=={"number","name"} and integer(x["number"],1024) and x["name"] in ROLE_NAMES|{"other"}
+           def good_control(c):return set(c)=={"number","name","expandable","expanded","focusable","focused","actions"} and good_role({"number":c["number"],"name":c["name"]}) and all(type(c[k]) is bool for k in ("expandable","expanded","focusable","focused")) and isinstance(c["actions"],list) and len(c["actions"])<=16 and all(a in ACTIONS|{"other"} for a in c["actions"])
+           def good_snapshot(v):return isinstance(v,dict) and set(v)=={"scope","scopeRole","controls","lists","listItems","paths","messages","reveals","sampling"} and v["sampling"] in ("settled-expected","settled-observed","deadline-sampled") and v["scope"] in ("absent","ambiguous","known","other-role") and (v["scopeRole"] is None or good_role(v["scopeRole"])) and isinstance(v["controls"],list) and len(v["controls"])<=8 and all(good_control(c) for c in v["controls"]) and all(integer(v[k],500) for k in ("lists","listItems","paths","messages","reveals"))
+           def good_action(v):return isinstance(v,dict) and set(v)=={"method","domExpanded","trustedKey"} and v["method"] in ("atspi","keyboard") and type(v["domExpanded"]) is bool and type(v["trustedKey"]) is bool
+           keys={"closed","opened","reclosed","openAction","closeAction","semanticControlAndList","axStateChangeObserved"}
+           need(set(r["cases"])<=set(GROUPS),"receipt")
+           for kind,c in r["cases"].items():
+            need(isinstance(c,dict) and set(c)<=keys,"receipt")
+            for k,v in c.items():
+             need(good_snapshot(v) if k in ("closed","opened","reclosed") else good_action(v) if k in ("openAction","closeAction") else type(v) is bool,"receipt")
+             if k in ("openAction","closeAction"):
+              want=k=="openAction"
+              need(v["domExpanded"] is want and v["trustedKey"] is (v["method"]=="keyboard"),"action")
+              if v["method"]=="atspi":
+               need(kind=="explicit","action")
+               prior=c.get("closed" if want else "opened")
+               # Runtime dispatch rechecks the approved unique known action. The prior
+               # sample must corroborate it; do not admit an unsubstantiated AT-SPI action.
+               need(isinstance(prior,dict) and good_snapshot(prior),"action")
+               eligible=recognized(prior,not want)
+               need(len(eligible)==1 and sum(a in ACTIONS for a in eligible[0]["actions"])==1,"action")
+            if "semanticControlAndList" in c:need(c["semanticControlAndList"]==semantics_good(c),"semantic")
+            if "axStateChangeObserved" in c:need(c["axStateChangeObserved"]==ax_state_change(c),"freshness")
+           if r["status"]=="completed":
+            need(r["stage"]=="complete" and set(r["cases"])==set(GROUPS) and all(set(c)==keys for c in r["cases"].values()),"receipt")
+            need(r["diagnosis"]==classify(r["cases"]),"diagnosis")
+           else:need(r["diagnosis"]=="inconclusive","receipt")
+           return 0 if r["status"]=="completed" else 2
+          if __name__=="__main__":
+           try:
+            if sys.argv[1]=="--fixture":fixture(Path(sys.argv[2]))
+            elif sys.argv[1]=="--probe":sys.exit(main(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4],sys.argv[5]))
+            elif sys.argv[1]=="--check":sys.exit(check_receipt(Path(sys.argv[2]),sys.argv[3],sys.argv[4]))
+            else:raise RuntimeError("mode")
+           except Exception:sys.exit(1)
+          PY_DIAGNOSTIC
+          set +e
+          sudo -n env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$probe/home"   XDG_CONFIG_HOME="$probe/home" XDG_CACHE_HOME="$probe/home" XDG_DATA_HOME="$probe/home" XDG_RUNTIME_DIR="$probe/tmp"   TMPDIR="$probe/tmp" LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1   GTK_MODULES=gail:atk-bridge NO_AT_BRIDGE=0 ACCESSIBILITY_ENABLED=1   LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1   PROBE="$probe" STAGED="$stage" RUN="$GITHUB_RUN_ID" WITNESS="$GITHUB_SHA"   unshare --net -- /bin/bash -euc 'ip link set lo up
+              test "$(ip -o link show | wc -l)" -eq 1
+              test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+              exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"'    _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- bash -euc '
+               gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>" >/dev/null
+               openbox >/dev/null 2>&1 &
+               manager=$!
+               trap "kill $manager 2>/dev/null || true" EXIT
+               /usr/bin/python3 "$PROBE/probe.py" --probe "$PROBE" "$STAGED" "$RUN" "$WITNESS"
+             ' >/dev/null 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then echo 'isolated diagnostic blocked before safe receipt'; exit 1; fi
+          set +e
+          /usr/bin/python3 "$probe/probe.py" --check "$stage/result.json" "$GITHUB_RUN_ID" "$GITHUB_SHA" >/dev/null 2>&1
+          checked=$?
+          set -e
+          if [ "$checked" -ne "$rc" ]; then echo 'diagnostic receipt rejected'; exit 1; fi
+          printf 'safe=true
+          ' >> "$GITHUB_OUTPUT"
+          if [ "$rc" -ne 0 ]; then echo 'diagnostic blocked; bounded receipt retained'; exit 1; fi
+          echo 'diagnostic observation complete; semantic results are in the bounded receipt'
+      - name: Retain the checked data-only receipt
+        if: always() && steps.diag.outputs.safe == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: isolated-disclosure-ax-diagnostic
+          path: ${{ runner.temp }}/ax-diagnostic-staged/result.json
+          if-no-files-found: error
+          retention-days: 7
