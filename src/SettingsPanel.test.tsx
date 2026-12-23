@@ -3718,6 +3718,83 @@ describe("SettingsPanel configuration generations", () => {
     },
   )
 
+  it.each(["ru", "en", "zh"] as const)(
+    "explains where Enter goes while OMP is working; set and reset use runtime readback (%s)",
+    async (language) => {
+      const current = language === "en" ? "steer" : "aside"
+      const other = current === "steer" ? "aside" : "steer"
+      const configured = { ...settings, language }
+      const snapshot = (value: string): OmpConfigSnapshot => ({
+        ...ompConfig,
+        operationalSettings: [
+          {
+            key: "steeringTarget",
+            type: "enum",
+            category: "agent",
+            value,
+            choices: ["steer", "aside"],
+            description: "",
+          },
+        ],
+      })
+      const words = {
+        ru: [
+          "Во время работы",
+          "Напрямую агенту",
+          "В отдельный диалог",
+          "только запросы, требующие действия",
+        ],
+        en: [
+          "While OMP is working",
+          "Directly to the agent",
+          "To a side conversation",
+          "only requests that need action",
+        ],
+        zh: ["OMP 工作时", "直接发给智能体", "发送到旁路对话", "只将需要执行的请求"],
+      }[language]
+      await renderPanel(runtime, configured, false, snapshot(current))
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-operations")!.click())
+      changeField('.settings-operation-filters input[type="search"]', words[0])
+      const selector = "#operation-steeringTarget"
+      const field = container.querySelector<HTMLSelectElement>(selector)
+      expect(field).not.toBeNull()
+      expect(field!.labels![0].textContent).toContain("Enter")
+      expect(field!.value).toBe(current)
+      expect([...field!.options].map(({ value, text }) => [value, text])).toEqual([
+        ["steer", words[1]],
+        ["aside", words[2]],
+      ])
+      expect(container.querySelector(selector + "-description")?.textContent).toContain(words[3])
+      const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+      expect(save.disabled).toBe(true)
+      changeField(selector, other)
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+      saveSettingsBundleMock.mockResolvedValueOnce(saveResult(snapshot(other), runtime, configured))
+      await act(async () => save.click())
+      expect(saveSettingsBundleMock.mock.lastCall![0].ompConfig.operationalChanges).toEqual({
+        steeringTarget: { expectedValue: current, value: other, reset: false },
+      })
+      expect(save.disabled).toBe(true)
+      expect(field!.value).toBe(other)
+      const reset = container.querySelector<HTMLButtonElement>(
+        ".settings-operation-actions button",
+      )!
+      act(() => reset.click())
+      // The runtime may return its default or a project override, even the previous value.
+      const inherited = language === "zh" ? other : current
+      saveSettingsBundleMock.mockResolvedValueOnce(
+        saveResult(snapshot(inherited), runtime, configured),
+      )
+      await act(async () => save.click())
+      expect(saveSettingsBundleMock.mock.lastCall![0].ompConfig.operationalChanges).toEqual({
+        steeringTarget: { expectedValue: other, value: null, reset: true },
+      })
+      expect(field!.value).toBe(inherited)
+      expect(save.disabled).toBe(true)
+      expect(saveSettingsBundleMock).toHaveBeenCalledTimes(2)
+    },
+  )
+
   it("does not offer /models role storage on a runtime without that setting", async () => {
     await renderPanel(runtime, settings, false, { ...ompConfig, operationalSettings: [] })
     act(() => container.querySelector<HTMLButtonElement>("#settings-tab-operations")!.click())

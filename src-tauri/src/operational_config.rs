@@ -53,6 +53,7 @@ fn category(key: &str) -> Option<&'static str> {
                 "presencePenalty",
                 "repetitionPenalty",
                 "textVerbosity",
+                "steeringTarget",
                 "steeringMode",
                 "followUpMode",
                 "interruptMode",
@@ -173,6 +174,14 @@ fn build_catalog(raw: &Value, listing: &str) -> Vec<OmpOperationalSetting> {
             } else {
                 Vec::new()
             };
+            if key == "steeringTarget"
+                && !(kind == "enum"
+                    && choices.len() == 2
+                    && choices.iter().any(|choice| choice == "steer")
+                    && choices.iter().any(|choice| choice == "aside"))
+            {
+                return None;
+            }
             if key == "modelRoleStorage" {
                 // config list --json provides the type; its text form provides the actual
                 // enum. Accept just the two known contracts, never invent a fallback.
@@ -1013,6 +1022,61 @@ mod tests {
         });
         assert!(build_catalog(&unsupported, "input.confirmExit = always (off|always)").is_empty());
         assert_eq!(build_catalog(&raw, "").len(), 1);
+    }
+
+    #[test]
+    fn steering_target_preserves_both_runtime_defaults_and_requires_the_known_enum() {
+        let key = "steeringTarget";
+        let listing = "  steeringTarget = aside (steer|aside)";
+        let raw = |kind: &str, value: Value| json!({(key): {"type":kind,"value":value}});
+        for (current, other) in [("steer", "aside"), ("aside", "steer")] {
+            let data = raw("enum", json!(current));
+            let catalog = build_catalog(&data, &format!("  {key} = {current} (steer|aside)"));
+            assert_eq!(catalog.len(), 1);
+            assert_eq!(catalog[0].category, "agent");
+            assert_eq!(catalog[0].value, json!(current));
+            assert_eq!(catalog[0].choices, ["steer", "aside"]);
+            let changes = |expected: &str, value: Value, reset| {
+                BTreeMap::from([(
+                    key.to_owned(),
+                    OmpOperationalChange {
+                        expected_value: json!(expected),
+                        value,
+                        reset,
+                    },
+                )])
+            };
+            assert!(validate_changes(&catalog, &changes(current, json!(other), false)).is_ok());
+            assert!(validate_changes(&catalog, &changes(current, Value::Null, true)).is_ok());
+            assert!(validate_changes(&catalog, &changes(other, json!(other), false)).is_err());
+            assert!(validate_changes(&catalog, &changes(current, json!("auto"), false)).is_err());
+            assert!(validate_changes(&[], &changes(current, Value::Null, true)).is_err());
+        }
+        let data = raw("enum", json!("aside"));
+        assert_eq!(
+            build_catalog(&data, "  steeringTarget = aside (aside|steer)").len(),
+            1
+        );
+        for bad in [
+            "",
+            "aside",
+            "aside|aside",
+            "aside|later",
+            "steer|aside|later",
+        ] {
+            assert!(build_catalog(&data, &format!("{key} = aside ({bad})")).is_empty());
+        }
+        assert!(build_catalog(&data, "").is_empty());
+        for malformed in [
+            json!({}),
+            raw("boolean", json!(true)),
+            raw("enum", Value::Null),
+            raw("enum", json!("other")),
+            json!({(key): {"type":"enum","value":"aside","redacted":true}}),
+            json!({"steeringTarget.other":{"type":"boolean","value":true}}),
+        ] {
+            assert!(build_catalog(&malformed, listing).is_empty());
+        }
     }
 
     #[test]
