@@ -1500,6 +1500,38 @@ async fn read_project_instructions(
 }
 
 #[tauri::command]
+async fn read_project_launch_declaration(
+    path: String,
+    workspace_key: String,
+    app: AppHandle,
+) -> Result<Option<project_instructions::ProjectLaunchDeclaration>, AppError> {
+    run_blocking(
+        "просмотра параметров запуска проекта",
+        "project_launch_declaration_unavailable",
+        "Не удалось проверить параметры запуска проекта",
+        move || {
+            let state = app.state::<SettingsState>();
+            let registered = || {
+                let snapshot = state
+                    .committed_snapshot()
+                    .ok_or_else(|| "Настройки не инициализированы".to_owned())?;
+                registered_instruction_root(&snapshot, &path, &workspace_key)
+            };
+            let root = registered()?;
+            // Open the registered spelling, not just its canonical target: a linked root
+            // or ancestor must not turn a project preview into a read elsewhere.
+            let fields = project_instructions::read_project_launch_declaration(Path::new(&path))
+                .map_err(|_| "Не удалось проверить файл проекта".to_owned())?;
+            if registered()? != root {
+                return Err("Папка проекта изменилась".to_owned());
+            }
+            Ok(fields)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn save_workspace_selection(path: Option<String>, app: AppHandle) -> Result<(), AppError> {
     run_blocking(
         "сохранения выбранного проекта",
@@ -2899,6 +2931,7 @@ pub fn run() {
             read_scoped_session_transcript,
             read_session_answers,
             read_project_instructions,
+            read_project_launch_declaration,
             read_transcript_page,
             search_project_dialogue,
             read_saved_answer_preview,

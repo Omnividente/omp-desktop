@@ -52,6 +52,21 @@
   background: transparent;
 }
 
+.workspace-launch-declaration {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  color: var(--text-soft);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.workspace-launch-declaration code {
+  color: var(--text);
+}
+
 .workspace-path-actions {
   display: flex;
   grid-column: 1 / -1;

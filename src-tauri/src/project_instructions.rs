@@ -79,6 +79,123 @@ pub(crate) fn read_project_instructions(root: &Path) -> io::Result<Vec<ProjectIn
     Ok(result)
 }
 
+/// Literal, project-local declarations only. Do not resolve model IDs, suffixes,
+/// provider defaults, other scopes, or send unrelated YAML to the WebView.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", content = "value", rename_all = "camelCase")]
+enum DeclaredField {
+    #[default]
+    Unset,
+    Literal(String),
+    Unsupported,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectLaunchDeclaration {
+    model_selector: DeclaredField,
+    default_thinking_level: DeclaredField,
+}
+
+fn declared_field(value: Option<&serde_json::Value>, accepts: fn(&str) -> bool) -> DeclaredField {
+    match value {
+        None | Some(serde_json::Value::Null) => DeclaredField::Unset,
+        Some(serde_json::Value::String(value)) if accepts(value) => {
+            DeclaredField::Literal(value.clone())
+        }
+        _ => DeclaredField::Unsupported,
+    }
+}
+
+// Recognize a bounded, safe display spelling. Never look up a role, select a
+// list member, or interpret a colon as a reasoning suffix rather than an ID.
+fn previewable_selector(value: &str) -> bool {
+    if value.is_empty() || value.len() > 256 || value.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    let segment = |s: &str, colon: bool| {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b) || (colon && b == b':'))
+    };
+    value.split(',').all(|member| {
+        let member = member.trim_matches(' ');
+        if member == "*" {
+            return true;
+        }
+        if let Some(role) = member.strip_prefix('@') {
+            return segment(role, false);
+        }
+        member.split_once('/').is_some_and(|(provider, id)| {
+            segment(provider, false) && id.split('/').all(|part| segment(part, true))
+        })
+    })
+}
+
+fn invalid_declaration() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+fn parse_launch_declaration(text: &str) -> io::Result<ProjectLaunchDeclaration> {
+    use serde_json::Value;
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! { max_anchors: 0, max_aliases: 0, max_depth: 64 },
+        merge_keys: serde_saphyr::options::MergeKeyPolicy::Error,
+        reject_unsupported_tags: true,
+        strict_indentation: true,
+    };
+    // A genuinely empty YAML stream deserializes as an empty map. A non-map
+    // document (including explicit null) is not a project configuration.
+    let fields: std::collections::BTreeMap<String, Value> =
+        serde_saphyr::from_str_with_options(text, options).map_err(|_| invalid_declaration())?;
+    let model_selector = match fields.get("modelRoles") {
+        None | Some(Value::Null) => DeclaredField::Unset,
+        Some(Value::Object(roles)) => declared_field(roles.get("default"), previewable_selector),
+        _ => DeclaredField::Unsupported,
+    };
+    let default_thinking_level = declared_field(fields.get("defaultThinkingLevel"), |value| {
+        matches!(
+            value,
+            "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent" | "auto"
+        )
+    });
+    Ok(ProjectLaunchDeclaration {
+        model_selector,
+        default_thinking_level,
+    })
+}
+
+pub(crate) fn read_project_launch_declaration(
+    root: &Path,
+) -> io::Result<Option<ProjectLaunchDeclaration>> {
+    let directory = Directory::open_root(root)?;
+    let capture = || -> io::Result<_> {
+        let dot = directory.open_dir(".omp")?;
+        let file = dot.open_file("config.yml")?;
+        Ok((dot, file))
+    };
+    let (dot, file) = match capture() {
+        Ok(pair) => pair,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let (Preview::Ready(text), Some(stamp)) = preview(&file) else {
+        return Err(invalid_declaration());
+    };
+    let declaration = parse_launch_declaration(&text)?;
+    let current_root = Directory::open_root(root)?;
+    let current_dot = current_root.open_dir(".omp")?;
+    let current_file = current_dot.open_file("config.yml")?;
+    if !same_file(directory.handle(), current_root.handle())
+        || !same_file(dot.handle(), current_dot.handle())
+        || !same_file(&file, &current_file)
+        || regular_metadata(&current_file).and_then(stamp_for) != Some(stamp)
+    {
+        return Err(invalid_declaration());
+    }
+    Ok(Some(declaration))
+}
+
 fn preview_error(error: io::Error) -> Preview {
     if error.kind() == io::ErrorKind::NotFound {
         Preview::Missing
@@ -420,6 +537,224 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn role_references_and_ordered_selectors_are_text_not_resolved_models() {
+        for literal in ["@slow", "*", "p/first,p/second", "@slow, p/router:high"] {
+            let text = format!("modelRoles: {{default: '{literal}', slow: unrelated/m}}\ndefaultThinkingLevel: low");
+            let got = serde_json::to_value(parse_launch_declaration(&text).unwrap()).unwrap();
+            assert_eq!(
+                got["modelSelector"],
+                serde_json::json!({"state":"literal", "value":literal})
+            );
+            assert_eq!(
+                got["defaultThinkingLevel"],
+                serde_json::json!({"state":"literal", "value":"low"})
+            );
+        }
+    }
+
+    #[test]
+    fn unreadable_selector_never_discards_explicit_level_or_leaks_its_input() {
+        let overlong = format!("modelRoles: {{default: 'p/{}'}}", "opaque".repeat(98));
+        for fields in [
+            "modelRoles: {default: 'https://never-send.example/private'}",
+            r#"modelRoles: {default: "p/never\u0007send"}"#,
+            "modelRoles: {default: {nested: never-send}}",
+            "modelRoles: {default: [p/first, [never-send]]}",
+            "modelRoles: {default: 'p/first,,p/second'}",
+            "modelRoles: [never-send]",
+            &overlong,
+        ] {
+            let got = serde_json::to_value(
+                parse_launch_declaration(&format!("{fields}\ndefaultThinkingLevel: low")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                got,
+                serde_json::json!({
+                    "modelSelector": {"state":"unsupported"},
+                    "defaultThinkingLevel": {"state":"literal","value":"low"}
+                }),
+                "{fields}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_level_preserves_the_explicit_selector_and_is_not_reported_unset() {
+        for level in [
+            "ultra",
+            "[never-send]",
+            "{nested: never-send}",
+            r#""low\u0000never-send""#,
+        ] {
+            let got = serde_json::to_value(
+                parse_launch_declaration(&format!(
+                    "modelRoles: {{default: p/router:high}}\ndefaultThinkingLevel: {level}"
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                got,
+                serde_json::json!({
+                    "modelSelector": {"state":"literal","value":"p/router:high"},
+                    "defaultThinkingLevel": {"state":"unsupported"}
+                })
+            );
+        }
+        let got = serde_json::to_value(
+            parse_launch_declaration("modelRoles: {default: '@slow'}").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            got["defaultThinkingLevel"],
+            serde_json::json!({"state":"unset"})
+        );
+    }
+
+    #[test]
+    fn project_declaration_returns_two_independent_literal_fields_only() {
+        let root = DirectoryFixture::new();
+        let config_dir = root.0.join(".omp");
+        fs::create_dir(&config_dir).unwrap();
+        let root_path = root.0.canonicalize().unwrap();
+        let config = config_dir.join("config.yml");
+        // Project's native config does not fall back to .yaml, a parent's config or history.
+        fs::write(config_dir.join("config.yaml"), "defaultThinkingLevel: max").unwrap();
+        assert_eq!(read_project_launch_declaration(&root_path).unwrap(), None);
+        let bytes = b"modelRoles:\n  default: p/router:high\n  fast: other/role\ndefaultThinkingLevel: low\nsecretKey: never-return-this\n";
+        fs::write(&config, bytes).unwrap();
+        let got = read_project_launch_declaration(&root_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(got).unwrap(),
+            serde_json::json!({"modelSelector":{"state":"literal", "value":"p/router:high"},"defaultThinkingLevel":{"state":"literal","value":"low"}})
+        );
+        assert_eq!(fs::read(&config).unwrap(), bytes);
+        fs::create_dir(root_path.join("child")).unwrap();
+        assert_eq!(
+            read_project_launch_declaration(&root_path.join("child")).unwrap(),
+            None
+        );
+        for (text, selector, level) in [
+            (
+                "modelRoles: {default: p/model:high}",
+                Some("p/model:high"),
+                None,
+            ),
+            ("defaultThinkingLevel: auto", None, Some("auto")),
+            ("modelRoles: {default: null}", None, None),
+            ("# No project-local declarations\n", None, None),
+        ] {
+            let got = parse_launch_declaration(text).unwrap();
+            let expected = |s: Option<&str>| {
+                s.map_or(DeclaredField::Unset, |s| {
+                    DeclaredField::Literal(s.to_owned())
+                })
+            };
+            assert_eq!(got.model_selector, expected(selector));
+            assert_eq!(got.default_thinking_level, expected(level));
+        }
+    }
+
+    #[test]
+    fn comment_only_config_cannot_hide_a_forbidden_yaml_character() {
+        for text in [
+            "# test\0x\n",
+            "# test\u{7f}x",
+            "# test\u{ffff}",
+            "k: a\r# bad\u{b}",
+        ] {
+            assert!(parse_launch_declaration(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn unicode_whitespace_is_not_yaml_separation_before_a_comment() {
+        for text in [
+            "\u{c}\n",
+            "\u{a0}#marker",
+            "\u{2003}#marker",
+            "\u{2028}#marker",
+        ] {
+            assert!(parse_launch_declaration(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn empty_config_uses_yaml_line_endings_and_comments_not_rust_lines() {
+        for text in [
+            "",
+            " \t \n",
+            "\t# Привет\r\n\t# 注释",
+            "\u{feff}# BOM\r",
+            "# note\u{a0}text\n",
+            "# CR\r# again\r",
+        ] {
+            assert_eq!(
+                parse_launch_declaration(text).unwrap(),
+                ProjectLaunchDeclaration::default(),
+                "{text:?}"
+            );
+        }
+        let got = parse_launch_declaration("# comment\rdefaultThinkingLevel: low\r").unwrap();
+        assert_eq!(
+            got.default_thinking_level,
+            DeclaredField::Literal("low".into())
+        );
+        for text in ["null", "---\n...", "[]", "# comment\r---\r[", "# c\nx: {"] {
+            assert!(parse_launch_declaration(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn project_declaration_fails_closed_without_returning_raw_errors_or_broken_values() {
+        for text in [
+            "[]",
+            "modelRoles: [",
+            "modelRoles: {default: p/a, default: p/b}",
+            "source: &one {default: p/hidden}\nmodelRoles: *one",
+            "modelRoles: {<<: {default: p/hidden}}",
+            "modelRoles: {default: !from p/hidden}",
+            "modelRoles: {default: p/first}\n---\nmodelRoles: {default: p/other}",
+        ] {
+            assert!(parse_launch_declaration(text).is_err(), "{text}");
+        }
+        let root = DirectoryFixture::new();
+        fs::create_dir(root.0.join(".omp")).unwrap();
+        let config = root.0.join(".omp/config.yml");
+        for content in [vec![b'a'; MAX_BYTES + 1], vec![0xff]] {
+            fs::write(&config, content).unwrap();
+            assert!(read_project_launch_declaration(&root.0.canonicalize().unwrap()).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_declaration_rejects_file_directory_and_registered_root_links() {
+        use std::os::unix::fs::symlink;
+        let root = DirectoryFixture::new();
+        let other = DirectoryFixture::new();
+        let root_path = root.0.canonicalize().unwrap();
+        let other_path = other.0.canonicalize().unwrap();
+        let cfg = root_path.join(".omp");
+        fs::create_dir(&cfg).unwrap();
+        let source = other_path.join("synthetic.yml");
+        fs::write(&source, "modelRoles: {default: other/model}").unwrap();
+        let leaf = cfg.join("config.yml");
+        symlink(&source, &leaf).unwrap();
+        assert!(read_project_launch_declaration(&root_path).is_err());
+        fs::remove_file(&leaf).unwrap();
+        fs::hard_link(&source, &leaf).unwrap();
+        assert!(read_project_launch_declaration(&root_path).is_err());
+        symlink(&cfg, other_path.join(".omp")).unwrap();
+        assert!(read_project_launch_declaration(&other_path).is_err());
+        symlink(&root_path, other_path.join("linked-project")).unwrap();
+        assert!(read_project_launch_declaration(&other_path.join("linked-project")).is_err());
     }
 
     #[test]

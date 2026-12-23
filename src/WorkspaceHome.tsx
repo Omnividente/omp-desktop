@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "
 import type { AddWorktree } from "./ProjectWorktrees"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
+import { ProjectLaunchDeclaration } from "./ProjectLaunchDeclaration"
 import { ProjectFileJournalSearch } from "./ProjectFileJournalSearch"
 import { ProjectSessionShortcut } from "./ProjectSessionShortcut"
 import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
@@ -80,6 +81,7 @@ export function WorkspaceHome({
   onOpenProjectPromptDraft,
   onReconnectWorkspace,
 }: WorkspaceHomeProps) {
+  const launchDeclarationId = useId()
   const savedModelDescriptionId = useId()
   const homeRef = useRef<HTMLDivElement>(null)
   const continuationRef = useRef<HTMLElement>(null)
@@ -165,6 +167,7 @@ export function WorkspaceHome({
             ) : (
               <button
                 className="button primary large workspace-new"
+                aria-describedby={workspace.pinned && !missing ? launchDeclarationId : undefined}
                 disabled={!canLaunch}
                 onClick={() => onLaunch()}
                 ref={primaryActionRef}
@@ -207,6 +210,15 @@ export function WorkspaceHome({
               </button>
             )}
           </div>
+          {workspace.pinned && !missing && (
+            <ProjectLaunchDeclaration
+              key={JSON.stringify([workspace.key, workspace.path])}
+              id={launchDeclarationId}
+              path={workspace.path}
+              workspaceKey={workspace.key}
+              lang={lang}
+            />
+          )}
           <div className="workspace-path-actions">
             <button
               aria-label={`${t(lang, "showInExplorer")}: ${workspace.path}`}

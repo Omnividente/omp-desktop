@@ -1070,3 +1070,13 @@ function parseBackendError(error: unknown): BackendError {
 export function readProjectInstructions(path: string, workspaceKey: string) {
   return invoke<ProjectInstructionFile[]>("read_project_instructions", { path, workspaceKey })
 }
+
+export type ProjectDeclarationField =
+  { state: "unset" | "unsupported" } | { state: "literal"; value: string }
+
+export function readProjectLaunchDeclaration(path: string, workspaceKey: string) {
+  return invoke<{
+    modelSelector: ProjectDeclarationField
+    defaultThinkingLevel: ProjectDeclarationField
+  } | null>("read_project_launch_declaration", { path, workspaceKey })
+}

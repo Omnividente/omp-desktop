@@ -1,0 +1,86 @@
+import { useEffect, useState } from "react"
+import { readProjectLaunchDeclaration, type ProjectDeclarationField } from "./api"
+import { t, type Lang } from "./i18n"
+
+type Fields = Awaited<ReturnType<typeof readProjectLaunchDeclaration>>
+
+// WorkspaceHome keys this by both registered path and key: A → B → A gets a
+// new request lifetime. A refocus also invalidates the previously read snapshot.
+export function ProjectLaunchDeclaration({
+  id,
+  path,
+  workspaceKey,
+  lang,
+}: {
+  id: string
+  path: string
+  workspaceKey: string
+  lang: Lang
+}) {
+  const [fields, setFields] = useState<Fields | "unavailable" | "loading">("loading")
+  useEffect(() => {
+    let seq = 0
+    const refresh = () => {
+      const current = ++seq
+      setFields("loading")
+      void readProjectLaunchDeclaration(path, workspaceKey).then(
+        (result) => {
+          if (seq === current) setFields(result)
+        },
+        () => {
+          if (seq === current) setFields("unavailable")
+        },
+      )
+    }
+    refresh()
+    window.addEventListener("focus", refresh)
+    return () => {
+      seq++
+      window.removeEventListener("focus", refresh)
+    }
+  }, [path, workspaceKey])
+  const file = <code dir="ltr">.omp/config.yml</code>
+  const display = (field: ProjectDeclarationField) =>
+    field.state === "literal" ? (
+      <code dir="ltr">{field.value}</code>
+    ) : (
+      t(lang, field.state === "unset" ? "launchDeclarationUnset" : "launchDeclarationUnsupported")
+    )
+  return (
+    <div className="workspace-launch-declaration" id={id}>
+      {fields === "loading" ? (
+        <span>
+          {t(lang, "launchDeclarationReading")} {file}
+        </span>
+      ) : fields === "unavailable" ? (
+        <span>
+          {t(lang, "launchDeclarationUnavailable")} {file}
+        </span>
+      ) : fields === null ? (
+        <span>
+          {t(lang, "launchDeclarationMissing")} {file}
+        </span>
+      ) : (
+        <>
+          <span>
+            {t(lang, "launchDeclarationFile")} {file}
+          </span>
+          {fields.modelSelector.state === "unset" &&
+          fields.defaultThinkingLevel.state === "unset" ? (
+            <span>{t(lang, "launchDeclarationEmpty")}</span>
+          ) : (
+            <>
+              <span>
+                {t(lang, "launchDeclarationModel")}: {display(fields.modelSelector)}
+              </span>
+              <span>
+                {t(lang, "thinkingLevel")}: {display(fields.defaultThinkingLevel)}
+              </span>
+            </>
+          )}
+        </>
+      )}
+      <span>{t(lang, "launchDeclarationRuntime")}</span>
+    </div>
+  )
+}

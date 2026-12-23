@@ -1,0 +1,188 @@
+/** @vitest-environment jsdom */
+import { act, type ComponentProps } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { WorkspaceHome } from "./WorkspaceHome"
+
+const { read } = vi.hoisted(() => ({ read: vi.fn() }))
+vi.mock("./api", async (original) => ({
+  ...(await original<object>()),
+  readProjectLaunchDeclaration: read,
+}))
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+const container = document.createElement("div")
+const launch = vi.fn()
+let root = createRoot(container)
+afterEach(() => {
+  act(() => root.unmount())
+  root = createRoot(container)
+  read.mockReset()
+  launch.mockReset()
+})
+function home(
+  id: string,
+  pinned = true,
+  directoryMissing = false,
+  lang: "en" | "ru" | "zh" = "en",
+) {
+  const props: ComponentProps<typeof WorkspaceHome> = {
+    workspace: {
+      key: id,
+      path: "/synthetic/" + id,
+      name: id,
+      pinned,
+      directoryMissing,
+      sessionCount: 0,
+      lastActive: 0,
+    },
+    runtime: {
+      platform: "linux",
+      arch: "x64",
+      language: lang,
+      ompAvailable: true,
+      ompExecutable: "omp",
+      ompVersion: null,
+      sessionRoot: "/synthetic",
+    },
+    launching: null,
+    lang,
+    primaryActionRef: { current: null },
+    sessions: [],
+    selectedSession: null,
+    onLaunch: launch,
+    onError: vi.fn(),
+    onOpenFolder: vi.fn(),
+    onReadTranscript: vi.fn(),
+    onReveal: vi.fn(),
+  }
+  return <WorkspaceHome {...props} />
+}
+function fields(selector: string | null, level: string | null) {
+  const field = (value: string | null) =>
+    value === null ? { state: "unset" } : { state: "literal", value }
+  return { modelSelector: field(selector), defaultThinkingLevel: field(level) }
+}
+function deferred() {
+  let resolve!: (v: object) => void
+  const promise = new Promise<object>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+const preview = () => container.querySelector(".workspace-launch-declaration")?.textContent ?? ""
+
+it.each(["en", "ru", "zh"] as const)(
+  "shows exactly the separate fields at ordinary New in %s without injecting launch overrides",
+  async (lang) => {
+    read.mockResolvedValue(fields("example/router:high", "low"))
+    await act(async () => root.render(home("one", true, false, lang)))
+    expect(read).toHaveBeenCalledExactlyOnceWith("/synthetic/one", "one")
+    expect(preview()).toContain(".omp/config.yml")
+    expect(preview()).toContain("example/router:high")
+    expect(preview()).toContain("low")
+    expect(preview()).toContain(
+      {
+        en: "OMP selects the active settings at startup.",
+        ru: "При запуске параметры выбирает OMP.",
+        zh: "启动时由 OMP 决定实际设置。",
+      }[lang],
+    )
+    expect(launch).not.toHaveBeenCalled()
+    act(() => container.querySelector<HTMLButtonElement>(".workspace-new")!.click())
+    expect(launch).toHaveBeenCalledExactlyOnceWith()
+  },
+)
+
+it("discards stale A after B and a second A, never substituting a cached pair while loading", async () => {
+  const a = deferred(),
+    b = deferred(),
+    a2 = deferred()
+  read.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise).mockReturnValueOnce(a2.promise)
+  await act(async () => root.render(home("A")))
+  await act(async () => root.render(home("B")))
+  await act(async () => root.render(home("A")))
+  await act(async () => {
+    b.resolve(fields("B/wrong", "max"))
+    a.resolve(fields("A/old", "high"))
+  })
+  expect(preview()).not.toMatch(/B\/wrong|A\/old|max|high/)
+  await act(async () => a2.resolve(fields("A/current", null)))
+  expect(preview()).toContain("A/current")
+  expect(preview()).toContain("Not set in this file")
+})
+
+it("refreshes on refocus: clears previous data while pending, never presents an unreadable file as an empty setting", async () => {
+  const next = deferred()
+  read
+    .mockResolvedValueOnce(fields("A/first", "auto"))
+    .mockReturnValueOnce(next.promise)
+    .mockRejectedValueOnce(new Error("synthetic: never show raw error"))
+  await act(async () => root.render(home("A")))
+  expect(preview()).toContain("auto")
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"))
+  })
+  expect(preview()).not.toContain("A/first")
+  await act(async () => next.resolve(fields(null, "low")))
+  expect(preview()).toContain("low")
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"))
+  })
+  expect(preview()).toContain("Could not verify")
+  expect(preview()).not.toMatch(/Not set in this file|low|synthetic:/)
+  act(() => container.querySelector<HTMLButtonElement>(".workspace-new")!.click())
+  expect(launch).toHaveBeenCalledExactlyOnceWith()
+})
+
+it("scans neither history-only nor missing workspaces, clearing an already visible project declaration", async () => {
+  read.mockResolvedValue(fields("A/first", "auto"))
+  await act(async () => root.render(home("A")))
+  expect(preview()).toContain("A/first")
+  await act(async () => root.render(home("A", false)))
+  expect(preview()).toBe("")
+  await act(async () => root.render(home("other", true, true)))
+  expect(preview()).toBe("")
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it("distinguishes a missing file from a file read successfully with no declarations", async () => {
+  read.mockResolvedValueOnce(null).mockResolvedValueOnce(fields(null, null))
+  await act(async () => root.render(home("A")))
+  expect(preview()).toContain("No project file at")
+  expect(preview()).not.toContain("Read from")
+  await act(async () => root.render(home("B")))
+  expect(preview()).toContain("Read from")
+  expect(preview()).toContain("No model or reasoning level set in this file.")
+})
+
+it.each(["en", "ru", "zh"] as const)(
+  "distinguishes an unsupported field from an unreadable file and preserves its sibling (%s)",
+  async (lang) => {
+    const unknown = { state: "unsupported" }
+    const literal = (value: string) => ({ state: "literal", value })
+    const note = {
+      en: "Cannot preview this value",
+      ru: "Не удалось показать это значение",
+      zh: "无法预览此值",
+    }[lang]
+    read
+      .mockResolvedValueOnce({ modelSelector: unknown, defaultThinkingLevel: literal("low") })
+      .mockResolvedValueOnce({ modelSelector: literal("@slow"), defaultThinkingLevel: unknown })
+      .mockResolvedValueOnce({
+        modelSelector: literal("p/first,p/second"),
+        defaultThinkingLevel: literal("low"),
+      })
+    await act(async () => root.render(home("A", true, false, lang)))
+    expect(preview()).toContain(note)
+    expect(preview()).toContain("low")
+    await act(async () => root.render(home("B", true, false, lang)))
+    expect(preview()).toContain("@slow")
+    expect(preview()).toContain(note)
+    await act(async () => root.render(home("C", true, false, lang)))
+    expect(preview()).toContain("p/first,p/second")
+    expect(preview()).toContain("low")
+    expect(preview()).not.toContain(note)
+    act(() => container.querySelector<HTMLButtonElement>(".workspace-new")!.click())
+    expect(launch).toHaveBeenCalledExactlyOnceWith()
+  },
+)
