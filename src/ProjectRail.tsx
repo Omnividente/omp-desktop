@@ -8,6 +8,7 @@ import {
   type FocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react"
+import { projectSearchMatcher } from "./projectSearch"
 import { Icon, type IconName } from "./Icon"
 import { t } from "./i18n"
 import { visibleProjectGroups, workspaceGroupFor, workspaceMatchesGroup } from "./projectGroups"
@@ -196,7 +197,8 @@ export function ProjectRail({
   const closeTimerRef = useRef<number | null>(null)
   const revealed = mode === "expanded" || (mode === "autoHide" && autoOpen)
   const compact = mode === "collapsed" || !revealed
-  const query = revealed ? projectSearch.trim().normalize("NFC").toLowerCase() : ""
+  const query = revealed ? projectSearch.trim() : ""
+  const matchesQuery = projectSearchMatcher(query, platform)
   const effectiveGroupFilter =
     revealed &&
     groupOptions.length > 0 &&
@@ -210,9 +212,7 @@ export function ProjectRail({
         effectiveGroupFilter,
         workspace.pinned ? workspaceGroupFor(workspaceGroups, workspace.path) : "",
       ) &&
-        [workspace.name, workspace.path].some((value) =>
-          value.normalize("NFC").toLowerCase().includes(query),
-        )),
+        matchesQuery(workspace)),
   )
 
   const closeGroupEditor = () => {
