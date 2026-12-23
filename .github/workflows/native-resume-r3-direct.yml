@@ -1,0 +1,53 @@
+# Not executable until separately reviewed, pinned into the exact expected tree and renamed by the coordinator.
+name: One-shot Linux native direct resume compatibility
+on:
+  push:
+    branches: [dot/proof-resume-r3-native]
+    paths: ['.github/workflows/native-resume-r3-direct.yml']
+permissions: { contents: read }
+jobs:
+  direct:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-resume-r3-native' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '06d092ce2677e8c2136b13597d624edb3e5e65a7' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact source and hosted job before provisioning
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git show -s --format=%P HEAD)" = 06d092ce2677e8c2136b13597d624edb3e5e65a7
+          test "$(git rev-parse HEAD^1^{tree})" = 6d0705df4763e1f62eee61bde25335c4fc2d6e2a
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install host system build and isolated UI requirements
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev bubblewrap webkit2gtk-driver xvfb xauth xdotool dbus-x11 openbox x11-xkb-utils fonts-dejavu-core
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+          rustup toolchain install stable --profile minimal
+      - name: Fresh locked build, confinement and actual direct resume
+        timeout-minutes: 37
+        run: bash .github/scripts/resume-direct/outer.sh
+      - name: Only bounded outer-verified receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: resume-native-linux-direct-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/r3-evidence/result.json
+          if-no-files-found: warn
+          retention-days: 7
