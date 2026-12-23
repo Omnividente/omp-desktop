@@ -9,6 +9,7 @@ import settingsWire from "./SessionCopy.settings-wire.json"
 import * as api from "./api"
 import { confirm, open } from "@tauri-apps/plugin-dialog"
 import { listen, type EventCallback } from "@tauri-apps/api/event"
+import * as nativeWindow from "@tauri-apps/api/window"
 import { installClientUpdate } from "./clientUpdater"
 import { t } from "./i18n"
 import { clearSavedWorkTabs, readSavedWorkTabs, saveWorkTabs } from "./savedWorkTabs"
@@ -1194,6 +1195,88 @@ describe("App lifecycle serialization", () => {
       )
     },
   )
+
+  it("refreshes all open tab titles without rescanning the other projects for every tab", async () => {
+    const projects = workspacePayload("One", "Two", "Three", "Four", "Five", "Six")
+    projects.settings = { ...projects.settings, language: "en" }
+    vi.mocked(api.bootstrap).mockResolvedValue(projects)
+    await act(async () => root.render(<App />))
+    for (const [i, workspace] of projects.workspaces.entries()) {
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({
+        terminalId: "tab-" + i,
+        processId: 100 + i,
+        cwd: workspace.path,
+      })
+      await act(async () => element(`.project-item[aria-label^="${workspace.name},"]`).click())
+      await act(async () => element('.session-item button[title="Resume session"]').click())
+    }
+    const labels = () =>
+      [...container.querySelectorAll(".terminal-tab-label")].map((node) => node.textContent)
+    expect(labels()).toEqual(projects.sessions.map((s) => s.title))
+    // Count metadata access rather than timing the renderer in CI.
+    let pathReads = 0
+    const unrelated = Array.from({ length: 120 }, (_, i) => ({
+      ...projects.sessions[0],
+      id: "archive-" + i,
+      cwd: "/archive",
+      projectKey: "/archive",
+      get filePath() {
+        pathReads++
+        return "/archive/" + i + ".jsonl"
+      },
+    }))
+    const renamed = projects.sessions.map((s) => ({ ...s, title: s.title + " updated" }))
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...projects,
+      sessions: [...unrelated, ...renamed],
+    })
+    await act(async () => element('button[title="Refresh list"]').click())
+    expect(labels()).toEqual(renamed.map((s) => s.title))
+    expect(element(".terminal-tab.is-active .terminal-tab-label").textContent).toBe(
+      renamed[5].title,
+    )
+    expect(api.startTerminal).toHaveBeenCalledTimes(6)
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "close_terminal")).toBe(false)
+    expect(pathReads, "path reads for 120 unrelated archived sessions").toBeLessThanOrEqual(
+      unrelated.length * 4,
+    )
+  })
+
+  it("retries a failed taskbar clear on an unchanged refresh but does not repeat a successful clear", async () => {
+    const setProgressBar = vi
+      .spyOn(nativeWindow.Window.prototype, "setProgressBar")
+      .mockResolvedValue()
+    vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" } } })
+    try {
+      const statuses = () => setProgressBar.mock.calls.map(([state]) => state.status)
+      await mountAndResume()
+      const scheduler = runtimeScheduler()
+      const send = runtimeInput()
+      await act(async () => {
+        send({ activity: "thinking" })
+        scheduler.flush()
+      })
+      expect(statuses()).toEqual(["none", "indeterminate"])
+      setProgressBar.mockRejectedValueOnce(new Error("Transient native failure"))
+      await act(async () => {
+        send({ activity: "idle" })
+        scheduler.flush()
+      })
+      expect(document.title).not.toContain("[Thinking")
+      expect(statuses()).toEqual(["none", "indeterminate", "none"])
+      const refresh = () =>
+        act(async () => element(`button[title="${t("ru", "refresh")}"]`).click())
+      const before = vi.mocked(api.bootstrap).mock.calls.length
+      await refresh()
+      expect(api.bootstrap).toHaveBeenCalledTimes(before + 1)
+      expect(statuses()).toEqual(["none", "indeterminate", "none", "none"])
+      await refresh()
+      expect(api.bootstrap).toHaveBeenCalledTimes(before + 2)
+      expect(setProgressBar).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 
   async function mountAndResume() {
     await act(async () => root.render(<App />))

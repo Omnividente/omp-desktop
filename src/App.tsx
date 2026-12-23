@@ -194,6 +194,7 @@ import {
   otherTerminalProject,
   replaceTerminalAfterRestart,
   reorderTerminalTabs,
+  refreshTabLabels,
   tabMatchesSession,
 } from "./uiUtils"
 import { useClientUpdater } from "./useClientUpdater"
@@ -1112,14 +1113,7 @@ function App() {
       setSettingsRecoveryBusy(settingsRecoveryActionRef.current.active !== null)
       setSettingsRecoveryActionError(null)
       setSettingsRecoveryRefreshError(null)
-      setTabs((current) =>
-        current.map((tab) => {
-          const session = next.sessions.find((candidate) =>
-            tabMatchesSession(tab, candidate, next.runtime.platform),
-          )
-          return session ? { ...tab, label: session.title, pinnedTitle: session.pinnedTitle } : tab
-        }),
-      )
+      setTabs((current) => refreshTabLabels(current, next.sessions, next.runtime.platform))
       setStartupError(null)
       const warning = next.settings.settingsWarning
       const warningKey = warning ? `${warning.code}:${warning.details ?? ""}` : null
