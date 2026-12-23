@@ -293,7 +293,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Click the current project in the top bar to search all known projects by name or full path, even with the rail hidden. Enter opens a single match; Escape returns to the top bar. Switching opens the project overview without launching or closing a terminal.
 
-- The expanded project rail supports name/path search and local Default/Name ordering with natural numeric comparison. Search does not select a project, and a nonempty query reveals full paths. Ordering is not persisted between launches. Home can explicitly copy the selected project path verbatim without normalization.
+- The expanded project rail supports name/path search and local Default/Name ordering with natural numeric comparison. Search does not select a project, and a nonempty query reveals full paths. Ordering is not persisted between launches. Home can explicitly copy the selected project path verbatim without normalization. In both project searches on Windows, either slash works in folder paths. A full drive or network share path in double quotes matches the whole path, not neighboring folders with a similar name. On Linux, backslashes and quotes stay literal.
 
 - Full Unicode session titles are available on hover and keyboard focus. A new session title updates in the tab and session list together; until OMP generates one, the first user message provides the fallback. Selected terminal text can be added to the current input as an explicit quote via Reply or the right mouse button, while sending remains under user control. `Ctrl+A` visibly arms the current OMP input for clearing; mouse movement is limited to safely recognized wrapped lines.
 

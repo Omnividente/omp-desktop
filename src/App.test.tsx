@@ -5307,6 +5307,64 @@ describe("App lifecycle serialization", () => {
       )
     }
 
+    it.each(["rail", "switcher"])(
+      "finds a pasted quoted Windows folder in the %s, then selects the stored project path",
+      async (surface) => {
+        await prepare()
+        const input =
+          surface === "rail"
+            ? element<HTMLInputElement>(".project-search input")
+            : await openSwitcher()
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => changeQuery(input, String.raw`"C:\fixture\C\Twin\"`))
+        const choices = [
+          ...container.querySelectorAll<HTMLButtonElement>(
+            surface === "rail" ? ".project-item" : ".project-switcher-result",
+          ),
+        ]
+        expect(choices.map((choice) => choice.querySelector("small")?.textContent)).toEqual([gamma])
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (surface === "rail") choices[0].click()
+          else press(input, "Enter")
+        })
+        expect(element(".project-item.is-active").title).toContain(gamma)
+        expect(save).toHaveBeenCalledExactlyOnceWith(gamma)
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it.each(["rail", "switcher"])(
+      "does not select a Unicode lookalike for a quoted path in the %s",
+      async (surface) => {
+        const stored = "D:/Work/Cafe\u0301/"
+        await prepare({ betaPath: stored })
+        const input =
+          surface === "rail"
+            ? element<HTMLInputElement>(".project-search input")
+            : await openSwitcher()
+        const selector = surface === "rail" ? ".project-item" : ".project-switcher-result"
+        const save = vi.mocked(api.saveWorkspaceSelection)
+        save.mockClear()
+        await act(async () => changeQuery(input, '"D:/Work/Café/"'))
+        if (surface === "switcher") await act(async () => press(input, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        expect(container.querySelector(selector)).toBeNull()
+        // The real row does match without its stored trailing separator.
+        await act(async () => changeQuery(input, '"d:/work/Cafe\u0301"'))
+        const rows = [...container.querySelectorAll<HTMLButtonElement>(selector)]
+        expect(rows.map((row) => row.querySelector("small")?.textContent)).toEqual([stored])
+        expect(save).not.toHaveBeenCalled()
+        await act(async () => {
+          if (surface === "rail") rows[0].click()
+          else press(input, "Enter")
+        })
+        expect(save).toHaveBeenCalledExactlyOnceWith(stored)
+        expect(api.startTerminal).toHaveBeenCalledTimes(2)
+      },
+    )
+
     it.each([
       ["ru", "Открыть проект активной вкладки: Twin"],
       ["en", "Open the active tab’s project: Twin"],

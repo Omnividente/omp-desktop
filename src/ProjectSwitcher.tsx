@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from "react"
+import { projectSearchMatcher } from "./projectSearch"
 import { Icon } from "./Icon"
 import { isNativeShortcutInput, readActionKey } from "./projectShortcutInput"
 import { t, type Lang } from "./i18n"
@@ -15,6 +16,7 @@ import { useModalFocus } from "./useModalFocus"
 
 interface Props {
   language: Lang
+  platform: string
   projects: WorkspaceSummary[]
   currentKey: string | null
   activeTabProject?: { name: string; path: string; open: (fromEnter: boolean) => void }
@@ -36,6 +38,7 @@ function plainKey(event: KeyboardEvent<HTMLElement>) {
 
 export function ProjectSwitcher({
   language,
+  platform,
   projects,
   currentKey,
   activeTabProject,
@@ -64,11 +67,7 @@ export function ProjectSwitcher({
     }
   }, [])
   const [query, setQuery] = useState("")
-  const normalize = (value: string) => value.normalize("NFC").toLocaleLowerCase(language)
-  const term = normalize(query.trim())
-  const results = projects.filter(({ name, path }) =>
-    [name, path].some((value) => normalize(value).includes(term)),
-  )
+  const results = projects.filter(projectSearchMatcher(query, platform))
   const handleModalKey = useModalFocus(panel, onClose)
   useLayoutEffect(() => input.current?.focus({ preventScroll: true }), [])
   const hasTabProject = Boolean(activeTabProject)

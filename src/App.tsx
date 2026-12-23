@@ -4973,6 +4973,7 @@ function App() {
       {projectSwitcherOpen && (
         <ProjectSwitcher
           language={lang}
+          platform={payload.runtime.platform}
           projects={payload.workspaces.filter((workspace) => !workspace.favoriteUnavailable)}
           currentKey={selectedWorkspace?.key ?? null}
           onClose={closeProjectSwitcher}
