@@ -179,6 +179,58 @@ export function tabMatchesSession(
   )
 }
 
+// A catalog refresh can contain thousands of sessions. Index only the open tabs,
+// then visit sessions in catalog order: the first match by either identity wins.
+export function refreshTabLabels(
+  tabs: TerminalTab[],
+  sessions: SessionSummary[],
+  platform: string,
+): TerminalTab[] {
+  // Keep the accepted refresh observable even when no title changed: window
+  // activity retries a failed taskbar update on the next tab-list update.
+  const result = tabs.slice()
+  if (!tabs.length || !sessions.length) return result
+  const byPath = new Map<string, number[]>()
+  const byId = new Map<string, Map<string, number[]>>()
+  const pending = new Set<number>()
+  const add = (map: Map<string, number[]>, key: string, index: number) => {
+    const group = map.get(key)
+    if (group) group.push(index)
+    else map.set(key, [index])
+    pending.add(index)
+  }
+  tabs.forEach((tab, index) => {
+    if (tab.sessionPath) add(byPath, normalizedPath(tab.sessionPath, platform), index)
+    if (tab.sessionId !== null) {
+      const byCwd = byId.get(tab.sessionId) ?? new Map<string, number[]>()
+      add(byCwd, normalizedPath(tab.cwd, platform), index)
+      byId.set(tab.sessionId, byCwd)
+    }
+  })
+  const apply = (groupMap: Map<string, number[]>, key: string, session: SessionSummary) => {
+    const group = groupMap.get(key)
+    if (!group) return
+    groupMap.delete(key)
+    for (const index of group) {
+      if (!pending.delete(index)) continue
+      const tab = tabs[index]
+      if (tab.label === session.title && tab.pinnedTitle === session.pinnedTitle) continue
+      result[index] = { ...tab, label: session.title, pinnedTitle: session.pinnedTitle }
+    }
+  }
+  for (const session of sessions) {
+    if (!pending.size) break
+    const byCwd = byId.get(session.id)
+    if (byCwd) {
+      apply(byCwd, normalizedPath(session.cwd, platform), session)
+      if (!byCwd.size) byId.delete(session.id)
+    }
+    if (byPath.size && pending.size)
+      apply(byPath, normalizedPath(session.filePath, platform), session)
+  }
+  return result
+}
+
 const MAX_TERMINAL_WORKING_LABEL = 80
 
 export function terminalTabLabel(tab: Pick<TerminalTab, "label" | "workingLabel">): string {

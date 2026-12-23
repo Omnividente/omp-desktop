@@ -12,6 +12,7 @@ import {
   otherTerminalProject,
   parseTerminalWorkingLabel,
   replaceTerminalAfterRestart,
+  refreshTabLabels,
   terminalTabLabel,
   sessionAncestorIds,
   sessionGroupExpansionIds,
@@ -688,4 +689,66 @@ describe("successful tab cleanup eligibility", () => {
       isSuccessfulTerminalTab(terminalTab({ status: "exited", success: true, ...overrides })),
     ).toBe(false)
   })
+})
+
+describe("refreshTabLabels", () => {
+  it.each(["windows", "linux"])(
+    "preserves the first match by either key, other tabs and runtime fields (%s)",
+    (platform) => {
+      const identity = terminalTab({
+        sessionId: "imported",
+        cwd: "C:/Project/",
+        sessionPath: "C:/logs/path.jsonl",
+        workingLabel: "keep me",
+      })
+      const matchingPath = {
+        ...session,
+        id: "another",
+        cwd: "/different",
+        filePath: "C:/logs/path.jsonl",
+        title: "Path first",
+        pinnedTitle: "pin",
+      }
+      const matchingId = {
+        ...session,
+        id: "imported",
+        cwd: "C:/Project",
+        filePath: "/moved",
+        title: "ID first",
+        pinnedTitle: null,
+      }
+      const alias = { ...matchingPath, filePath: "c:\\LOGS\\path.jsonl/", title: "Windows alias" }
+      const wrongCwd = {
+        ...matchingId,
+        cwd: "/other",
+        filePath: "/other/path",
+        title: "Wrong project",
+      }
+      const missing = terminalTab({ id: "missing", sessionId: null, sessionPath: null })
+      const tabs = [
+        identity,
+        { ...identity, id: "another tab" },
+        missing,
+        { ...identity, id: "different project", cwd: wrongCwd.cwd, sessionPath: null },
+        { ...identity, id: "by path only", sessionId: null },
+      ]
+      for (const rows of [
+        [wrongCwd, alias, matchingId, matchingPath],
+        [matchingPath, matchingId],
+        [matchingId, matchingPath],
+        [wrongCwd],
+      ]) {
+        const expected = tabs.map((tab) => {
+          const first = rows.find((row) => tabMatchesSession(tab, row, platform))
+          return first ? { ...tab, label: first.title, pinnedTitle: first.pinnedTitle } : tab
+        })
+        const actual = refreshTabLabels(tabs, rows, platform)
+        expect(actual).toEqual(expected)
+        expect(actual[2]).toBe(missing)
+        const unchanged = refreshTabLabels(actual, rows, platform)
+        expect(unchanged).not.toBe(actual)
+        unchanged.forEach((tab, index) => expect(tab).toBe(actual[index]))
+      }
+    },
+  )
 })
