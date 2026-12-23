@@ -7,9 +7,13 @@ import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
 import { geometry } from './visual/regions.mjs'
+import { clock593, clock593Metadata, product593, tree593, witness593, seedCatalog593, seedBaseline593 } from './settings-clock-593.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
+const only593 = process.argv[2] === '--clock-593'
+const hostedOs = windows ? env.RUNNER_OS === 'Windows' : process.platform === 'linux' &&
+  env.RUNNER_OS === 'Linux' && /^:\d+$/.test(env.DISPLAY)
 if (local) {
   requireThat(!env.GITHUB_ACTIONS && process.platform === 'linux' && /^:\d+$/.test(env.DISPLAY) &&
     env.OMP_DEV_RUN_DIR && await realpath(env.OMP_DEV_RUN_DIR) === process.cwd(), 'local-sandbox')
@@ -19,6 +23,15 @@ if (local) {
   env.SOURCE_SHA = execFileSync('git', ['-C', 'product', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
   await mkdir('native-evidence')
   await mkdir('native-diagnostics')
+} else if (only593) {
+  requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.RUNNER_ARCH === 'X64' && env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' &&
+    env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_REF === `refs/heads/${witness593}` && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? '') &&
+    env.SOURCE_SHA === product593 && env.SCENARIO === 'Clock593' && hostedOs &&
+    (!windows || env.NATIVE_593_WV2), 'clock-593-admission')
+  const git = ref => execFileSync('git', ['-C', 'product', 'rev-parse', ref], { encoding: 'utf8' }).trim()
+  requireThat(git('HEAD') === product593 && git('HEAD^{tree}') === tree593, 'clock-593-product')
 } else {
   requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
@@ -35,13 +48,16 @@ const diagnostics = join(temp, 'native-diagnostics', 'steps.json')
 const targetDir = local ? env.CARGO_TARGET_DIR : 'product/src-tauri/target'
 const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' : 'omp-desktop'))
 const receiver = await realpath(join(temp, windows ? 'receiver.exe' : 'receiver'))
+const expectedWebView2 = only593 && windows ? await realpath(env.NATIVE_593_WV2) : undefined
+if (expectedWebView2 !== undefined) requireThat(expectedWebView2.toLowerCase() === env.NATIVE_593_WV2.toLowerCase(), 'clock-593-webview-pin')
 const result = {
   ...identity(env, local), status: 'running', scenarios: {}, screenshots: [],
   terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
+  ...(only593 && { sourceTree: tree593 }),
 }
 const started = Date.now()
 const steps = []
-let current, host, settings, appEnv, sessionName
+let current, host, settings, appEnv, sessionName, fixture, baseline
 
 function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
@@ -76,6 +92,7 @@ async function seed() {
     HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost',
     OMP_OFFLINE: '1', NO_UPDATE_NOTIFIER: '1',
   }
+  if (only593) appEnv.NATIVE_CLOCK_593 = '1'
   let config = file('config')
   if (windows) {
     // Tauri uses Known Folders, not necessarily APPDATA overrides. Fail closed on
@@ -98,6 +115,7 @@ async function seed() {
   await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
     lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
     desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
+  if (only593) fixture = await seedCatalog593(root)
   for (const [title, text] of [
     ['Cobalt report', '## Native report\n\n```js\n' + codeBlock + '```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
     ['Amber notes', 'Unrelated saved text'],
@@ -126,9 +144,15 @@ const active = '.terminal-pane.is-active'
 const focused = `document.hasFocus() && document.activeElement === ${query(active + ' .xterm-helper-textarea')}`
 
 async function open() {
-  host = await launch(root, appEnv, exe)
+  host = await launch(root, appEnv, exe, expectedWebView2)
   result.engine = host.engine
+  if (expectedWebView2 !== undefined) result.webview2ExecutableBoundToEffectiveRule = true
   result.version = host.version
+  if (only593) {
+    await wait('synthetic-surface', `(document.title==='OMP Desktop'||document.title.endsWith(' — OMP Desktop')) &&
+      ${visible('.workspace-continuation-actions button')} && ${visible('.runtime-pill.is-ready')}`)
+    return
+  }
   await wait('synthetic-surface', `document.title === 'OMP Desktop' && ${visible(target)} && ${visible(other)} && ${visible('.runtime-pill.is-ready')}`)
 }
 
@@ -347,8 +371,24 @@ const deadline = local ? undefined : setTimeout(() => {
 try {
   record('fixture')
   await seed()
+  if (only593) {
+    baseline = await seedBaseline593(settings, file('sessions'))
+    result.fixtureMetadata = clock593Metadata(args => execFileSync(receiver, args, {
+      cwd: root, env: appEnv, encoding: 'utf8', windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 16384,
+    }), appEnv.PI_CODING_AGENT_DIR)
+    record('clock-593-preflight')
+    requireThat(Object.values(result.fixtureMetadata).every(status => status === 'ok'), 'clock-593-metadata')
+  }
   record('launch')
   await open()
+  if (only593) {
+    current = 'Clock593'
+    result.scenarios.Clock593 = { status: 'running' }
+    result.isolation = windows ? 'synthetic receiver and fresh hosted profile; verified per-program outbound block' :
+      'synthetic receiver and fresh hosted profile; loopback-only network namespace'
+    result.scenarios.Clock593 = await clock593({ host, root, settings, exe, record, fixture, baseline })
+  }
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
     await run('Sessions', sessions)
@@ -375,14 +415,14 @@ try {
     await run('Terminal', terminal)
   }
   requireThat(!result.failure, 'smoke-timeout')
-  requireThat(completeScenarios(result, steps), 'scenario-contract')
+  requireThat(only593 ? result.scenarios.Clock593?.status === 'passed' : completeScenarios(result, steps), 'scenario-contract')
   result.status = 'passed'
 } catch (error) {
   result.status = 'failed'
   if (current) result.scenarios[current].status = 'failed'
-  result.failure ??= failureCode(error.message)
+  result.failure ??= only593 && (error.message === 'webview-browser-path' || /^clock-593-[a-z0-9-]{1,48}$/.test(error.message)) ? error.message : failureCode(error.message)
   // Retain only file/line coordinates from our own witness, never native command arguments.
-  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/)
+  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report|settings-clock-593)\.mjs:(\d+):\d+/)
   steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
   if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
   process.exitCode = 1
