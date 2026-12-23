@@ -7,9 +7,13 @@ import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
 import { geometry } from './visual/regions.mjs'
+import { refresh592, refresh592Metadata, product592, tree592, witness592, seedRefresh592 } from './tab-refresh-592.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
+const only592 = process.argv[2] === '--refresh-592'
+const hostedOs = windows ? env.RUNNER_OS === 'Windows' : process.platform === 'linux' &&
+  env.RUNNER_OS === 'Linux' && /^:\d+$/.test(env.DISPLAY)
 if (local) {
   requireThat(!env.GITHUB_ACTIONS && process.platform === 'linux' && /^:\d+$/.test(env.DISPLAY) &&
     env.OMP_DEV_RUN_DIR && await realpath(env.OMP_DEV_RUN_DIR) === process.cwd(), 'local-sandbox')
@@ -19,6 +23,14 @@ if (local) {
   env.SOURCE_SHA = execFileSync('git', ['-C', 'product', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
   await mkdir('native-evidence')
   await mkdir('native-diagnostics')
+} else if (only592) {
+  requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.RUNNER_ARCH === 'X64' && env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' &&
+    env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_REF === `refs/heads/${witness592}` && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? '') &&
+    env.SOURCE_SHA === product592 && env.SCENARIO === 'Refresh592' && hostedOs && windows && env.NATIVE_592_WV2, 'refresh-592-admission')
+  const git = ref => execFileSync('git', ['-C', 'product', 'rev-parse', ref], { encoding: 'utf8' }).trim()
+  requireThat(git('HEAD') === product592 && git('HEAD^{tree}') === tree592, 'refresh-592-product')
 } else {
   requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
@@ -35,13 +47,16 @@ const diagnostics = join(temp, 'native-diagnostics', 'steps.json')
 const targetDir = local ? env.CARGO_TARGET_DIR : 'product/src-tauri/target'
 const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' : 'omp-desktop'))
 const receiver = await realpath(join(temp, windows ? 'receiver.exe' : 'receiver'))
+const expectedWebView2 = only592 && windows ? await realpath(env.NATIVE_592_WV2) : undefined
+if (expectedWebView2 !== undefined) requireThat(expectedWebView2.toLowerCase() === env.NATIVE_592_WV2.toLowerCase(), 'refresh-592-webview-pin')
 const result = {
   ...identity(env, local), status: 'running', scenarios: {}, screenshots: [],
   terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
+  ...(only592 && { sourceTree: tree592 }),
 }
 const started = Date.now()
 const steps = []
-let current, host, settings, appEnv, sessionName
+let current, host, settings, appEnv, sessionName, fixture
 
 function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
@@ -76,6 +91,7 @@ async function seed() {
     HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost',
     OMP_OFFLINE: '1', NO_UPDATE_NOTIFIER: '1',
   }
+  if (only592) appEnv.NATIVE_REFRESH_592 = '1'
   let config = file('config')
   if (windows) {
     // Tauri uses Known Folders, not necessarily APPDATA overrides. Fail closed on
@@ -95,6 +111,7 @@ async function seed() {
   await mkdir(folder, { mode: 0o700 })
   settings = join(folder, 'settings.json')
   const workspace = file('workspace')
+  if (only592) { fixture = await seedRefresh592(workspace,file('sessions'),settings,receiver); return }
   await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
     lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
     desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
@@ -126,9 +143,16 @@ const active = '.terminal-pane.is-active'
 const focused = `document.hasFocus() && document.activeElement === ${query(active + ' .xterm-helper-textarea')}`
 
 async function open() {
-  host = await launch(root, appEnv, exe)
+  host = await launch(root, appEnv, exe, expectedWebView2)
   result.engine = host.engine
+  if (expectedWebView2 !== undefined) result.webview2ExecutableBoundToEffectiveRule = true
   result.version = host.version
+  if (only592) {
+    host.proofPhase = 'surface'
+    await wait('synthetic-surface', `(document.title==='OMP Desktop'||document.title.endsWith(' — OMP Desktop')) &&
+      ${visible('.workspace-continuation-actions button')} && ${visible('.runtime-pill.is-ready')}`)
+    return
+  }
   await wait('synthetic-surface', `document.title === 'OMP Desktop' && ${visible(target)} && ${visible(other)} && ${visible('.runtime-pill.is-ready')}`)
 }
 
@@ -347,8 +371,23 @@ const deadline = local ? undefined : setTimeout(() => {
 try {
   record('fixture')
   await seed()
+  if (only592) {
+    result.fixtureMetadata = refresh592Metadata(args => execFileSync(receiver, args, {
+      cwd: root, env: appEnv, encoding: 'utf8', windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 16384,
+    }), appEnv.PI_CODING_AGENT_DIR)
+    record('refresh-592-preflight')
+    requireThat(Object.values(result.fixtureMetadata).every(status => status === 'ok'), 'refresh-592-metadata')
+  }
   record('launch')
   await open()
+  if (only592) {
+    current = 'Refresh592'
+    result.scenarios.Refresh592 = { status: 'running' }
+    result.isolation = windows ? 'synthetic receiver and fresh hosted profile; verified per-program outbound block' :
+      'synthetic receiver and fresh hosted profile; loopback-only network namespace'
+    result.scenarios.Refresh592 = await refresh592({ host, root, settings, exe, receiver, record, fixture })
+  }
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
     await run('Sessions', sessions)
@@ -375,15 +414,18 @@ try {
     await run('Terminal', terminal)
   }
   requireThat(!result.failure, 'smoke-timeout')
-  requireThat(completeScenarios(result, steps), 'scenario-contract')
+  requireThat(only592 ? result.scenarios.Refresh592?.status === 'passed' : completeScenarios(result, steps), 'scenario-contract')
   result.status = 'passed'
 } catch (error) {
   result.status = 'failed'
   if (current) result.scenarios[current].status = 'failed'
-  result.failure ??= failureCode(error.message)
+  result.failure ??= only592 && (error.message === 'webview-browser-path' || /^refresh-592-[a-z0-9-]{1,48}$/.test(error.message)) ? error.message : failureCode(error.message)
   // Retain only file/line coordinates from our own witness, never native command arguments.
-  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/)
-  steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
+  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report|tab-refresh-592)\.mjs:(\d+):\d+/)
+  const cdp=only592 && result.failure==='cdp-command' &&
+    ['Browser.getVersion','Runtime.evaluate','Input.dispatchMouseEvent','Input.insertText','Input.dispatchKeyEvent'].includes(error.proofCdpMethod)
+  steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined,
+    ...(cdp && {method:error.proofCdpMethod,phase:/^[a-z][a-z0-9-]{0,40}$/.test(host?.proofPhase??'')?host.proofPhase:'attach'}) })
   if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
   process.exitCode = 1
   // Cleanup can itself hang or be interrupted. Keep the primary failure and location.
