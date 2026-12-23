@@ -1,0 +1,140 @@
+# Private, non-executable template. GitHub only discovers .yml/.yaml.
+# A separately reviewed activation may rename this to native-warning-disclosure-r3-linux-once.yml.
+name: One-shot scan warning disclosure in native desktop views
+on:
+  push:
+    branches: [dot/proof-warning-disclosure-r3-linux-witness4]
+    paths: ['.github/workflows/native-warning-disclosure-r3-linux-once.yml']
+permissions:
+  contents: read
+jobs:
+  settings:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-warning-disclosure-r3-linux-witness4' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'e3fb320d764aa3e89cb540736c5723d1fc788a5a' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_BRANCH: dot/proof-warning-disclosure-r3-linux-witness4
+      SOURCE_SHA: e3fb320d764aa3e89cb540736c5723d1fc788a5a
+      SCENARIO: Warnings
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the reviewed single-parent transition and exact PR source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor="$SOURCE_SHA"
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Linux
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = 4fc0cf1c103ff76e733b4ea0e3e57cbc4910c09c
+          # On activation the unarmed template is renamed, never duplicated.
+          expected="$(printf '%s\n' $'M\t.github/scripts/native-smoke/host.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/scripts/native-smoke/warnings-ax.mjs' $'A\t.github/scripts/native-smoke/warnings-ax.py' $'A\t.github/scripts/native-smoke/warnings-cap.mjs' $'A\t.github/scripts/native-smoke/warnings-focus.mjs' $'A\t.github/scripts/native-smoke/warnings-receipt.mjs' $'A\t.github/scripts/native-smoke/warnings.mjs' $'A\t.github/scripts/native-smoke/warnings.test.mjs' $'A\t.github/workflows/native-warning-disclosure-r3-linux-once.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact activation workflow blob/tree out of band.
+          sha256sum --strict -c <<'STEERING_SHA256'
+          fd3c7ce9f38962c1526718384b64a5c2843a57cd377ba3cc46dc4ca0fc516718  .github/scripts/native-smoke/host.mjs
+          2c68a8c6fd6185755867c4883648b3413398e7c224c97fa306b182ff962c55f9  .github/scripts/native-smoke/receiver.rs
+          03190ce48d6cccd49c4735f2c55ede5808413a45a93d70a2e87fff83d78f9ba8  .github/scripts/native-smoke/run.mjs
+          7357b0c5506a9cb43150b9c2c3ad461f86ec97ea9f976c4561922639348d619b  .github/scripts/native-smoke/warnings-ax.mjs
+          23ed36ca3b2f4af3419e98ce0a6abc05a4a0de0172cc65c1e8bb77cc11f2ccc6  .github/scripts/native-smoke/warnings-ax.py
+          c05813641e3896cc48b8a67d2086de77a600eafb2715004fde1b60e8d1a8b360  .github/scripts/native-smoke/warnings-cap.mjs
+          a2773cb12d0158f366e897782c3c6dd19f8b0333a6392f50fcebf271981880bb  .github/scripts/native-smoke/warnings-focus.mjs
+          6c797bd011b9a5bea88d8104048218a9da0607c0f6581fc50a9f020cb3fc57c9  .github/scripts/native-smoke/warnings-receipt.mjs
+          885838dd77a81b959d72cdeb54495265b39227fc77f9955d17b54413de6cdad8  .github/scripts/native-smoke/warnings.mjs
+          b6de8757e272bfbdf13bcf737eda0928f1e1460988688cde087486fe6f43219f  .github/scripts/native-smoke/warnings.test.mjs
+          STEERING_SHA256
+          test "$(git cat-file -p "$anchor" | grep '^parent ')" = "parent 149516b4d8f1c6523c83f5f4fb5f3d0957a6c125"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/pull/598/head
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = 149516b4d8f1c6523c83f5f4fb5f3d0957a6c125
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = 4fc0cf1c103ff76e733b4ea0e3e57cbc4910c09c
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool dbus-x11 openbox fonts-noto-cjk at-spi2-core python3-gi gir1.2-atspi-2.0 libatk-adaptor
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop and inert test receiver without bundles
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          # Product UI and backend source are stock. For this single test binary only,
+          # remove every opener permission BEFORE compiling; even a fallback IPC
+          # transport cannot start a real explorer. Never replace a user's binary.
+          node ../.github/scripts/native-smoke/warnings-cap.mjs
+          test "$(git diff --name-only)" = src-tauri/capabilities/default.json
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          cd ..
+          node --test .github/scripts/native-smoke/warnings.test.mjs
+      - name: AT-SPI scope and explicit interface dispatch controls
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/native-smoke/warnings-ax.py --self-test
+      - name: Native Linux witness in an isolated synthetic profile
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          umask 077
+          # Dedicated loopback-only netns; then drop back to the original hosted runner UID/GID.
+          # Do not expose build or GitHub credentials to Xvfb, the app or the receiver.
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            SOURCE_BRANCH="$SOURCE_BRANCH" SOURCE_SHA="$SOURCE_SHA" SCENARIO="$SCENARIO" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>" >/dev/null
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/run.mjs --warnings
+          '
+      - name: Admit data-only receipt from this exact run
+        id: safe_receipt
+        if: always()
+        shell: bash
+        run: node .github/scripts/native-smoke/warnings-receipt.mjs
+      - name: Retain only the newly staged bounded result
+        if: always() && steps.safe_receipt.outputs.safe == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: scan-warnings-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-staged/result.json
+            ${{ runner.temp }}/native-staged/steps.json
+          if-no-files-found: error
+          retention-days: 7
