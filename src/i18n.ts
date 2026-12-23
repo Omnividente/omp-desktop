@@ -519,6 +519,11 @@ export const UI_TEXT = {
     operationsRetry: "Повторы и ожидание",
     operationsTools: "Инструменты и выполнение",
     operationsTerminal: "Терминал и вывод",
+    operationSteeringTarget: "Куда Enter отправляет обычное сообщение во время работы OMP",
+    operationSteeringTargetHelp:
+      "Напрямую: агент получает сообщение в текущей задаче. Отдельный диалог может ответить сразу и передаёт агенту только запросы, требующие действия. Если диалог не принял сообщение, оно идёт напрямую агенту. Сброс убирает настройку из профиля; итоговое значение определяет OMP.",
+    operationSteeringDirect: "Напрямую агенту",
+    operationSteeringAside: "В отдельный диалог",
     operationRoleStorage: "Куда /models сохраняет изменения ролей",
     operationRoleStorageHelp:
       "Правило для последующих изменений ролей через /models без активного пресета. Desktop сохраняет это правило в профиле OMP, не меняет модель открытой сессии и не записывает роли в проект.",
@@ -2014,6 +2019,11 @@ export const UI_TEXT = {
     operationsRetry: "Retry and waiting",
     operationsTools: "Tools and execution",
     operationsTerminal: "Terminal and output",
+    operationSteeringTarget: "While OMP is working, where does Enter send a plain message?",
+    operationSteeringTargetHelp:
+      "Direct: the agent receives your message in its current task. A side conversation can answer right away and forwards only requests that need action. If it does not take the message, it goes directly to the agent. Reset removes the profile setting; OMP determines the effective value.",
+    operationSteeringDirect: "Directly to the agent",
+    operationSteeringAside: "To a side conversation",
     operationRoleStorage: "Where /models saves role edits",
     operationRoleStorageHelp:
       "Applies to later role edits in /models when no preset is active. Desktop saves this policy in the OMP profile. It does not change the open session’s model or write roles to the project.",
@@ -3509,6 +3519,11 @@ export const UI_TEXT = {
     operationsRetry: "重试与等待",
     operationsTools: "工具与执行",
     operationsTerminal: "终端与输出",
+    operationSteeringTarget: "OMP 工作时，按 Enter 将普通消息发到哪里？",
+    operationSteeringTargetHelp:
+      "直接发送时，智能体会在当前任务中收到消息。旁路对话可以立即回答，只将需要执行的请求转发给智能体。如果旁路对话未接收这条消息，消息仍会直接发给智能体。重置会移除配置中的此项，实际生效的值由 OMP 决定。",
+    operationSteeringDirect: "直接发给智能体",
+    operationSteeringAside: "发送到旁路对话",
     operationRoleStorage: "/models 将角色更改保存到哪里",
     operationRoleStorageHelp:
       "此规则适用于未启用预设时，之后在 /models 中所做的角色更改。Desktop 将规则保存到 OMP 配置中，不会更改当前会话的模型，也不会将角色写入项目。",

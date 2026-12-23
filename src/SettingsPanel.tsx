@@ -52,6 +52,8 @@ import type {
 
 function operationLabels(key: string): [UiKey, UiKey] | undefined {
   switch (key) {
+    case "steeringTarget":
+      return ["operationSteeringTarget", "operationSteeringTargetHelp"]
     case "modelRoleStorage":
       return ["operationRoleStorage", "operationRoleStorageHelp"]
     case "input.confirmClear":
@@ -71,6 +73,11 @@ function operationHelp(language: Lang, setting: OmpOperationalSetting, key: UiKe
 }
 
 function operationChoice(language: Lang, key: string, choice: string): string {
+  if (key === "steeringTarget") {
+    if (choice === "steer") return t(language, "operationSteeringDirect")
+    if (choice === "aside") return t(language, "operationSteeringAside")
+    return choice
+  }
   if (key === "modelRoleStorage") {
     switch (choice) {
       case "global":
