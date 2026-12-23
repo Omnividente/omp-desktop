@@ -1,0 +1,20 @@
+providers:
+  dot-witness:
+    api: openai-completions
+    auth: none
+    baseUrl: http://127.0.0.1:1/v1
+    models:
+      - id: alpha
+        name: Witness Alpha
+        reasoning: true
+        thinking: {mode: effort, efforts: [low, medium, high], defaultLevel: medium}
+        input: [text]
+        contextWindow: 32768
+        maxTokens: 1024
+      - id: beta
+        name: Witness Beta
+        reasoning: true
+        thinking: {mode: effort, efforts: [low, medium, high], defaultLevel: medium}
+        input: [text]
+        contextWindow: 32768
+        maxTokens: 1024
