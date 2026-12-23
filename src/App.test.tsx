@@ -2540,6 +2540,14 @@ describe("App lifecycle serialization", () => {
     }
     const handoff = { ...binding, selectorBinding: "handoff", session: continuation } as const
     it.each([
+      ["fixed", "handoff", "pin", "new receipt", "uncommitted handoff"],
+      ["fixed", "handoff", "pin", "unrelated receipts", "uncommitted handoff"],
+      ["fixed", "handoff", "switch", "new receipt", "uncommitted handoff"],
+      ["fixed", "handoff", "switch", "unrelated receipts", "uncommitted handoff"],
+      ["model-only", "handoff", "pin", "new receipt", "uncommitted handoff"],
+      ["model-only", "handoff", "pin", "unrelated receipts", "uncommitted handoff"],
+      ["model-only", "handoff", "switch", "new receipt", "uncommitted handoff"],
+      ["model-only", "handoff", "switch", "unrelated receipts", "uncommitted handoff"],
       ["fixed", "direct", "switch", "new receipt", "rendered"],
       ["model-only", "direct", "switch", "new receipt", "rendered"],
       ["fixed", "handoff", "switch", "new receipt", "rendered"],
@@ -2602,12 +2610,21 @@ describe("App lifecycle serialization", () => {
           { selector: selected.model, thinkingLevel: requestedEffort },
           { id: session.id, cwd: session.cwd, createdAt: session.createdAt },
         )
-        if (route === "handoff") await emit("pty-session", handoff)
+        if (route === "handoff" && stage !== "uncommitted handoff")
+          await emit("pty-session", handoff)
         const scope = route === "handoff" ? handoff.toolApprovalScope : launch.toolApprovalScope
         const currentJournal = route === "handoff" ? continuation : session
         const scheduler = runtimeScheduler()
         const receive = runtimeInput()
         await act(async () => {
+          if (stage === "uncommitted handoff") {
+            const onHandoff = vi
+              .mocked(listen)
+              .mock.calls.find(
+                ([name]) => name === "pty-session",
+              )![1] as EventCallback<PtySessionEvent>
+            onHandoff({ event: "pty-session", id: 1, payload: handoff })
+          }
           receive({
             kind: "modelChange",
             model: selected.model,
@@ -2623,7 +2640,35 @@ describe("App lifecycle serialization", () => {
             toolApprovalScope: scope,
             selectorThrough: 120,
           })
-          scheduler.flush()
+          if (stage === "uncommitted handoff") {
+            // 2 real selector packets + 62 ordinary events = production count-limit flush.
+            // No artificial RAF flush, no artificial component call.
+            for (let i = 0; i < 62; i++) receive({ kind: "activity", activity: null })
+            if (pending === "new receipt")
+              receive({
+                kind: "modelChange",
+                model: initialModel,
+                activity: null,
+                toolApprovalScope: scope,
+                selectorThrough: 130,
+              })
+            else {
+              receive({
+                kind: "modelChange",
+                model: initialModel,
+                activity: null,
+                toolApprovalScope: scope,
+                selectorThrough: 115,
+              })
+              receive({
+                kind: "modelChange",
+                model: initialModel,
+                activity: null,
+                toolApprovalScope: scope + 9,
+                selectorThrough: 130,
+              })
+            }
+          } else scheduler.flush()
         })
         const queueModelChange = (changes: Partial<PtyRuntimeEvent> = {}) =>
           receive({
@@ -2655,7 +2700,8 @@ describe("App lifecycle serialization", () => {
         expect(effort().disabled).toBe(false)
         expect(pin.disabled).toBe(false)
         if (pending === "new receipt") {
-          if (!startupAck) await act(async () => queueModelChange())
+          if (!startupAck && stage !== "uncommitted handoff")
+            await act(async () => queueModelChange())
           // The accepted receipt is queued, but no frame has replaced Actual/low.
           expect(pair()).toEqual([selected.model, "low"])
           if (command === "switch") {

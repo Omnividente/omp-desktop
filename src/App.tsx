@@ -231,7 +231,10 @@ type ExplicitResumeSelectorState = {
 }
 
 function hasPendingResumeSelector(tab: TerminalTab, observed?: StampedSelector): boolean {
-  if (!observed || observed.toolApprovalScope !== tab.toolApprovalScope) return false
+  if (!observed || tab.toolApprovalScope === undefined) return false
+  // A verified handoff can advance the live scope before the previous tab commits.
+  if (observed.toolApprovalScope !== tab.toolApprovalScope)
+    return observed.toolApprovalScope > tab.toolApprovalScope
   const generation = observed.selectorGeneration ?? 0
   const renderedGeneration = tab.selection?.generation ?? 0
   return (
@@ -2026,8 +2029,8 @@ function App() {
       if (disposed) return
       if (endedRuntimeTerminalIdsRef.current.includes(event.terminalId)) return
       const terminal = tabsRef.current.find((tab) => tab.id === event.terminalId)
+      const discovered = discoveredSessionsRef.current.get(event.terminalId)
       if (event.selectorThrough !== undefined) {
-        const discovered = discoveredSessionsRef.current.get(event.terminalId)
         const scope = discovered?.selectorScope ?? terminal?.toolApprovalScope
         if (
           discovered?.changing ||
@@ -2043,7 +2046,23 @@ function App() {
       // Keep batching React updates; just stop relative controls from using a
       // selection that an accepted receipt has already superseded.
       const resumeSelector = explicitResumeSelectorsRef.current.get(event.terminalId)
-      const selectorTab = terminal ?? resumeSelector?.prepared
+      const rendered = terminal ?? resumeSelector?.prepared
+      // An accepted handoff resets the selector on its own scope, even if React
+      // still holds the old tab. Never compare the new file's offsets to that tab.
+      const handoffScope =
+        discovered?.selectorBinding === "handoff" ? discovered.selectorScope : undefined
+      const selectorTab =
+        resumeSelector &&
+        rendered &&
+        handoffScope !== undefined &&
+        handoffScope !== rendered.toolApprovalScope
+          ? {
+              id: rendered.id,
+              status: rendered.status,
+              toolApprovalScope: handoffScope,
+              selection: undefined,
+            }
+          : rendered
       if (
         resumeSelector &&
         selectorTab?.status === "running" &&
