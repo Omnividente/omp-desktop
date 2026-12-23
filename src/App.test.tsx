@@ -2540,6 +2540,196 @@ describe("App lifecycle serialization", () => {
     }
     const handoff = { ...binding, selectorBinding: "handoff", session: continuation } as const
     it.each([
+      ["fixed", "direct", "switch", "new receipt", "rendered"],
+      ["model-only", "direct", "switch", "new receipt", "rendered"],
+      ["fixed", "handoff", "switch", "new receipt", "rendered"],
+      ["model-only", "handoff", "switch", "new receipt", "rendered"],
+      ["fixed", "direct", "pin", "new receipt", "rendered"],
+      ["model-only", "direct", "pin", "new receipt", "rendered"],
+      ["fixed", "handoff", "pin", "new receipt", "rendered"],
+      ["model-only", "handoff", "pin", "new receipt", "rendered"],
+      ["fixed", "direct", "switch", "unrelated receipts", "rendered"],
+      ["model-only", "handoff", "pin", "unrelated receipts", "rendered"],
+      ["fixed", "direct", "switch", "new receipt", "before first render"],
+      ["model-only", "direct", "switch", "new receipt", "before first render"],
+      ["fixed", "handoff", "switch", "new receipt", "before first render"],
+      ["model-only", "handoff", "switch", "new receipt", "before first render"],
+      ["fixed", "direct", "pin", "new receipt", "before first render"],
+      ["model-only", "direct", "pin", "new receipt", "before first render"],
+      ["fixed", "handoff", "pin", "new receipt", "before first render"],
+      ["model-only", "handoff", "pin", "new receipt", "before first render"],
+      ["fixed", "direct", "switch", "unrelated receipts", "before first render"],
+      ["model-only", "handoff", "pin", "unrelated receipts", "before first render"],
+    ] as const)(
+      "uses the rendered selector only if current for an explicit %s %s resume (%s, %s, %s)",
+      async (choice, route, command, pending, stage) => {
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          runtime: { ...bootstrap.runtime, ompVersion: "omp/19.8.6" },
+          sessions: [session],
+        })
+        invokeMock.mockImplementation(async (command: string) => {
+          if (command !== "read_session_transcript") throw new Error(command)
+          return {
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          } satisfies SessionTranscript
+        })
+        const startupAck = stage === "before first render" ? deferred<TerminalStarted>() : null
+        if (startupAck) vi.mocked(api.startTerminal).mockReturnValueOnce(startupAck.promise)
+        await act(async () => root.render(<App />))
+        await act(async () =>
+          element(".workspace-continuation-actions button:not(.workspace-resume)").click(),
+        )
+        element<HTMLDetailsElement>(".transcript-resume-model").open = true
+        await choose(element(".transcript-resume-model select"), selected.model)
+        const requestedEffort = choice === "fixed" ? "medium" : null
+        if (requestedEffort)
+          await choose(element(".transcript-resume-effort select"), requestedEffort)
+        await act(async () => element(".transcript-resume-model button").click())
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          session.cwd,
+          session.filePath,
+          120,
+          36,
+          null,
+          false,
+          null,
+          { selector: selected.model, thinkingLevel: requestedEffort },
+          { id: session.id, cwd: session.cwd, createdAt: session.createdAt },
+        )
+        if (route === "handoff") await emit("pty-session", handoff)
+        const scope = route === "handoff" ? handoff.toolApprovalScope : launch.toolApprovalScope
+        const currentJournal = route === "handoff" ? continuation : session
+        const scheduler = runtimeScheduler()
+        const receive = runtimeInput()
+        await act(async () => {
+          receive({
+            kind: "modelChange",
+            model: selected.model,
+            activity: null,
+            toolApprovalScope: scope,
+            selectorThrough: 110,
+          })
+          receive({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "low",
+            configuredThinkingLevel: "low",
+            activity: null,
+            toolApprovalScope: scope,
+            selectorThrough: 120,
+          })
+          scheduler.flush()
+        })
+        const queueModelChange = (changes: Partial<PtyRuntimeEvent> = {}) =>
+          receive({
+            kind: "modelChange",
+            model: initialModel,
+            activity: null,
+            toolApprovalScope: scope,
+            selectorThrough: 130,
+            ...changes,
+          })
+        const queueUnrelated = () => {
+          queueModelChange({ terminalId: "unrelated-terminal", selectorThrough: 1_000 })
+          queueModelChange({ toolApprovalScope: scope + 10, selectorThrough: 1_000 })
+          queueModelChange({ selectorThrough: 115 })
+          receive({ kind: "activity", activity: "idle" })
+        }
+        if (startupAck) {
+          await act(async () => {
+            startupAck.resolve(launch)
+            // The invoke has completed, but React has not committed the prepared tab.
+            for (let tick = 0; tick < 10; tick++) await Promise.resolve()
+            expect(container.querySelector(".terminal-tab")).toBeNull()
+            if (pending === "new receipt") queueModelChange()
+            else queueUnrelated()
+          })
+        }
+        const pin = element<HTMLButtonElement>(".primary-provider-pin")
+        expect(pair()).toEqual([selected.model, "low"])
+        expect(effort().disabled).toBe(false)
+        expect(pin.disabled).toBe(false)
+        if (pending === "new receipt") {
+          if (!startupAck) await act(async () => queueModelChange())
+          // The accepted receipt is queued, but no frame has replaced Actual/low.
+          expect(pair()).toEqual([selected.model, "low"])
+          if (command === "switch") {
+            vi.mocked(api.switchTerminal).mockReturnValueOnce(
+              deferred<Awaited<ReturnType<typeof api.switchTerminal>>>().promise,
+            )
+            await choose(effort(), "medium")
+            expect(api.switchTerminal).not.toHaveBeenCalled()
+            vi.mocked(api.switchTerminal).mockReset()
+          } else {
+            vi.mocked(api.setTerminalPrimaryProviderPin).mockReturnValueOnce(
+              deferred<TerminalStarted>().promise,
+            )
+            await act(async () => pin.click())
+            expect(api.setTerminalPrimaryProviderPin).not.toHaveBeenCalled()
+            vi.mocked(api.setTerminalPrimaryProviderPin).mockReset()
+          }
+          await act(async () => {
+            receive({
+              kind: "thinkingLevelChange",
+              thinkingLevel: "high",
+              configuredThinkingLevel: "high",
+              activity: null,
+              toolApprovalScope: scope,
+              selectorThrough: 140,
+            })
+            scheduler.flush()
+          })
+          expect(pair()).toEqual([initialModel, "high"])
+        } else {
+          if (!startupAck) await act(async () => queueUnrelated())
+          expect(pair()).toEqual([selected.model, "low"])
+        }
+        if (command === "switch") {
+          const [liveModel, liveEffort] = pair()
+          vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+            ...selected,
+            model: liveModel,
+            terminalId: launch.terminalId,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+            sessionPath: currentJournal.filePath,
+            verifiedThrough: 200,
+          })
+          await choose(effort(), "medium")
+          expect(api.switchTerminal).toHaveBeenCalledExactlyOnceWith(
+            launch.terminalId,
+            liveModel,
+            "medium",
+            expect.any(Array),
+            liveModel,
+            liveEffort,
+            liveEffort,
+            false,
+            scope,
+            0,
+          )
+        } else {
+          vi.mocked(api.setTerminalPrimaryProviderPin).mockResolvedValueOnce({
+            ...launch,
+            terminalId: "pinned-restart",
+            toolApprovalScope: scope + 1,
+          })
+          await act(async () => pin.click())
+          expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledExactlyOnceWith(
+            launch.terminalId,
+            true,
+            scope,
+            0,
+          )
+        }
+      },
+    )
+    it.each([
       ["before", false],
       ["after", false],
       ["before", true],
