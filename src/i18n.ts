@@ -370,7 +370,7 @@ export const UI_TEXT = {
     projectDialogueWorkspace: "Где искать",
     projectDialogueAllVisible: "Все видимые проекты",
     projectDialogueAllScope:
-      "До {count} недавних сессий на все видимые проекты. Длинные истории проверяются частично.",
+      "До {count} сессий за раз на все видимые проекты, начиная с недавних. Длинные истории проверяются частично.",
     projectDialogueQuery: "Фраза из сообщения",
     projectDialogueUpdatedBy: "Обновлены не позже",
     projectDialogueClearDate: "Сбросить дату",
@@ -380,12 +380,15 @@ export const UI_TEXT = {
     projectDialogueKeyboardResults:
       "Из поля поиска нажмите ↓, чтобы перейти к результатам. Стрелки выбирают результат, Enter открывает его.",
     projectDialogueSubmit: "Найти",
+    projectDialogueMore: "Искать ещё ({count})",
+    projectDialogueAttempted: "Всего выбрано для поиска: {count}.",
+    projectDialogueBatch: "Всего выбрано для поиска: {count}. Ниже результаты последней группы.",
     projectDialogueBusy: "Поиск…",
     projectDialogueNoSessions: "Нет сессий с сообщениями.",
     projectDialogueNoSessionsByDate: "Нет сессий с сообщениями, обновлённых к этой дате.",
     projectDialogueNoResults: "В проверенной части истории ничего не найдено.",
     projectDialogueScope:
-      "Локальный поиск по последним {count} сессиям: сообщения пользователя и ответы. У длинных файлов проверяются начало и конец. Введите от 2 до 100 символов.",
+      "Локальный поиск по сообщениям пользователя и ответам: до {count} сессий за раз, начиная с недавних. У длинных файлов проверяются начало и конец. Введите от 2 до 100 символов.",
     projectDialogueChanged:
       "Сессия изменилась после поиска. Закройте окно и выполните поиск заново.",
     projectDialogueCoverage: "Проверено: {scanned}. Частично: {partial}. Пропущено: {skipped}.",
@@ -1860,7 +1863,7 @@ export const UI_TEXT = {
     projectDialogueWorkspace: "Search in",
     projectDialogueAllVisible: "All visible projects",
     projectDialogueAllScope:
-      "Up to {count} recent sessions across all visible projects. Long histories are searched in part.",
+      "Up to {count} sessions at a time across all visible projects, newest first. Long histories are searched in part.",
     projectDialogueQuery: "Text from a message",
     projectDialogueUpdatedBy: "Updated on or before",
     projectDialogueClearDate: "Clear date",
@@ -1870,13 +1873,17 @@ export const UI_TEXT = {
     projectDialogueKeyboardResults:
       "From the search field, press ↓ to reach results. Use the arrow keys to move and Enter to open.",
     projectDialogueSubmit: "Search",
+    projectDialogueMore: "Search more ({count})",
+    projectDialogueAttempted: "Sessions submitted so far: {count}.",
+    projectDialogueBatch:
+      "Sessions submitted so far: {count}. Results below are for the latest batch.",
     projectDialogueBusy: "Searching…",
     projectDialogueNoSessions: "No sessions with messages.",
     projectDialogueNoSessionsByDate:
       "No sessions with messages were updated on or before that date.",
     projectDialogueNoResults: "No matches in the part of history searched.",
     projectDialogueScope:
-      "Local search of the last {count} sessions: user and assistant messages. For long histories only the beginning and end are searched. Enter 2 to 100 characters.",
+      "Search user and assistant messages locally in up to {count} sessions at a time, newest first. For long histories only the beginning and end are searched. Enter 2 to 100 characters.",
     projectDialogueChanged:
       "The session changed after the search. Close this window and search again.",
     projectDialogueCoverage: "Searched: {scanned}. Partial: {partial}. Skipped: {skipped}.",
@@ -3359,7 +3366,7 @@ export const UI_TEXT = {
     projectDialogueWorkspace: "搜索范围",
     projectDialogueAllVisible: "所有可见项目",
     projectDialogueAllScope:
-      "在所有可见项目中共搜索最近 {count} 个会话。较长的历史记录仅搜索部分内容。",
+      "每次在所有可见项目中共搜索最多 {count} 个会话，从最近的开始。较长的历史记录仅搜索部分内容。",
     projectDialogueQuery: "消息中的文字",
     projectDialogueUpdatedBy: "更新日期不晚于",
     projectDialogueClearDate: "清除日期",
@@ -3367,12 +3374,15 @@ export const UI_TEXT = {
     projectDialogueDateHelp: "选填。按会话的最后更新时间筛选，而不是按消息发送时间。",
     projectDialogueKeyboardResults: "在搜索框中按 ↓ 跳到结果。用方向键切换结果，按 Enter 打开。",
     projectDialogueSubmit: "搜索",
+    projectDialogueMore: "继续搜索（{count}）",
+    projectDialogueAttempted: "目前共已提交 {count} 个会话。",
+    projectDialogueBatch: "目前共已提交 {count} 个会话。下方仅显示本批结果。",
     projectDialogueBusy: "搜索中…",
     projectDialogueNoSessions: "没有包含消息的会话。",
     projectDialogueNoSessionsByDate: "在该日期当天或之前没有更新过包含消息的会话。",
     projectDialogueNoResults: "在已搜索的历史记录中没有找到匹配项。",
     projectDialogueScope:
-      "仅在本地搜索最近 {count} 个会话的用户和助手消息。较长的记录只搜索开头和结尾。输入 2 到 100 个字符。",
+      "仅在本地搜索用户和助手的消息，每次最多搜索 {count} 个会话，从最近的开始。较长的记录只搜索开头和结尾。输入 2 到 100 个字符。",
     projectDialogueChanged: "搜索后会话已更改。请关闭此窗口并重新搜索。",
     projectDialogueCoverage: "已搜索：{scanned}。部分搜索：{partial}。已跳过：{skipped}。",
     projectDialogueAssistant: "助手",
