@@ -152,6 +152,102 @@ describe("SettingsPanel model navigation across ordinary clock tick", () => {
     container.remove()
     vi.useRealTimers()
   })
+  const refresh = () => container.querySelector<HTMLButtonElement>(".runtime-card button")!
+  const tab = (section: string) =>
+    act(() => container.querySelector<HTMLButtonElement>(`#settings-tab-${section}`)!.click())
+  const tickClock = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+  async function mount(snapshot: OmpConfigSnapshot) {
+    refreshOmpConfigMock.mockReset().mockResolvedValue(snapshot)
+    loadOmpConfigMock.mockResolvedValue(snapshot)
+    await act(async () =>
+      root.render(
+        <SettingsPanel
+          initialOmpConfig={snapshot}
+          onClose={vi.fn()}
+          onError={vi.fn()}
+          onSaved={vi.fn()}
+          runtime={runtime}
+          settings={settings}
+        />,
+      ),
+    )
+  }
+
+  it("does not rescan the model catalog every idle second, including after a refresh cooldown", async () => {
+    let reads = 0
+    const models = Array.from({ length: 600 }, (_, i) => ({
+      provider: "test",
+      id: `m${i}`,
+      selector: `test/m${i}`,
+      name: `Model ${i}`,
+      get kind() {
+        reads++
+        return "chat"
+      },
+      available: true,
+      status: "ready",
+      detail: null,
+      thinking: [],
+    }))
+    const roles = ["default", "smol", "slow", "plan"].map((role, i) => ({
+      role,
+      selector: models[i].selector,
+      model: models[i],
+      available: true,
+      status: "ready",
+      detail: null,
+    }))
+    await mount({ ...ompConfig, models, roles })
+    tab("models")
+    expect(container.querySelectorAll(".role-row .model-picker-trigger")).toHaveLength(4)
+    expect(reads).toBeGreaterThan(0)
+    reads = 0
+    for (let second = 0; second < 3; second++) tickClock(1000)
+    expect(reads).toBe(0)
+    await act(async () => refresh().click())
+    expect(refresh().disabled).toBe(true)
+    expect(refresh().textContent).toContain("30s")
+    tickClock(1000)
+    expect(refresh().textContent).toContain("29s")
+    tickClock(29_000)
+    expect(refresh().disabled).toBe(false)
+    reads = 0
+    tickClock(1000)
+    expect(reads).toBe(0)
+    expect(refreshOmpConfigMock).toHaveBeenCalledTimes(1)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it("shows current account freshness and reset time immediately on returning to Providers", async () => {
+    const start = Date.now()
+    const account = ompConfig.accounts[0]
+    await mount({
+      ...ompConfig,
+      usageObservedAt: start,
+      accounts: [
+        {
+          ...account,
+          limits: [{ ...account.limits[0], resetsAt: start + 620_000 }],
+        },
+      ],
+    })
+    tickClock(601_000)
+    tab("providers")
+    const limits = () => container.querySelector(".provider-account")!.textContent
+    expect(
+      container.querySelector(".provider-account-freshness")?.classList.contains("is-stale"),
+    ).toBe(true)
+    expect(limits()).toContain("через 19с")
+    tickClock(1000)
+    expect(limits()).toContain("через 18с")
+    tab("general")
+    tickClock(20_000)
+    tab("providers")
+    expect(limits()).toContain("через сейчас")
+    expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
   it.each([
     { key: "Enter", tick: 1000 },
     { key: " ", tick: 1000 },
@@ -183,19 +279,11 @@ describe("SettingsPanel model navigation across ordinary clock tick", () => {
         },
       ],
     }
-    loadOmpConfigMock.mockResolvedValue(snapshot)
-    await act(async () =>
-      root.render(
-        <SettingsPanel
-          initialOmpConfig={snapshot}
-          onClose={vi.fn()}
-          onError={vi.fn()}
-          onSaved={vi.fn()}
-          runtime={runtime}
-          settings={settings}
-        />,
-      ),
-    )
+    await mount(snapshot)
+    if (tick) {
+      // The refresh cooldown is a genuine visible clock update on the Models page.
+      await act(async () => refresh().click())
+    }
     act(() => container.querySelector<HTMLButtonElement>("#settings-tab-models")!.click())
     act(() =>
       container
@@ -210,6 +298,7 @@ describe("SettingsPanel model navigation across ordinary clock tick", () => {
     const intended = focused.querySelector("small")!.textContent
     expect(intended).not.toBe(selected.selector)
     act(() => vi.advanceTimersByTime(tick))
+    if (tick) expect(refresh().textContent).toContain("29s")
     expect(document.activeElement).toBe(focused)
     const listbox = container.querySelector('[role="listbox"]')!
     expect(

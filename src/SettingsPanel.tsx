@@ -843,10 +843,16 @@ export function SettingsPanel({
     return () => window.clearTimeout(timeout)
   }, [loadingConfig])
 
-  useEffect(() => {
-    const interval = window.setInterval(() => setClockNow(Date.now()), 1_000)
+  // Only provider usage and the manual refresh cooldown display wall-clock time.
+  const needsClock = activeSection === "providers" || refreshCooldownUntil > clockNow
+  useLayoutEffect(() => {
+    if (!needsClock) return
+    const tick = () => setClockNow(Date.now())
+    // Catch up before painting Providers after a long stay in another section.
+    tick()
+    const interval = window.setInterval(tick, 1_000)
     return () => window.clearInterval(interval)
-  }, [])
+  }, [needsClock])
 
   const orderedRoles = ompConfig?.roles ?? []
   const primaryRoles = PRIMARY_MODEL_ROLES.flatMap((name) =>
