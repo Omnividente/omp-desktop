@@ -179,7 +179,7 @@ describe("open terminal tab search", () => {
     return event
   }
 
-  function filterProcessState(value: "all" | "running" | "exited") {
+  function filterProcessState(value: "all" | "running" | "exited" | "approval") {
     const select = container.querySelector<HTMLSelectElement>(".terminal-tab-picker-process select")
     expect(select).not.toBeNull()
     act(() => {
@@ -664,6 +664,204 @@ describe("open terminal tab search", () => {
       expect(JSON.stringify(tabs)).toBe(before)
       act(() => results()[2].click())
       expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-4")
+    },
+  )
+
+  it.each(["en", "ru", "zh"] as const)(
+    "finds only tabs waiting for current-run tool approval, without responding, in %s",
+    (language) => {
+      const tabs: TerminalTab[] = [
+        { ...tab(0), toolApprovalScope: 4, toolApprovalPendingScope: null },
+        { ...tab(1), toolApprovalScope: 0, toolApprovalPendingScope: 0 },
+        { ...tab(2), toolApprovalScope: 4, toolApprovalPendingScope: 3 },
+        { ...tab(3), toolApprovalScope: 3, toolApprovalPendingScope: 3, status: "exited" },
+        tab(4),
+        { ...tab(5), toolApprovalScope: 3, toolApprovalPendingScope: 3 },
+      ]
+      const unread = new Set(["terminal-5", "terminal-2"])
+      const render = (tabs: TerminalTab[]) =>
+        act(() =>
+          root.render(<Harness tabs={tabs} language={language} tabsWithNewAnswers={unread} />),
+        )
+      render(tabs)
+      const mounts = mounted.mock.calls.length
+      const unmounts = unmounted.mock.calls.length
+      open()
+      expect(results()).toHaveLength(6)
+      const select = filterProcessState("approval")
+      expect(select.selectedOptions[0]?.textContent).toBe(t(language, "sessionApprovalPending"))
+      const titles = () => results().map((button) => button.querySelector("strong")?.textContent)
+      expect(titles()).toEqual(["Task 1", "Task 5"])
+      search("project-2")
+      expect(titles()).toEqual([])
+      search("")
+      act(() => dialog()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+      expect(titles()).toEqual(["Task 5"])
+      key(input(), "Enter")
+      render(
+        tabs.map((entry) =>
+          entry.id === "terminal-5" ? { ...entry, toolApprovalPendingScope: null } : entry,
+        ),
+      )
+      releaseEnter(input())
+      expect(titles()).toEqual([])
+      expect(focus).not.toHaveBeenCalled()
+      expect(readBuffer).not.toHaveBeenCalled()
+      expect(effect).not.toHaveBeenCalled()
+      render(tabs)
+      expect(titles()).toEqual(["Task 5"])
+      expect(mounted).toHaveBeenCalledTimes(mounts)
+      expect(unmounted).toHaveBeenCalledTimes(unmounts)
+      act(() => results()[0].click())
+      expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-5")
+      expect(effect).not.toHaveBeenCalled()
+    },
+  )
+
+  it("only checks output of tabs waiting for tool approval on an explicit search", () => {
+    const tabs = [tab(0), { ...tab(1), toolApprovalScope: 5, toolApprovalPendingScope: 5 }, tab(2)]
+    const render = (tabs: TerminalTab[]) => act(() => root.render(<Harness tabs={tabs} />))
+    render(tabs)
+    readBuffer.mockReturnValue("match")
+    open()
+    setOutputMode()
+    filterProcessState("approval")
+    search("text")
+    expect(readBuffer).not.toHaveBeenCalled()
+    const check = dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!
+    act(() => check.click())
+    expect(readBuffer.mock.calls).toEqual([["terminal-1", "text", "en"]])
+    expect(results()).toHaveLength(1)
+    render(
+      tabs.map((entry) => (entry.id === "terminal-1" ? { ...entry, toolApprovalScope: 6 } : entry)),
+    )
+    expect(results()).toHaveLength(0)
+    expect(readBuffer).toHaveBeenCalledTimes(1)
+    expect(focus).not.toHaveBeenCalled()
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it.each([5, 6])(
+    "does not revive a checked approval result when the tab requests approval again (scope %i)",
+    (nextScope) => {
+      const render = (scope: number, pending: number | null) =>
+        act(() =>
+          root.render(
+            <Harness
+              tabs={[
+                tab(0),
+                {
+                  ...tab(1),
+                  toolApprovalScope: scope,
+                  toolApprovalPendingScope: pending,
+                },
+              ]}
+            />,
+          ),
+        )
+      render(5, 5)
+      readBuffer.mockReturnValue("match")
+      open()
+      setOutputMode()
+      filterProcessState("approval")
+      search("text")
+      const check = dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!
+      act(() => check.click())
+      expect(results()).toHaveLength(1)
+      readBuffer.mockReturnValue("none")
+      render(nextScope, null)
+      expect(results()).toHaveLength(0)
+      render(nextScope, nextScope)
+      expect(results()).toHaveLength(0)
+      expect(dialog()?.textContent).toContain(t("en", "terminalTabPickerOutputChanged"))
+      expect(readBuffer).toHaveBeenCalledTimes(1)
+      act(() => check.click())
+      expect(readBuffer).toHaveBeenCalledTimes(2)
+      expect(results()).toHaveLength(0)
+      expect(dialog()?.textContent).not.toContain(t("en", "terminalTabPickerOutputChanged"))
+      readBuffer.mockReturnValue("match")
+      act(() => check.click())
+      expect(results()).toHaveLength(1)
+      expect(readBuffer).toHaveBeenCalledTimes(3)
+      expect(focus).not.toHaveBeenCalled()
+      expect(effect).not.toHaveBeenCalled()
+    },
+  )
+
+  it("cancels a held Enter when an approval result is rebound to a different run", () => {
+    const render = (scope: number, label: string) =>
+      act(() =>
+        root.render(
+          <Harness
+            tabs={[
+              tab(0),
+              {
+                ...tab(1, label),
+                toolApprovalScope: scope,
+                toolApprovalPendingScope: scope,
+              },
+            ]}
+          />,
+        ),
+      )
+    render(5, "Run A")
+    open()
+    filterProcessState("approval")
+    expect(results()[0].querySelector("strong")?.textContent).toBe("Run A")
+    key(input(), "Enter", { code: "Enter" })
+    render(6, "Run B")
+    expect(results()[0].querySelector("strong")?.textContent).toBe("Run B")
+    releaseEnter(input(), { code: "Enter" })
+    expect(focus).not.toHaveBeenCalled()
+    expect(dialog()).not.toBeNull()
+    key(input(), "Enter", { code: "Enter" })
+    releaseEnter(input(), { code: "Enter" })
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it.each(["approval", "running"] as const)(
+    "replaces the result button at a run handoff only under the approval filter (%s)",
+    (filter) => {
+      const render = (scope: number, label: string) =>
+        act(() =>
+          root.render(
+            <Harness
+              tabs={[
+                tab(0),
+                {
+                  ...tab(1, label),
+                  toolApprovalScope: scope,
+                  toolApprovalPendingScope: scope,
+                },
+              ]}
+            />,
+          ),
+        )
+      render(5, "Run A")
+      open()
+      filterProcessState(filter)
+      search("Run")
+      const original = results()[0]
+      original.focus()
+      render(5, "Run A updated")
+      expect(results()[0]).toBe(original)
+      expect(document.activeElement).toBe(original)
+      render(6, "Run B")
+      const current = results()[0]
+      expect(current.querySelector("strong")?.textContent).toBe("Run B")
+      if (filter === "approval") {
+        expect(original.isConnected).toBe(false)
+        expect(current).not.toBe(original)
+        expect(document.activeElement).toBe(dialog())
+      } else {
+        expect(current).toBe(original)
+        expect(document.activeElement).toBe(current)
+      }
+      expect(focus).not.toHaveBeenCalled()
+      expect(effect).not.toHaveBeenCalled()
+      act(() => current.click())
+      expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
     },
   )
 

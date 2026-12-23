@@ -37,6 +37,8 @@ function observePickerEnter(view: Window, code: string) {
   heldPickerEnter.set(view, code)
 }
 
+type TabStateFilter = "all" | TerminalTab["status"] | "approval"
+
 interface TerminalTabPickerProps {
   tabs: TerminalTab[]
   tabsWithNewAnswers?: ReadonlySet<string>
@@ -73,18 +75,32 @@ export function TerminalTabPicker({
   const [outputChanged, setOutputChanged] = useState(false)
   const resultEnterRef = useRef<{ id: string; code: string; target: HTMLElement } | null>(null)
   const [onlyNewAnswers, setOnlyNewAnswers] = useState(false)
-  const [processState, setProcessState] = useState<"all" | TerminalTab["status"]>("all")
+  const [tabState, setTabState] = useState<TabStateFilter>("all")
   const onKeyDown = useModalFocus(panelRef, onClose)
   useLayoutEffect(() => inputRef.current?.focus({ preventScroll: true }), [])
 
   const outputMode = searchMode === "output"
   const scopedTabs = tabs.filter(
     (tab) =>
-      (processState === "all" || tab.status === processState) &&
+      (tabState === "approval"
+        ? isWaitingForToolApproval(tab)
+        : tabState === "all" || tab.status === tabState) &&
       (!onlyNewAnswers || tabsWithNewAnswers?.has(tab.id)),
   )
-  const outputScope = JSON.stringify([activeTabId, language, scopedTabs.map((tab) => tab.id)])
+  const outputScope = JSON.stringify([
+    activeTabId,
+    language,
+    // A terminal can keep its tab ID when OMP binds the next session.
+    scopedTabs.map((tab) => (tabState === "approval" ? [tab.id, tab.toolApprovalScope] : tab.id)),
+  ])
   const currentOutputResult = outputResult?.scope === outputScope ? outputResult : null
+  useLayoutEffect(() => {
+    if (tabState === "approval" && outputResult && outputResult.scope !== outputScope) {
+      // A cleared request can reappear in the same run. Never revive that old buffer check.
+      setOutputResult(null)
+      setOutputChanged(true)
+    }
+  }, [tabState, outputResult, outputScope])
   const needle = outputMode ? terminalOutputNeedle(query, language) : ""
   const normalizedQuery = query.trim().normalize("NFC").toLocaleLowerCase(language)
   const results = outputMode
@@ -262,14 +278,15 @@ export function TerminalTabPicker({
           <span>{t(language, "terminalTabPickerState")}</span>
           <select
             onChange={(event) => {
-              setProcessState(event.target.value as "all" | TerminalTab["status"])
+              setTabState(event.target.value as TabStateFilter)
               clearOutput()
             }}
-            value={processState}
+            value={tabState}
           >
             <option value="all">{t(language, "terminalTabPickerStateAll")}</option>
             <option value="running">{t(language, "terminalTabPickerStateRunning")}</option>
             <option value="exited">{t(language, "terminalTabPickerStateExited")}</option>
+            <option value="approval">{t(language, "sessionApprovalPending")}</option>
           </select>
         </label>
         {tabsWithNewAnswers && (
@@ -327,12 +344,12 @@ export function TerminalTabPicker({
           {!outputMode && results.length === 0 && (
             <div className="terminal-tab-picker-empty">
               <p>{t(language, "terminalTabPickerEmpty")}</p>
-              {tabs.length > 0 && (normalizedQuery || processState !== "all" || onlyNewAnswers) && (
+              {tabs.length > 0 && (normalizedQuery || tabState !== "all" || onlyNewAnswers) && (
                 <button
                   className="button secondary"
                   onClick={() => {
                     setQuery("")
-                    setProcessState("all")
+                    setTabState("all")
                     setOnlyNewAnswers(false)
                     inputRef.current?.focus({ preventScroll: true })
                   }}
@@ -361,7 +378,9 @@ export function TerminalTabPicker({
               <button
                 aria-current={tab.id === activeTabId ? "true" : undefined}
                 className="terminal-tab-picker-result"
-                key={tab.id}
+                key={
+                  tabState === "approval" ? JSON.stringify([tab.id, tab.toolApprovalScope]) : tab.id
+                }
                 onClick={() => {
                   // A pointer press may already have blurred the search field, not released Enter.
                   if (heldPickerEnter.has(window)) {
