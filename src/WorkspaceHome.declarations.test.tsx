@@ -186,3 +186,82 @@ it.each(["en", "ru", "zh"] as const)(
     expect(launch).toHaveBeenCalledExactlyOnceWith()
   },
 )
+
+it.each([
+  ["swapped model and effort", fields("low", "p/model")],
+  ["unknown effort", fields("p/model", "not-a-level")],
+  ["empty list member", fields("p/a,,p/b", "high")],
+  ["undefined", undefined],
+  ["bare array", []],
+  ["missing field", { modelSelector: { state: "unset" } }],
+  ["null field", { modelSelector: null, defaultThinkingLevel: { state: "unset" } }],
+  [
+    "unknown field tag",
+    { modelSelector: { state: "unknown" }, defaultThinkingLevel: { state: "unset" } },
+  ],
+  [
+    "missing literal",
+    { modelSelector: { state: "literal" }, defaultThinkingLevel: { state: "unset" } },
+  ],
+  [
+    "object literal",
+    {
+      modelSelector: { state: "literal", value: { raw: "never show" } },
+      defaultThinkingLevel: { state: "unset" },
+    },
+  ],
+  [
+    "ambiguous unset",
+    {
+      modelSelector: { state: "unset", value: "never show" },
+      defaultThinkingLevel: { state: "unset" },
+    },
+  ],
+  [
+    "oversized literal",
+    {
+      modelSelector: { state: "literal", value: "p/" + "a".repeat(256) },
+      defaultThinkingLevel: { state: "unset" },
+    },
+  ],
+  [
+    "control character",
+    {
+      modelSelector: { state: "literal", value: "p/never\nshow" },
+      defaultThinkingLevel: { state: "unset" },
+    },
+  ],
+] as const)("keeps ordinary New usable after a malformed preview reply (%s)", async (_, reply) => {
+  read.mockResolvedValueOnce(fields("old/model", "medium")).mockResolvedValueOnce(reply)
+  await act(async () => root.render(home("one")))
+  expect(preview()).toContain("old/model")
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"))
+  })
+  expect(preview()).toContain("Could not verify")
+  expect(preview()).not.toMatch(/Read from|No project file|Not set|old\/model|never show|medium/)
+  expect(launch).not.toHaveBeenCalled()
+  act(() => container.querySelector<HTMLButtonElement>(".workspace-new")!.click())
+  expect(launch).toHaveBeenCalledExactlyOnceWith()
+})
+
+it("accepts every declared effort and preserves Rust-supported selector spellings literally", async () => {
+  const examples = [
+    ["  *  ", "minimal"],
+    ["@custom_1.keep-this", "low"],
+    ["ABC/Ab_C.D-E:High", "medium"],
+    ["  @slow, p/family/sub:low , *  ", "high"],
+    ["p/a,p/b", "xhigh"],
+    ["p/" + "a".repeat(254), "max"],
+    ["provider-1/nested/model:literal", "persistent"],
+    ["@default", "auto"],
+  ]
+  for (const [selector, level] of examples) {
+    read.mockResolvedValueOnce(fields(selector, level))
+    await act(async () => root.render(home(level)))
+    expect(preview()).toContain("Read from")
+    expect(preview()).toContain(selector)
+    expect(preview()).toContain(level)
+  }
+  expect(launch).not.toHaveBeenCalled()
+})

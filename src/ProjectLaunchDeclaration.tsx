@@ -4,6 +4,52 @@ import { t, type Lang } from "./i18n"
 
 type Fields = Awaited<ReturnType<typeof readProjectLaunchDeclaration>>
 
+// Wire spelling from project_instructions.rs; never resolve a role, list or suffix.
+const modelMember =
+  /^(?:\*|@[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:-]*)+)$/u
+const previewLevels = new Set([
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "persistent",
+  "auto",
+])
+
+// TypeScript does not validate IPC replies. Only a literal null means "file missing".
+function isField(
+  value: unknown,
+  accepts: (literal: string) => boolean,
+): value is ProjectDeclarationField {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !("state" in value))
+    return false
+  if (value.state === "unset" || value.state === "unsupported") return !("value" in value)
+  return (
+    value.state === "literal" &&
+    "value" in value &&
+    typeof value.value === "string" &&
+    value.value.length <= 256 &&
+    !/[^ -~]/u.test(value.value) &&
+    accepts(value.value)
+  )
+}
+
+function isReply(value: unknown): value is Fields {
+  return (
+    value === null ||
+    (typeof value === "object" &&
+      !Array.isArray(value) &&
+      "modelSelector" in value &&
+      "defaultThinkingLevel" in value &&
+      isField(value.modelSelector, (s) =>
+        s.split(",").every((member) => modelMember.test(member.trim())),
+      ) &&
+      isField(value.defaultThinkingLevel, (s) => previewLevels.has(s)))
+  )
+}
+
 // WorkspaceHome keys this by both registered path and key: A → B → A gets a
 // new request lifetime. A refocus also invalidates the previously read snapshot.
 export function ProjectLaunchDeclaration({
@@ -25,7 +71,7 @@ export function ProjectLaunchDeclaration({
       setFields("loading")
       void readProjectLaunchDeclaration(path, workspaceKey).then(
         (result) => {
-          if (seq === current) setFields(result)
+          if (seq === current) setFields(isReply(result) ? result : "unavailable")
         },
         () => {
           if (seq === current) setFields("unavailable")
