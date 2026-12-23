@@ -7364,6 +7364,18 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   gap: 8px;
 }
 
+.transcript-part-jump,
+.transcript-part-jump label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.transcript-part-jump input {
+  width: 9ch;
+}
+
 .transcript-page-controls button[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;

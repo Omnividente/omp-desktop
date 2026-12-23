@@ -152,7 +152,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - A closing code fence can end with spaces or tabs. “Copy block” keeps the code’s indentation and final line break, but excludes the fence and any following paragraph. You can still search the paragraph or use “Copy Markdown” to copy the original message.
 
-- In a large saved transcript, **Browse in parts** opens a section near the omitted middle. Earlier and Later read 1 MiB blocks with bounded boundary lookahead and display only plain-text questions and answers. Unreadable and oversized records are disclosed; the limited view does not run search, Desktop copy/export actions, or OMP. If the file changes between parts, return to the overview and refresh it. No session files are edited.
+- In a large saved transcript, **Browse in parts** opens a section near the omitted middle. Earlier and Later read 1 MiB blocks with bounded boundary lookahead and display only plain-text questions and answers. To return directly to a distant part, enter its number and choose **Go to part**. Only the requested part is read; typing a number does not load it. Unreadable and oversized records are disclosed; the limited view does not run search, Desktop copy/export actions, or OMP. If the file changes between parts, return to the overview and refresh it. No session files are edited.
 
 - **Wrap code lines** makes long code lines fit the formatted transcript. It is off when the reader opens, and never alters source Markdown or copied text. Switching it keeps the visible active search match, or the reading message if the match is out of view.
 
