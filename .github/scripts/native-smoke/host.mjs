@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile, readdir, readlink, realpath } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export const windows = process.platform === 'win32'
@@ -48,8 +48,10 @@ async function request(url, method = 'GET', body) {
 }
 
 // Only a successful query with zero listeners may retry. Never log shell output.
-export function probeWindowsListener(pid, port, shell = ps) {
+export function probeWindowsListener(pid, port, shell = ps, expectedExecutable) {
   requireThat(Number.isSafeInteger(pid) && pid > 0 && Number.isInteger(port) && port > 0 && port <= 65535, 'webview-probe-input')
+  const bindPath = expectedExecutable === undefined ? '' :
+    `if ($p.ExecutablePath -ine ${windowsExecutableLiteral(expectedExecutable)}) { return 'webview-browser-path' }`
   let verdict
   try {
     verdict = shell(`
@@ -62,6 +64,7 @@ export function probeWindowsListener(pid, port, shell = ps) {
           $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$r.OwningProcess)
           if (!$p) { return 'webview-browser-missing' }
           if ($p.Name -ine 'msedgewebview2.exe') { return 'webview-browser-name' }
+          ${bindPath}
           for ($i=0; $p -and $p.ProcessId -ne ${pid} -and $i -lt 12; $i++) {
             $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId)
           }
@@ -77,9 +80,15 @@ export function probeWindowsListener(pid, port, shell = ps) {
   }
   if (verdict === 'owned') return true
   if (verdict === 'pending') return false
-  if (['webview-listener-address', 'webview-browser-missing', 'webview-browser-name',
+  if (['webview-listener-address', 'webview-browser-missing', 'webview-browser-name', 'webview-browser-path',
     'webview-listener-ancestry', 'webview-probe-query'].includes(verdict)) throw new Error(verdict)
   throw new Error('webview-probe-result')
+}
+
+function windowsExecutableLiteral(path) {
+  requireThat(typeof path === 'string' && win32.isAbsolute(path) &&
+    win32.basename(path).toLowerCase() === 'msedgewebview2.exe' && !/[\r\n\0]/.test(path), 'webview-probe-input')
+  return "'" + path.replaceAll("'", "''") + "'"
 }
 
 // A failed taskkill must not replace the attach diagnosis with its command line.
@@ -88,10 +97,10 @@ export async function failWindowsAttach(error, stop) {
   throw error
 }
 
-async function attachWindows(app, port, base, stop) {
+async function attachWindows(app, port, base, stop, expectedExecutable) {
   await until('webview-listener', () => {
     requireThat(app.exitCode === null, 'desktop-exit')
-    return probeWindowsListener(app.pid, port)
+    return probeWindowsListener(app.pid, port, ps, expectedExecutable)
   }, 45000)
   const page = await until('webview-page', async () => {
     const targets = (await request(base + '/json/list')).filter(t => t.type === 'page' &&
@@ -150,7 +159,7 @@ async function attachWindows(app, port, base, stop) {
     text: text => send('Input.insertText', { text }),
     async key(chord) {
       const key = chord === 'Control+Shift+F6' ? 'F6' : chord
-      const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
+      const vk = { Home: 36, End: 35, Enter: 13, Escape: 27, ArrowDown: 40, F6: 117 }[key]
       requireThat(vk, 'unsupported-key')
       for (const type of ['keyDown', 'keyUp']) {
         await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: vk,
@@ -215,7 +224,7 @@ async function attachLinux(driver, port, base, exe, stop) {
       else await post(await element('document.activeElement') + '/value', { text })
     },
     key(key) {
-      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
+      const chord = { Home:'Home', End:'End', Enter: 'Return', Escape: 'Escape', ArrowDown: 'Down', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
       requireThat(chord, 'unsupported-key')
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       x('key', chord)
@@ -234,12 +243,17 @@ async function attachLinux(driver, port, base, exe, stop) {
   }
 }
 
-export async function launch(root, env, exe) {
+export async function launch(root, env, exe, expectedExecutable) {
+  if (expectedExecutable !== undefined) {
+    requireThat(windows && await realpath(expectedExecutable) === expectedExecutable, 'webview-probe-input')
+    windowsExecutableLiteral(expectedExecutable)
+  }
   const port = await freePort()
   const base = `http://127.0.0.1:${port}`
   const child = spawn(windows ? exe : '/usr/bin/WebKitWebDriver', windows ? [] : ['--host=127.0.0.1', `--port=${port}`], {
     cwd: root, stdio: 'ignore', detached: !windows,
     env: windows ? { ...env, WEBVIEW2_USER_DATA_FOLDER: join(root, 'wv-data'),
+      ...(expectedExecutable !== undefined && { WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: dirname(expectedExecutable) }),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--disable-background-networking --disable-component-update --force-device-scale-factor=1 --remote-debugging-port=${port}`
     } : { ...env, TAURI_AUTOMATION: 'true', TAURI_WEBVIEW_AUTOMATION: 'true' },
   })
@@ -256,7 +270,7 @@ export async function launch(root, env, exe) {
     }
   }
   try {
-    const host = windows ? await attachWindows(child, port, base, stop) : await attachLinux(child, port, base, exe, stop)
+    const host = windows ? await attachWindows(child, port, base, stop, expectedExecutable) : await attachLinux(child, port, base, exe, stop)
     return { ...host, async stop() {
       await stop()
       if (!windows) await until('desktop-shutdown', async () => {
