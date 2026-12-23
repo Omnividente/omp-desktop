@@ -7,9 +7,15 @@ import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
 import { geometry } from './visual/regions.mjs'
+import { makeFixture, before, exercise } from './project-path.mjs'
+const productPin='f06a1667c93f5552521b12fa0318b238465886cd', treePin='f1b5fda5b44c14e091c04b20fd4d14980b767f97', branchPin='dot/proof-project-path-win-r4-base', pairReady=true
 
 const env = { ...process.env }
-const local = process.argv[2] === '--local-linux'
+const local = false
+const onlyPath = process.argv.length === 3 && process.argv[2] === '--project-path'
+requireThat(onlyPath,'path-probe-admission')
+const hostedOs = windows ? env.RUNNER_OS === 'Windows' : process.platform === 'linux' &&
+  env.RUNNER_OS === 'Linux' && /^:\d+$/.test(env.DISPLAY)
 if (local) {
   requireThat(!env.GITHUB_ACTIONS && process.platform === 'linux' && /^:\d+$/.test(env.DISPLAY) &&
     env.OMP_DEV_RUN_DIR && await realpath(env.OMP_DEV_RUN_DIR) === process.cwd(), 'local-sandbox')
@@ -19,6 +25,15 @@ if (local) {
   env.SOURCE_SHA = execFileSync('git', ['-C', 'product', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
   await mkdir('native-evidence')
   await mkdir('native-diagnostics')
+} else if (onlyPath) {
+  requireThat(pairReady && env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.RUNNER_ARCH === 'X64' && env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' &&
+    env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_REF === `refs/heads/${branchPin}` && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? '') &&
+    env.SOURCE_SHA === productPin && env.SCENARIO === 'ProjectPath' && windows && hostedOs &&
+    (!windows || env.NATIVE_PATH_WV2), 'path-probe-admission')
+  const git = ref => execFileSync('git', ['-C', 'product', 'rev-parse', ref], { encoding: 'utf8' }).trim()
+  requireThat(git('HEAD') === productPin && git('HEAD^{tree}') === treePin, 'path-probe-product')
 } else {
   requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
@@ -35,13 +50,16 @@ const diagnostics = join(temp, 'native-diagnostics', 'steps.json')
 const targetDir = local ? env.CARGO_TARGET_DIR : 'product/src-tauri/target'
 const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' : 'omp-desktop'))
 const receiver = await realpath(join(temp, windows ? 'receiver.exe' : 'receiver'))
+const expectedWebView2 = onlyPath && windows ? await realpath(env.NATIVE_PATH_WV2) : undefined
+if (expectedWebView2 !== undefined) requireThat(expectedWebView2.toLowerCase() === env.NATIVE_PATH_WV2.toLowerCase(), 'path-probe-webview-pin')
 const result = {
   ...identity(env, local), status: 'running', scenarios: {}, screenshots: [],
   terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
+  ...(onlyPath && { sourceTree: treePin }),
 }
 const started = Date.now()
 const steps = []
-let current, host, settings, appEnv, sessionName
+let current, host, settings, appEnv, sessionName, fixture, baseline
 
 function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
@@ -76,6 +94,7 @@ async function seed() {
     HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost',
     OMP_OFFLINE: '1', NO_UPDATE_NOTIFIER: '1',
   }
+  if (onlyPath) appEnv.NATIVE_CLOCK_593 = '1'
   let config = file('config')
   if (windows) {
     // Tauri uses Known Folders, not necessarily APPDATA overrides. Fail closed on
@@ -95,9 +114,8 @@ async function seed() {
   await mkdir(folder, { mode: 0o700 })
   settings = join(folder, 'settings.json')
   const workspace = file('workspace')
-  await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
-    lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
-    desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
+  fixture = await makeFixture(root,receiver)
+  await writeFile(settings,JSON.stringify(fixture.seeded),{flag:'wx',mode:0o600})
   for (const [title, text] of [
     ['Cobalt report', '## Native report\n\n```js\n' + codeBlock + '```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
     ['Amber notes', 'Unrelated saved text'],
@@ -126,9 +144,15 @@ const active = '.terminal-pane.is-active'
 const focused = `document.hasFocus() && document.activeElement === ${query(active + ' .xterm-helper-textarea')}`
 
 async function open() {
-  host = await launch(root, appEnv, exe)
+  host = await launch(root, appEnv, exe, expectedWebView2)
   result.engine = host.engine
+  if (expectedWebView2 !== undefined) result.webview2ExecutableBoundToEffectiveRule = true
   result.version = host.version
+  if (onlyPath) {
+    await wait('synthetic-surface', `(document.title==='OMP Desktop'||document.title.endsWith(' — OMP Desktop')) &&
+      ${visible('.project-search input')} && ${visible('.runtime-pill.is-ready')}`)
+    return
+  }
   await wait('synthetic-surface', `document.title === 'OMP Desktop' && ${visible(target)} && ${visible(other)} && ${visible('.runtime-pill.is-ready')}`)
 }
 
@@ -347,8 +371,21 @@ const deadline = local ? undefined : setTimeout(() => {
 try {
   record('fixture')
   await seed()
+  if (onlyPath) {
+    baseline = await before(root,settings,fixture)
+    requireThat(execFileSync(receiver,['--version'],{cwd:root,env:appEnv,encoding:'utf8',timeout:3000,
+      stdio:['ignore','pipe','ignore']}).trim()==='19.8.11','path-probe-receiver')
+    record('path-probe-preflight')
+  }
   record('launch')
   await open()
+  if (onlyPath) {
+    current = 'ProjectPath'
+    result.scenarios.ProjectPath = {status:'running'}
+    result.scenarios.ProjectPath = await exercise({getHost:()=>host,stop:async()=>{await host.stop();host=undefined},open,
+      root,exe,settings,f:fixture,b:baseline,mode:'base',record})
+
+  }
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
     await run('Sessions', sessions)
@@ -375,14 +412,14 @@ try {
     await run('Terminal', terminal)
   }
   requireThat(!result.failure, 'smoke-timeout')
-  requireThat(completeScenarios(result, steps), 'scenario-contract')
+  requireThat(onlyPath ? result.scenarios.ProjectPath?.status === 'passed' : completeScenarios(result, steps), 'scenario-contract')
   result.status = 'passed'
 } catch (error) {
   result.status = 'failed'
   if (current) result.scenarios[current].status = 'failed'
-  result.failure ??= failureCode(error.message)
+  result.failure ??= onlyPath && (error.message === 'webview-browser-path' || /^path-probe-[a-z0-9-]{1,48}$/.test(error.message)) ? error.message : failureCode(error.message)
   // Retain only file/line coordinates from our own witness, never native command arguments.
-  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/)
+  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report|project-path)\.mjs:(\d+):\d+/)
   steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
   if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
   process.exitCode = 1
