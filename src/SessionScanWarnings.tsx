@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react"
+import { useId, useLayoutEffect, useRef, useState } from "react"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { SessionScanWarning } from "./types"
@@ -9,22 +9,24 @@ function keepFocusOnRemoval(node: HTMLElement | null) {
   if (!node) return
   return () => {
     if (!node.contains(document.activeElement)) return
-    if (node instanceof HTMLDetailsElement) {
+    if (node.matches(".app-session-warnings")) {
       node.closest(".app-shell")?.querySelector<HTMLElement>("#workspace-main")?.focus()
       return
     }
-    const details = node.closest("details")
+    const group = node.closest(".app-session-warnings")
     const path = node.closest("li")?.querySelector("strong")?.textContent
     // Wait for this commit's removals: another report may still offer the same
     // reveal action. Do not steal focus if it moved elsewhere in the meantime.
     queueMicrotask(() => {
-      if (!details?.isConnected || document.activeElement !== document.body) return
-      const samePath = details.open
-        ? Array.from(details.querySelectorAll("li")).find(
-            (row) => row.querySelector("strong")?.textContent === path,
-          )
-        : undefined
-      const next = samePath?.querySelector("button") ?? details.querySelector("summary")
+      if (!group?.isConnected || document.activeElement !== document.body) return
+      const trigger = group.querySelector<HTMLButtonElement>(".app-warning-toggle")
+      const samePath =
+        trigger?.getAttribute("aria-expanded") === "true"
+          ? Array.from(group.querySelectorAll("li")).find(
+              (row) => row.querySelector("strong")?.textContent === path,
+            )
+          : undefined
+      const next = samePath?.querySelector("button") ?? trigger
       next?.focus()
     })
   }
@@ -44,21 +46,24 @@ export function SessionScanWarnings({
   onReveal: (path: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
-  const summary = useRef<HTMLElement>(null)
+  const id = useId()
+  const regionId = `${id}-content`
+  const triggerId = `${id}-toggle`
+  const trigger = useRef<HTMLButtonElement>(null)
   const previousWarnings = useRef(warnings)
   useLayoutEffect(() => {
     const previous = previousWarnings.current
     previousWarnings.current = warnings
-    const details = summary.current?.closest("details")
+    const group = trigger.current?.closest(".app-session-warnings")
     const action = document.activeElement
     if (
-      !details?.open ||
+      trigger.current?.getAttribute("aria-expanded") !== "true" ||
       !(action instanceof HTMLButtonElement) ||
-      !details.contains(action) ||
+      !group?.contains(action) ||
       !action.closest("li")
     )
       return
-    const viewport = details.closest(".app-notices")?.getBoundingClientRect()
+    const viewport = group.closest(".app-notices")?.getBoundingClientRect()
     if (!viewport) return
     const row = action.getBoundingClientRect()
     if (row.top >= viewport.top && row.bottom <= viewport.bottom) return
@@ -83,49 +88,70 @@ export function SessionScanWarnings({
     return `${path}-${occurrence}`
   }
   return (
-    <details
+    <div
       className="transcript-truncated app-notice app-session-warnings"
       ref={keepFocusOnRemoval}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      role="group"
+      aria-labelledby={triggerId}
     >
-      <summary ref={summary}>
+      <button
+        aria-controls={regionId}
+        aria-expanded={expanded}
+        className="app-warning-toggle"
+        id={triggerId}
+        onClick={(event) => {
+          event.currentTarget.focus()
+          setExpanded((value) => !value)
+        }}
+        ref={trigger}
+        type="button"
+      >
+        <span aria-hidden="true" className="app-warning-marker" />
         {t(lang, "sessionScanWarnings").replace("{count}", String(warnings.length))}
-      </summary>
-      {expanded && (
-        <>
-          <div className="app-warning-actions">
-            <span>{t(lang, "sessionScanWarningsHelp")}</span>
-            <button
-              className="button secondary"
-              aria-disabled={refreshing || undefined}
-              onClick={() => {
-                if (!refreshing) onRetry()
-              }}
-              type="button"
-            >
-              <Icon name="refresh" size={14} /> {t(lang, "retry")}
-            </button>
-          </div>
-          <ul>
-            {warnings.map((warning) => (
-              <li key={rowKey(warning.path)}>
-                <div className="app-notice-text">
-                  <strong>{warning.path}</strong>
-                  <span>{warning.message}</span>
-                </div>
-                <button
-                  className="button secondary"
-                  onClick={() => onReveal(warning.path)}
-                  ref={keepFocusOnRemoval}
-                  type="button"
-                >
-                  <Icon name="folderOpen" size={14} /> {t(lang, "showInExplorer")}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </details>
+      </button>
+      <div id={regionId} hidden={!expanded}>
+        {expanded && (
+          <>
+            <div className="app-warning-actions">
+              <span>{t(lang, "sessionScanWarningsHelp")}</span>
+              <button
+                className="button secondary"
+                aria-disabled={refreshing || undefined}
+                onClick={() => {
+                  if (!refreshing) onRetry()
+                }}
+                type="button"
+              >
+                <Icon name="refresh" size={14} /> {t(lang, "retry")}
+              </button>
+            </div>
+            <ul role="list">
+              {warnings.map((warning, index) => {
+                const pathId = `${regionId}-path-${index}`
+                const messageId = `${regionId}-message-${index}`
+                const description = `${pathId} ${messageId}`
+                return (
+                  <li key={rowKey(warning.path)} role="listitem" aria-labelledby={description}>
+                    <div className="app-notice-text">
+                      <strong id={pathId}>{warning.path}</strong>
+                      <span id={messageId}>{warning.message}</span>
+                    </div>
+                    <button
+                      className="button secondary"
+                      aria-describedby={description}
+                      onClick={() => onReveal(warning.path)}
+                      ref={keepFocusOnRemoval}
+                      type="button"
+                    >
+                      <Icon name="folderOpen" size={14} /> {t(lang, "showInExplorer")}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </>
+        )}
+      </div>
+    </div>
   )
 }

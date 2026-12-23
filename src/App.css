@@ -201,8 +201,25 @@ button:disabled,
   display: block;
 }
 
-.app-session-warnings summary {
+.app-warning-toggle {
+  display: block;
+  width: 100%;
+  padding: 0;
+  background: transparent;
   cursor: pointer;
+  text-align: start;
+  line-height: inherit;
+}
+
+.app-warning-marker {
+  display: inline-block;
+  margin-inline-end: 0.45em;
+  border-block: 0.38em solid transparent;
+  border-inline-start: 0.65em solid currentColor;
+}
+
+.app-warning-toggle[aria-expanded="true"] .app-warning-marker {
+  transform: rotate(90deg);
 }
 
 .app-session-warnings ul {

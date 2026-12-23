@@ -422,15 +422,59 @@ async function workspaceBackend(initial: BootstrapPayload) {
 
 describe("App lifecycle serialization", () => {
   async function toggleScanWarnings() {
-    const details = element<HTMLDetailsElement>(".app-session-warnings")
-    await act(async () => {
-      const toggled = new Promise((resolve) =>
-        details.addEventListener("toggle", resolve, { once: true }),
-      )
-      details.querySelector("summary")!.click()
-      await toggled
-    })
+    await act(async () => element<HTMLButtonElement>(".app-warning-toggle").click())
   }
+
+  it("exposes a native disclosure and the complete named list only when expanded", async () => {
+    const warnings = [
+      { path: "A & B.jsonl", message: "Missing session header" },
+      { path: "A & B.jsonl", message: "Cannot read file" },
+      { path: "C.jsonl", message: "Unexpected record" },
+    ]
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessionWarnings: warnings })
+    await act(async () => root.render(<App />))
+    const group = element<HTMLElement>(".app-session-warnings")
+    const toggle = group.querySelector<HTMLButtonElement>("button")!
+    expect(toggle).not.toBeNull()
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(group.getAttribute("role")).toBe("group")
+    expect(group.getAttribute("aria-labelledby")).toBe(toggle.id)
+    const panel = document.getElementById(toggle.getAttribute("aria-controls")!)!
+    expect(group.contains(panel)).toBe(true)
+    expect(panel.hidden).toBe(true)
+    expect(panel.childElementCount).toBe(0)
+    await toggleScanWarnings()
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(panel.hidden).toBe(false)
+    const list = panel.querySelector('[role="list"]')!
+    expect(list).not.toBeNull()
+    const rows = [...list.querySelectorAll('[role="listitem"]')]
+    expect(rows).toHaveLength(3)
+    const names = new Set<string>()
+    for (const [index, row] of rows.entries()) {
+      const ids = row.getAttribute("aria-labelledby")!.split(" ")
+      expect(ids).toHaveLength(2)
+      const action = row.querySelector("button")!
+      expect(action.getAttribute("aria-describedby")).toBe(ids.join(" "))
+      for (const [id, value] of ids.map((id, i) => [
+        id,
+        [warnings[index].path, warnings[index].message][i],
+      ])) {
+        const node = document.getElementById(id)!
+        expect(row.contains(node)).toBe(true)
+        expect(node.textContent).toBe(value)
+        expect(names.has(id)).toBe(false)
+        names.add(id)
+      }
+    }
+    rows[2].querySelector("button")!.focus()
+    await toggleScanWarnings()
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(panel.hidden).toBe(true)
+    expect(panel.childElementCount).toBe(0)
+    expect(document.activeElement).toBe(toggle)
+    expect(api.bootstrap).toHaveBeenCalledTimes(1)
+  })
 
   it("keeps a moved focused warning visible without scrolling for other controls or unchanged scans", async () => {
     const scan = (paths: string[]) => ({
@@ -484,14 +528,14 @@ describe("App lifecycle serialization", () => {
     let snapshot = scan(["old.jsonl"])
     vi.mocked(api.bootstrap).mockImplementation(async () => snapshot)
     await act(async () => root.render(<App />))
-    const summary = element<HTMLElement>(".app-session-warnings summary")
-    const details = summary.closest("details")!
+    const summary = element<HTMLButtonElement>(".app-warning-toggle")
+    const details = summary.closest(".app-session-warnings")!
     expect(summary.textContent).toBe("Часть истории недоступна: 1")
-    expect(details.querySelector("ul, button")).toBeNull()
+    expect(details.querySelector("ul, .app-warning-actions, li button")).toBeNull()
 
     snapshot = scan(["first.jsonl", "last.jsonl"])
     await act(async () => element('button[title="Обновить список"]').click())
-    expect(details.querySelector("li, button")).toBeNull()
+    expect(details.querySelector("li, .app-warning-actions, li button")).toBeNull()
     expect(summary.textContent).toBe("Часть истории недоступна: 2")
     summary.focus()
     await toggleScanWarnings()
@@ -540,7 +584,7 @@ describe("App lifecycle serialization", () => {
     expect(api.bootstrap).toHaveBeenCalledTimes(5)
     snapshot = scan(["updated.jsonl"])
     await act(async () => pending.resolve(snapshot))
-    expect(details.open).toBe(true)
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
     expect(document.activeElement).toBe(retry)
     expect(details.querySelector("li span")?.textContent).toBe("Unreadable: updated.jsonl")
     expect(details.textContent).not.toContain("last.jsonl")
@@ -550,7 +594,7 @@ describe("App lifecycle serialization", () => {
     expect(document.activeElement).toBe(summary)
     expect(details.querySelector("li strong")?.textContent).toBe("replacement.jsonl")
     await toggleScanWarnings()
-    expect(details.querySelector("li, button")).toBeNull()
+    expect(details.querySelector("li, .app-warning-actions, li button")).toBeNull()
     await toggleScanWarnings()
     expect(details.querySelectorAll("li")).toHaveLength(1)
     expect(api.bootstrap).toHaveBeenCalledTimes(6)
@@ -566,7 +610,7 @@ describe("App lifecycle serialization", () => {
     expect(document.activeElement).toBe(element("#workspace-main"))
     snapshot = scan(["new.jsonl"])
     await act(async () => element('button[title="Обновить список"]').click())
-    expect(element<HTMLDetailsElement>(".app-session-warnings").open).toBe(false)
+    expect(element(".app-warning-toggle").getAttribute("aria-expanded")).toBe("false")
     expect(container.querySelector(".app-session-warnings li")).toBeNull()
   })
 
@@ -648,13 +692,13 @@ describe("App lifecycle serialization", () => {
     }
     if (mode === "authoritative-missing") {
       snapshot = { ...complete, sessions: [latest], sessionWarnings: [] }
-      await act(async () => element<HTMLButtonElement>(".app-session-warnings button").click())
+      await act(async () => element<HTMLButtonElement>(".app-warning-actions button").click())
       expect(container.querySelector(".app-session-warnings")).toBeNull()
       expect(container.querySelector(".session-item.is-selected")).toBeNull()
     }
     snapshot = complete
     if (mode === "authoritative-missing") await externalRefresh()
-    else await act(async () => element<HTMLButtonElement>(".app-session-warnings button").click())
+    else await act(async () => element<HTMLButtonElement>(".app-warning-actions button").click())
     expect(container.querySelector(".app-session-warnings")).toBeNull()
     expect(api.startTerminal).not.toHaveBeenCalled()
     if (mode === "authoritative-missing" || mode === "project-override") {
