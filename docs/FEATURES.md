@@ -47,7 +47,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Discovery and metadata
 
-- Automatic discovery of standard OMP JSONL sessions. Unreadable files and unrecognized headers appear in a separate warning with paths and a retry action; other sessions remain available.
+- Automatic discovery of standard OMP JSONL sessions. If files or headers could not be read, a collapsed warning shows how many. Expand it to see every reported path and error from the last scan without rereading files. Use Retry to run the scan again; other sessions remain available.
 - **Project instructions** previews the selected added project's local `AGENTS.md`, `CLAUDE.md`, `.omp/AGENTS.md` and `.omp/RULES.md` as plain text, up to 64 KiB per UTF-8 file. It does not show the effective OMP prompt, follow references, open links, change settings, or start a session. Missing, unreadable and oversized files are distinguished.
 
 - A scan warning does not dismiss an open reader whose history is absent from the result. Removal is reconciled on the next warning-free scan, even when the warning concerns another file; loaded text is not reread automatically.

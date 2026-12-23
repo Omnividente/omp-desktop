@@ -107,7 +107,8 @@ button {
   outline-offset: 2px;
 }
 
-button:disabled {
+button:disabled,
+.app-warning-actions button[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.48;
 }

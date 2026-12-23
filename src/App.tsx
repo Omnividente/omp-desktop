@@ -72,6 +72,7 @@ import {
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
+import { SessionScanWarnings } from "./SessionScanWarnings"
 import { SessionCopyModal } from "./SessionCopyModal"
 import { DesktopNavigation, type NavigationDestination } from "./DesktopNavigation"
 import { FileReferenceDialog } from "./FileReferenceDialog"
@@ -5049,42 +5050,13 @@ function App() {
           </div>
         )}
         {payload.sessionWarnings.length > 0 && (
-          <details className="transcript-truncated app-notice app-session-warnings">
-            <summary>
-              {t(lang, "sessionScanWarnings").replace(
-                "{count}",
-                String(payload.sessionWarnings.length),
-              )}
-            </summary>
-            <div className="app-warning-actions">
-              <span>{t(lang, "sessionScanWarningsHelp")}</span>
-              <button
-                className="button secondary"
-                disabled={refreshing}
-                onClick={() => void refresh()}
-                type="button"
-              >
-                <Icon name="refresh" size={14} /> {t(lang, "retry")}
-              </button>
-            </div>
-            <ul>
-              {payload.sessionWarnings.map((warning, index) => (
-                <li key={`${warning.path}-${index}`}>
-                  <div className="app-notice-text">
-                    <strong>{warning.path}</strong>
-                    <span>{warning.message}</span>
-                  </div>
-                  <button
-                    className="button secondary"
-                    onClick={() => reveal(warning.path)}
-                    type="button"
-                  >
-                    <Icon name="folderOpen" size={14} /> {t(lang, "showInExplorer")}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </details>
+          <SessionScanWarnings
+            lang={lang}
+            warnings={payload.sessionWarnings}
+            refreshing={refreshing}
+            onRetry={refresh}
+            onReveal={reveal}
+          />
         )}
       </div>
 

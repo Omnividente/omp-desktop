@@ -421,6 +421,155 @@ async function workspaceBackend(initial: BootstrapPayload) {
 }
 
 describe("App lifecycle serialization", () => {
+  async function toggleScanWarnings() {
+    const details = element<HTMLDetailsElement>(".app-session-warnings")
+    await act(async () => {
+      const toggled = new Promise((resolve) =>
+        details.addEventListener("toggle", resolve, { once: true }),
+      )
+      details.querySelector("summary")!.click()
+      await toggled
+    })
+  }
+
+  it("keeps a moved focused warning visible without scrolling for other controls or unchanged scans", async () => {
+    const scan = (paths: string[]) => ({
+      ...bootstrap,
+      sessionWarnings: paths.map((path) => ({ path, message: "Unreadable" })),
+    })
+    let snapshot = scan(["a", "b", "c"])
+    vi.mocked(api.bootstrap).mockImplementation(async () => snapshot)
+    await act(async () => root.render(<App />))
+    await toggleScanWarnings()
+    const active = element<HTMLButtonElement>(".app-session-warnings li:nth-child(2) button")
+    const pane = element<HTMLElement>(".app-notices")
+    const bounds = (top: number, bottom: number) => new DOMRect(0, top, 300, bottom - top)
+    vi.spyOn(pane, "getBoundingClientRect").mockImplementation(() => bounds(0, 100))
+    const rect = vi
+      .spyOn(active, "getBoundingClientRect")
+      .mockImplementation(() => bounds(200, 230))
+    const scroll = vi.fn()
+    active.scrollIntoView = scroll
+    const refresh = async (paths: string[]) => {
+      snapshot = scan(paths)
+      await act(async () => element('button[title="Обновить список"]').click())
+    }
+    active.focus()
+    await refresh(["c", "a", "b"])
+    expect(document.activeElement).toBe(active)
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "nearest", inline: "nearest" })
+    scroll.mockClear()
+    await refresh(["c", "a", "b"])
+    expect(scroll).not.toHaveBeenCalled()
+    rect.mockImplementation(() => bounds(-20, 10))
+    await refresh(["added", "c", "a", "b"])
+    expect(scroll).toHaveBeenCalledOnce()
+    scroll.mockClear()
+    rect.mockImplementation(() => bounds(10, 40))
+    await refresh(["b", "added", "c", "a"])
+    expect(scroll).not.toHaveBeenCalled()
+    const main = element<HTMLElement>("#workspace-main")
+    main.focus()
+    rect.mockImplementation(() => bounds(250, 280))
+    await refresh(["added", "c", "a", "b"])
+    expect(scroll).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(main)
+  })
+
+  it("builds scan warning details only while open, from the latest scan", async () => {
+    const scan = (paths: string[]) => ({
+      ...bootstrap,
+      sessionWarnings: paths.map((path) => ({ path, message: `Unreadable: ${path}` })),
+    })
+    let snapshot = scan(["old.jsonl"])
+    vi.mocked(api.bootstrap).mockImplementation(async () => snapshot)
+    await act(async () => root.render(<App />))
+    const summary = element<HTMLElement>(".app-session-warnings summary")
+    const details = summary.closest("details")!
+    expect(summary.textContent).toBe("Часть истории недоступна: 1")
+    expect(details.querySelector("ul, button")).toBeNull()
+
+    snapshot = scan(["first.jsonl", "last.jsonl"])
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(details.querySelector("li, button")).toBeNull()
+    expect(summary.textContent).toBe("Часть истории недоступна: 2")
+    summary.focus()
+    await toggleScanWarnings()
+    expect(document.activeElement).toBe(summary)
+    expect([...details.querySelectorAll("li strong")].map((el) => el.textContent)).toEqual([
+      "first.jsonl",
+      "last.jsonl",
+    ])
+    expect(details.textContent).toContain("Unreadable: last.jsonl")
+    expect(api.bootstrap).toHaveBeenCalledTimes(2)
+    const last = element<HTMLButtonElement>(".app-session-warnings li:last-child button")
+    const reveal = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: reveal })
+    try {
+      await act(async () => last.click())
+      expect(reveal).toHaveBeenCalledExactlyOnceWith(
+        "plugin:opener|reveal_item_in_dir",
+        { paths: ["last.jsonl"] },
+        undefined,
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(api.bootstrap).toHaveBeenCalledTimes(2)
+
+    last.focus()
+    snapshot = scan(["last.jsonl", "last.jsonl", "extra.jsonl"])
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(details.querySelectorAll("li")).toHaveLength(3)
+    expect(details.querySelector("li button")).toBe(last)
+    expect(document.activeElement).toBe(last)
+    const duplicate = element<HTMLButtonElement>(".app-session-warnings li:nth-child(2) button")
+    duplicate.focus()
+    snapshot = scan(["last.jsonl", "extra.jsonl"])
+    snapshot.sessionWarnings[0].message = "Changed read error"
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(details.querySelector("li span")?.textContent).toBe("Changed read error")
+    expect(document.activeElement).toBe(last)
+
+    const retry = element<HTMLButtonElement>(".app-warning-actions button")
+    const pending = deferred<BootstrapPayload>()
+    vi.mocked(api.bootstrap).mockReturnValueOnce(pending.promise)
+    retry.focus()
+    await act(async () => retry.click())
+    await act(async () => retry.click())
+    expect(api.bootstrap).toHaveBeenCalledTimes(5)
+    snapshot = scan(["updated.jsonl"])
+    await act(async () => pending.resolve(snapshot))
+    expect(details.open).toBe(true)
+    expect(document.activeElement).toBe(retry)
+    expect(details.querySelector("li span")?.textContent).toBe("Unreadable: updated.jsonl")
+    expect(details.textContent).not.toContain("last.jsonl")
+    element<HTMLButtonElement>(".app-session-warnings li button").focus()
+    snapshot = scan(["replacement.jsonl"])
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(document.activeElement).toBe(summary)
+    expect(details.querySelector("li strong")?.textContent).toBe("replacement.jsonl")
+    await toggleScanWarnings()
+    expect(details.querySelector("li, button")).toBeNull()
+    await toggleScanWarnings()
+    expect(details.querySelectorAll("li")).toHaveLength(1)
+    expect(api.bootstrap).toHaveBeenCalledTimes(6)
+
+    vi.mocked(api.bootstrap).mockRejectedValueOnce(new Error("Fixture scan failure"))
+    await act(async () => element<HTMLButtonElement>(".app-warning-actions button").click())
+    expect(document.body.textContent).toContain("Fixture scan failure")
+    expect(details.querySelector("li strong")?.textContent).toBe("replacement.jsonl")
+    snapshot = scan([])
+    element<HTMLButtonElement>(".app-session-warnings li button").focus()
+    await act(async () => element<HTMLButtonElement>(".app-warning-actions button").click())
+    expect(container.querySelector(".app-session-warnings")).toBeNull()
+    expect(document.activeElement).toBe(element("#workspace-main"))
+    snapshot = scan(["new.jsonl"])
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(element<HTMLDetailsElement>(".app-session-warnings").open).toBe(false)
+    expect(container.querySelector(".app-session-warnings li")).toBeNull()
+  })
+
   it.each([
     "file",
     "directory",
@@ -486,6 +635,7 @@ describe("App lifecycle serialization", () => {
     expect(container.querySelector(".session-item.is-selected")).toBeNull()
     expect(container.querySelector(`[aria-label="${older.title}"]`)).toBeNull()
     expect(element(".workspace-resume").textContent).toBe("Продолжить последнюю")
+    await toggleScanWarnings()
     expect(element(".app-session-warnings").textContent).toContain(
       "Synthetic temporary read failure",
     )
