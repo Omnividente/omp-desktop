@@ -50,7 +50,20 @@
   overflow-wrap: anywhere;
 }
 
+.answer-comparison-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 12px;
+}
+
+.answer-comparison-mode [aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .answer-comparison-filter input,
+.answer-comparison-filter select,
 .answer-comparison-side select,
 .answer-comparison-text {
   width: 100%;

@@ -15,6 +15,7 @@ import type {
   PtyExitEvent,
   SessionSummary,
   SavedAnswerPreview,
+  SavedAnswerPreviewBatch,
   SessionTranscript,
   TranscriptPage,
   TranscriptPageCursor,
@@ -554,6 +555,23 @@ export function readSavedAnswerPreview(
     expectedId,
     expectedProjectKey,
     expectedCreatedAt,
+  })
+}
+
+// Same verified reader, explicit batch request only; legacy preview calls do
+// not request or receive older answer bodies.
+export function readSavedAnswerPreviews(
+  path: string,
+  expectedId: string,
+  expectedProjectKey: string,
+  expectedCreatedAt: string,
+): Promise<SavedAnswerPreviewBatch> {
+  return invoke("read_saved_answer_preview", {
+    path,
+    expectedId,
+    expectedProjectKey,
+    expectedCreatedAt,
+    recentAnswers: true,
   })
 }
 

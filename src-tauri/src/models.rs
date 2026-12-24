@@ -1277,6 +1277,23 @@ pub struct SavedAnswerPreview {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SavedAnswerPreviewBatch {
+    pub answers: Vec<SavedAnswerPreview>,
+    pub partial: bool,
+    pub older_omitted: bool,
+}
+
+// The original command's default wire is unchanged. Only the explicit recent
+// answers request returns a batch of captured previews.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum SavedAnswerPreviewResponse {
+    Latest(SavedAnswerPreview),
+    Recent(SavedAnswerPreviewBatch),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SavedAnswerModel {
     pub id: String,
     pub provider: Option<String>,

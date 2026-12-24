@@ -291,6 +291,12 @@ export interface SavedAnswerPreview {
   cropped: boolean
 }
 
+export interface SavedAnswerPreviewBatch {
+  answers: SavedAnswerPreview[]
+  partial: boolean
+  olderOmitted: boolean
+}
+
 export interface WorkspaceSummary {
   key: string
   path: string

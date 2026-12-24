@@ -1338,6 +1338,43 @@ describe("App lifecycle serialization", () => {
     }
   })
 
+  it("opens same-session saved answer comparison when the project only has one history", async () => {
+    await act(async () => root.render(<App />))
+    const opener = element<HTMLButtonElement>(
+      ".workspace-recent-heading .answer-comparison-trigger",
+    )
+    expect(container.querySelectorAll(".answer-comparison-trigger")).toHaveLength(1)
+    expect(container.querySelector(".workspace-recent .inline-empty")).toBeNull()
+    await act(async () => opener.click())
+    const dialog = element(".answer-comparison-panel")
+    expect(dialog.querySelectorAll("select")).toHaveLength(1)
+    expect(
+      dialog.querySelector(".answer-comparison-mode button[aria-pressed='true']")?.textContent,
+    ).toBe(t("ru", "answerCompareOneSession"))
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "read_saved_answer_preview")).toBe(false)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await act(async () =>
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    )
+    expect(container.querySelector(".answer-comparison-panel")).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it.each(["no-dialogue", "ambiguous-path"])(
+    "does not offer a one-session comparison for an ineligible catalog (%s)",
+    async (kind) => {
+      const only = bootstrap.sessions[0]
+      const sessions =
+        kind === "no-dialogue"
+          ? [{ ...only, hasMessages: false }]
+          : [only, { ...only, id: "duplicate-path" }]
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessions })
+      await act(async () => root.render(<App />))
+      expect(container.querySelector(".answer-comparison-trigger")).toBeNull()
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "read_saved_answer_preview")).toBe(false)
+    },
+  )
+
   async function mountAndResume() {
     await act(async () => root.render(<App />))
     await act(async () => element('[title="Продолжить сессию"]').click())
