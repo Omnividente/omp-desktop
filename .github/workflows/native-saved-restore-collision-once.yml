@@ -1,0 +1,236 @@
+# Private, non-executable template. GitHub only discovers .yml/.yaml.
+# A separately reviewed activation may rename this to native-saved-restore-collision-once.yml.
+name: One-shot restored saved history collision (one isolated PTY)
+on:
+  push:
+    branches: [dot/proof-saved-restore-collision-native-r3]
+    paths: ['.github/workflows/native-saved-restore-collision-once.yml']
+permissions:
+  contents: read
+jobs:
+  refresh:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-saved-restore-collision-native-r3' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '9a537d902163c7bb400a4cf9fe657408c75aea3e' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_BRANCH: refs/pull/613/head
+      SOURCE_SHA: 9a537d902163c7bb400a4cf9fe657408c75aea3e
+      SCENARIO: SavedRestoreCollision
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the reviewed single-parent transition and exact PR source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor=9a537d902163c7bb400a4cf9fe657408c75aea3e
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = b3617a59988d8dfad23fae9cf15bdd5799ef363b
+          # On activation the unarmed template is renamed, never duplicated.
+          expected="$(printf '%s\n' $'M\t.github/scripts/native-smoke/host.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/scripts/native-smoke/saved-restore-cap.mjs' $'A\t.github/scripts/native-smoke/saved-restore-collision.mjs' $'A\t.github/scripts/native-smoke/saved-restore-collision.test.mjs' $'A\t.github/scripts/native-smoke/saved-restore-job.ps1' $'A\t.github/workflows/native-saved-restore-collision-once.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact activation workflow blob/tree out of band.
+          sha256sum --strict -c <<'WAIT_HASHES'
+          eec8f18546a7a86e6978d5df8165fc9a7ba85c11a715b71de1b59539d819e943  .github/scripts/native-smoke/host.mjs
+          21cdaf7a12667a35ba5685e1df21d2fbf13226d5583a6e2bd04cf121592b6566  .github/scripts/native-smoke/receiver.rs
+          1794332ed6482f2b0a35e7927aa1a287be833d8c09a94770f747b65be8316121  .github/scripts/native-smoke/run.mjs
+          b24a01aec8fd07654ce7ac993d3f249e143f31fb74312598d59da5fc793f1349  .github/scripts/native-smoke/saved-restore-cap.mjs
+          82a01f684132c8387f0c31544535f73cd53f49eed9d4bbe1ecc7d04bf2f1a271  .github/scripts/native-smoke/saved-restore-collision.mjs
+          ea7096a79f5d0f3b4faabb9b7ee7b6715f72067006ab224249b438b098f164f7  .github/scripts/native-smoke/saved-restore-collision.test.mjs
+          8e34eb4734e87c0296b055c7ef8308d96dd022800e634b08c08fc9a6897f3eb0  .github/scripts/native-smoke/saved-restore-job.ps1
+          WAIT_HASHES
+          base=692af89b117dacfdcdb519fa32b0d270232b3f6f
+          git fetch --no-tags --no-recurse-submodules --depth=16 origin "$SOURCE_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=16 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = 5b115107d2f3ef7c696356dbdee96e7af770a0a2
+          test "$(git merge-base "$base" "$anchor")" = "$base"
+          test "$(git -c color.ui=false -c diff.mnemonicPrefix=false diff --no-ext-diff --no-textconv --binary --full-index --no-renames "$base" "$anchor" | sha256sum | cut -d' ' -f1)" = efb45cd78a46d3658a8e0c2c5e3cbea100b3f246ba2142c95d772f4adb9a8b03
+          test -z "$(git ls-tree "$anchor" product)"
+          test "$(git diff --no-renames --name-status "$base" "$anchor")" = "$(printf '%s\n' $'M\tdocs/FEATURES.md' $'M\tdocs/FEATURES.ru.md' $'M\tsrc/App.test.tsx' $'M\tsrc/SavedWorkTabsPanel.tsx' $'M\tsrc/i18n.ts')"
+          test "$(git rev-parse "$anchor:docs/FEATURES.md")" = 70e28e54416672e96fc29896e76035485260dbcd
+          test "$(git rev-parse "$anchor:docs/FEATURES.ru.md")" = 8da987ecbab7ee91a4ab002992a536ed95fe922d
+          test "$(git rev-parse "$anchor:src/App.test.tsx")" = 6d59a00dcdbce9ada4b21c3e2f9427354ec84a44
+          test "$(git rev-parse "$anchor:src/SavedWorkTabsPanel.tsx")" = f94183720fe4a4ebdd633ec1e0fa5baa3500f26c
+          test "$(git rev-parse "$anchor:src/i18n.ts")" = 1f004912424451b4a78dfa79dac8b3a314bbf4a4
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = b3617a59988d8dfad23fae9cf15bdd5799ef363b
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Gate fixture admission and observer before native dependencies
+        shell: bash
+        run: node --test .github/scripts/native-smoke/saved-restore-collision.test.mjs
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop and inert test receiver without bundles
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          node ../.github/scripts/native-smoke/saved-restore-cap.mjs
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          node ../.github/scripts/native-smoke/saved-restore-cap.mjs --verify-built
+          cd ..
+      - name: Native Windows witness with a pinned WebView2 runtime and effective outbound block
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:GITHUB_REPOSITORY -cne 'Omnividente/omp-desktop' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/proof-saved-restore-collision-native-r3' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+            throw 'not the disposable Windows witness job'
+          }
+          # Use a private copy of the runner's installed Microsoft WebView2 files, never
+          # change the installed runtime, default firewall policy, or any user's profile.
+          $homePath=Join-Path "${env:ProgramFiles(x86)}" 'Microsoft\EdgeWebView\Application'
+          $source=Get-ChildItem -LiteralPath $homePath -Directory | Where-Object {
+            $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'msedgewebview2.exe') -PathType Leaf)
+          } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$source -or $source.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+              @(Get-ChildItem -LiteralPath $source.FullName -Recurse -Force -Attributes ReparsePoint).Count) {
+            throw 'no plain installed WebView2 directory'
+          }
+          $original=Join-Path $source.FullName 'msedgewebview2.exe'
+          $sig=Get-AuthenticodeSignature -LiteralPath $original
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+            throw 'unqualified Microsoft WebView2 executable'
+          }
+          $token=[guid]::NewGuid().ToString('N')
+          $runtime=Join-Path $env:RUNNER_TEMP "omp592-wv2-$token"
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          Copy-Item -LiteralPath @(Get-ChildItem -LiteralPath $source.FullName -Force | ForEach-Object FullName) -Destination $runtime -Recurse -Force
+          $browser=(Resolve-Path -LiteralPath (Join-Path $runtime 'msedgewebview2.exe')).Path
+          if ((Get-FileHash -LiteralPath $browser).Hash -cne (Get-FileHash -LiteralPath $original).Hash) {
+            throw 'WebView2 copy mismatch'
+          }
+          # Microsoft's Fixed Version AppContainer ACLs, on the newly created runtime
+          # directory only. These are read/execute grants, not sandbox or policy changes.
+          & "$env:SystemRoot\System32\icacls.exe" $runtime '/grant' '*S-1-15-2-2:(OI)(CI)(RX)' '*S-1-15-2-1:(OI)(CI)(RX)' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'sealed runtime ACL setup failed' }
+          $programs=@((Resolve-Path -LiteralPath 'product/src-tauri/target/debug/omp-desktop.exe').Path,
+            (Resolve-Path -LiteralPath "$env:RUNNER_TEMP/receiver.exe").Path) +
+            @(Get-ChildItem -LiteralPath $runtime -Recurse -File -Filter '*.exe' | ForEach-Object FullName)
+          if ($browser -notin $programs -or @($programs | Sort-Object -Unique).Count -ne $programs.Count) {
+            throw 'ambiguous executable scope'
+          }
+          $remote=@('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          function Normalize-IpRange([string]$value) {
+            $ends=@($value -split '-', 2)
+            if ($ends.Count -ne 2) { throw 'non-range firewall address' }
+            return (($ends | ForEach-Object { [IPAddress]::Parse($_).ToString() }) -join '-')
+          }
+          function Is-Any($value) { return @( $value ).Count -eq 1 -and [string]$value -eq 'Any' }
+          $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ((($profiles.Name | Sort-Object) -join ',') -ne 'Domain,Private,Public' -or
+              @($profiles | Where-Object {
+                $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' -or
+                @($_.DisabledInterfaceAliases | Where-Object { $_ -and $_ -notin @('None','NotConfigured') }).Count
+              }).Count) { throw 'unsuitable effective firewall profiles' }
+          $override=@(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Action Allow -Direction Outbound |
+            Get-NetFirewallSecurityFilter | Where-Object OverrideBlockRules -eq 'True')
+          if ($override.Count) { throw 'active outbound policy can override a block' }
+          $created=[System.Collections.Generic.List[string]]::new()
+          # Deliberately retain case-scoped block rules until the hosted VM is destroyed,
+          # on success, failure and cancellation. An orphan may outlive taskkill/Node.
+          # Removing a rule based on a parent exit or a process snapshot would race it.
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $id="OMP592-$env:GITHUB_RUN_ID-$token-$i"
+            $created.Add($id)
+            New-NetFirewallRule -Name $id -DisplayName $id -Direction Outbound -Program $programs[$i] `
+              -Action Block -Profile Any -Enabled True -Protocol Any -LocalAddress Any -RemoteAddress $remote | Out-Null
+          }
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $rules=@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $created[$i])
+            if ($rules.Count -ne 1) { throw 'ambiguous effective rule' }
+            $rule=$rules[0]
+            $app=$rule | Get-NetFirewallApplicationFilter
+            $addr=$rule | Get-NetFirewallAddressFilter
+            $port=$rule | Get-NetFirewallPortFilter
+            $iface=$rule | Get-NetFirewallInterfaceFilter
+            $net=$rule | Get-NetFirewallInterfaceTypeFilter
+            $service=$rule | Get-NetFirewallServiceFilter
+            $got=@($addr.RemoteAddress | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            $want=@($remote | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or
+                $rule.Profile -ne 'Any' -or $app.Program -ine $programs[$i] -or !(Is-Any $addr.LocalAddress) -or
+                $got.Count -ne $want.Count -or ($got -join '|') -cne ($want -join '|') -or
+                !(Is-Any $port.Protocol) -or !(Is-Any $port.LocalPort) -or !(Is-Any $port.RemotePort) -or
+                !(Is-Any $iface.InterfaceAlias) -or !(Is-Any $net.InterfaceType) -or !(Is-Any $service.Service)) {
+              throw 'incorrect effective firewall scope'
+            }
+          }
+          # The Node host uses only this runtime folder, then verifies the executable
+          # path of the actual descendant that owns the loopback CDP listener.
+          $env:NATIVE_592_WV2=$browser
+          & ./.github/scripts/native-smoke/saved-restore-job.ps1 -Mode Test
+          & ./.github/scripts/native-smoke/saved-restore-job.ps1 -Mode Supervisor
+      - name: Native Linux witness in an isolated synthetic profile
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          umask 077
+          # Dedicated loopback-only netns; then drop back to the original hosted runner UID/GID.
+          # Do not expose build or GitHub credentials to Xvfb, the app or the receiver.
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            SOURCE_BRANCH="$SOURCE_BRANCH" SOURCE_SHA="$SOURCE_SHA" SCENARIO="$SCENARIO" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/run.mjs --saved-restore-collision
+          '
+      - name: Retain bounded observations and failure location only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: saved-restore-collision-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-diagnostics/steps.json
+            ${{ runner.temp }}/native-evidence/owned-teardown.json
+          if-no-files-found: warn
+          retention-days: 7
