@@ -685,6 +685,7 @@ export function TranscriptModal({
               (entry) => (transcriptMode === "all" ? entry.text : entry.dialogueText) ?? "",
             ),
         sourceMode,
+        (index) => visibleEntries[index].role === "bashExecution",
       ),
     [
       contentCache,
@@ -1900,7 +1901,13 @@ export function TranscriptModal({
                         {transcriptMode === "all" && entry.hasAudio && (
                           <span>{t(lang, "transcriptAudioAttachment")}</span>
                         )}
-                        {entry.kind && <span title={entry.kind}>{entry.kind}</span>}
+                        {entry.role === "bashExecution"
+                          ? entry.kind === "bashOutputTruncated" && (
+                              <span className="transcript-bash-output-partial">
+                                {t(lang, "transcriptBashOutputTruncated")}
+                              </span>
+                            )
+                          : entry.kind && <span title={entry.kind}>{entry.kind}</span>}
                         {entry.model && <span title={entry.model}>{entry.model}</span>}
                         <time dateTime={entry.timestamp}>
                           {formatTimestampLocal(entry.timestamp, lang)}
@@ -1956,15 +1963,20 @@ export function TranscriptModal({
                             onChange={() => toggleExcerptEntry(entry)}
                           />
                         )}
-                        {copyable && !sourceMode && (
+                        {copyable && (!sourceMode || entry.role === "bashExecution") && (
                           <CopyButton
                             text={contents[vi.index].text}
-                            label={t(lang, "copyMessage")}
+                            label={t(
+                              lang,
+                              entry.role === "bashExecution"
+                                ? "transcriptCopyBashOutput"
+                                : "copyMessage",
+                            )}
                             lang={lang}
                             onError={onError}
                           />
                         )}
-                        {copyable && (
+                        {copyable && entry.role !== "bashExecution" && (
                           <CopyButton
                             text={
                               (transcriptMode === "all" ? entry.text : entry.dialogueText) ?? ""
@@ -2107,6 +2119,8 @@ function transcriptRoleLabelLocal(role: string, lang: Lang): string {
       return t(lang, "transcriptRoleAssistant")
     case "system":
       return t(lang, "transcriptRoleSystem")
+    case "bashexecution":
+      return t(lang, "transcriptRoleBashOutput")
     case "tool":
       return t(lang, "transcriptRoleTool")
     default:

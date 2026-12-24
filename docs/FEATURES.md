@@ -121,6 +121,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Codex discovery honors `CODEX_HOME`. Search over loaded titles, projects, models, and previews retains hidden selections and reports their count; the list is virtualized. The target project is visible before confirmation and captured for the submitted batch.
 
 - Saved-session deletion coordinates JSONL, artifacts, and settings pins through a transaction journal. A pre-commit error preserves original data; recovery after process interruption completes a consistent rollback or commit rather than reporting partial history loss as success.
+- In **Dialogue + service**, saved OMP shell commands show the exact inline output as plain, searchable text. If OMP marked it truncated, the reader labels it as partial. It never runs the command or reads a full-output log. Context-excluded commands (`!!`) are not shown; command output is not part of dialogue search or export.
 
 - Individual Codex file selection is locked while an import batch is pending, alongside the other controls. Selection becomes available after a failure; a late click cannot suggest that a file joined the already submitted batch.
 

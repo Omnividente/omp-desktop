@@ -3861,6 +3861,17 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* Unlike model and event IDs, the partial-output warning must be readable in full. */
+.transcript-entry-meta .transcript-bash-output-partial {
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--warning);
+}
+
 .transcript-entry-meta time {
   flex: none;
   white-space: nowrap;
