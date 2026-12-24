@@ -3805,6 +3805,44 @@ button:disabled {
   background: var(--chrome-hover-surface, #242925);
 }
 
+.transcript-reference-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 4px;
+  min-width: 0;
+  color: var(--chrome-text-soft, #8e9891);
+  font-size: 0.7rem;
+}
+
+.transcript-reference-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.transcript-reference-bar > [role="status"],
+.transcript-reference-identity {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.transcript-reference-identity {
+  max-height: 4.5em;
+  overflow: auto;
+  user-select: text;
+}
+
+.transcript-reference-pin[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--chrome-hover-surface, #242925);
+}
+
+.transcript-reference-pin[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
 .transcript-entry-meta {
   display: flex;
   min-width: 0;
