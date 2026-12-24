@@ -18,6 +18,7 @@ import { TranscriptModal } from "./TranscriptModal"
 import { useTranscript } from "./useTranscript"
 import { t, type Lang } from "./i18n"
 import { SEARCH_HIGHLIGHT_LIMIT } from "./transcriptSearch"
+import { makeReferenceMark, referenceMarkKey, referenceMarksKey } from "./transcriptReferenceMarks"
 import type { SessionSummary, SessionTranscript } from "./types"
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
@@ -2560,6 +2561,225 @@ it("returns to one explicitly bookmarked message after remount without storing i
   expect(localStorage.getItem("omp-desktop:transcript-bookmarks-v1")).not.toContain(
     "actual-source-85",
   )
+})
+
+it.each(["en", "ru", "zh"] as const)(
+  "preserves two independent pinned messages and the old reading bookmark after remount (%s)",
+  async (lang) => {
+    localStorage.removeItem(referenceMarksKey)
+    const old = JSON.stringify([makeReferenceMark(session, "entry-0")], null, 2)
+    localStorage.setItem("omp-desktop:transcript-bookmarks-v1", old)
+    const complete = {
+      ...transcript,
+      sourceIdentityVerified: true,
+      entries: transcript.entries.map((entry, index) =>
+        index === 84 || index === 85 ? { ...entry, bookmarkable: true } : entry,
+      ),
+    }
+    vi.mocked(readSessionTranscript).mockResolvedValue(complete)
+    await act(async () => root.render(null))
+    await act(async () => root.render(<Harness lang={lang} />))
+    await flushFrames()
+    await scrollTo(85 * 92)
+    const pin = (index: number) =>
+      container.querySelector<HTMLButtonElement>(
+        `article[data-virtual-index="${index}"] .transcript-reference-pin`,
+      )!
+    expect(container.querySelector(".transcript-reference-bar")).toBeNull()
+    await act(async () => pin(84).click())
+    await act(async () => pin(85).click())
+    expect(pin(84).getAttribute("aria-pressed")).toBe("true")
+    expect(pin(85).getAttribute("aria-pressed")).toBe("true")
+    const raw = localStorage.getItem(referenceMarksKey)
+    expect(raw).toBe(
+      JSON.stringify([
+        makeReferenceMark(session, "entry-84"),
+        makeReferenceMark(session, "entry-85"),
+      ]),
+    )
+    expect(localStorage.getItem("omp-desktop:transcript-bookmarks-v1")).toBe(old)
+
+    await act(async () => root.render(null))
+    await act(async () => root.render(<Harness lang={lang} />))
+    await flushFrames()
+    await scrollTo(0)
+    const bar = () => container.querySelector<HTMLElement>(".transcript-reference-bar")!
+    const select = () => bar().querySelector<HTMLSelectElement>("select")!
+    const go = () => bar().querySelector<HTMLButtonElement>("button")!
+    const remove = () => bar().querySelector<HTMLButtonElement>(".icon-button")!
+    const choose = async (id: string) => {
+      await act(async () => {
+        select().value = referenceMarkKey(makeReferenceMark(session, id)!)
+        select().dispatchEvent(new Event("change", { bubbles: true }))
+      })
+    }
+    expect(select().options.length).toBe(3)
+    expect(go().disabled).toBe(true)
+    await choose("entry-84")
+    const reads = vi.mocked(readSessionTranscript).mock.calls.length
+    await searchFor("Message 5")
+    await act(async () => go().click())
+    await flushFrames()
+    expect(readingRow().dataset.virtualIndex).toBe("84")
+    expect(container.querySelector<HTMLInputElement>("input[type=search]")!.value).toBe("")
+    expect(vi.mocked(readSessionTranscript).mock.calls.length).toBe(reads)
+    await choose("entry-85")
+    await act(async () => go().click())
+    await flushFrames()
+    expect(readingRow().dataset.virtualIndex).toBe("85")
+    expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+    await act(async () => remove().click())
+    expect(localStorage.getItem(referenceMarksKey)).toBe(
+      JSON.stringify([makeReferenceMark(session, "entry-84")]),
+    )
+    expect(localStorage.getItem("omp-desktop:transcript-bookmarks-v1")).toBe(old)
+    localStorage.removeItem(referenceMarksKey)
+  },
+)
+
+it("retires a focused pin activation on either membership transition without remounting another row", async () => {
+  const legacy = JSON.stringify([makeReferenceMark(session, "entry-0")], null, 2)
+  localStorage.setItem("omp-desktop:transcript-bookmarks-v1", legacy)
+  localStorage.setItem(referenceMarksKey, JSON.stringify([makeReferenceMark(session, "entry-2")]))
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    sourceIdentityVerified: true,
+    entries: transcript.entries.slice(0, 3).map((entry) => ({ ...entry, bookmarkable: true })),
+  })
+  await act(async () => root.render(null))
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const pin = (index: number) =>
+    container.querySelector<HTMLButtonElement>(
+      `article[data-virtual-index="${index}"] .transcript-reference-pin`,
+    )!
+  const other = pin(2)
+  const unpinned = pin(1)
+  unpinned.focus()
+  await act(async () => unpinned.click())
+  const pinned = pin(1)
+  expect(unpinned.isConnected).toBe(false)
+  expect(pinned.getAttribute("aria-pressed")).toBe("true")
+  expect(document.activeElement).toBe(pinned)
+  expect(pin(2)).toBe(other)
+  const afterAdd = localStorage.getItem(referenceMarksKey)
+  await act(async () => unpinned.click())
+  expect(localStorage.getItem(referenceMarksKey)).toBe(afterAdd)
+  await act(async () => pinned.click())
+  const fresh = pin(1)
+  expect(pinned.isConnected).toBe(false)
+  expect(fresh.getAttribute("aria-pressed")).toBe("false")
+  expect(document.activeElement).toBe(fresh)
+  expect(pin(2)).toBe(other)
+  const afterRemove = localStorage.getItem(referenceMarksKey)
+  await act(async () => pinned.click())
+  expect(localStorage.getItem(referenceMarksKey)).toBe(afterRemove)
+  other.focus()
+  await act(async () => fresh.click())
+  expect(document.activeElement).toBe(other)
+  expect(pin(2)).toBe(other)
+  expect(localStorage.getItem("omp-desktop:transcript-bookmarks-v1")).toBe(legacy)
+  localStorage.removeItem(referenceMarksKey)
+})
+
+it("retires the cap origin on manager open and close, returns focus to the fresh star without adding", async () => {
+  const all = Array.from({ length: 128 }, (_, i) =>
+    makeReferenceMark({ ...session, filePath: `/tmp/removed-${i}.jsonl` }, "source")!,
+  )
+  const raw = JSON.stringify(all)
+  localStorage.setItem(referenceMarksKey, raw)
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...transcript,
+    sourceIdentityVerified: true,
+    entries: transcript.entries.slice(0, 2).map((entry) => ({ ...entry, bookmarkable: true })),
+  })
+  await act(async () => root.render(null))
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const pin = (index: number) =>
+    container.querySelector<HTMLButtonElement>(
+      `article[data-virtual-index="${index}"] .transcript-reference-pin`,
+    )!
+  const other = pin(0)
+  const original = pin(1)
+  original.focus()
+  await act(async () => original.click())
+  expect(original.isConnected).toBe(false)
+  expect(other.isConnected).toBe(false)
+  expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+  const during = pin(1)
+  const otherDuring = pin(0)
+  const select = container.querySelector<HTMLSelectElement>(".transcript-reference-bar select")!
+  expect(document.activeElement).toBe(select)
+  await act(async () => {
+    select.value = referenceMarkKey(all[10])
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  await click(t("en", "transcriptReferenceRemove"))
+  const after = pin(1)
+  expect(during.isConnected).toBe(false)
+  expect(after.getAttribute("aria-pressed")).toBe("false")
+  expect(document.activeElement).toBe(after)
+  expect(otherDuring.isConnected).toBe(false)
+  expect(pin(0).getAttribute("aria-pressed")).toBe("false")
+  expect(container.querySelector(".transcript-reference-bar")).toBeNull()
+  const remaining = JSON.stringify(all.filter((_, n) => n !== 10))
+  expect(localStorage.getItem(referenceMarksKey)).toBe(remaining)
+  await act(async () => {
+    original.click()
+    other.click()
+  })
+  expect(localStorage.getItem(referenceMarksKey)).toBe(remaining)
+  await act(async () => after.click())
+  expect(pin(1).getAttribute("aria-pressed")).toBe("true")
+  expect(JSON.parse(localStorage.getItem(referenceMarksKey)!).length).toBe(128)
+  localStorage.removeItem(referenceMarksKey)
+})
+
+it("retires pinned-message actions on a partial or replaced snapshot and preserves exact local metadata until explicit removal", async () => {
+  const old = makeReferenceMark(session, "entry-1")!
+  localStorage.setItem(referenceMarksKey, JSON.stringify([old]))
+  const complete = {
+    ...transcript,
+    sourceIdentityVerified: true,
+    entries: [{ ...transcript.entries[1], bookmarkable: true }],
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValue(complete)
+  await act(async () => root.render(null))
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const pin = container.querySelector<HTMLButtonElement>(".transcript-reference-pin")!
+  expect(pin.getAttribute("aria-pressed")).toBe("true")
+  vi.mocked(readSessionTranscript).mockResolvedValue({ ...complete, truncated: true })
+  await click("Open transcript")
+  expect(pin.isConnected).toBe(false)
+  expect(container.querySelector(".transcript-reference-pin")).toBeNull()
+  const choose = async () => {
+    const select = container.querySelector<HTMLSelectElement>(".transcript-reference-bar select")!
+    await act(async () => {
+      select.value = referenceMarkKey(old)
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+  }
+  await choose()
+  expect(
+    container.querySelector<HTMLButtonElement>(".transcript-reference-bar button")!.disabled,
+  ).toBe(true)
+  expect(container.textContent).toContain(t("en", "transcriptReferenceUnavailable"))
+  vi.mocked(readSessionTranscript).mockResolvedValue({
+    ...complete,
+    session: { ...session, id: "replacement" },
+  })
+  await click("Open transcript")
+  await choose()
+  expect(
+    container.querySelector<HTMLButtonElement>(".transcript-reference-bar button")!.disabled,
+  ).toBe(true)
+  expect(localStorage.getItem(referenceMarksKey)).toBe(JSON.stringify([old]))
+  await click(t("en", "transcriptReferenceRemove"))
+  expect(localStorage.getItem(referenceMarksKey)).toBe("[]")
+  expect(container.querySelector(".transcript-reference-bar")).toBeNull()
+  localStorage.removeItem(referenceMarksKey)
 })
 
 it("does not jump to a replaced or partially loaded same-path transcript", async () => {
