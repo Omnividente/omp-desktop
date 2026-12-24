@@ -1,0 +1,177 @@
+# Private, non-executable template. GitHub only discovers .yml/.yaml.
+# A separately reviewed activation may rename this to native-bash-history-once.yml.
+name: One-shot Linux literal saved Bash history and isolated copy
+on:
+  push:
+    branches: [dot/proof-bash-history-native-linux-r4]
+    paths: ['.github/workflows/native-bash-history-once.yml']
+permissions:
+  contents: read
+jobs:
+  refresh:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-bash-history-native-linux-r4' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '6f90fde2b0c24d2b92e3f5dbe2ca1cf1a90c202b' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      SOURCE_BRANCH: refs/pull/615/head
+      SOURCE_SHA: 6f90fde2b0c24d2b92e3f5dbe2ca1cf1a90c202b
+      SCENARIO: BashHistory615
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the reviewed single-parent transition and exact PR source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor=6f90fde2b0c24d2b92e3f5dbe2ca1cf1a90c202b
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Linux/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = 1d0d06ecead10307bea4dc3a62a53e969f05ccbf
+          # On activation the unarmed template is renamed, never duplicated.
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/bash-cap.mjs' $'A\t.github/scripts/native-smoke/bash-clipboard.mjs' $'A\t.github/scripts/native-smoke/bash-history.mjs' $'A\t.github/scripts/native-smoke/bash-history.test.mjs' $'A\t.github/scripts/native-smoke/bash-job.ps1' $'M\t.github/scripts/native-smoke/host.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/workflows/native-bash-history-once.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact activation workflow blob/tree out of band.
+          sha256sum --strict -c <<'WAIT_HASHES'
+          3f24bae7154fdad4a1faeba20e4ce7b9240dca51bf5d412d3fc6d6f66b5f1c9c  .github/scripts/native-smoke/bash-cap.mjs
+          c603909d55d55d46352a679a3152d13f2dcb6a5dd53546fa4e006637f4dddd46  .github/scripts/native-smoke/bash-clipboard.mjs
+          c326d609bd39a9b2ffe407165c791ad3f2b9bd61bf7c46e39ab6880b4713bae2  .github/scripts/native-smoke/bash-history.mjs
+          8183e13160e3e8f0082310d3b5ef1a8c29cbd0bf48148d329267fd1a13cd3d12  .github/scripts/native-smoke/bash-history.test.mjs
+          0eacb63ae76c9c32a9c88c514f6f1443b5cecfc550f5c456474b8fa473b7066d  .github/scripts/native-smoke/bash-job.ps1
+          8feef2d488905f6971df459c668e174a0eb813e336534dd7519f25e9369ca95c  .github/scripts/native-smoke/host.mjs
+          5f9dbe091a8b3a2e0fcc23377be2c565ad51a4ce7ef0810f535dc8a932a1f96c  .github/scripts/native-smoke/receiver.rs
+          d135312ddff63f175c8d8af4900aeb1fc4f58c0815e5d6058b0734fdcf6ae61d  .github/scripts/native-smoke/run.mjs
+          WAIT_HASHES
+          base=e3659f396413c7dd54ca481b75d3227600b858bd
+          old=27730c83d8fd7aac0685b347335be3b619c779ba
+          git fetch --no-tags --no-recurse-submodules --depth=3 origin "$SOURCE_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = 90d1a96c9c0e756025970480164423ce60d5c347
+          test "$(git rev-parse "$old^{tree}")" = 3f4056eb563087bf09b195fd38498a940a28b38a
+          test "$(git cat-file -p "$anchor" | grep '^parent ')" = "parent $old"
+          test "$(git cat-file -p "$old" | grep '^parent ')" = "parent $base"
+          test "$(git -c color.ui=false -c diff.mnemonicPrefix=false diff --no-ext-diff --no-textconv --binary --full-index --no-renames "$base" "$anchor" | sha256sum | cut -d' ' -f1)" = ab51a507981ae279fecf8246828cea3739eee3d3a0cc2dc8d7b9a7dd27e60594
+          test "$(git -c color.ui=false -c diff.mnemonicPrefix=false diff --no-ext-diff --no-textconv --binary --abbrev=7 --no-renames "$base" "$anchor" | sha256sum | cut -d' ' -f1)" = ef1eb0e6fe0e9cc623b6fbb139d3d991dd75381e1f5d6cd67ea39b48a2f1b52f
+          test "$(git -c color.ui=false -c diff.mnemonicPrefix=false diff --no-ext-diff --no-textconv --binary --full-index --no-renames "$old" "$anchor" | sha256sum | cut -d' ' -f1)" = f04b13438e2a7da5acf97c702d0973ebff71c23cc97a1291fac29777080593d6
+          test "$(git -c color.ui=false -c diff.mnemonicPrefix=false diff --no-ext-diff --no-textconv --binary --abbrev=7 --no-renames "$old" "$anchor" | sha256sum | cut -d' ' -f1)" = be256fbb4e1421ab8be4502774b4abe9657fb49ea911234a4f752da3097cfc25
+          test "$(git diff --no-renames --name-status "$base" "$anchor")" = "$(printf '%s\n' $'M\tdocs/FEATURES.md' $'M\tdocs/FEATURES.ru.md' $'M\tsrc-tauri/src/sessions.rs' $'M\tsrc/App.css' $'M\tsrc/TranscriptModal.test.tsx' $'M\tsrc/TranscriptModal.tsx' $'M\tsrc/i18n.ts' $'M\tsrc/transcriptContentCache.ts')"
+          test "$(git diff --no-renames --name-status "$old" "$anchor")" = "$(printf '%s\n' $'M\tsrc/App.css' $'M\tsrc/TranscriptModal.test.tsx' $'M\tsrc/TranscriptModal.tsx')"
+          test "$(git rev-parse "$anchor:docs/FEATURES.md")" = 191af1f6dfb44d75a3a3fb2c1c835ae8c3fb72ff
+          test "$(git rev-parse "$anchor:docs/FEATURES.ru.md")" = 1270b9828f3628cd211374a86ecda28607e27b44
+          test "$(git rev-parse "$anchor:src-tauri/src/sessions.rs")" = 2846dd381e3a407a966a148b3d0167cae1c6da04
+          test "$(git rev-parse "$anchor:src/App.css")" = 9d700181cebe5be7392e17ec2f6b966c0b87634d
+          test "$(git rev-parse "$anchor:src/TranscriptModal.test.tsx")" = 97c3a13c2cd629988c653b71649d96a44f6817c2
+          test "$(git rev-parse "$anchor:src/TranscriptModal.tsx")" = 754882a261b5a6e1e94a5758e60aee9a8dac1eac
+          test "$(git rev-parse "$anchor:src/i18n.ts")" = b6ee06591cb6dec8a5953e7b933390123038f8a2
+          test "$(git rev-parse "$anchor:src/transcriptContentCache.ts")" = f9d6fd774e3707124331cd9d37affc1e9d9459e7
+          # Both immutable proof commits are direct children of the same product.
+          prior=e7dc6c721d4deba628915eac779ebfd0a037762c
+          diag=7bb400f1cb633d35bce07dfbcfb3958d7ac74852
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "$prior"
+          test "$(git rev-parse FETCH_HEAD)" = "$prior"
+          test "$(git rev-parse "$prior^{tree}")" = 649cbbef6692a0d21d0518a75964f66ae9510f87
+          test "$(git cat-file -p "$prior" | grep '^parent ')" = "parent $anchor"
+          test "$(git rev-parse "$prior:.github/scripts/native-smoke/bash-history.mjs")" = 8609363aee959d80f21712e96c251dac36935264
+          test "$(git show "$prior:.github/scripts/native-smoke/bash-history.mjs" | sha256sum | cut -d' ' -f1)" = aed47dac4132f117c3ac9ffc47390cfb1ae58945170b2687ed13e9e1e487a236
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "$diag"
+          test "$(git rev-parse FETCH_HEAD)" = "$diag"
+          test "$(git rev-parse "$diag^{tree}")" = abd15cb75e1bc595028c2d68d632c83741a35ded
+          test "$(git cat-file -p "$diag" | grep '^parent ')" = "parent $anchor"
+          test "$(git rev-parse "$diag:.github/scripts/bash-range-old-oracle.mjs")" = 755e811d4563a5b5fb131b228a92c7bfa95fa3fd
+          test "$(git rev-parse "$diag:.github/scripts/native-bash-range-diag.mjs")" = b1e3e90ba38d361a2757d65214ae51c28e9bce56
+          test "$(git rev-parse "$diag:.github/scripts/native-bash-range-gtk.c")" = c4c65d598999b1a9f160ee2a10a560db13f1f046
+          test "$(git rev-parse "$diag:.github/workflows/native-bash-range-webkit-once.yml")" = ba51fee88ee866209b9982d8f42492d83a7756b8
+          # Actual authenticated diagnostic run 51659215665 / attempt 1 / job 159684036880.
+          # Receipt SHA256 1f32cbfebe98f02218ec2d09cedf49506d1545dd0257afe12dabd6602ce682ac.
+          # The cheap test exercises exact measured pairs; full raw receipt is reviewed privately.
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = 1d0d06ecead10307bea4dc3a62a53e969f05ccbf
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Gate exact branch selectors, fixture admission and observer before native dependencies
+        shell: bash
+        run: node --test .github/scripts/native-smoke/bash-history.test.mjs
+      - name: Admit exact detached ACL source before native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd product
+          node ../.github/scripts/native-smoke/bash-cap.mjs
+      - name: Install stock WebKitGTK and X11 tooling
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          test "$(. /etc/os-release; printf '%s/%s' "$ID" "$VERSION_ID")" = ubuntu/24.04
+          version=2.52.6-0ubuntu0.24.04.2
+          font='1:20230817+repack1-3'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "libwebkit2gtk-4.1-0=$version" "libwebkit2gtk-4.1-dev=$version" \
+            "libjavascriptcoregtk-4.1-0=$version" "libjavascriptcoregtk-4.1-dev=$version" \
+            "webkit2gtk-driver=$version" "fonts-noto-cjk=$font" libayatana-appindicator3-dev \
+            librsvg2-dev xvfb xauth xdotool dbus-x11 openbox xclip
+          for p in libwebkit2gtk-4.1-0 libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-0 libjavascriptcoregtk-4.1-dev webkit2gtk-driver; do
+            test "$(dpkg-query -W -f='${Version}' "$p")" = "$version"
+          done
+          test "$(dpkg-query -W -f='${Version}' fonts-noto-cjk)" = "$font"
+      - name: Build locked Desktop and inert metadata fixture without bundles
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          node ../.github/scripts/native-smoke/bash-cap.mjs --verify-built
+          cd ..
+      - name: Native Linux witness in an isolated synthetic profile
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          umask 077
+          # Dedicated loopback-only netns; then drop back to the original hosted runner UID/GID.
+          # Do not expose build or GitHub credentials to Xvfb, the app or the receiver.
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            SOURCE_BRANCH="$SOURCE_BRANCH" SOURCE_SHA="$SOURCE_SHA" SCENARIO="$SCENARIO" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/run.mjs --bash-history-615
+          '
+      - name: Retain bounded observations and failure location only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bash-history-615-linux-r4-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-diagnostics/steps.json
+            ${{ runner.temp }}/native-evidence/owned-teardown.json
+          if-no-files-found: warn
+          retention-days: 7
