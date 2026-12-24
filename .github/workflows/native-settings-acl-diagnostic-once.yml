@@ -1,0 +1,49 @@
+# Private inert template; activation uses the exact same bytes at .yml.
+name: One-shot Windows private settings metadata diagnostic
+on:
+  push:
+    branches: [dot/proof-settings-acl-change-win-once]
+    paths: ['.github/workflows/native-settings-acl-diagnostic-once.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-settings-acl-change-win-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '324a4ec0f125559ad02d3953c40ae1f1124cecfa' && github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 5
+    env:
+      SOURCE_SHA: 324a4ec0f125559ad02d3953c40ae1f1124cecfa
+      SOURCE_TREE: 90d1a96c9c0e756025970480164423ce60d5c347
+      DIAG_SCRIPT_SHA256: b9f1852523a3ba2220bfb883a2eb31ff29bc5166cb4cdd30bf14932b37e2738a
+      DIAG_RUST_SHA256: 151ecf460cc745e2952d565f9b6844581b7722e224a5a7033e7c70475e85d1e8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Admit exact source, compile and run standalone Windows ACL probe
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $receipt = Join-Path $env:RUNNER_TEMP 'omp-614-acl-diagnostic-result.json'
+          if (Test-Path -LiteralPath $receipt) { throw 'diagnostic receipt already exists' }
+          node .github/scripts/native-settings-acl-diagnostic.mjs | Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve bounded receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-settings-acl-diagnostic-614-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/omp-614-acl-diagnostic-result.json
+          if-no-files-found: error
+          retention-days: 7
