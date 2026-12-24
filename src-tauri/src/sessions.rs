@@ -6,10 +6,11 @@ use crate::{
         ProjectDialogueCandidate, ProjectDialogueHit, ProjectDialogueReadScope,
         ProjectDialogueSearch, RecordedModelEvent, RecordedModelFallback, RecordedSessionExit,
         RecordedSessionExitKind, SavedAnswerModel, SavedAnswerOutcome, SavedAnswerPreview,
-        SavedAnswerTokens, SavedScheduleSummary, SessionScanWarning, SessionSummary,
-        SessionTranscript, SessionTranscriptIdentity, TranscriptCompactionMethod, TranscriptEntry,
-        TranscriptEntryCategory, TranscriptOmpLabel, TranscriptOmpLabels, TranscriptPage,
-        TranscriptPageMessage, TranscriptPageRequest, TranscriptPageRole, WorkspaceSummary,
+        SavedAnswerPreviewBatch, SavedAnswerTokens, SavedScheduleSummary, SessionScanWarning,
+        SessionSummary, SessionTranscript, SessionTranscriptIdentity, TranscriptCompactionMethod,
+        TranscriptEntry, TranscriptEntryCategory, TranscriptOmpLabel, TranscriptOmpLabels,
+        TranscriptPage, TranscriptPageMessage, TranscriptPageRequest, TranscriptPageRole,
+        WorkspaceSummary,
     },
     session_lease::{SessionLease, SessionLeasePurpose},
     settings::runtime_info,
@@ -18,7 +19,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -42,6 +43,7 @@ const PROJECT_DIALOGUE_PREFIX_BYTES: usize = 48 * 1024;
 const PROJECT_DIALOGUE_TAIL_BYTES: usize = 144 * 1024;
 const PROJECT_DIALOGUE_EXCERPT_CHARS: usize = 160;
 const SAVED_ANSWER_PREVIEW_BYTES: usize = 128 * 1024;
+const SAVED_ANSWER_PREVIEW_BATCH: usize = 8;
 const SAVED_ANSWER_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
@@ -1899,8 +1901,6 @@ pub fn read_session_answers(path: &str, session_root: &Path) -> Result<SessionTr
     )
 }
 
-// This reader checks identity against the very same retained bytes that feed answer
-// extraction. Do not take identity from the discovery cache or a separate file open.
 pub(crate) fn read_saved_answer_preview(
     requested: &str,
     session_root: &Path,
@@ -1908,6 +1908,42 @@ pub(crate) fn read_saved_answer_preview(
     expected_project_key: &str,
     expected_created_at: &str,
 ) -> Result<SavedAnswerPreview, String> {
+    read_verified_saved_answer_regions(
+        requested,
+        session_root,
+        expected_id,
+        expected_project_key,
+        expected_created_at,
+    )
+    .map(saved_answer_preview_from_regions)
+}
+
+pub(crate) fn read_saved_answer_previews(
+    requested: &str,
+    session_root: &Path,
+    expected_id: &str,
+    expected_project_key: &str,
+    expected_created_at: &str,
+) -> Result<SavedAnswerPreviewBatch, String> {
+    read_verified_saved_answer_regions(
+        requested,
+        session_root,
+        expected_id,
+        expected_project_key,
+        expected_created_at,
+    )
+    .map(saved_answer_previews_from_regions)
+}
+
+// This reader checks identity against the very same retained bytes that feed answer
+// extraction. Do not take identity from the discovery cache or a separate file open.
+fn read_verified_saved_answer_regions(
+    requested: &str,
+    session_root: &Path,
+    expected_id: &str,
+    expected_project_key: &str,
+    expected_created_at: &str,
+) -> Result<TranscriptRegions, String> {
     let path = validated_session_file(requested, session_root)?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -1972,7 +2008,7 @@ pub(crate) fn read_saved_answer_preview(
     {
         return Err("Сохранённая сессия изменилась во время чтения".to_owned());
     }
-    Ok(saved_answer_preview_from_regions(regions))
+    Ok(regions)
 }
 
 fn verify_saved_answer_header(
@@ -2012,15 +2048,80 @@ fn verify_saved_answer_header(
 }
 
 fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerPreview {
+    // Preserve the original latest-answer behavior and only crop its final
+    // selected body, not every older answer during a default comparison.
     let mut newest = None;
-    let mut remember_answer = |entry: TranscriptEntry, record: &Value| {
-        newest = Some((
-            entry,
-            saved_answer_model(record),
-            saved_answer_tokens(record),
-            recorded_answer_timing(record),
-        ));
-    };
+    let partial = visit_saved_comparison_answers(&regions, |entry, record| {
+        newest = Some(saved_answer_preview_for_record(entry, record));
+    });
+    let mut preview = newest.unwrap_or(SavedAnswerPreview {
+        body: String::new(),
+        timestamp: None,
+        author_model: None,
+        recorded_tokens: None,
+        recorded_timing: None,
+        partial: false,
+        cropped: false,
+    });
+    crop_saved_answer_preview(&mut preview);
+    preview.partial = partial;
+    preview
+}
+
+fn saved_answer_previews_from_regions(regions: TranscriptRegions) -> SavedAnswerPreviewBatch {
+    let mut answers = VecDeque::with_capacity(SAVED_ANSWER_PREVIEW_BATCH);
+    let mut older_omitted = false;
+    let partial = visit_saved_comparison_answers(&regions, |entry, record| {
+        if answers.len() == SAVED_ANSWER_PREVIEW_BATCH {
+            let _ = answers.pop_front();
+            older_omitted = true;
+        }
+        // Crop immediately; at most eight bounded bodies are retained, and
+        // attribution comes exclusively from this same record.
+        let mut preview = saved_answer_preview_for_record(entry, record);
+        crop_saved_answer_preview(&mut preview);
+        answers.push_back(preview);
+    });
+    for answer in &mut answers {
+        answer.partial = partial;
+    }
+    SavedAnswerPreviewBatch {
+        answers: answers.into(),
+        partial,
+        older_omitted,
+    }
+}
+
+fn saved_answer_preview_for_record(entry: TranscriptEntry, record: &Value) -> SavedAnswerPreview {
+    let timestamp =
+        (!entry.timestamp.is_empty() && entry.timestamp.len() <= 64).then_some(entry.timestamp);
+    SavedAnswerPreview {
+        body: entry.dialogue_text.unwrap_or_default(),
+        timestamp,
+        author_model: saved_answer_model(record),
+        recorded_tokens: saved_answer_tokens(record),
+        recorded_timing: recorded_answer_timing(record),
+        partial: false,
+        cropped: false,
+    }
+}
+
+fn crop_saved_answer_preview(preview: &mut SavedAnswerPreview) {
+    if preview.body.len() > SAVED_ANSWER_PREVIEW_BYTES {
+        let mut boundary = SAVED_ANSWER_PREVIEW_BYTES;
+        while !preview.body.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        // Do not retain a potentially much larger allocation after cropping.
+        preview.body = preview.body[..boundary].to_owned();
+        preview.cropped = true;
+    }
+}
+
+fn visit_saved_comparison_answers(
+    regions: &TranscriptRegions,
+    mut remember_answer: impl FnMut(TranscriptEntry, &Value),
+) -> bool {
     let mut index = 0;
     let mut accepted_count = 0;
     let mut schedule = None;
@@ -2048,40 +2149,11 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
         None,
         None,
     );
-    let (mut body, timestamp, author_model, recorded_tokens, recorded_timing) = newest
-        .map(|(item, author_model, recorded_tokens, recorded_timing)| {
-            let timestamp = (!item.timestamp.is_empty() && item.timestamp.len() <= 64)
-                .then_some(item.timestamp);
-            (
-                item.dialogue_text.unwrap_or_default(),
-                timestamp,
-                author_model,
-                recorded_tokens,
-                recorded_timing,
-            )
-        })
-        .unwrap_or_default();
-    let cropped = body.len() > SAVED_ANSWER_PREVIEW_BYTES;
-    if cropped {
-        let mut boundary = SAVED_ANSWER_PREVIEW_BYTES;
-        while !body.is_char_boundary(boundary) {
-            boundary -= 1;
-        }
-        body.truncate(boundary);
-    }
-    SavedAnswerPreview {
-        body,
-        timestamp,
-        author_model,
-        recorded_tokens,
-        recorded_timing,
-        partial: regions.truncated
-            || prefix_malformed > 0
-            || tail_malformed > 0
-            || prefix_incomplete
-            || tail_incomplete,
-        cropped,
-    }
+    regions.truncated
+        || prefix_malformed > 0
+        || tail_malformed > 0
+        || prefix_incomplete
+        || tail_incomplete
 }
 
 // Use only attribution on the same message as the returned dialogue.
@@ -7061,6 +7133,195 @@ mod tests {
             assert_eq!(result.body, "stored answer");
             assert!(result.recorded_tokens.is_none());
         }
+    }
+
+    #[test]
+    fn recent_saved_answers_capture_distinct_records_once_with_exact_metadata() {
+        use crate::models::SavedAnswerPreviewResponse;
+        use serde_json::json;
+
+        let fixture = ProjectDialogueFixture::new();
+        let project = fixture.0.join("project");
+        let root = fixture.0.join("sessions");
+        let path = root.join("comparison.jsonl");
+        let key = super::path_key(&project.to_string_lossy());
+        let created_at = "2026-12-01T10:00:00Z";
+        let row = |body: &str, provider: &str, model: &str, count: u64, duration: u64| {
+            json!({"type":"message", "id":"duplicate-source-id", "timestamp":"2026-12-02T10:00:00Z",
+                "message":{"role":"assistant", "stopReason":"stop", "provider":provider,
+                "model":model, "content":[{"type":"thinking","thinking":"private fixture thinking"},
+                    {"type":"text","text":body}], "duration":duration, "ttft":10,
+                "usage":{"input":count,"cacheRead":20,"cacheWrite":0,"output":3}}})
+        };
+        let mut aborted = row("later aborted", "later", "later", 999, 999);
+        aborted["message"]["stopReason"] = json!("aborted");
+        let mut tool = row(
+            "tool text must not be a completed answer",
+            "tool",
+            "tool",
+            999,
+            999,
+        );
+        tool["message"]["content"] = json!([
+            {"type":"text","text":"tool text"}, {"type":"toolCall","name":"fixture"}
+        ]);
+        let records = [
+            json!({"type":"session", "id":"same-session", "cwd":project, "timestamp":created_at}),
+            row("answer A", "provider-a", "model-a", 101, 1000),
+            json!({"type":"model_change", "model":"provider-b/model-b"}),
+            row("answer B", "provider-b", "model-b", 202, 2000),
+            row("later answer C", "provider-c", "model-c", 303, 3000),
+            aborted,
+            tool,
+            json!({"type":"model_change", "model":"unrelated/later"}),
+        ];
+        let bytes = records
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect::<String>();
+        fs::write(&path, &bytes).unwrap();
+        let batch = super::read_saved_answer_previews(
+            &path.to_string_lossy(),
+            &root,
+            "same-session",
+            &key,
+            created_at,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
+        assert!(!batch.partial && !batch.older_omitted);
+        assert_eq!(batch.answers.len(), 3);
+        for (index, (body, provider, model, input, duration)) in [
+            ("answer A", "provider-a", "model-a", 101, 1000.0),
+            ("answer B", "provider-b", "model-b", 202, 2000.0),
+            ("later answer C", "provider-c", "model-c", 303, 3000.0),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let answer = serde_json::to_value(&batch.answers[index]).unwrap();
+            assert_eq!(answer["body"], json!(body));
+            let expected_model = json!({"provider":provider,"id":model});
+            assert_eq!(answer["authorModel"], expected_model);
+            assert_eq!(answer["recordedTokens"]["input"], json!(input));
+            assert_eq!(
+                answer["recordedTiming"],
+                json!({"requestMs":duration,"firstTokenMs":10.0})
+            );
+        }
+        let latest = super::read_saved_answer_preview(
+            &path.to_string_lossy(),
+            &root,
+            "same-session",
+            &key,
+            created_at,
+        )
+        .unwrap();
+        let latest_wire = serde_json::to_value(&latest).unwrap();
+        let batch_latest = serde_json::to_value(&batch.answers[2]).unwrap();
+        assert_eq!(latest_wire, batch_latest);
+        let default_response = SavedAnswerPreviewResponse::Latest(latest);
+        assert_eq!(serde_json::to_value(default_response).unwrap(), latest_wire);
+        let recent_wire = serde_json::to_value(SavedAnswerPreviewResponse::Recent(batch)).unwrap();
+        assert_eq!(recent_wire["answers"].as_array().unwrap().len(), 3);
+        assert_eq!(recent_wire["olderOmitted"], json!(false));
+        assert!(super::read_saved_answer_previews(
+            &path.to_string_lossy(),
+            &root,
+            "changed-id",
+            &key,
+            created_at,
+        )
+        .is_err());
+        assert!(super::read_saved_answer_previews(
+            &path.to_string_lossy(),
+            &root,
+            "same-session",
+            "wrong-project",
+            created_at,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn recent_saved_answers_bound_retained_bodies_and_disclose_partial_or_empty() {
+        use serde_json::json;
+
+        let fixture = ProjectDialogueFixture::new();
+        let project = fixture.0.join("project");
+        let root = fixture.0.join("sessions");
+        let path = root.join("bounded.jsonl");
+        let created_at = "2026-12-01T10:00:00Z";
+        let key = super::path_key(&project.to_string_lossy());
+        let header = json!({"type":"session","id":"bounded","cwd":project,"timestamp":created_at});
+        let read = || {
+            super::read_saved_answer_previews(
+                &path.to_string_lossy(),
+                &root,
+                "bounded",
+                &key,
+                created_at,
+            )
+            .unwrap()
+        };
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(file, "{header}").unwrap();
+        for index in 0..10 {
+            let prefix = format!("{index}:");
+            let body = prefix.clone()
+                + &"x".repeat(super::SAVED_ANSWER_PREVIEW_BYTES - prefix.len() - 1)
+                + "😀 end";
+            let record = json!({"type":"message","message":{"role":"assistant",
+                "stopReason":"stop","content":body}});
+            writeln!(file, "{record}").unwrap();
+        }
+        write!(file, "{{\"type\":").unwrap();
+        drop(file);
+        let batch = read();
+        assert!(batch.partial && batch.older_omitted);
+        assert_eq!(batch.answers.len(), 8);
+        assert!(batch.answers[0].body.starts_with("2:"));
+        assert!(batch.answers[7].body.starts_with("9:"));
+        for answer in &batch.answers {
+            assert!(answer.cropped && answer.partial);
+            assert_eq!(answer.body.len(), super::SAVED_ANSWER_PREVIEW_BYTES - 1);
+        }
+        let retained_bytes: usize = batch.answers.iter().map(|answer| answer.body.len()).sum();
+        assert!(retained_bytes <= 8 * super::SAVED_ANSWER_PREVIEW_BYTES);
+        fs::write(
+            &path,
+            format!(
+                "{header}\n{}\n",
+                json!({"type":"message","message":{"role":"user","content":"ignored"}})
+            ),
+        )
+        .unwrap();
+        let empty = read();
+        assert!(!empty.partial && !empty.older_omitted && empty.answers.is_empty());
+    }
+
+    #[test]
+    fn recent_saved_answers_do_not_claim_omitted_middle_was_read() {
+        let row = |body: &str| {
+            let record = serde_json::json!({"type":"message","message":{"role":"assistant",
+                "stopReason":"stop","content":body}});
+            format!("{record}\n").into_bytes()
+        };
+        let batch = super::saved_answer_previews_from_regions(super::TranscriptRegions {
+            file_size_at_open: 24 * 1024 * 1024,
+            prefix: row("prefix answer"),
+            tail: row("tail answer"),
+            tail_record_start: 12 * 1024 * 1024,
+            truncated: true,
+            tail_reaches_end: true,
+            whole_file_stamp_stable: true,
+        });
+        assert!(batch.partial);
+        assert!(!batch.older_omitted);
+        assert_eq!(batch.answers.len(), 2);
+        assert_eq!(batch.answers[0].body, "prefix answer");
+        assert_eq!(batch.answers[1].body, "tail answer");
+        assert!(batch.answers.iter().all(|answer| answer.partial));
     }
 
     #[test]

@@ -149,6 +149,21 @@ export function WorkspaceHome({
     if (recentSessions.length === 4) break
   }
 
+  const compareSavedAnswers = onCompareSavedAnswers && (
+    <button
+      aria-haspopup="dialog"
+      className="button secondary answer-comparison-trigger"
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true })
+        onCompareSavedAnswers()
+      }}
+      type="button"
+    >
+      <Icon name="split" size={15} />
+      {t(lang, "answerCompareTitle")}
+    </button>
+  )
+
   return (
     <div className="workspace-home" ref={homeRef}>
       <div className="workspace-sheet">
@@ -333,33 +348,27 @@ export function WorkspaceHome({
           sessionShortcut
         )}
 
-        {(recentSessions.length > 0 || !focusSession) && (
+        {(recentSessions.length > 0 || !focusSession || compareSavedAnswers) && (
           <section className="workspace-recent">
             <div className="workspace-recent-heading">
-              <h2>{t(lang, "recent")}</h2>
-              {onCompareSavedAnswers && (
-                <button
-                  aria-haspopup="dialog"
-                  className="button secondary answer-comparison-trigger"
-                  onClick={(event) => {
-                    event.currentTarget.focus({ preventScroll: true })
-                    onCompareSavedAnswers()
-                  }}
-                  type="button"
-                >
-                  <Icon name="split" size={15} />
-                  {t(lang, "answerCompareTitle")}
-                </button>
-              )}
+              <h2 className={focusSession && recentSessions.length === 0 ? "sr-only" : undefined}>
+                {t(
+                  lang,
+                  focusSession && recentSessions.length === 0 ? "answerCompareTitle" : "recent",
+                )}
+              </h2>
+              {compareSavedAnswers}
             </div>
             {recentSessions.length === 0 ? (
-              <div className="inline-empty">
-                <Icon name="history" />
-                <div>
-                  <strong>{t(lang, "noSessionsYet")}</strong>
-                  {runtime.ompAvailable && <p>{t(lang, "noSessionsDesc")}</p>}
+              !focusSession && (
+                <div className="inline-empty">
+                  <Icon name="history" />
+                  <div>
+                    <strong>{t(lang, "noSessionsYet")}</strong>
+                    {runtime.ompAvailable && <p>{t(lang, "noSessionsDesc")}</p>}
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               <ul className="recent-list">
                 {recentSessions.map((session) => (

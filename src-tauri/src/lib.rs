@@ -41,7 +41,7 @@ pub mod windows_terminal_input;
 use models::{
     AppError, AppSettings, BootstrapPayload, CodexSessionSummary, ImportBatchPayload,
     ImportSessionRequest, OmpConfigSnapshot, OmpUpdateInfo, ProjectDialogueCandidate,
-    ProjectDialogueSearch, ResourceHealthSnapshot, RuntimeInfo, SavedAnswerPreview,
+    ProjectDialogueSearch, ResourceHealthSnapshot, RuntimeInfo, SavedAnswerPreviewResponse,
     SavedBranchIdentity, ScopedTranscriptView, SessionTranscript, SessionTranscriptIdentity,
     SettingsPatch, SettingsSavePayload, SettingsSaveRequest, SettingsUpdate,
     StartupWorkspaceWarning, TranscriptPage, TranscriptPageRequest, WorkspaceLaunchPresetCopy,
@@ -2766,8 +2766,9 @@ async fn read_saved_answer_preview(
     expected_id: String,
     expected_project_key: String,
     expected_created_at: String,
+    recent_answers: Option<bool>,
     app: AppHandle,
-) -> Result<SavedAnswerPreview, AppError> {
+) -> Result<SavedAnswerPreviewResponse, AppError> {
     run_blocking(
         "сравнения сохранённых ответов",
         "session_answers_read_failed",
@@ -2776,13 +2777,25 @@ async fn read_saved_answer_preview(
             let settings = app.state::<SettingsState>();
             let snapshot = settings_snapshot(&app, &settings)?;
             let root = settings::session_root(&app, &snapshot)?;
-            sessions::read_saved_answer_preview(
-                &path,
-                &root,
-                &expected_id,
-                &expected_project_key,
-                &expected_created_at,
-            )
+            if recent_answers.unwrap_or(false) {
+                sessions::read_saved_answer_previews(
+                    &path,
+                    &root,
+                    &expected_id,
+                    &expected_project_key,
+                    &expected_created_at,
+                )
+                .map(SavedAnswerPreviewResponse::Recent)
+            } else {
+                sessions::read_saved_answer_preview(
+                    &path,
+                    &root,
+                    &expected_id,
+                    &expected_project_key,
+                    &expected_created_at,
+                )
+                .map(SavedAnswerPreviewResponse::Latest)
+            }
         },
     )
     .await

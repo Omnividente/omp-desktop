@@ -2371,15 +2371,16 @@ function App() {
   useLayoutEffect(() => {
     if (answerComparisonKey !== null && !answerComparisonOpen) setAnswerComparisonKey(null)
   }, [answerComparisonKey, answerComparisonOpen])
-  const canCompareSavedAnswers = useMemo(
-    () =>
-      new Set(
-        workspaceSessions
-          .filter((session) => session.hasMessages)
-          .map((session) => session.filePath),
-      ).size >= 2,
-    [workspaceSessions],
-  )
+  const canCompareSavedAnswers = useMemo(() => {
+    const eligible = workspaceSessions.filter((session) => session.hasMessages)
+    const paths = new Set(eligible.map((session) => session.filePath))
+    // Preserve the existing two-session route. Its single-session fallback
+    // must not open on a path whose identity is ambiguous in the catalog.
+    if (paths.size >= 2) return true
+    if (paths.size !== 1) return false
+    const [path] = paths
+    return workspaceSessions.filter((item) => item.filePath === path).length === 1
+  }, [workspaceSessions])
 
   const bookmarkSessions = useMemo(
     () =>

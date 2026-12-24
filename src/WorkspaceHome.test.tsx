@@ -100,6 +100,27 @@ it("keeps four other sessions with separate read and resume actions", () => {
     act(() => container.querySelector<HTMLButtonElement>(".recent-resume")!.click())
     expect(launch).toHaveBeenCalledExactlyOnceWith(sessions[0])
     expect(read).toHaveBeenCalledTimes(4)
+    act(() =>
+      root.render(<WorkspaceHome {...props} sessions={[sessions[0]]} selectedSession={null} />),
+    )
+    const only = container.querySelector<HTMLButtonElement>(
+      ".workspace-recent-heading .answer-comparison-trigger",
+    )!
+    expect(container.querySelectorAll(".answer-comparison-trigger")).toHaveLength(1)
+    expect(container.querySelector(".workspace-recent .inline-empty")).toBeNull()
+    expect(only).toBe(compare)
+    act(() => only.click())
+    expect(openComparison.mock.results.at(-1)?.value).toBe(only)
+    expect(read).toHaveBeenCalledTimes(4)
+    expect(launch).toHaveBeenCalledTimes(1)
+    act(() =>
+      root.render(
+        <WorkspaceHome {...props} sessions={sessions.slice(0, 2)} selectedSession={null} />,
+      ),
+    )
+    expect(container.querySelector(".workspace-recent-heading .answer-comparison-trigger")).toBe(
+      only,
+    )
     act(() => root.render(<WorkspaceHome {...props} sessions={[]} selectedSession={null} />))
     expect(container.querySelector(".recent-read")).toBeNull()
     expect(container.textContent).toContain("No sessions")
