@@ -10,7 +10,7 @@ import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { TerminalTab } from "./types"
-import { terminalTabLabel } from "./uiUtils"
+import { terminalLaunchFolderKey, terminalTabLabel } from "./uiUtils"
 import { useModalFocus } from "./useModalFocus"
 import {
   searchOpenTerminalOutput,
@@ -45,6 +45,7 @@ interface TerminalTabPickerProps {
   activeTabId: string | null
   monitoring?: boolean
   language: Lang
+  platform: string
   runtimeStatusByTerminal: Record<string, RuntimeHealthStatus>
   readTerminalOutput?: (id: string, needle: string, language: string) => TerminalOutputMatch
   onClose: () => void
@@ -56,6 +57,7 @@ export function TerminalTabPicker({
   tabsWithNewAnswers,
   activeTabId,
   language,
+  platform,
   monitoring = false,
   runtimeStatusByTerminal,
   readTerminalOutput,
@@ -76,12 +78,19 @@ export function TerminalTabPicker({
   const resultEnterRef = useRef<{ id: string; code: string; target: HTMLElement } | null>(null)
   const [onlyNewAnswers, setOnlyNewAnswers] = useState(false)
   const [tabState, setTabState] = useState<TabStateFilter>("all")
+  const [folder, setFolder] = useState<{ key: string; path: string } | null>(null)
   const onKeyDown = useModalFocus(panelRef, onClose)
   useLayoutEffect(() => inputRef.current?.focus({ preventScroll: true }), [])
 
   const outputMode = searchMode === "output"
+  const folderOptions = new Map<string, string>()
+  for (const tab of tabs) {
+    const key = terminalLaunchFolderKey(tab.cwd, platform)
+    if (!folderOptions.has(key)) folderOptions.set(key, tab.cwd)
+  }
   const scopedTabs = tabs.filter(
     (tab) =>
+      (!folder || terminalLaunchFolderKey(tab.cwd, platform) === folder.key) &&
       (tabState === "approval"
         ? isWaitingForToolApproval(tab)
         : tabState === "all" || tab.status === tabState) &&
@@ -90,17 +99,23 @@ export function TerminalTabPicker({
   const outputScope = JSON.stringify([
     activeTabId,
     language,
+    platform,
+    folder?.key ?? null,
     // A terminal can keep its tab ID when OMP binds the next session.
-    scopedTabs.map((tab) => (tabState === "approval" ? [tab.id, tab.toolApprovalScope] : tab.id)),
+    scopedTabs.map((tab) => [
+      tab.id,
+      terminalLaunchFolderKey(tab.cwd, platform),
+      tabState === "approval" ? tab.toolApprovalScope : null,
+    ]),
   ])
   const currentOutputResult = outputResult?.scope === outputScope ? outputResult : null
   useLayoutEffect(() => {
-    if (tabState === "approval" && outputResult && outputResult.scope !== outputScope) {
-      // A cleared request can reappear in the same run. Never revive that old buffer check.
+    if (outputResult && outputResult.scope !== outputScope) {
+      // Never revive an old buffer check if its folder or run membership returns.
       setOutputResult(null)
       setOutputChanged(true)
     }
-  }, [tabState, outputResult, outputScope])
+  }, [outputResult, outputScope])
   const needle = outputMode ? terminalOutputNeedle(query, language) : ""
   const normalizedQuery = query.trim().normalize("NFC").toLocaleLowerCase(language)
   const results = outputMode
@@ -132,7 +147,7 @@ export function TerminalTabPicker({
     resultEnterRef.current = null
   }
   const checkOutput = () => {
-    if (!needle || !readTerminalOutput) return
+    if (!needle || !readTerminalOutput || !scopedTabs.length) return
     setOutputChanged(false)
     setOutputResult({
       ...searchOpenTerminalOutput(
@@ -274,21 +289,49 @@ export function TerminalTabPicker({
           type="search"
           value={query}
         />
-        <label className="terminal-tab-picker-state terminal-tab-picker-process">
-          <span>{t(language, "terminalTabPickerState")}</span>
-          <select
-            onChange={(event) => {
-              setTabState(event.target.value as TabStateFilter)
-              clearOutput()
-            }}
-            value={tabState}
-          >
-            <option value="all">{t(language, "terminalTabPickerStateAll")}</option>
-            <option value="running">{t(language, "terminalTabPickerStateRunning")}</option>
-            <option value="exited">{t(language, "terminalTabPickerStateExited")}</option>
-            <option value="approval">{t(language, "sessionApprovalPending")}</option>
-          </select>
-        </label>
+        <div className="terminal-tab-picker-filters">
+          <label className="terminal-tab-picker-state terminal-tab-picker-folder">
+            <span>{t(language, "terminalTabPickerFolder")}</span>
+            <select
+              value={folder?.key ?? ""}
+              title={folder?.path}
+              onChange={(event) => {
+                const key = event.target.value
+                const path = folderOptions.get(key)
+                if (key === "") setFolder(null)
+                else if (path !== undefined) setFolder({ key, path })
+                clearOutput()
+              }}
+            >
+              <option value="">{t(language, "terminalTabPickerAllFolders")}</option>
+              {folder && !folderOptions.has(folder.key) && (
+                <option title={folder.path} value={folder.key}>
+                  {t(language, "terminalTabPickerFolderEmpty")}: {folder.path}
+                </option>
+              )}
+              {[...folderOptions].map(([key, path]) => (
+                <option key={key} title={path} value={key}>
+                  {path}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="terminal-tab-picker-state terminal-tab-picker-process">
+            <span>{t(language, "terminalTabPickerState")}</span>
+            <select
+              onChange={(event) => {
+                setTabState(event.target.value as TabStateFilter)
+                clearOutput()
+              }}
+              value={tabState}
+            >
+              <option value="all">{t(language, "terminalTabPickerStateAll")}</option>
+              <option value="running">{t(language, "terminalTabPickerStateRunning")}</option>
+              <option value="exited">{t(language, "terminalTabPickerStateExited")}</option>
+              <option value="approval">{t(language, "sessionApprovalPending")}</option>
+            </select>
+          </label>
+        </div>
         {tabsWithNewAnswers && (
           <label className="terminal-tab-picker-new-answers">
             <input
@@ -311,7 +354,7 @@ export function TerminalTabPicker({
             </p>
             <button
               className="button secondary terminal-output-check"
-              disabled={!needle}
+              disabled={!needle || !scopedTabs.length}
               onClick={checkOutput}
               onKeyDown={(event) => {
                 if (event.repeat && (event.key === "Enter" || event.key === " "))
@@ -322,15 +365,17 @@ export function TerminalTabPicker({
               {t(language, "terminalTabPickerOutputCheck")}
             </button>
             <p className="field-help" role="status">
-              {outputChanged
-                ? t(language, "terminalTabPickerOutputChanged")
-                : currentOutputResult
-                  ? t(language, "terminalTabPickerOutputStatus")
-                      .replace("{count}", String(results.length))
-                      .replace("{checked}", String(currentOutputResult.checked))
-                      .replace("{unavailable}", String(currentOutputResult.unavailable))
-                      .replace("{omitted}", String(currentOutputResult.omitted))
-                  : outputResult && t(language, "terminalTabPickerOutputChanged")}
+              {scopedTabs.length === 0
+                ? t(language, "terminalTabPickerEmpty")
+                : outputChanged
+                  ? t(language, "terminalTabPickerOutputChanged")
+                  : currentOutputResult
+                    ? t(language, "terminalTabPickerOutputStatus")
+                        .replace("{count}", String(results.length))
+                        .replace("{checked}", String(currentOutputResult.checked))
+                        .replace("{unavailable}", String(currentOutputResult.unavailable))
+                        .replace("{omitted}", String(currentOutputResult.omitted))
+                    : outputResult && t(language, "terminalTabPickerOutputChanged")}
             </p>
           </>
         ) : (
@@ -344,20 +389,22 @@ export function TerminalTabPicker({
           {!outputMode && results.length === 0 && (
             <div className="terminal-tab-picker-empty">
               <p>{t(language, "terminalTabPickerEmpty")}</p>
-              {tabs.length > 0 && (normalizedQuery || tabState !== "all" || onlyNewAnswers) && (
-                <button
-                  className="button secondary"
-                  onClick={() => {
-                    setQuery("")
-                    setTabState("all")
-                    setOnlyNewAnswers(false)
-                    inputRef.current?.focus({ preventScroll: true })
-                  }}
-                  type="button"
-                >
-                  {t(language, "terminalTabPickerResetFilters")}
-                </button>
-              )}
+              {tabs.length > 0 &&
+                (normalizedQuery || folder || tabState !== "all" || onlyNewAnswers) && (
+                  <button
+                    className="button secondary"
+                    onClick={() => {
+                      setQuery("")
+                      setFolder(null)
+                      setTabState("all")
+                      setOnlyNewAnswers(false)
+                      inputRef.current?.focus({ preventScroll: true })
+                    }}
+                    type="button"
+                  >
+                    {t(language, "terminalTabPickerResetFilters")}
+                  </button>
+                )}
             </div>
           )}
           {results.map((tab) => {

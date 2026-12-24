@@ -5469,6 +5469,7 @@ function App() {
         <TerminalTabPicker
           activeTabId={activeTabId}
           language={lang}
+          platform={payload.runtime.platform}
           onClose={() => setNavigationTabPickerOpen(false)}
           onSelect={(id) => {
             setNavigationTabPickerOpen(false)

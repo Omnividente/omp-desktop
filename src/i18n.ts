@@ -165,7 +165,7 @@ export const UI_TEXT = {
     terminalTabPickerOutputQuery: "Текст в терминале",
     terminalTabPickerOutputCheck: "Проверить вкладки",
     terminalTabPickerOutputHelp:
-      "До {rows} последних строк текущего буфера на вкладку. Проверяет до {tabs} вкладок: текущую и последние в списке. Сохранённые диалоги не ищет.",
+      "До {rows} последних строк текущего буфера на вкладку. Проверяет до {tabs} вкладок, подходящих под фильтры: текущую и последние в списке. Сохранённые диалоги не ищет.",
     terminalTabPickerOutputStatus:
       "Совпадения: {count}. Проверено вкладок: {checked}, недоступно: {unavailable}, вне лимита: {omitted}.",
     terminalTabPickerOutputChanged: "Вывод или вкладки изменились. Проверьте ещё раз.",
@@ -174,6 +174,9 @@ export const UI_TEXT = {
     skipToWorkspace: "Перейти к рабочей области",
     workspaceRegion: "Рабочая область",
     terminalTabPickerState: "Состояние вкладки",
+    terminalTabPickerFolder: "Папка запуска",
+    terminalTabPickerAllFolders: "Все папки",
+    terminalTabPickerFolderEmpty: "Нет открытых вкладок",
     terminalNewAnswer: "Новый ответ",
     terminalNewAnswersOnly: "Только вкладки с новыми ответами",
     terminalNewAnswerTabs: "Вкладки с новыми ответами: {count}",
@@ -1681,7 +1684,7 @@ export const UI_TEXT = {
     terminalTabPickerOutputQuery: "Text in the terminal",
     terminalTabPickerOutputCheck: "Check tabs",
     terminalTabPickerOutputHelp:
-      "Up to {rows} recent rows of the current buffer per tab. Checks up to {tabs} tabs: the current tab and tabs near the end of the strip. Does not search saved conversations.",
+      "Up to {rows} recent rows of the current buffer per tab. Checks up to {tabs} filtered tabs: the current tab and tabs near the end of the strip. Does not search saved conversations.",
     terminalTabPickerOutputStatus:
       "Matches: {count}. Tabs checked: {checked}, unavailable: {unavailable}, beyond the limit: {omitted}.",
     terminalTabPickerOutputChanged: "The output or tabs have changed. Check again.",
@@ -1690,6 +1693,9 @@ export const UI_TEXT = {
     skipToWorkspace: "Skip to workspace",
     workspaceRegion: "Workspace",
     terminalTabPickerState: "Tab status",
+    terminalTabPickerFolder: "Launch folder",
+    terminalTabPickerAllFolders: "All folders",
+    terminalTabPickerFolderEmpty: "No open tabs",
     terminalNewAnswer: "New answer",
     terminalNewAnswersOnly: "Only tabs with new answers",
     terminalNewAnswerTabs: "Tabs with new answers: {count}",
@@ -3229,7 +3235,7 @@ export const UI_TEXT = {
     terminalTabPickerOutputQuery: "终端中的文本",
     terminalTabPickerOutputCheck: "检查标签页",
     terminalTabPickerOutputHelp:
-      "每个标签页最多搜索当前缓冲区的最近 {rows} 行。检查当前及标签栏末尾共最多 {tabs} 个标签页，不搜索已保存的对话。",
+      "每个标签页最多搜索当前缓冲区的最近 {rows} 行。在筛选后的标签页中，检查当前及标签栏末尾共最多 {tabs} 个标签页，不搜索已保存的对话。",
     terminalTabPickerOutputStatus:
       "匹配：{count}。已检查标签页：{checked}，不可用：{unavailable}，超出上限：{omitted}。",
     terminalTabPickerOutputChanged: "输出或标签页已更改。请重新检查。",
@@ -3238,6 +3244,9 @@ export const UI_TEXT = {
     skipToWorkspace: "跳转到工作区",
     workspaceRegion: "工作区",
     terminalTabPickerState: "标签页状态",
+    terminalTabPickerFolder: "启动文件夹",
+    terminalTabPickerAllFolders: "所有文件夹",
+    terminalTabPickerFolderEmpty: "无打开的标签页",
     terminalNewAnswer: "新回答",
     terminalNewAnswersOnly: "仅显示有新回答的标签页",
     terminalNewAnswerTabs: "有新回答的标签页：{count}",

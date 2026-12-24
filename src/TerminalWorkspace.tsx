@@ -1093,6 +1093,7 @@ export function TerminalWorkspace({
         <TerminalTabPicker
           activeTabId={activeTabId}
           language={language}
+          platform={runtime.platform}
           monitoring={tabPicker === "monitor"}
           onClose={() => setTabPicker(null)}
           onSelect={(terminalId) => {
