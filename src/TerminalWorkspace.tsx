@@ -30,6 +30,7 @@ import type {
 } from "./types"
 import { WorkspaceHome } from "./WorkspaceHome"
 import type { OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
+import type { ProjectPromptTemplateDraft } from "./projectPromptDraft"
 import {
   buildSessionTree,
   isSuccessfulTerminalTab,
@@ -91,7 +92,7 @@ interface TerminalWorkspaceProps {
   onReadShortcut?: (session: SessionSummary) => void
   transcriptReaderOpen?: boolean
   onCompareSavedAnswers?: () => void
-  onOpenProjectPromptDraft?: () => void
+  onOpenProjectPromptDraft?: (template?: ProjectPromptTemplateDraft) => void
   onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
   onReadTranscript: (path: string) => void
   onReady: (terminalId: string) => void

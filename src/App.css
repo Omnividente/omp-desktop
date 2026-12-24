@@ -7157,6 +7157,17 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   overflow-wrap: anywhere;
 }
 
+.project-prompt-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-draft-template-source {
+  overflow-wrap: anywhere;
+}
+
 .project-prompt-preview textarea {
   display: block;
   width: 100%;

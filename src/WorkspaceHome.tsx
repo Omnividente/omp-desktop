@@ -6,6 +6,7 @@ import { ProjectLaunchDeclaration } from "./ProjectLaunchDeclaration"
 import { ProjectFileJournalSearch } from "./ProjectFileJournalSearch"
 import { ProjectSessionShortcut } from "./ProjectSessionShortcut"
 import { ProjectPromptTemplates } from "./ProjectPromptTemplates"
+import type { ProjectPromptTemplateDraft } from "./projectPromptDraft"
 import { ProjectWorktrees } from "./ProjectWorktrees"
 import { ProjectTranscriptBookmarks, type OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
 import { t, type Lang } from "./i18n"
@@ -41,7 +42,7 @@ interface WorkspaceHomeProps {
   otherProjectHistory?: ReactNode
   savedWorkTabs?: ReactNode
   onOpenFolder: () => void
-  onOpenProjectPromptDraft?: () => void
+  onOpenProjectPromptDraft?: (template?: ProjectPromptTemplateDraft) => void
   onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
 }
 
@@ -404,10 +405,21 @@ export function WorkspaceHome({
         )}
         {workspace.pinned && !missing && (
           <ProjectPromptTemplates
-            key={"templates:" + workspace.path}
+            key={JSON.stringify(["templates", workspace.key, workspace.path])}
             workspacePath={workspace.path}
             lang={lang}
             onError={onError}
+            onUseDraft={
+              onOpenProjectPromptDraft
+                ? (relativePath, text) =>
+                    onOpenProjectPromptDraft({
+                      workspaceKey: workspace.key,
+                      workspacePath: workspace.path,
+                      relativePath,
+                      text,
+                    })
+                : undefined
+            }
           />
         )}
         {fileJournalSessions && (

@@ -3,6 +3,18 @@ import type { TranscriptEntry } from "./types"
 /** A user-written note in this Desktop profile; never sourced from or sent to OMP. */
 export const MAX_PROJECT_PROMPT_DRAFT_CHARS = 16_384
 
+export interface ProjectPromptTemplateDraft {
+  workspaceKey: string
+  workspacePath: string
+  relativePath: string
+  text: string
+}
+
+export function projectTemplateDraftIssue(text: string): "empty" | "too-long" | null {
+  if (text.length > MAX_PROJECT_PROMPT_DRAFT_CHARS) return "too-long"
+  return text.trim() ? null : "empty"
+}
+
 const STORAGE_PREFIX = "omp-desktop.project-prompt-draft.v1:"
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">

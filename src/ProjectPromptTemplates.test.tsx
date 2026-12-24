@@ -20,10 +20,17 @@ function mount() {
   document.body.append(container)
   const root = createRoot(container)
   const onError = vi.fn()
+  const onUseDraft = vi.fn()
   const render = (path: string) =>
     act(() =>
       root.render(
-        <ProjectPromptTemplates key={path} workspacePath={path} lang="en" onError={onError} />,
+        <ProjectPromptTemplates
+          key={path}
+          workspacePath={path}
+          lang="en"
+          onError={onError}
+          onUseDraft={onUseDraft}
+        />,
       ),
     )
   const click = async (label: string) => {
@@ -40,6 +47,7 @@ function mount() {
     container,
     render,
     click,
+    onUseDraft,
     cleanup: () => {
       act(() => root.unmount())
       container.remove()
@@ -99,6 +107,83 @@ it("ignores an earlier read and clears the old preview after another file fails 
     expect(view.container.textContent).not.toContain("a.md")
     await view.click("Browse templates")
     expect(listProjectPrompts).toHaveBeenLastCalledWith("/isolated/b")
+  } finally {
+    view.cleanup()
+  }
+})
+
+it("stages the exact already-loaded source and rejects empty or over-limit drafts without changing Copy", async () => {
+  const sources = {
+    "raw.md": "  ---\ndescription: Preview\n---\n{{ args[0] }} \u{1f600} $1\n  ",
+    "blank.md": " \n  ",
+    "large.md": "x".repeat(16_385),
+    "boundary.md": "😀".repeat(8192),
+  }
+  vi.mocked(listProjectPrompts).mockResolvedValue({
+    paths: Object.keys(sources),
+    partial: false,
+  })
+  vi.mocked(readProjectPrompt).mockImplementation(async (_project, path) => {
+    return sources[path as keyof typeof sources]
+  })
+  const view = mount()
+  try {
+    view.render("/isolated/a")
+    await view.click("Browse templates")
+    await view.click("raw.md")
+    await view.click("Use template source in draft")
+    expect(view.onUseDraft).toHaveBeenCalledExactlyOnceWith("raw.md", sources["raw.md"])
+    expect(readProjectPrompt).toHaveBeenCalledTimes(1)
+    expect(writeText).not.toHaveBeenCalled()
+    const draftButton = () =>
+      view.container.querySelector<HTMLButtonElement>(".project-prompt-use-draft")!
+    await view.click("blank.md")
+    expect(draftButton().disabled).toBe(true)
+    expect(
+      document.getElementById(draftButton().getAttribute("aria-describedby")!)?.textContent,
+    ).toContain("empty template")
+    await view.click("large.md")
+    expect(draftButton().disabled).toBe(true)
+    expect(
+      document.getElementById(draftButton().getAttribute("aria-describedby")!)?.textContent,
+    ).toContain("16,384 UTF-16")
+    expect(view.container.querySelector('[aria-label="Copy source"]')).not.toBeNull()
+    await view.click("boundary.md")
+    expect(draftButton().disabled).toBe(false)
+    await view.click("Use template source in draft")
+    expect(view.onUseDraft).toHaveBeenLastCalledWith("boundary.md", sources["boundary.md"])
+    expect(readProjectPrompt).toHaveBeenCalledTimes(4)
+    expect(writeText).not.toHaveBeenCalled()
+  } finally {
+    view.cleanup()
+  }
+})
+
+it("invalidates the old source action on a new read, replacement and project unmount", async () => {
+  let complete: (value: string) => void = () => {}
+  vi.mocked(listProjectPrompts).mockResolvedValue({ paths: ["same.md"], partial: false })
+  vi.mocked(readProjectPrompt)
+    .mockResolvedValueOnce("old snapshot")
+    .mockReturnValueOnce(new Promise((resolve) => (complete = resolve)))
+    .mockResolvedValueOnce("other project snapshot")
+  const view = mount()
+  try {
+    view.render("/isolated/a")
+    await view.click("Browse templates")
+    await view.click("same.md")
+    const old = view.container.querySelector<HTMLButtonElement>(".project-prompt-use-draft")!
+    await view.click("same.md")
+    expect(old.isConnected).toBe(false)
+    expect(view.container.querySelector(".project-prompt-use-draft")).toBeNull()
+    view.render("/isolated/b")
+    await view.click("Browse templates")
+    await view.click("same.md")
+    await act(async () => complete("late old project snapshot"))
+    const current = view.container.querySelector<HTMLButtonElement>(".project-prompt-use-draft")!
+    expect(current).not.toBe(old)
+    await view.click("Use template source in draft")
+    expect(view.onUseDraft).toHaveBeenCalledExactlyOnceWith("same.md", "other project snapshot")
+    expect(writeText).not.toHaveBeenCalled()
   } finally {
     view.cleanup()
   }
