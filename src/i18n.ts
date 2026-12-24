@@ -61,11 +61,12 @@ export const UI_TEXT = {
     projectPromptsCopySource: "Копировать исходник",
     otherProjectHistory: "Недавняя история других проектов",
     otherProjectHistoryHelp:
-      "До восьми сессий из видимых проектов. Открывается только история, текущий проект не меняется.",
-    otherProjectHistorySearch: "Искать по названию сессии",
+      "До восьми сессий из видимых проектов по последнему списку. Ищите название, ID, сохранённую модель, имя или путь проекта, либо путь файла истории. Вставленный абсолютный путь сравнивается точно по написанию. Открывается только выбранная история, текущий проект не меняется.",
+    otherProjectHistorySearch: "Название, ID, модель или путь",
+    otherProjectHistoryTooLong: "Запрос слишком длинный. Допустимо до {limit} знаков без обрезки.",
     otherProjectHistoryNoMatches: "В найденной истории других проектов совпадений нет.",
     otherProjectHistoryMoreMatches:
-      "Показаны первые восемь совпадений. Уточните название, чтобы найти остальные.",
+      "Показаны первые восемь совпадений. Уточните запрос или вставьте точный путь файла истории.",
     otherProjectHistoryChanged:
       "Не удалось подтвердить выбранную сессию. Обновите список проектов и попробуйте снова.",
     projectDialogueMatchMissing:
@@ -1581,11 +1582,13 @@ export const UI_TEXT = {
     projectPromptsCopySource: "Copy source",
     otherProjectHistory: "Recent history in other projects",
     otherProjectHistoryHelp:
-      "Up to eight sessions from visible projects. Reading does not switch the current project.",
-    otherProjectHistorySearch: "Search by session title",
-    otherProjectHistoryNoMatches: "No matching titles in the discovered history of other projects.",
+      "Up to eight sessions from the last visible project list. Search title, ID, recorded model, project name/path or history file path. A pasted absolute path matches its exact spelling. Reading a selected history does not switch the current project.",
+    otherProjectHistorySearch: "Title, ID, model or path",
+    otherProjectHistoryTooLong:
+      "Query too long. Enter up to {limit} characters without truncation.",
+    otherProjectHistoryNoMatches: "No matches in the discovered history of other projects.",
     otherProjectHistoryMoreMatches:
-      "Showing the first eight matches. Refine the title to find others.",
+      "Showing the first eight matches. Refine the query or paste an exact history file path.",
     otherProjectHistoryChanged:
       "Could not verify the selected session. Refresh the project list and try again.",
     projectDialogueMatchMissing:
@@ -3091,10 +3094,13 @@ export const UI_TEXT = {
     projectPromptsReadError: "文件不可用、已更改或无法预览。请重新选择该文件或关闭列表。",
     projectPromptsCopySource: "复制源文本",
     otherProjectHistory: "其他项目的最近历史",
-    otherProjectHistoryHelp: "最多显示可见项目的八个会话。阅读历史不会切换当前项目。",
-    otherProjectHistorySearch: "按会话标题搜索",
-    otherProjectHistoryNoMatches: "其他项目中已发现的历史没有匹配的标题。",
-    otherProjectHistoryMoreMatches: "仅显示前八条匹配结果。请缩小搜索范围以查找其他结果。",
+    otherProjectHistoryHelp:
+      "最多显示上次项目列表中其他可见项目的八个会话。可搜索标题、ID、记录的模型、项目名称或路径及历史文件路径。粘贴的绝对路径按精确拼写匹配。阅读所选历史不会切换当前项目。",
+    otherProjectHistorySearch: "标题、ID、模型或路径",
+    otherProjectHistoryTooLong: "查询过长，最多输入 {limit} 个字符，不会自动截断。",
+    otherProjectHistoryNoMatches: "其他项目中已发现的历史没有匹配项。",
+    otherProjectHistoryMoreMatches:
+      "仅显示前八条匹配结果。请缩小搜索范围或粘贴精确的历史文件路径。",
     otherProjectHistoryChanged: "无法验证所选会话。请刷新项目列表并重试。",
     projectDialogueMatchMissing: "已匹配的消息不在当前加载的历史记录中。请关闭此窗口并重新搜索。",
     modelContextManualHelp:

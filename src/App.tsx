@@ -5440,6 +5440,7 @@ function App() {
               <OtherProjectHistory
                 key={selectedWorkspace.key}
                 lang={lang}
+                platform={payload.runtime.platform}
                 onRead={(session) => void loadTranscript(session, true)}
                 projectKey={selectedWorkspace.key}
                 sessions={payload.sessions}
