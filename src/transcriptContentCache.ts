@@ -13,6 +13,7 @@ export class TranscriptContentCache {
     path: string,
     sources: readonly string[] | null,
     sourceMode: boolean,
+    literalAt?: (index: number) => boolean,
   ): MarkdownDocument[] {
     if (path !== this.path) {
       this.path = path
@@ -28,7 +29,9 @@ export class TranscriptContentCache {
 
     const next = new Map<string, MarkdownDocument>()
     let sourceUnits = 0
-    const documents = sources.map((source) => {
+    const documents = sources.map((source, index) => {
+      // Command output is literal even if an adjacent dialogue has the same Markdown.
+      if (literalAt?.(index)) return markdownContent(source, true)
       const document = next.get(source) ?? this.previous.get(source) ?? markdownContent(source)
       if (
         !next.has(source) &&

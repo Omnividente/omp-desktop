@@ -424,6 +424,65 @@ it.each(["ru", "en", "zh"] as const)(
   },
 )
 
+it.each(["ru", "en", "zh"] as const)(
+  "searches literal inline command output only in the service view (%s)",
+  async (lang) => {
+    const body = "  **build** &amp; 中文\n[log](local://7.log)  "
+    const bash = {
+      id: "shell",
+      role: "bashExecution",
+      timestamp: "",
+      text: body,
+      category: "service",
+      dialogueText: null,
+      kind: "bashOutputTruncated",
+    } as const
+    vi.mocked(readSessionTranscript).mockResolvedValue({
+      ...transcript,
+      entries: [
+        {
+          ...bash,
+          id: "answer",
+          role: "assistant",
+          dialogueText: body,
+          category: "dialogue",
+          kind: "message",
+        },
+        bash,
+        { ...bash, id: "older", kind: undefined, text: "older command output" },
+      ],
+    })
+    await act(async () => root.render(<Harness lang={lang} />))
+    await click("Open transcript")
+    const articles = () => Array.from(container.querySelectorAll("article"))
+    const [answer, output, older] = articles()
+    expect(answer.querySelector("a")).not.toBeNull()
+    expect(output.querySelector("pre")?.textContent).toBe(body)
+    expect(output.querySelector("a")).toBeNull()
+    expect(output.querySelectorAll("button")).toHaveLength(1)
+    expect(output.textContent).toContain(t(lang, "transcriptRoleBashOutput"))
+    expect(output.textContent).toContain(t(lang, "transcriptBashOutputTruncated"))
+    expect(older.textContent).not.toContain(t(lang, "transcriptBashOutputTruncated"))
+    const reads = vi.mocked(readSessionTranscript).mock.calls.length
+    await searchFor("**build**")
+    expect(currentOccurrence()?.closest("article")?.dataset.role).toBe("bashExecution")
+    await searchFor("")
+    await act(async () =>
+      output
+        .querySelector<HTMLButtonElement>(`[aria-label="${t(lang, "transcriptCopyBashOutput")}"]`)!
+        .click(),
+    )
+    expect(writeText).toHaveBeenLastCalledWith(body)
+    await click(t(lang, "transcriptDialogueOnly"))
+    expect(articles()).toHaveLength(1)
+    expect(articles()[0].dataset.role).toBe("assistant")
+    await searchFor("older command output")
+    expect(currentOccurrence()).toBeNull()
+    expect(readSessionTranscript).toHaveBeenCalledTimes(reads)
+    expect(openContentLink).not.toHaveBeenCalled()
+  },
+)
+
 it("jumps to the last loaded compaction without searching or copying its metadata", async () => {
   const records: SessionTranscript["entries"] = [
     ...transcript.entries.slice(0, 40),
