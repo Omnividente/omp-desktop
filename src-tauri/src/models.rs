@@ -1270,6 +1270,7 @@ pub struct SavedAnswerPreview {
     pub timestamp: Option<String>,
     pub author_model: Option<SavedAnswerModel>,
     pub recorded_tokens: Option<SavedAnswerTokens>,
+    pub recorded_timing: Option<TranscriptAnswerTiming>,
     pub partial: bool,
     pub cropped: bool,
 }

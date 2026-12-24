@@ -340,7 +340,7 @@ export function WorkspaceHome({
               {onCompareSavedAnswers && (
                 <button
                   aria-haspopup="dialog"
-                  className="button secondary"
+                  className="button secondary answer-comparison-trigger"
                   onClick={(event) => {
                     event.currentTarget.focus({ preventScroll: true })
                     onCompareSavedAnswers()

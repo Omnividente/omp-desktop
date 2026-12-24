@@ -2018,6 +2018,7 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
             entry,
             saved_answer_model(record),
             saved_answer_tokens(record),
+            recorded_answer_timing(record),
         ));
     };
     let mut index = 0;
@@ -2047,8 +2048,8 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
         None,
         None,
     );
-    let (mut body, timestamp, author_model, recorded_tokens) = newest
-        .map(|(item, author_model, recorded_tokens)| {
+    let (mut body, timestamp, author_model, recorded_tokens, recorded_timing) = newest
+        .map(|(item, author_model, recorded_tokens, recorded_timing)| {
             let timestamp = (!item.timestamp.is_empty() && item.timestamp.len() <= 64)
                 .then_some(item.timestamp);
             (
@@ -2056,6 +2057,7 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
                 timestamp,
                 author_model,
                 recorded_tokens,
+                recorded_timing,
             )
         })
         .unwrap_or_default();
@@ -2072,6 +2074,7 @@ fn saved_answer_preview_from_regions(regions: TranscriptRegions) -> SavedAnswerP
         timestamp,
         author_model,
         recorded_tokens,
+        recorded_timing,
         partial: regions.truncated
             || prefix_malformed > 0
             || tail_malformed > 0
@@ -7058,6 +7061,139 @@ mod tests {
             assert_eq!(result.body, "stored answer");
             assert!(result.recorded_tokens.is_none());
         }
+    }
+
+    #[test]
+    fn compared_answer_timing_belongs_to_the_exact_returned_record() {
+        use serde_json::{json, Value};
+
+        let fixture = ProjectDialogueFixture::new();
+        let project = fixture.0.join("project");
+        let root = fixture.0.join("sessions");
+        let key = super::path_key(&project.to_string_lossy());
+        let created_at = "2026-12-01T10:00:00Z";
+        let read = |name: &str, records: &[Value]| {
+            let path = root.join(name);
+            let mut file = fs::File::create(&path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"type": "session", "id": name, "cwd": project, "timestamp": created_at})
+            )
+            .unwrap();
+            for record in records {
+                writeln!(file, "{record}").unwrap();
+            }
+            drop(file);
+            let before = fs::read(&path).unwrap();
+            let preview = super::read_saved_answer_preview(
+                &path.to_string_lossy(),
+                &root,
+                name,
+                &key,
+                created_at,
+            )
+            .unwrap();
+            assert_eq!(fs::read(path).unwrap(), before);
+            preview
+        };
+        let reply = |text: &str, duration: Value, ttft: Value| {
+            json!({"type": "message", "duration": 999999, "timestamp": "2026-12-02T10:00:00Z",
+                "message": {
+                    "role": "assistant", "stopReason": "stop", "content": text,
+                    "model": "chosen-model", "provider": "chosen-provider",
+                    "duration": duration, "ttft": ttft,
+                    "usage": {"input": 11123, "cacheRead": 499000, "cacheWrite": 0, "output": 17}
+                }
+            })
+        };
+        let earlier = reply("earlier answer", json!(15000), json!(2000));
+        let chosen = reply("selected A", json!(1234.5), json!(250.25));
+        let mut aborted = reply("later aborted", json!(88000), json!(77000));
+        aborted["message"]["stopReason"] = json!("aborted");
+        let tool = json!({"type": "message", "message": {
+            "role": "assistant", "stopReason": "toolUse", "duration": 44000, "ttft": 33000,
+            "content": [{"type": "toolCall", "name": "fixture"}]
+        }});
+        let changed = json!({"type": "model_change", "model": "later-provider/later-model"});
+        let preview = |name: &str, latest: Value| {
+            read(
+                name,
+                &[
+                    earlier.clone(),
+                    latest,
+                    changed.clone(),
+                    aborted.clone(),
+                    tool.clone(),
+                ],
+            )
+        };
+
+        let a = preview("a.jsonl", chosen);
+        assert_eq!(a.body, "selected A");
+        assert!(!a.partial && !a.cropped);
+        let wire = serde_json::to_value(a).unwrap();
+        assert_eq!(
+            wire["recordedTiming"],
+            json!({"requestMs": 1234.5, "firstTokenMs": 250.25})
+        );
+        assert_eq!(
+            wire["recordedTokens"],
+            json!({"input": 11123, "cacheRead": 499000, "cacheWrite": 0, "output": 17})
+        );
+        assert_eq!(
+            wire["authorModel"],
+            json!({"id": "chosen-model", "provider": "chosen-provider"})
+        );
+        assert_eq!(wire["timestamp"], json!("2026-12-02T10:00:00Z"));
+
+        for invalid in [json!(6000), json!(0), json!(-1), json!("5"), Value::Null] {
+            let b = preview("b.jsonl", reply("selected B", json!(5200), invalid));
+            assert_eq!(b.body, "selected B");
+            assert_eq!(
+                serde_json::to_value(b).unwrap()["recordedTiming"],
+                json!({"requestMs": 5200.0})
+            );
+        }
+        for invalid in [json!(0), json!(-1), json!("5"), Value::Null, json!(1.0e11)] {
+            let c = preview("c.jsonl", reply("selected C", invalid, json!(80)));
+            assert_eq!(c.body, "selected C");
+            assert!(c.recorded_timing.is_none());
+        }
+        let mut absent = reply("selected without duration", json!(5200), json!(80));
+        absent["message"]
+            .as_object_mut()
+            .unwrap()
+            .remove("duration");
+        let c = preview("c.jsonl", absent);
+        assert_eq!(c.body, "selected without duration");
+        assert!(serde_json::to_value(c).unwrap()["recordedTiming"].is_null());
+
+        // Older/limited records can still produce a comparison answer, but the
+        // existing recorded measurement contract requires a known completed stop.
+        for reason in ["length", "endTurn"] {
+            let mut legacy = reply("selected legacy", json!(5200), json!(80));
+            legacy["message"]["stopReason"] = json!(reason);
+            let result = preview("legacy.jsonl", legacy);
+            assert_eq!(result.body, "selected legacy");
+            assert!(result.recorded_timing.is_none());
+        }
+
+        // A bounded tail answer with no usable measurement must not borrow a
+        // measured prefix answer, even when the displayed history is partial.
+        let tail = reply("selected tail", Value::Null, json!(80));
+        let partial = super::saved_answer_preview_from_regions(super::TranscriptRegions {
+            file_size_at_open: 0,
+            prefix: format!("{earlier}\n").into_bytes(),
+            tail: format!("{tail}\n").into_bytes(),
+            truncated: true,
+            tail_reaches_end: true,
+            tail_record_start: 100,
+            whole_file_stamp_stable: false,
+        });
+        assert_eq!(partial.body, "selected tail");
+        assert!(partial.partial);
+        assert!(partial.recorded_timing.is_none());
     }
 
     #[cfg(unix)]

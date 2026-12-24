@@ -286,6 +286,7 @@ export interface SavedAnswerPreview {
     cacheWrite: number
     output: number
   } | null
+  recordedTiming: TranscriptAnswerTiming | null
   partial: boolean
   cropped: boolean
 }
