@@ -1,0 +1,137 @@
+# Private, non-executable template. GitHub only discovers .yml/.yaml.
+# A separately reviewed activation may rename this to native-other-project-identity-search-r3-linux-once.yml.
+name: One-shot other-project history identity search in native desktop views
+on:
+  push:
+    branches: [dot/proof-other-project-identity-search-r3-linux-native]
+    paths: ['.github/workflows/native-other-project-identity-search-r3-linux-once.yml']
+permissions:
+  contents: read
+jobs:
+  settings:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-other-project-identity-search-r3-linux-native' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'c37f9d0052e9c7476e7d2a535a73c478214e0fb7' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_BRANCH: dot/proof-other-project-identity-search-r3-linux-native
+      SOURCE_SHA: c37f9d0052e9c7476e7d2a535a73c478214e0fb7
+      SCENARIO: OtherProjectIdentitySearch
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the reviewed single-parent transition and exact PR source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor="$SOURCE_SHA"
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = 5fb8cc364d845d2ba8015b273636fdee071baa88
+          # On activation the unarmed template is renamed, never duplicated.
+          expected="$(printf '%s\n' $'M\t.github/scripts/native-smoke/host.mjs' $'A\t.github/scripts/native-smoke/other-history-cap.mjs' $'A\t.github/scripts/native-smoke/other-history-receipt.mjs' $'A\t.github/scripts/native-smoke/other-history.mjs' $'A\t.github/scripts/native-smoke/other-history.test.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/workflows/native-other-project-identity-search-r3-linux-once.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact activation workflow blob/tree out of band.
+          sha256sum --strict -c <<'STEERING_SHA256'
+          9b1383769978308dd0d3b175e9d0dd85b36ec6d29d96e501d98f5294182dcf1b  .github/scripts/native-smoke/host.mjs
+          f204a679daed16fe3442db47434acde0a95da5ef8118c70fbc8f8b4717da8791  .github/scripts/native-smoke/other-history-cap.mjs
+          a9b3e715cb565c0f931e9bce72e0c000c9b741e83566a1cc3a5ed6aea80d612f  .github/scripts/native-smoke/other-history-receipt.mjs
+          773084a84a0d529624762a636c04a9b71c283d1675de7885e459031fb5f2e611  .github/scripts/native-smoke/other-history.mjs
+          4ae883ccd2ebc778a1968febab3f6abe75a1f96e2060814f8f4639e28e057631  .github/scripts/native-smoke/other-history.test.mjs
+          2c1f5857a1f0510b1c57dad4093f99a240f091551c078b2dd12be5b120117f29  .github/scripts/native-smoke/receiver.rs
+          9e7a97ecaecbc88ac0861c45cbe10e3008468726de18156fdadb18b844db219e  .github/scripts/native-smoke/run.mjs
+          STEERING_SHA256
+          test "$(git cat-file -p "$anchor" | grep '^parent ')" = "parent 456c0dc455d443818f260623ac606aeb847910d3"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/pull/606/head
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = 456c0dc455d443818f260623ac606aeb847910d3
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = 5fb8cc364d845d2ba8015b273636fdee071baa88
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool x11-xserver-utils dbus-x11 openbox fonts-noto-cjk xclip=0.13-3
+          test "$(dpkg-query -W -f='${Version}' xclip)" = 0.13-3
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop and inert test receiver without bundles
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          node --test .github/scripts/native-smoke/other-history.test.mjs
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          # Exact frontend and runtime source are unchanged. Only the ephemeral
+          # test binary gets the fail-closed app manifest and narrow local ACL.
+          node ../.github/scripts/native-smoke/other-history-cap.mjs
+          test "$(git diff --name-only)" = $'src-tauri/build.rs\nsrc-tauri/capabilities/default.json'
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          node ../.github/scripts/native-smoke/other-history-cap.mjs --verify-built
+          cd ..
+      - name: Native Linux witness in an isolated synthetic profile
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          umask 077
+          # Dedicated loopback-only netns; then drop back to the original hosted runner UID/GID.
+          # Do not expose build or GitHub credentials to Xvfb, the app or the receiver.
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            SOURCE_BRANCH="$SOURCE_BRANCH" SOURCE_SHA="$SOURCE_SHA" SCENARIO="$SCENARIO" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            export NATIVE_WITNESS_PRIVATE_XVFB=1
+            xset r on
+            xset r rate 250 20
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/run.mjs --other-project-identity
+          '
+      - name: Admit data-only receipt from this exact run
+        id: safe_receipt
+        if: always()
+        shell: bash
+        run: node .github/scripts/native-smoke/other-history-receipt.mjs
+      - name: Retain only the newly staged bounded result
+        if: always() && steps.safe_receipt.outputs.safe == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: other-project-identity-search-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-staged/result.json
+            ${{ runner.temp }}/native-staged/steps.json
+          if-no-files-found: error
+          retention-days: 7
