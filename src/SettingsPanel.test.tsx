@@ -955,6 +955,124 @@ describe("SettingsPanel Save state", () => {
     },
   )
 
+  it.each(["ru", "en", "zh"] as const)(
+    "distinguishes a newly generated usage report from old or unknown account limit data (%s)",
+    async (language) => {
+      const now = Date.now()
+      // OMP 19.8.13 can return a newly generated report with retained older fetchedAt values.
+      // Rust parse_usage_snapshot maps generatedAt to usageObservedAt separately from fetchedAt.
+      const wire = {
+        generatedAt: now,
+        reports: [
+          { id: "fresh", fetchedAt: now - 30_000 },
+          { id: "old", fetchedAt: now - 3_600_000 },
+          { id: "missing" },
+          { id: "invalid", fetchedAt: 8_640_000_000_000_001 },
+          { id: "future", fetchedAt: now + 3_600_000 },
+        ],
+      }
+      const account = ompConfig.accounts[0]
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        usageObservedAt: wire.generatedAt,
+        accounts: [
+          ...wire.reports.map((report) => ({
+            ...account,
+            id: report.id,
+            label: `Synthetic ${report.id}`,
+            fetchedAt: report.fetchedAt ?? null,
+          })),
+          {
+            ...account,
+            id: "unreported",
+            label: "Synthetic unreported",
+            reporting: false,
+            routingEvidence: "unknown",
+            routingEligible: false,
+            status: "unknown",
+            limits: [],
+            routes: [],
+            fetchedAt: null,
+          },
+        ],
+      }
+      loadOmpConfigMock.mockResolvedValue(snapshot)
+      await renderRuntime(runtime, { ...settings, language })
+      openProviders()
+      const expected = {
+        ru: [
+          "Отчёт сформирован",
+          "С данными о лимитах старше 10 мин: 1",
+          "Возраст данных о лимитах неизвестен: 3",
+          "Данные о лимитах старше 10 мин",
+          "Возраст данных о лимитах неизвестен",
+        ],
+        en: [
+          "Report generated",
+          "Accounts with limit data older than 10 min: 1",
+          "Accounts with unknown limit age: 3",
+          "Limit data older than 10 min",
+          "Limit data age unknown",
+        ],
+        zh: [
+          "报告已生成",
+          "限额数据超过 10 分钟的账号：1",
+          "限额数据时间未知的账号：3",
+          "限额数据超过 10 分钟",
+          "限额数据时间未知",
+        ],
+      }[language]
+      const banner = container.querySelector(".provider-account-freshness")!
+      expect(banner.textContent).toContain(expected[0])
+      expect(banner.textContent).toContain(expected[1])
+      expect(banner.textContent).toContain(expected[2])
+      expect(banner.querySelector("time")?.getAttribute("datetime")).toBe(
+        new Date(now).toISOString(),
+      )
+      const card = (id: string) =>
+        container.querySelector<HTMLDetailsElement>(`[data-testid="provider-account-${id}"]`)!
+      const badge = (id: string) => card(id).querySelector("summary .provider-account-usage-age")
+      expect(badge("fresh")).toBeNull()
+      expect(badge("old")?.textContent).toBe(expected[3])
+      for (const id of ["missing", "invalid", "future"])
+        expect(badge(id)?.textContent).toBe(expected[4])
+      expect(badge("unreported")).toBeNull()
+      for (const id of ["fresh", "old", "missing", "invalid", "future"]) {
+        expect(card(id).open).toBe(false)
+        expect(card(id).classList.contains("is-limited")).toBe(true)
+        expect(card(id).querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("82")
+        expect(card(id).querySelector(".provider-account-health .is-eligible")).not.toBeNull()
+      }
+      expect(card("old").querySelector(".provider-account-fetched-at")?.textContent).toContain(
+        t(language, "accountObservedAt"),
+      )
+      expect(card("invalid").querySelector(".provider-account-fetched-at")).toBeNull()
+      expect(loadOmpConfigMock).toHaveBeenCalledTimes(1)
+      expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+      expect(snapshot.accounts[1].fetchedAt).toBe(wire.reports[1].fetchedAt)
+    },
+  )
+
+  it("does not assert fresh report age when its timestamp is ahead of the local clock", async () => {
+    const now = Date.now()
+    const future = now + 3_600_000
+    loadOmpConfigMock.mockResolvedValue({
+      ...ompConfig,
+      usageObservedAt: future,
+      accounts: [{ ...ompConfig.accounts[0], fetchedAt: now - 30_000 }],
+    })
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    openProviders()
+    const banner = container.querySelector(".provider-account-freshness")!
+    expect(banner.textContent).toContain("Report age unknown")
+    expect(banner.querySelector("time")?.getAttribute("datetime")).toBe(
+      new Date(future).toISOString(),
+    )
+    expect(banner.querySelector(".provider-account-age-summary")).toBeNull()
+    expect(container.querySelector(".provider-account-usage-age")).toBeNull()
+  })
+
   it.each(
     (["ru", "en", "zh"] as const).flatMap((language) =>
       (["observed", "fetched", "reset"] as const).map((field) => ({ language, field })),

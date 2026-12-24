@@ -486,6 +486,12 @@ function accountTimestamp(value: number | null | undefined): number | null {
     : null
 }
 
+// A fresh CLI envelope can contain older per-account reports. Future times cannot prove freshness.
+function usageReportAge(timestamp: number | null, now: number): "recent" | "old" | "unknown" {
+  if (timestamp === null || timestamp > now) return "unknown"
+  return now - timestamp > OMP_CONFIG_STALE_MS ? "old" : "recent"
+}
+
 function formatAccountCountdown(language: Lang, target: number, now: number): string {
   const remainingSeconds = Math.max(0, Math.ceil((target - now) / 1_000))
   if (remainingSeconds === 0) return t(language, "accountCountdownNow")
@@ -986,8 +992,15 @@ export function SettingsPanel({
     }))
   }, [accounts])
   const usageObservedAt = accountTimestamp(ompConfig?.usageObservedAt)
-  const usageAgeMs = usageObservedAt === null ? null : Math.max(0, clockNow - usageObservedAt)
-  const usageIsStale = usageAgeMs !== null && usageAgeMs > OMP_CONFIG_STALE_MS
+  const usageAge = usageReportAge(usageObservedAt, clockNow)
+  const oldLimitAccounts = new Set<string>()
+  const unknownLimitAgeAccounts = new Set<string>()
+  for (const account of accounts) {
+    if (!account.reporting) continue
+    const age = usageReportAge(account.fetchedAt, clockNow)
+    if (age === "old") oldLimitAccounts.add(account.id)
+    if (age === "unknown") unknownLimitAgeAccounts.add(account.id)
+  }
   const refreshCooldownSeconds = Math.max(0, Math.ceil((refreshCooldownUntil - clockNow) / 1_000))
 
   const operationCatalogSearch = useMemo(
@@ -2841,13 +2854,36 @@ export function SettingsPanel({
                     </div>
                     {ompConfig && (
                       <div
-                        className={`provider-account-freshness${usageIsStale ? " is-stale" : ""}`}
+                        className={`provider-account-freshness${usageAge === "old" ? " is-stale" : ""}`}
                       >
-                        <span>
-                          {usageObservedAt === null
-                            ? t(language, "accountUsageUnknown")
-                            : t(language, usageIsStale ? "accountUsageStale" : "accountUsageFresh")}
-                        </span>
+                        <div className="provider-account-report-summary">
+                          <span>
+                            {t(
+                              language,
+                              usageAge === "unknown"
+                                ? "accountUsageUnknown"
+                                : usageAge === "old"
+                                  ? "accountUsageStale"
+                                  : "accountUsageFresh",
+                            )}
+                          </span>
+                          {oldLimitAccounts.size > 0 && (
+                            <span className="provider-account-age-summary">
+                              {t(language, "accountLimitsOldCount").replace(
+                                "{count}",
+                                String(oldLimitAccounts.size),
+                              )}
+                            </span>
+                          )}
+                          {unknownLimitAgeAccounts.size > 0 && (
+                            <span className="provider-account-age-summary">
+                              {t(language, "accountLimitsUnknownCount").replace(
+                                "{count}",
+                                String(unknownLimitAgeAccounts.size),
+                              )}
+                            </span>
+                          )}
+                        </div>
                         {usageObservedAt !== null && (
                           <time dateTime={new Date(usageObservedAt).toISOString()}>
                             {formatAccountTimestamp(language, usageObservedAt)}
@@ -2915,6 +2951,17 @@ export function SettingsPanel({
                                             account.credentialType,
                                           )}
                                         </span>
+                                        {(oldLimitAccounts.has(account.id) ||
+                                          unknownLimitAgeAccounts.has(account.id)) && (
+                                          <span className="provider-account-usage-age">
+                                            {t(
+                                              language,
+                                              oldLimitAccounts.has(account.id)
+                                                ? "accountLimitsOld"
+                                                : "accountLimitsUnknown",
+                                            )}
+                                          </span>
+                                        )}
                                       </div>
                                       <span className={`credential-status is-${account.status}`}>
                                         {accountStatusLabel(language, account.status)}
