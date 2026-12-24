@@ -1,0 +1,92 @@
+# Private inert template; activation uses these exact bytes at .yml only.
+name: One-shot exact WebKitGTK Bash literal range diagnostic
+on:
+  push:
+    branches: [dot/proof-bash-range-webkit-once]
+    paths: ['.github/workflows/native-bash-range-webkit-once.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-bash-range-webkit-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '6f90fde2b0c24d2b92e3f5dbe2ca1cf1a90c202b' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      SOURCE_SHA: 6f90fde2b0c24d2b92e3f5dbe2ca1cf1a90c202b
+      SOURCE_TREE: 1d0d06ecead10307bea4dc3a62a53e969f05ccbf
+      DIAG_SCRIPT_SHA256: 99098d53b2e6adaba1921195024df22ed15a6e7e24cf0d908cb240a0ce4bc558
+      DIAG_C_SHA256: a882b0f6771f9e582d78bc30dff6b8410f25be8b7a0e91da861bc44baab5f081
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Admit exact source, old proof fragment and owned standalone fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Linux/X64
+          sha256sum --strict -c <<'PINS'
+          99098d53b2e6adaba1921195024df22ed15a6e7e24cf0d908cb240a0ce4bc558  .github/scripts/native-bash-range-diag.mjs
+          a882b0f6771f9e582d78bc30dff6b8410f25be8b7a0e91da861bc44baab5f081  .github/scripts/native-bash-range-gtk.c
+          9ffe9fece7adcb8331b28a834aa0e9351704a6faa4ef33c43572ed836392bd7a  .github/scripts/bash-range-old-oracle.mjs
+          PINS
+          # Immutable prior proof only; never fetch a moving proof branch.
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin e7dc6c721d4deba628915eac779ebfd0a037762c
+          test "$(git rev-parse FETCH_HEAD)" = e7dc6c721d4deba628915eac779ebfd0a037762c
+          node .github/scripts/native-bash-range-diag.mjs --prepare
+      - name: Install exact stock WebKitGTK and CJK font revision, no product dependencies
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          test "$(. /etc/os-release; printf '%s/%s' "$ID" "$VERSION_ID")" = ubuntu/24.04
+          version=2.52.6-0ubuntu0.24.04.2
+          font='1:20230817+repack1-3'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "libwebkit2gtk-4.1-0=$version" "libwebkit2gtk-4.1-dev=$version" \
+            "libjavascriptcoregtk-4.1-0=$version" "libjavascriptcoregtk-4.1-dev=$version" \
+            "fonts-noto-cjk=$font" xvfb xauth openbox dbus-x11
+          for p in libwebkit2gtk-4.1-0 libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-0 libjavascriptcoregtk-4.1-dev; do
+            test "$(dpkg-query -W -f='${Version}' "$p")" = "$version"
+          done
+          test "$(dpkg-query -W -f='${Version}' fonts-noto-cjk)" = "$font"
+          dpkg-query -W -f='${Package} ${Version}\n' libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 fonts-noto-cjk > "$(realpath "$RUNNER_TEMP")/omp615-range-diag/packages.txt"
+      - name: Compile only the standalone GTK program and inspect literal Range rectangles offline
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          d="$(realpath "$RUNNER_TEMP")/omp615-range-diag"
+          cc -std=c11 -O0 .github/scripts/native-bash-range-gtk.c $(pkg-config --cflags --libs webkit2gtk-4.1) -o "$d/gtk-range"
+          sudo -n env -i PATH="$PATH" HOME="$d/home" TMPDIR="$d/tmp" XDG_RUNTIME_DIR="$d/tmp" XDG_DATA_HOME="$d/home" XDG_CACHE_HOME="$d/tmp" \
+            GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 LANG=C.UTF-8 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+              test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+              exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 & manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              timeout 35s "$1/gtk-range" "$1/fixture.html" > "$1/receipt.json"' _ "$d"
+          node .github/scripts/native-bash-range-diag.mjs --validate "$d/receipt.json" | tee "$d/summary.json"
+      - name: Retain bounded actual range evidence for this run and attempt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bash-range-615-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/omp615-range-diag/packages.txt
+            ${{ runner.temp }}/omp615-range-diag/receipt.json
+            ${{ runner.temp }}/omp615-range-diag/summary.json
+          if-no-files-found: warn
+          retention-days: 7
