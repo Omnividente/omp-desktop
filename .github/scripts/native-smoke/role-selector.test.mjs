@@ -1,0 +1,49 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFile,mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {runInNewContext} from 'node:vm'
+import {cases614,modelList614,usage614,audit614,seed614,observe614,axFailure614,warningRows614,witness614,product614,tree614} from './role-selector.mjs'
+import {roleAxSelector614} from './host.mjs'
+test('exact branch, source and native AX selectors before native dependencies/build',async()=>{
+ const expected='dot/proof-role-selector-native-r2',ref='refs/heads/'+expected
+ assert.equal(witness614,expected,'scenario branch selector');assert.equal(process.env.GITHUB_REF,ref,'actual workflow ref');assert.equal(process.env.GITHUB_RUN_ATTEMPT,'1','one-shot attempt')
+ const workflow=await readFile(new URL('../../workflows/native-role-selector-once.yml',import.meta.url),'utf8'),job=await readFile(new URL('./role-job.ps1',import.meta.url),'utf8'),run=await readFile(new URL('./run.mjs',import.meta.url),'utf8')
+ const refs=s=>s.match(/(?:refs\/heads\/)?dot\/proof-role-selector-native-r\d+\b/g)??[]
+ assert.deepEqual(refs(workflow),[expected,ref,ref],'workflow admission selectors');assert.deepEqual(refs(job),[ref],'Job branch selector')
+ assert.ok(workflow.includes('branches: ['+expected+']')&&workflow.includes("github.ref == '"+ref+"'")&&workflow.includes("$env:GITHUB_REF -cne '"+ref+"'"))
+ assert.ok(job.includes("$env:GITHUB_REF -ceq '"+ref+"'")&&job.includes("$env:SOURCE_SHA -ceq '"+product614+"'"))
+ assert.ok(workflow.includes('SOURCE_SHA: '+product614)&&workflow.includes(tree614)&&workflow.includes('SOURCE_BRANCH: refs/pull/614/head'))
+ assert.ok(run.includes('env.GITHUB_REF === `refs/heads/${witness614}`')&&run.includes('env.SOURCE_SHA === product614'))
+ for(const c of cases614)assert.equal(roleAxSelector614('.role-row[data-role="'+c.role+'"] .model-picker-trigger'),true)
+ for(const bad of ['.role-row[data-role="other"] .model-picker-trigger','.role-row[data-role="slow"] button','.saved-work-tabs-list li:nth-child(1) .saved-work-tabs-resume'])assert.equal(roleAxSelector614(bad),false)
+})
+test('fixture identities and actual order, read-only audit exact and disk mutation rejects',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'role614-'))
+ try{
+  for(const name of ['workspace','sessions','agent'])await mkdir(join(root,name))
+  const settings=join(root,'settings.json'),f=await seed614(root,settings,join(root,'receiver'))
+  const models=JSON.parse(await readFile(join(root,'models.json'),'utf8')).models
+  assert.deepEqual(models,modelList614);assert.deepEqual(models.filter(m=>m.id==='gpt-6.1-sol').map(m=>m.provider),['openai','openai-codex']);assert.deepEqual(models.filter(m=>m.id==='gpt-5.5').map(m=>m.provider),['openai-codex','openai'])
+  const roles=JSON.parse(await readFile(join(root,'roles.json'),'utf8')).modelRoles.value;assert.deepEqual(roles,Object.fromEntries(cases614.map(r=>[r.role,r.selector])))
+  assert.deepEqual(usage614(100).reports.map(r=>r.limits[0].status),['exhausted','ok','ok'])
+  const log='version\npath\nconfig-json\nmodels-refresh\nusage\nconfig-text\nagents-empty\n';assert.ok(audit614(log))
+  for(const bad of ['forbidden-pty\n','config-json\n','models-list\n','forbidden-command\n'])assert.equal(audit614(log+bad),null)
+  await writeFile(join(root,'audit.log'),log);await f.verify();await writeFile(settings,'{}');await assert.rejects(f.verify(),/raw-file-identity/)
+ }finally{await rm(root,{recursive:true,force:true})}
+})
+test('observer probes actual forwarded canary, rejects write/PTY/live config/refresh and wrong workspace before dispatch',async()=>{
+ function setup(){const calls=[],events={};let env;const api={convertFileSrc:c=>'ipc://localhost/'+c,invoke(c){return env.window.fetch(this.convertFileSrc(c),{method:'POST',body:'{}'})}}
+  const w={__TAURI_INTERNALS__:api,fetch:async(url)=>{calls.push(url);return new Response('"0.11.10"',{headers:{'Tauri-Response':'ok','Content-Type':'application/json'}})}};const doc={addEventListener:(k,v)=>{events[k]=v}};env={window:w,document:doc,console:{warn(){}},Response};assert.equal(runInNewContext('('+observe614.toString()+')({windows:false,workspace:"/fixture/workspace"})',env),true);return {w,calls,events}}
+ const a=setup();assert.equal(a.w.__role614.test(),true);await new Promise(r=>setImmediate(r));assert.equal(a.w.__role614.get().proofs,1);assert.equal(a.w.__role614.get().fault,null)
+ await a.w.fetch('ipc://localhost/save_workspace_selection',{method:'POST',body:JSON.stringify({path:'/fixture/workspace'})});assert.equal(a.w.__role614.get().counts.save_workspace_selection,1)
+ for(const [cmd,args] of [['save_workspace_selection',{path:'/other'}],['save_settings_bundle',{}],['start_terminal',{}],['load_omp_config',{}],['refresh_omp_config',{}],['desktop_update_check',{}],['apply_model_context',{}]]){const b=setup();void b.w.fetch('ipc://localhost/'+cmd,{method:'POST',body:JSON.stringify(args)});assert.equal(b.calls.length,0);assert.match(b.w.__role614.get().fault,/^unadmitted-/)}
+})
+
+test('specific plan warning and typed engine AX gate reject incorrect detail/role/name or unsupported',()=>{
+ const good=['model-role: Роль plan: Provider: 0/1','model-role: Роль commit: Model not found in catalog: absent/model']
+ const check=values=>runInNewContext('('+warningRows614.toString()+')()',{document:{querySelectorAll:()=>values.map(textContent=>({textContent}))}})
+ assert.equal(check(good),true);assert.equal(check(['model-role: Роль plan: Wrong provider detail',good[1]]),false);assert.equal(check([...good,'model-role: Роль slow: wrong']),false)
+ assert.equal(axFailure614({role:'button',name:'A   B'},'A B'),null);assert.equal(axFailure614({unsupported:true},'A B'),'unsupported');assert.equal(axFailure614({role:'generic',name:'A B'},'A B'),'role');assert.equal(axFailure614({role:'button',name:'A wrong'},'A B'),'name')
+})

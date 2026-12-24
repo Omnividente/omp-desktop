@@ -1,0 +1,237 @@
+# Private, non-executable template. GitHub only discovers .yml/.yaml.
+# A separately reviewed activation may rename this to native-role-selector-once.yml.
+name: One-shot Settings model role identity and neutral status
+on:
+  push:
+    branches: [dot/proof-role-selector-native-r2]
+    paths: ['.github/workflows/native-role-selector-once.yml']
+permissions:
+  contents: read
+jobs:
+  refresh:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-role-selector-native-r2' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '324a4ec0f125559ad02d3953c40ae1f1124cecfa' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_BRANCH: refs/pull/614/head
+      SOURCE_SHA: 324a4ec0f125559ad02d3953c40ae1f1124cecfa
+      SCENARIO: RoleSelector614
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the reviewed single-parent transition and exact PR source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor=324a4ec0f125559ad02d3953c40ae1f1124cecfa
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = 90d1a96c9c0e756025970480164423ce60d5c347
+          # On activation the unarmed template is renamed, never duplicated.
+          expected="$(printf '%s\n' $'M\t.github/scripts/native-smoke/host.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'A\t.github/scripts/native-smoke/role-cap.mjs' $'A\t.github/scripts/native-smoke/role-job.ps1' $'A\t.github/scripts/native-smoke/role-selector.mjs' $'A\t.github/scripts/native-smoke/role-selector.test.mjs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/workflows/native-role-selector-once.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact activation workflow blob/tree out of band.
+          sha256sum --strict -c <<'WAIT_HASHES'
+          e82a25af66977731a6f93f8fa51ec6edc19a81b65fcd4c83010e6a67513442e9  .github/scripts/native-smoke/host.mjs
+          28c9289286b27907cd6287ac6e3e9a22320be33357628c597e9652c08b13636c  .github/scripts/native-smoke/receiver.rs
+          4ff45c0b75b09b948277781fd9a598317d9f4bf1b280608210a6fb76daf635d0  .github/scripts/native-smoke/role-cap.mjs
+          96aeb43bdd3d02a12dfa86afa33edcf609007e0daf437a45b88cddd7ac449896  .github/scripts/native-smoke/role-job.ps1
+          0e78e9ebf037f625a462ae2b2fc0385257eaffbaa772fcd0650ddc6434799811  .github/scripts/native-smoke/role-selector.mjs
+          255f48d37295de431af686f88edb1a6f93ff6d610e92c055172981854ba30c3b  .github/scripts/native-smoke/role-selector.test.mjs
+          b4ca97356474ae6daac463ac429e2588c4236230f226cbfbb3f2be2704088b68  .github/scripts/native-smoke/run.mjs
+          WAIT_HASHES
+          base=692af89b117dacfdcdb519fa32b0d270232b3f6f
+          git fetch --no-tags --no-recurse-submodules --depth=2 origin "$SOURCE_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = 5b115107d2f3ef7c696356dbdee96e7af770a0a2
+          test "$(git cat-file -p "$anchor" | grep '^parent ')" = "parent $base"
+          test "$(git -c color.ui=false -c diff.mnemonicPrefix=false diff --no-ext-diff --no-textconv --binary --full-index --no-renames "$base" "$anchor" | sha256sum | cut -d' ' -f1)" = 1728133cecebb7c97cce460b923a3d8dbafe33a1551fd3ad6f38ace49e47a541
+          test "$(git diff --no-renames --name-status "$base" "$anchor")" = "$(printf '%s\n' $'M\tdocs/FEATURES.md' $'M\tdocs/FEATURES.ru.md' $'M\tsrc-tauri/src/omp_bridge.rs' $'M\tsrc/ModelPassport.identity.test.tsx' $'M\tsrc/ModelPicker.tsx' $'M\tsrc/i18n.ts' $'M\tsrc/modelPassportMetadata.ts')"
+          test "$(git rev-parse "$anchor:docs/FEATURES.md")" = abbb2b8e604f3a0281e65ddcc13dec19cddb9977
+          test "$(git rev-parse "$anchor:docs/FEATURES.ru.md")" = 722f64a0ccd450fe27e7097036acac117d41f8a1
+          test "$(git rev-parse "$anchor:src-tauri/src/omp_bridge.rs")" = c85f018d5c3e42acd7ae1df26a7a0f75d68fa977
+          test "$(git rev-parse "$anchor:src/ModelPassport.identity.test.tsx")" = 7d12dba2d350d07f16737b61a3cdd81bf1e50205
+          test "$(git rev-parse "$anchor:src/ModelPicker.tsx")" = b6a817308158caf074705ffa5c6766c6600f8d94
+          test "$(git rev-parse "$anchor:src/i18n.ts")" = 7d43273bfdc0411d7c869791a0df6ebe72b6c735
+          test "$(git rev-parse "$anchor:src/modelPassportMetadata.ts")" = 09ebb529d6501dbaf7322382939e0457d1351846
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = 90d1a96c9c0e756025970480164423ce60d5c347
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Gate exact branch selectors, fixture admission and observer before native dependencies
+        shell: bash
+        run: node --test .github/scripts/native-smoke/role-selector.test.mjs
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop and inert metadata fixture without bundles
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          node ../.github/scripts/native-smoke/role-cap.mjs
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          node ../.github/scripts/native-smoke/role-cap.mjs --verify-built
+          cd ..
+      - name: Native Windows witness with a pinned WebView2 runtime and effective outbound block
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:GITHUB_REPOSITORY -cne 'Omnividente/omp-desktop' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/proof-role-selector-native-r2' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+            throw 'not the disposable Windows witness job'
+          }
+          # Use a private copy of the runner's installed Microsoft WebView2 files, never
+          # change the installed runtime, default firewall policy, or any user's profile.
+          $homePath=Join-Path "${env:ProgramFiles(x86)}" 'Microsoft\EdgeWebView\Application'
+          $source=Get-ChildItem -LiteralPath $homePath -Directory | Where-Object {
+            $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'msedgewebview2.exe') -PathType Leaf)
+          } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$source -or $source.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+              @(Get-ChildItem -LiteralPath $source.FullName -Recurse -Force -Attributes ReparsePoint).Count) {
+            throw 'no plain installed WebView2 directory'
+          }
+          $original=Join-Path $source.FullName 'msedgewebview2.exe'
+          $sig=Get-AuthenticodeSignature -LiteralPath $original
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+            throw 'unqualified Microsoft WebView2 executable'
+          }
+          $token=[guid]::NewGuid().ToString('N')
+          $runtime=Join-Path $env:RUNNER_TEMP "omp592-wv2-$token"
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          Copy-Item -LiteralPath @(Get-ChildItem -LiteralPath $source.FullName -Force | ForEach-Object FullName) -Destination $runtime -Recurse -Force
+          $browser=(Resolve-Path -LiteralPath (Join-Path $runtime 'msedgewebview2.exe')).Path
+          if ((Get-FileHash -LiteralPath $browser).Hash -cne (Get-FileHash -LiteralPath $original).Hash) {
+            throw 'WebView2 copy mismatch'
+          }
+          # Microsoft's Fixed Version AppContainer ACLs, on the newly created runtime
+          # directory only. These are read/execute grants, not sandbox or policy changes.
+          & "$env:SystemRoot\System32\icacls.exe" $runtime '/grant' '*S-1-15-2-2:(OI)(CI)(RX)' '*S-1-15-2-1:(OI)(CI)(RX)' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'sealed runtime ACL setup failed' }
+          $programs=@((Resolve-Path -LiteralPath 'product/src-tauri/target/debug/omp-desktop.exe').Path,
+            (Resolve-Path -LiteralPath "$env:RUNNER_TEMP/receiver.exe").Path) +
+            @(Get-ChildItem -LiteralPath $runtime -Recurse -File -Filter '*.exe' | ForEach-Object FullName)
+          if ($browser -notin $programs -or @($programs | Sort-Object -Unique).Count -ne $programs.Count) {
+            throw 'ambiguous executable scope'
+          }
+          $remote=@('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          function Normalize-IpRange([string]$value) {
+            $ends=@($value -split '-', 2)
+            if ($ends.Count -ne 2) { throw 'non-range firewall address' }
+            return (($ends | ForEach-Object { [IPAddress]::Parse($_).ToString() }) -join '-')
+          }
+          function Is-Any($value) { return @( $value ).Count -eq 1 -and [string]$value -eq 'Any' }
+          $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ((($profiles.Name | Sort-Object) -join ',') -ne 'Domain,Private,Public' -or
+              @($profiles | Where-Object {
+                $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' -or
+                @($_.DisabledInterfaceAliases | Where-Object { $_ -and $_ -notin @('None','NotConfigured') }).Count
+              }).Count) { throw 'unsuitable effective firewall profiles' }
+          $override=@(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Action Allow -Direction Outbound |
+            Get-NetFirewallSecurityFilter | Where-Object OverrideBlockRules -eq 'True')
+          if ($override.Count) { throw 'active outbound policy can override a block' }
+          $created=[System.Collections.Generic.List[string]]::new()
+          # Deliberately retain case-scoped block rules until the hosted VM is destroyed,
+          # on success, failure and cancellation. An orphan may outlive taskkill/Node.
+          # Removing a rule based on a parent exit or a process snapshot would race it.
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $id="OMP592-$env:GITHUB_RUN_ID-$token-$i"
+            $created.Add($id)
+            New-NetFirewallRule -Name $id -DisplayName $id -Direction Outbound -Program $programs[$i] `
+              -Action Block -Profile Any -Enabled True -Protocol Any -LocalAddress Any -RemoteAddress $remote | Out-Null
+          }
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $rules=@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $created[$i])
+            if ($rules.Count -ne 1) { throw 'ambiguous effective rule' }
+            $rule=$rules[0]
+            $app=$rule | Get-NetFirewallApplicationFilter
+            $addr=$rule | Get-NetFirewallAddressFilter
+            $port=$rule | Get-NetFirewallPortFilter
+            $iface=$rule | Get-NetFirewallInterfaceFilter
+            $net=$rule | Get-NetFirewallInterfaceTypeFilter
+            $service=$rule | Get-NetFirewallServiceFilter
+            $got=@($addr.RemoteAddress | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            $want=@($remote | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or
+                $rule.Profile -ne 'Any' -or $app.Program -ine $programs[$i] -or !(Is-Any $addr.LocalAddress) -or
+                $got.Count -ne $want.Count -or ($got -join '|') -cne ($want -join '|') -or
+                !(Is-Any $port.Protocol) -or !(Is-Any $port.LocalPort) -or !(Is-Any $port.RemotePort) -or
+                !(Is-Any $iface.InterfaceAlias) -or !(Is-Any $net.InterfaceType) -or !(Is-Any $service.Service)) {
+              throw 'incorrect effective firewall scope'
+            }
+          }
+          # The Node host uses only this runtime folder, then verifies the executable
+          # path of the actual descendant that owns the loopback CDP listener.
+          $env:NATIVE_592_WV2=$browser
+          & ./.github/scripts/native-smoke/role-job.ps1 -Mode Test
+          & ./.github/scripts/native-smoke/role-job.ps1 -Mode Supervisor
+      - name: Native Linux witness in an isolated synthetic profile
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          umask 077
+          # Dedicated loopback-only netns; then drop back to the original hosted runner UID/GID.
+          # Do not expose build or GitHub credentials to Xvfb, the app or the receiver.
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            SOURCE_BRANCH="$SOURCE_BRANCH" SOURCE_SHA="$SOURCE_SHA" SCENARIO="$SCENARIO" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/run.mjs --role-selector-614
+          '
+      - name: Retain bounded observations and failure location only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: role-selector-614-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-diagnostics/steps.json
+            ${{ runner.temp }}/native-evidence/owned-teardown.json
+          if-no-files-found: warn
+          retention-days: 7
