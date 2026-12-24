@@ -78,6 +78,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Providers and models
 
+- If a role selector matches several catalog entries, Settings shows that ambiguity instead of reporting one provider’s availability. Qualify the selector as `provider/model` to see an exact catalog route. If a slash-containing ID matches another provider rather than an exact qualified entry, Settings leaves resolution to OMP instead of claiming absence or choosing the route. Desktop does not change the selector or choose the live provider.
 - Primary-provider pinning is stored per session: toggling it while idle restarts the exact `--session` target with a local no-model/usage-fallback overlay and transfers the pin to the active continuation after handoff. Focus returns to the switch after restart unless the user chose another control; attaching the replacement terminal does not override that choice.
 
 - Desktop Proxy Mode is enabled per provider in Settings: new and restarted sessions receive a local overlay that keeps fallback within the selected provider without overriding OpenAI Codex transport. OMP settings and model/provider capabilities determine WebSocket or SSE behavior. The old forced `openaiWebsockets: off` is removed from the generated overlay on the next terminal start or restart; already-running sessions are unchanged.

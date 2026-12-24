@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react"
 import { Icon } from "./Icon"
 import { ModelComparison, ModelPassport } from "./ModelPassport"
-import { catalogModelForSelector } from "./modelPassportMetadata"
+import { catalogMatchForSelector } from "./modelPassportMetadata"
 import { statusLabel, t, thinkingLevelLabel, type Lang } from "./i18n"
 import type { OmpModelInfo } from "./types"
 
@@ -135,7 +135,8 @@ export function ModelPicker({
     [models],
   )
   const configured = splitSelector(value)
-  const selectedModel = catalogModelForSelector(models, value, configured.base)
+  const match = catalogMatchForSelector(models, value, configured.base)
+  const selectedModel = match.kind === "found" ? match.model : undefined
   const normalizedValue = value.toLowerCase()
   const literalSelector =
     selectedModel !== undefined &&
@@ -144,7 +145,9 @@ export function ModelPicker({
       selectedModel.id.toLowerCase() === normalizedValue)
   const selectedBase = literalSelector ? value : configured.base
   const selectedStatus =
-    selectedModel?.status ?? (value ? (selectorSuggestions ? "runtime" : "missing") : "unset")
+    match.kind === "ambiguous" || match.kind === "runtime"
+      ? match.kind
+      : (selectedModel?.status ?? (value ? (selectorSuggestions ? "runtime" : "missing") : "unset"))
   const configuredThinking = literalSelector ? null : configured.thinking
   const thinkingLevels = thinkingOptionsForModel(selectedModel)
 
