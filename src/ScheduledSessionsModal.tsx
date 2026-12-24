@@ -1,22 +1,22 @@
-import { useId, useMemo, useRef } from "react"
+import { useId, useMemo, useRef, useState } from "react"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
-import type { SessionSummary } from "./types"
+import type { SessionSummary, WorkspaceSummary } from "./types"
 import { localeTag } from "./uiUtils"
 import { useModalFocus } from "./useModalFocus"
 
 interface ScheduledSessionsModalProps {
   language: Lang
-  projectName: string
-  projectPath: string
-  sessions: SessionSummary[]
+  workspace: WorkspaceSummary
+  workspaces: readonly WorkspaceSummary[]
+  sessions: readonly SessionSummary[]
   onClose: () => void
 }
 
 export function ScheduledSessionsModal({
   language,
-  projectName,
-  projectPath,
+  workspace,
+  workspaces,
   sessions,
   onClose,
 }: ScheduledSessionsModalProps) {
@@ -24,17 +24,49 @@ export function ScheduledSessionsModal({
   const titleId = useId()
   const helpId = useId()
   const onKeyDown = useModalFocus(panelRef, onClose)
+  const [allVisible, setAllVisible] = useState(false)
   const matches = useMemo(() => {
+    const candidates = allVisible
+      ? sessions
+      : sessions.filter((session) => session.projectKey === workspace.key)
     const ids = new Map<string, number>()
-    for (const { id } of sessions) ids.set(id, (ids.get(id) ?? 0) + 1)
-    return sessions
-      .flatMap((session) =>
-        session.savedSchedule && session.cwd === projectPath && ids.get(session.id) === 1
-          ? [{ session, schedule: session.savedSchedule }]
-          : [],
-      )
+    const sessionPaths = new Map<string, number>()
+    const idKey = (session: SessionSummary) => JSON.stringify([session.projectKey, session.id])
+    for (const session of candidates) {
+      const key = idKey(session)
+      ids.set(key, (ids.get(key) ?? 0) + 1)
+      if (allVisible) {
+        sessionPaths.set(session.filePath, (sessionPaths.get(session.filePath) ?? 0) + 1)
+      }
+    }
+    const projects = new Map<string, WorkspaceSummary | null>()
+    const projectPaths = new Map<string, number>()
+    if (allVisible) {
+      for (const item of workspaces) {
+        projects.set(item.key, projects.has(item.key) ? null : item)
+        projectPaths.set(item.path, (projectPaths.get(item.path) ?? 0) + 1)
+      }
+    }
+    return candidates
+      .flatMap((session) => {
+        const project = allVisible ? projects.get(session.projectKey) : workspace
+        if (
+          !project ||
+          session.cwd !== project.path ||
+          ids.get(idKey(session)) !== 1 ||
+          !session.savedSchedule ||
+          (allVisible &&
+            (project.favoriteUnavailable ||
+              projectPaths.get(project.path) !== 1 ||
+              sessionPaths.get(session.filePath) !== 1))
+        ) {
+          return []
+        }
+        // Only a positively known saved summary, never a live queue or prompt body.
+        return [{ session, schedule: session.savedSchedule, project }]
+      })
       .sort((a, b) => a.schedule.earliestDueAt - b.schedule.earliestDueAt)
-  }, [projectPath, sessions])
+  }, [allVisible, workspace, workspaces, sessions])
   const formatter = useMemo(
     () =>
       new Intl.DateTimeFormat(localeTag(language), {
@@ -68,23 +100,42 @@ export function ScheduledSessionsModal({
             <Icon name="close" />
           </button>
         </header>
+        <label className="scheduled-sessions-scope">
+          <span>{t(language, "sessionScheduleScope")}</span>
+          <select
+            value={allVisible ? "all" : "project"}
+            onChange={(event) => setAllVisible(event.currentTarget.value === "all")}
+          >
+            <option value="project">{t(language, "sessionScheduleCurrentProject")}</option>
+            <option value="all">{t(language, "sessionScheduleAllVisible")}</option>
+          </select>
+        </label>
         <div
           aria-label={t(language, "sessionScheduleFilter")}
           className="settings-scroll scheduled-sessions-scroll"
           role="region"
           tabIndex={0}
         >
-          <strong>{projectName}</strong>
+          <strong>{allVisible ? t(language, "sessionScheduleAllVisible") : workspace.name}</strong>
+          {!allVisible && <small className="scheduled-project-path">{workspace.path}</small>}
           <p className="field-help" id={helpId}>
             {t(language, "sessionScheduleFilterHelp")}
           </p>
-          {matches.length === 0 ? (
-            <p>{t(language, "sessionScheduleNone")}</p>
-          ) : (
+          <p role="status">
+            {matches.length === 0
+              ? t(language, "sessionScheduleNone")
+              : t(language, "sessionScheduleCount").replace("{count}", String(matches.length))}
+          </p>
+          {matches.length > 0 && (
             <ol>
-              {matches.map(({ session, schedule }) => (
-                <li key={session.filePath}>
+              {matches.map(({ session, schedule, project }) => (
+                <li key={JSON.stringify([session.filePath, session.id, session.projectKey])}>
                   <strong>{session.title}</strong>
+                  {allVisible && (
+                    <small className="scheduled-project-path">
+                      <bdi>{project.name}</bdi> · <bdi>{project.path}</bdi>
+                    </small>
+                  )}
                   <span>
                     {t(language, "sessionScheduleRow")
                       .replace("{count}", String(schedule.count))

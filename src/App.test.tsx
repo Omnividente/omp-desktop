@@ -421,6 +421,66 @@ async function workspaceBackend(initial: BootstrapPayload) {
 }
 
 describe("App lifecycle serialization", () => {
+  it("finds the earliest saved schedule across 24 visible projects without switching project or another read", async () => {
+    const names = Array.from({ length: 24 }, (_, i) => "Project " + String(i + 1).padStart(2, "0"))
+    const payload = workspacePayload(...names)
+    const snapshot: BootstrapPayload = {
+      ...payload,
+      settings: { ...payload.settings, language: "en", lastWorkspace: payload.workspaces[0].path },
+      runtime: { ...payload.runtime, language: "en" },
+      workspaces: payload.workspaces.map((workspace, i) => ({
+        ...workspace,
+        name: i === 12 || i === 23 ? "Repeated name" : workspace.name,
+      })),
+      sessions: payload.sessions.map((session, i) => ({
+        ...session,
+        hasMessages: i !== 23,
+        savedSchedule: {
+          count: i === 23 ? 3 : 1,
+          earliestDueAt: Date.UTC(2026, 11, 24, 12) + (24 - i) * 60_000,
+        },
+      })),
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue(snapshot)
+    await act(async () => root.render(<App />))
+    const trigger = element<HTMLButtonElement>('[aria-label="Scheduled prompts"]')
+    await act(async () => trigger.click())
+    const dialog = element<HTMLElement>(".scheduled-sessions-panel")
+    const titles = () => [...dialog.querySelectorAll("ol li strong")].map((row) => row.textContent)
+    expect(titles()).toEqual([names[0] + " session"])
+    const readCount = vi.mocked(api.bootstrap).mock.calls.length
+    const configCount = vi.mocked(api.loadOmpConfig).mock.calls.length
+    const ipcCount = invokeMock.mock.calls.length
+    const selectionCount = vi.mocked(api.saveWorkspaceSelection).mock.calls.length
+    const scope = dialog.querySelector<HTMLSelectElement>("select")
+    expect(scope).not.toBeNull()
+    const all = [...scope!.options].find((option) => option.textContent === "All visible projects")
+    expect(all).toBeDefined()
+    act(() => {
+      scope!.focus()
+      scope!.value = all!.value
+      scope!.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(titles()).toEqual(names.reverse().map((name) => name + " session"))
+    expect(dialog.querySelector("ol li")?.textContent).toContain(snapshot.workspaces[23].path)
+    expect(dialog.querySelector("ol li")?.textContent).toContain("Repeated name")
+    expect(dialog.querySelector("ol li")?.textContent).toContain("3 saved")
+    expect(dialog.textContent).toContain("Sessions shown with saved queues: 24.")
+    expect(document.activeElement).toBe(scope)
+    act(() => {
+      scope!.value = "project"
+      scope!.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(titles()).toEqual([snapshot.sessions[0].title])
+    expect(document.activeElement).toBe(scope)
+    expect(element(".project-item.is-active").textContent).toContain(snapshot.workspaces[0].name)
+    expect(api.bootstrap).toHaveBeenCalledTimes(readCount)
+    expect(api.loadOmpConfig).toHaveBeenCalledTimes(configCount)
+    expect(api.saveWorkspaceSelection).toHaveBeenCalledTimes(selectionCount)
+    expect(invokeMock).toHaveBeenCalledTimes(ipcCount)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
   it.each([
     "file",
     "directory",

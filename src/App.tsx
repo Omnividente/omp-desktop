@@ -5627,9 +5627,9 @@ function App() {
         <ScheduledSessionsModal
           language={lang}
           onClose={() => setScheduleWorkspacePath(null)}
-          projectName={selectedWorkspace.name}
-          projectPath={selectedWorkspace.path}
-          sessions={workspaceSessions}
+          workspace={selectedWorkspace}
+          workspaces={payload.workspaces}
+          sessions={payload.sessions}
         />
       )}
 

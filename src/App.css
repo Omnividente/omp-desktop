@@ -7485,6 +7485,29 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   color: var(--muted);
 }
 
+.scheduled-sessions-scope {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.scheduled-sessions-scope select {
+  min-width: 0;
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--chrome-text, #eef2ef);
+  border: 1px solid var(--chrome-border, #303732);
+  border-radius: 4px;
+  background: var(--chrome-surface, #101312);
+}
+
+.scheduled-project-path {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .scheduled-sessions-panel .scheduled-sessions-scroll {
   flex: 1;
   min-height: 0;
