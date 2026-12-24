@@ -233,7 +233,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Opening the model picker focuses search immediately. `Enter` in search selects the highlighted model; arrow keys enter the options. Background settings updates retain the active model by selector instead of resetting keyboard navigation. Model selection, `Escape`, and Done return focus to the trigger. Moving to another control is respected, and supported thinking modifiers are preserved.
 
-- **Find a setting** searches common field and section names; choose a result to go there without saving or discarding edits. It does not search saved values or the runtime settings schema.
+- **Find a setting** searches common field and section names and the keys, labels and descriptions of loaded OMP operation settings. An exact operation key is listed first; refine broader searches beyond 20 displayed results. Press and release Enter on a unique result or exact key, or choose a result to reveal its control. A jump changes only operation filters that hide the destination; it never searches saved values or drafts, discards edits, or saves settings.
 
 - Settings → General includes a keyboard shortcut reference with each action's scope; it does not rebind OMP keys.
 

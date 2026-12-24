@@ -410,6 +410,214 @@ describe("SettingsPanel Save state", () => {
     expect(document.activeElement).toBe(heading)
   })
 
+  const searchableOperations: NonNullable<OmpConfigSnapshot["operationalSettings"]> = [
+    {
+      key: "input.confirmInterrupt",
+      type: "boolean",
+      category: "terminal",
+      value: true,
+      choices: [],
+      description: "Require confirmation before interruption",
+    },
+    {
+      key: "retry.maxRetries",
+      type: "number",
+      category: "retry",
+      value: 172933,
+      choices: [],
+      description: "Retry count",
+    },
+  ]
+
+  function setSearchControl(element: HTMLInputElement | HTMLSelectElement, value: string) {
+    act(() => {
+      const prototype =
+        element instanceof HTMLSelectElement
+          ? HTMLSelectElement.prototype
+          : HTMLInputElement.prototype
+      Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(element, value)
+      element.dispatchEvent(
+        new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }),
+      )
+    })
+  }
+
+  function jumpKey(element: HTMLElement, type: "keydown" | "keyup", info: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent(type, {
+      key: "Enter",
+      code: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...info,
+    })
+    act(() => element.dispatchEvent(event))
+    return event
+  }
+
+  it.each(["ru", "en", "zh"] as const)(
+    "finds a loaded OMP operation by exact key from global search (%s)",
+    async (language) => {
+      loadOmpConfigMock.mockResolvedValue({
+        ...ompConfig,
+        operationalSettings: searchableOperations,
+      })
+      await renderRuntime({ ...runtime, language }, { ...settings, language })
+      editExecutableDraft()
+      const search = searchSetting("INPUT.CONFIRMINTERRUPT")
+      const results = [
+        ...container.querySelectorAll<HTMLButtonElement>(".settings-jump-results button"),
+      ]
+      expect(results).toHaveLength(1)
+      expect(results[0].textContent).toContain("input.confirmInterrupt")
+      expect(results[0].textContent).toContain(t(language, "operationConfirmInterrupt"))
+      expect(jumpKey(search, "keydown").defaultPrevented).toBe(true)
+      for (let count = 0; count < 10; count++) {
+        expect(jumpKey(search, "keydown", { repeat: true }).defaultPrevented).toBe(true)
+        expect(document.activeElement).toBe(search)
+      }
+      expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-general")
+      expect(jumpKey(search, "keyup").defaultPrevented).toBe(true)
+      expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-operations")
+      expect(document.activeElement?.id).toBe("operation-input.confirmInterrupt")
+      expect((document.activeElement as HTMLSelectElement).value).toBe("true")
+      expect(search.value).toBe("")
+      // Localized labels are searchable, and keyboard focus on a result uses the same release gate.
+      searchSetting(t(language, "operationConfirmInterrupt"))
+      const result = container.querySelector<HTMLButtonElement>(".settings-jump-results button")!
+      expect(result.textContent).toContain("input.confirmInterrupt")
+      result.focus()
+      jumpKey(result, "keydown")
+      expect(document.activeElement).toBe(result)
+      jumpKey(result, "keyup")
+      expect(document.activeElement?.id).toBe("operation-input.confirmInterrupt")
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-general")!.click())
+      expect(container.querySelector<HTMLInputElement>("#omp-executable")!.value).toBe(
+        "synthetic-unsubmitted-runtime.exe",
+      )
+      expect(loadOmpConfigMock).toHaveBeenCalledTimes(1)
+      expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it("ranks an exact runtime key first, bounds result rendering and does not index saved or draft values", async () => {
+    const similar = Array.from({ length: 25 }, (_, index) => ({
+      key: `retry.syntheticOption${index}`,
+      type: "boolean" as const,
+      category: "retry" as const,
+      value: true,
+      choices: [],
+      description: "Related to retry.maxRetries",
+    }))
+    loadOmpConfigMock.mockResolvedValue({
+      ...ompConfig,
+      operationalSettings: [...similar, ...searchableOperations],
+    })
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    const search = searchSetting("retry.maxRetries")
+    const results = [
+      ...container.querySelectorAll<HTMLButtonElement>(".settings-jump-results button"),
+    ]
+    expect(results).toHaveLength(20)
+    expect(results[0].textContent).toContain("retry.maxRetries")
+    expect(container.querySelector(".settings-jump-empty")?.textContent).toBe(
+      "Showing 20 of 26. Refine the query.",
+    )
+    jumpKey(search, "keydown")
+    expect(document.activeElement).toBe(search)
+    jumpKey(search, "keyup")
+    const field = document.getElementById("operation-retry.maxRetries") as HTMLInputElement
+    expect(document.activeElement).toBe(field)
+    expect(field.value).toBe("172933")
+    setSearchControl(field, "987654")
+    for (const value of ["172933", "987654", "wor***@example.test", "OPENAI_API_KEY"]) {
+      searchSetting(value)
+      expect(container.querySelectorAll(".settings-jump-results button")).toHaveLength(0)
+    }
+    searchSetting("Require confirmation before interruption")
+    act(() => container.querySelector<HTMLButtonElement>(".settings-jump-results button")!.click())
+    expect(document.activeElement?.id).toBe("operation-input.confirmInterrupt")
+    expect(field.value).toBe("987654")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it("adjusts only filters hiding a chosen runtime setting and keeps existing operation drafts", async () => {
+    loadOmpConfigMock.mockResolvedValue({ ...ompConfig, operationalSettings: searchableOperations })
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-operations")!.click())
+    setSearchControl(
+      document.getElementById("operation-retry.maxRetries") as HTMLInputElement,
+      "987654",
+    )
+    const filters = () => container.querySelector(".settings-operation-filters")!
+    const category = () => filters().querySelector<HTMLSelectElement>("select")!
+    const modified = () => filters().querySelector<HTMLInputElement>("input[type=checkbox]")!
+    const operationSearch = () => filters().querySelector<HTMLInputElement>("input[type=search]")!
+    setSearchControl(category(), "retry")
+    setSearchControl(operationSearch(), "Retry count")
+    act(() => modified().click())
+    expect(modified().checked).toBe(true)
+    searchSetting("retry.maxRetries")
+    act(() => container.querySelector<HTMLButtonElement>(".settings-jump-results button")!.click())
+    expect(document.activeElement?.id).toBe("operation-retry.maxRetries")
+    expect(category().value).toBe("retry")
+    expect(operationSearch().value).toBe("Retry count")
+    expect(modified().checked).toBe(true)
+    expect(document.getElementById("operation-input.confirmInterrupt")).toBeNull()
+    searchSetting("input.confirmInterrupt")
+    act(() => container.querySelector<HTMLButtonElement>(".settings-jump-results button")!.click())
+    expect(document.activeElement?.id).toBe("operation-input.confirmInterrupt")
+    expect(category().value).toBe("terminal")
+    expect(operationSearch().value).toBe("input.confirmInterrupt")
+    expect(modified().checked).toBe(false)
+    setSearchControl(category(), "all")
+    setSearchControl(operationSearch(), "")
+    expect((document.getElementById("operation-retry.maxRetries") as HTMLInputElement).value).toBe(
+      "987654",
+    )
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it("does not offer unloaded operations and cancels an Enter intent when the query changes", async () => {
+    let complete!: (snapshot: OmpConfigSnapshot) => void
+    loadOmpConfigMock.mockReturnValue(
+      new Promise<OmpConfigSnapshot>((resolve) => {
+        complete = resolve
+      }),
+    )
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    const search = searchSetting("input.confirmInterrupt")
+    expect(container.querySelectorAll(".settings-jump-results button")).toHaveLength(0)
+    await act(async () => complete({ ...ompConfig, operationalSettings: searchableOperations }))
+    expect(container.querySelectorAll(".settings-jump-results button")).toHaveLength(1)
+    jumpKey(search, "keydown", { isComposing: true })
+    jumpKey(search, "keyup")
+    expect(document.activeElement).toBe(search)
+    jumpKey(search, "keydown")
+    searchSetting("retry.maxRetries")
+    jumpKey(search, "keyup")
+    expect(document.activeElement).toBe(search)
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-panel-general")
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
+  it.each(["empty", "error"] as const)(
+    "retains common search without inventing operational settings on %s catalog",
+    async (state) => {
+      if (state === "empty")
+        loadOmpConfigMock.mockResolvedValue({ ...ompConfig, operationalSettings: [] })
+      else loadOmpConfigMock.mockRejectedValue(new Error("Synthetic catalog unavailable"))
+      await renderRuntime(runtime, { ...settings, language: "en" })
+      searchSetting("input.confirmInterrupt")
+      expect(container.querySelectorAll(".settings-jump-results button")).toHaveLength(0)
+      const search = searchSetting("terminal size")
+      jumpKey(search, "keydown")
+      expect(document.activeElement?.id).toBe("terminal-font-size")
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+      expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+    },
+  )
+
   it("keeps local search on Escape, handles IME, and does not search draft values", async () => {
     await renderRuntime(runtime, { ...settings, language: "en" })
     editExecutableDraft()
