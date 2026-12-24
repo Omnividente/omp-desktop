@@ -2672,7 +2672,7 @@ it("opens only explicitly and navigates independent history parts without retain
   expect(readTranscriptPage).toHaveBeenNthCalledWith(1, overview, null)
   expect(container.textContent).toContain("Question from the omitted middle")
   expect(container.textContent).toContain("Part 5 of 25")
-  expect(container.querySelector("input[type=search]")).toBeNull()
+  expect(container.querySelector(".transcript-page-panel input[type=search]")).not.toBeNull()
   expect(container.querySelector(".transcript-reread-button")).toBeNull()
   await click("Later")
   expect(readTranscriptPage).toHaveBeenNthCalledWith(2, overview, {
@@ -2750,6 +2750,300 @@ it("jumps directly to a numbered part with the current snapshot, never reading i
   expect(container.textContent).not.toContain("Marker 44")
   expect(container.textContent).not.toContain("Part 1 of 60")
   expect(writeText).not.toHaveBeenCalled()
+})
+
+it("finds remembered literal text in the omitted middle through explicit bounded part batches", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  const read = vi.mocked(readTranscriptPage)
+  read.mockImplementation(async (_transcript, next) => {
+    const index = next?.index ?? 4
+    return {
+      index,
+      total: 60,
+      snapshot: "verified-fixture",
+      unreadableRecords: 0,
+      skippedLongRecord: index === 8,
+      dialogue: [
+        {
+          role: "assistant",
+          text: index === 35 ? "Review NEEDLE [КЛЮЧ]. <literal>" : `Marker ${index + 1}`,
+        },
+      ],
+    }
+  })
+  await click("Open transcript")
+  await click("Browse in parts")
+  expect(container.textContent).toContain("Part 5 of 60")
+  const field = container.querySelector<HTMLInputElement>(
+    '.transcript-page-panel input[type="search"]',
+  )
+  expect(field, "find remembered dialogue beyond the retained beginning and end").not.toBeNull()
+  field!.focus()
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      field,
+      "needle [ключ].",
+    )
+    field!.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  expect(read).toHaveBeenCalledTimes(1)
+  await click("Find in this part")
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(container.textContent).toContain("No match in checked parts")
+  for (let batch = 0; batch < 7; batch++) {
+    await click("Search next 4 parts")
+    expect(read).toHaveBeenCalledTimes(1 + 4 * (batch + 1))
+    expect(container.textContent).toContain("Part 5 of 60")
+    expect(container.textContent).toContain("No match in checked parts")
+  }
+  await click("Search next 4 parts")
+  expect(read).toHaveBeenCalledTimes(32)
+  expect(read.mock.calls.map(([, cursor]) => cursor?.index ?? 4)).toEqual(
+    Array.from({ length: 32 }, (_, index) => index + 4),
+  )
+  expect(
+    read.mock.calls
+      .slice(1)
+      .every(
+        ([history, cursor]) => history === overview && cursor?.snapshot === "verified-fixture",
+      ),
+  ).toBe(true)
+  expect(container.textContent).toContain("Part 36 of 60")
+  expect(container.textContent).toContain("First match in part 36")
+  expect(container.textContent).toContain("NEEDLE [КЛЮЧ].")
+  expect(container.textContent).toContain("Some checked records were skipped or unreadable")
+  expect(container.querySelector("literal")).toBeNull()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("searches the loaded part locally, reveals a literal offscreen match and leaves later reads explicit", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  const read = vi.mocked(readTranscriptPage)
+  read.mockResolvedValueOnce({
+    index: 4,
+    total: 60,
+    snapshot: "verified-fixture",
+    unreadableRecords: 0,
+    skippedLongRecord: false,
+    dialogue: Array.from({ length: 60 }, (_, row) => ({
+      role: "assistant" as const,
+      text: row === 50 ? "<keep> LITERAL [мир]." : `Message ${row}`,
+    })),
+  })
+  await click("Open transcript")
+  await click("Browse in parts")
+  const field = container.querySelector<HTMLInputElement>(
+    '.transcript-page-panel input[type="search"]',
+  )!
+  const modal = container.querySelector<HTMLElement>(".transcript-page-panel")!
+  act(() =>
+    modal.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }),
+    ),
+  )
+  expect(document.activeElement).toBe(field)
+  for (const invalid of ["", "x", "  ", "x".repeat(101)]) {
+    await searchFor(invalid)
+    await click("Find in this part")
+    await click("Search next 4 parts")
+    expect(read).toHaveBeenCalledTimes(1)
+  }
+  await searchFor("literal [МИР].")
+  await click("Find in this part")
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(container.textContent).toContain("First match in part 5")
+  expect(container.querySelector(".transcript-part-search-result mark")?.textContent).toBe(
+    "LITERAL [мир].",
+  )
+  expect(
+    container.querySelector('article[data-virtual-index="50"] mark[data-part-search-match]')
+      ?.textContent,
+  ).toBe("LITERAL [мир].")
+  expect(container.querySelector("keep")).toBeNull()
+  await searchFor("other text")
+  expect(container.querySelector(".transcript-part-search-result")).toBeNull()
+  expect(container.querySelector("mark[data-part-search-match]")).toBeNull()
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it.each(["snapshot", "index", "total", "rejected"] as const)(
+  "fails closed without claiming checked coverage when the adjacent page is %s",
+  async (change) => {
+    const overview = { ...transcript, truncated: true }
+    vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+    const read = vi.mocked(readTranscriptPage)
+    const page = {
+      index: 4,
+      total: 60,
+      snapshot: "verified-fixture",
+      unreadableRecords: 0,
+      skippedLongRecord: false,
+      dialogue: [{ role: "assistant" as const, text: "Reading place" }],
+    }
+    read.mockResolvedValueOnce(page)
+    if (change === "rejected") read.mockRejectedValueOnce(new Error("Snapshot changed"))
+    else
+      read.mockResolvedValueOnce({
+        ...page,
+        index: change === "index" ? 6 : 5,
+        total: change === "total" ? 61 : 60,
+        snapshot: change === "snapshot" ? "other" : page.snapshot,
+        dialogue: [{ role: "user", text: "Needle from a different snapshot" }],
+      })
+    await click("Open transcript")
+    await click("Browse in parts")
+    await searchFor("Needle")
+    await click("Search next 4 parts")
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("refresh the overview")
+    expect(container.textContent).not.toContain("Reading place")
+    expect(container.textContent).not.toContain("Needle from a different snapshot")
+    expect(container.querySelector(".transcript-part-search-result")).toBeNull()
+    await click("Search next 4 parts")
+    expect(read).toHaveBeenCalledTimes(2)
+  },
+)
+
+it("excludes overlapping actions during a part scan and stops issuing reads immediately on leaving", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  const read = vi.mocked(readTranscriptPage)
+  const page = {
+    index: 4,
+    total: 60,
+    snapshot: "verified-fixture",
+    unreadableRecords: 0,
+    skippedLongRecord: false,
+    dialogue: [{ role: "assistant" as const, text: "Reading place" }],
+  }
+  read.mockResolvedValueOnce(page)
+  let finish!: (value: typeof page) => void
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  await click("Open transcript")
+  await click("Browse in parts")
+  await searchFor("needle")
+  const button = (label: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (x) => x.textContent === label,
+    )!
+  const next = button("Search next 4 parts")
+  act(() => {
+    next.click()
+    next.click()
+    button("Later").click()
+    button("Earlier").click()
+    button("Find in this part").click()
+  })
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(container.textContent).toContain("Checking later parts")
+  expect(container.textContent).toContain("Reading place")
+  await click("Back to history overview")
+  expect(container.querySelector(".transcript-page-panel")).toBeNull()
+  await act(async () =>
+    finish({ ...page, index: 5, dialogue: [{ role: "assistant", text: "Late needle" }] }),
+  )
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(container.textContent).not.toContain("Late needle")
+  read.mockResolvedValueOnce({ ...page, snapshot: "new-fixture" })
+  await click("Browse in parts")
+  expect(read).toHaveBeenLastCalledWith(overview, null)
+  expect(
+    container.querySelector<HTMLInputElement>('.transcript-page-panel input[type="search"]')?.value,
+  ).toBe("")
+  expect(container.querySelector(".transcript-part-search-result")).toBeNull()
+})
+
+it("checks only remaining parts at the end and preserves an explicit numbered jump", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  const read = vi.mocked(readTranscriptPage)
+  read.mockImplementation(async (_transcript, cursor) => ({
+    index: cursor?.index ?? 57,
+    total: 60,
+    snapshot: "verified-fixture",
+    unreadableRecords: 0,
+    skippedLongRecord: false,
+    dialogue: [{ role: "user", text: `Marker ${cursor?.index ?? 57}` }],
+  }))
+  await click("Open transcript")
+  await click("Browse in parts")
+  await searchFor("absent")
+  await click("Search next 2 parts")
+  expect(read.mock.calls.map(([, cursor]) => cursor?.index ?? 57)).toEqual([57, 58, 59])
+  expect(container.textContent).toContain("Part 58 of 60")
+  expect(container.textContent).toContain("No later parts remain")
+  const next = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (x) => x.textContent === "Search next 4 parts",
+  )!
+  expect(next.getAttribute("aria-disabled")).toBe("true")
+  await click("Search next 4 parts")
+  expect(read).toHaveBeenCalledTimes(3)
+  const field = container.querySelector<HTMLInputElement>(".transcript-part-jump input")!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "31")
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await click("Go to part")
+  expect(read).toHaveBeenCalledTimes(4)
+  expect(read).toHaveBeenLastCalledWith(overview, { index: 30, snapshot: "verified-fixture" })
+  expect(container.textContent).toContain("Part 31 of 60")
+  expect(container.querySelector(".transcript-part-search-result")).toBeNull()
+  expect(
+    container.querySelector<HTMLInputElement>('.transcript-page-panel input[type="search"]')?.value,
+  ).toBe("absent")
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("starts a new checked range after a hit and leaves the overview search independent", async () => {
+  const overview = { ...transcript, truncated: true }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(overview)
+  const read = vi.mocked(readTranscriptPage)
+  read.mockImplementation(async (_transcript, cursor) => {
+    const index = cursor?.index ?? 4
+    return {
+      index,
+      total: 14,
+      snapshot: "verified-fixture",
+      unreadableRecords: 0,
+      skippedLongRecord: false,
+      dialogue: [
+        { role: "assistant", text: index === 4 || index === 11 ? "Needle present" : "Other" },
+      ],
+    }
+  })
+  await click("Open transcript")
+  await searchFor("original overview query")
+  await click("Browse in parts")
+  expect(
+    container.querySelector<HTMLInputElement>('.transcript-page-panel input[type="search"]')?.value,
+  ).toBe("")
+  await searchFor("needle")
+  await click("Find in this part")
+  expect(container.textContent).toContain("First match in part 5")
+  await click("Search next 4 parts")
+  expect(container.textContent).toContain("Checked parts: 6–9.")
+  expect(container.textContent).not.toContain("Checked parts: 5–9.")
+  expect(container.textContent).toContain("No match in checked parts")
+  await click("Search next 4 parts")
+  expect(container.textContent).toContain("First match in part 12")
+  expect(container.textContent).toContain("Checked parts: 6–12.")
+  expect(read.mock.calls.map(([, cursor]) => cursor?.index ?? 4)).toEqual([
+    4, 5, 6, 7, 8, 9, 10, 11,
+  ])
+  await click("Search next 2 parts")
+  expect(container.textContent).toContain("Checked parts: 13–14.")
+  expect(container.textContent).toContain("No match in checked parts")
+  await click("Back to history overview")
+  expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe(
+    "original overview query",
+  )
 })
 
 function excerptCheckbox(index: number) {
