@@ -1,0 +1,121 @@
+# Private unarmed diagnostic; rename to .yml only after independent review.
+name: One-shot WebKitGTK reference reader predicate diagnosis (mock Rust only)
+on:
+  push:
+    branches: [dot/proof-reference-pin-reader-diagnostic]
+    paths: ['.github/workflows/native-reference-pins-reader-diag.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-reference-pin-reader-diagnostic' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'fe7708d29a37ec41443ce9d749ed457c34164563' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SOURCE_SHA: fe7708d29a37ec41443ce9d749ed457c34164563
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact one-shot source and diagnostic files
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Linux/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = 59b948bfe3b17841e721b2219110d37c43ce7df0
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-reader-diagnostic/reference-reader-diag.py' $'A\t.github/scripts/native-reader-diagnostic/reference-reader-mock.mjs' $'A\t.github/workflows/native-reference-pins-reader-diag.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'DIAG_SHA256'
+          58b408d96819d546e2f8a2163436adb703c97df2a2f915ad98add60636cdfd16  .github/scripts/native-reader-diagnostic/reference-reader-diag.py
+          938e2dbacb81f2e2a3f89ddf4ce7717ad970eccb9ecdbadee3630320786e0d43  .github/scripts/native-reader-diagnostic/reference-reader-mock.mjs
+          DIAG_SHA256
+          prior=db3708eced84f9f24e447ff45c164e55ba486a28
+          base=2fbccfb622f0d1ae2c2844074f7ca28ecc6d1e18
+          test "$(git cat-file -p "$SOURCE_SHA" | grep '^parent ')" = "parent $prior"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "$prior"
+          test "$(git rev-parse "$prior^{tree}")" = 936f6f117c6eab533ac7e0b9b0eb7ec81a310f83
+          test "$(git cat-file -p "$prior" | grep '^parent ')" = "parent $base"
+          test "$(git diff --no-renames --name-status "$prior" "$SOURCE_SHA")" = $'M\tsrc/App.css'
+          test "$(git -c color.ui=false -c diff.mnemonicPrefix=false diff --no-ext-diff --no-textconv --binary --full-index --no-renames "$prior" "$SOURCE_SHA" | sha256sum | cut -d' ' -f1)" = a3b33692fb84e86feb7bae7b5732ce187c1112d3e3b1a97a7a57d31c08810cb9
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/pull/611/head
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = c2a288f71976f7e4df88896ccf1a56fcd22a8e58
+          test "$(git -c color.ui=false -c diff.mnemonicPrefix=false diff --no-ext-diff --no-textconv --binary --full-index --no-renames "$base" "$SOURCE_SHA" | sha256sum | cut -d' ' -f1)" = c77efe233d5eaa94e8d0fb96900d08f8f0a63f446a0c2fac362854fcc8a32539
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = 59b948bfe3b17841e721b2219110d37c43ce7df0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Exact installed WebKitGTK and private display tooling
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID/$VERSION_ID" = ubuntu/24.04
+          v=2.52.6-0ubuntu0.24.04.2
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0="$v" gir1.2-webkit2-4.1="$v"             python3-gi gir1.2-gtk-3.0 xvfb xauth xdotool x11-xserver-utils dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" = "$v"
+          test "$(dpkg-query -W -f='${Version}' gir1.2-webkit2-4.1)" = "$v"
+      - name: Build exact frontend only (no Rust, Tauri binary or provider)
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          sha256sum --strict -c <<'BUNDLE_SHA256'
+          d35e452ea780c7cb1fd93f4046ab4262f65791a7c7a049ca1f43b57df3f07c33  dist/index.html
+          5e682a3bdce0609c4cb9e9879cc2abbcd39032f56866d7281126c0237ec64a56  dist/assets/index-Cmzdt4AE.js
+          da1171111ea09e087e3d0f303b61afe73fe46fe4a8fd47d8241856792a0bdec5  dist/assets/index-B5rrlsOG.css
+          73d454ae1fd6702356230c1bc29f8187cf861e07232db8056d6eb3eb04fa920d  dist/assets/react-C3O7rfQF.js
+          7a1c0346b11423c38dcbc809c9d58e8fe4ec9729b5485a68ba43b83bcbff0a89  dist/assets/rolldown-runtime-Dl_DZoUm.js
+          e23bb81c5ed31360806dd4ca76c8768bb4445d760fabfb2a61e1e54ab03a1e13  dist/assets/xterm-Bm9LAKtH.js
+          0e5386f16cb4be78a2fe911e014a810da76ea2db47d8c8b2a966516b2fd5270b  dist/assets/xterm-BrP-ENHg.css
+          BUNDLE_SHA256
+          test "$(git status --porcelain --untracked-files=normal)" = ""
+          cd ..
+          node .github/scripts/native-reader-diagnostic/reference-reader-mock.mjs product "$RUNNER_TEMP/reader-diag-injector.js"
+      - name: Actual isolated Gtk WebView, trusted open and bounded observation
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          umask 077
+          isolated="$(mktemp -d "$RUNNER_TEMP/reader-diag-profile-XXXXXX")"
+          for d in home config data cache runtime tmp; do mkdir -m 700 "$isolated/$d"; done
+          sudo -n env -i PATH=/usr/bin:/bin HOME="$isolated/home"             XDG_CONFIG_HOME="$isolated/config" XDG_DATA_HOME="$isolated/data" XDG_CACHE_HOME="$isolated/cache"             XDG_RUNTIME_DIR="$isolated/runtime" TMPDIR="$isolated/tmp" TMP="$isolated/tmp" TEMP="$isolated/tmp"             USER="$USER" LOGNAME="$USER" LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1             LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH"             GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME"             GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT"             GITHUB_RUN_ID="$GITHUB_RUN_ID" SOURCE_SHA="$SOURCE_SHA"             unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"'             _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            /usr/bin/python3 .github/scripts/native-reader-diagnostic/reference-reader-diag.py run "$@"
+          ' _ product "$RUNNER_TEMP/reader-diag-injector.js" "$RUNNER_TEMP/reader-diag-raw.json"
+      - name: Stage bounded synthetic diagnostic only
+        id: admit
+        if: always()
+        shell: bash
+        run: /usr/bin/python3 .github/scripts/native-reader-diagnostic/reference-reader-diag.py admit "$RUNNER_TEMP/reader-diag-raw.json" "$RUNNER_TEMP/reader-diag-staged"
+      - name: Upload only admitted fixed-field diagnostic
+        if: always() && steps.admit.outputs.safe == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: reference-reader-gtk-diagnostic-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reader-diag-staged/result.json
+          if-no-files-found: error
+          retention-days: 7
