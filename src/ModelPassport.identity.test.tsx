@@ -254,3 +254,98 @@ it.each([false, true])(
     }
   },
 )
+
+it.each(["gpt-5.5", "gpt-6.1-sol"])(
+  "distinguishes ambiguous %s from a missing entry without guessing a provider",
+  (id) => {
+    const api = { ...model("openai", id, 10000), available: false, status: "exhausted" }
+    const subscription = model("openai-codex", id, 11000)
+    const mounted = mount([api, subscription], id)
+    const badge = () => mounted.container.querySelector(".model-picker-status")?.textContent
+    try {
+      expect(badge()).toBe("multiple catalog matches")
+      mounted.render([subscription, api], id + ":high")
+      expect(badge()).toBe("multiple catalog matches")
+      expect(mounted.container.querySelector(".model-passport")).toBeNull()
+      mounted.render([subscription, api], api.selector)
+      expect(badge()).toBe("limit exhausted")
+      mounted.render([subscription, api], subscription.selector)
+      expect(badge()).toBe("available")
+      mounted.render([api], id)
+      expect(badge()).toBe("limit exhausted")
+      mounted.render([], id)
+      expect(badge()).toBe("not in catalog")
+      expect(mounted.onChange).not.toHaveBeenCalled()
+    } finally {
+      mounted.dispose()
+    }
+  },
+)
+
+it("defers literal slash IDs to OMP until a qualified catalog entry is known", () => {
+  const custom = model("my-proxy", "anthropic/claude-opus-5", 11111)
+  const aggregator = model("openrouter", "openai/gpt-oss-120b", 22222)
+  const named = model("anthropic", "claude-opus-5", 33333)
+  const suffix = model("my-proxy", "anthropic/claude-opus-5:high", 44444)
+  const mounted = mount([custom], custom.id, true)
+  const badge = () => mounted.container.querySelector(".model-picker-status")?.textContent
+  try {
+    expect(badge()).toBe("Resolved by OMP")
+    for (const [models, selector] of [
+      [[custom], custom.id + ":high"],
+      [[named, suffix], suffix.id],
+      [[aggregator], aggregator.id],
+    ] as const) {
+      mounted.render([...models], selector)
+      expect(badge()).toBe("Resolved by OMP")
+      expect(mounted.container.querySelector(".model-passport")).toBeNull()
+      expect(mounted.container.querySelector(".model-picker-copy small")?.textContent).toBe(
+        selector,
+      )
+      expect(mounted.container.querySelector('[aria-selected="true"]')).toBeNull()
+      expect(mounted.container.querySelector(".model-picker-thinking")).toBeNull()
+    }
+    mounted.render([custom, named], custom.id)
+    expect(badge()).toBe("available")
+    expect(context(mounted.container)).toBe("33333")
+    mounted.render([custom, named], custom.selector)
+    expect(context(mounted.container)).toBe("11111")
+    mounted.render([aggregator], aggregator.selector)
+    expect(context(mounted.container)).toBe("22222")
+    mounted.render([custom], "absent/model")
+    expect(badge()).toBe("not in catalog")
+    expect(mounted.onChange).not.toHaveBeenCalled()
+  } finally {
+    mounted.dispose()
+  }
+})
+
+it("shows an exact-case qualified Settings selector without guessing folded or duplicate IDs", () => {
+  const upper = { ...model("openai", "ModelA", 11111), available: false, status: "exhausted" }
+  const lower = model("openai", "modela", 22222)
+  const mounted = mount([lower, upper], upper.selector)
+  const badge = () => mounted.container.querySelector(".model-picker-status")?.textContent
+  try {
+    expect(badge()).toBe("limit exhausted")
+    expect(context(mounted.container)).toBe("11111")
+    mounted.render([lower, upper], "OPENAI/ModelA:HIGH")
+    expect(context(mounted.container)).toBe("11111")
+    mounted.render([upper, lower], lower.selector)
+    expect(context(mounted.container)).toBe("22222")
+    for (const selector of ["openai/MODELA", "ModelA"]) {
+      mounted.render([upper, lower], selector)
+      expect(badge()).toBe("multiple catalog matches")
+      expect(mounted.container.querySelector(".model-passport")).toBeNull()
+    }
+    mounted.render([upper, lower, { ...upper }], upper.selector)
+    expect(badge()).toBe("multiple catalog matches")
+    expect(mounted.container.querySelector(".model-passport")).toBeNull()
+    mounted.render([upper], "OPENAI/MODELA")
+    expect(context(mounted.container)).toBe("11111")
+    // This helper still serves live controls/App, not role health.
+    expect(catalogModelForSelector([lower, upper], upper.selector, upper.selector)).toBeUndefined()
+    expect(mounted.onChange).not.toHaveBeenCalled()
+  } finally {
+    mounted.dispose()
+  }
+})

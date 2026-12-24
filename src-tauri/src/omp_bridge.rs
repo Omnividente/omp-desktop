@@ -292,22 +292,7 @@ fn load_config_snapshot_with_refresh(
         &fallback_chains,
         &models,
     ));
-    for role in roles
-        .iter()
-        .filter(|role| !role.selector.trim().is_empty() && role.status != "ok")
-    {
-        warnings.push(OmpConfigWarning {
-            source: "model-role".to_owned(),
-            code: format!("{}_{}", role.role, role.status),
-            message: format!(
-                "Роль {}: {}",
-                role.role,
-                role.detail
-                    .as_deref()
-                    .unwrap_or("нет доступного маршрута к выбранной модели")
-            ),
-        });
-    }
+    warnings.extend(roles.iter().filter_map(role_warning));
     let agent_directory =
         match resolve_omp_agent_directory(&omp.executable, &app_settings.provider_env) {
             Ok(path) => Some(path),
@@ -2837,6 +2822,100 @@ fn load_agents(
     agents.into_values().collect()
 }
 
+// A role is a configured selector, not evidence of a provider selected by OMP.
+// Follow the picker's identity order: literal, then effort suffix; qualified
+// selectors before bare IDs. Duplicate matches must not inherit a route status.
+enum RoleCatalogMatch<'a> {
+    Found(&'a OmpModelInfo),
+    Ambiguous,
+    Runtime,
+    Missing,
+}
+
+fn role_catalog_match<'a>(
+    role: &str,
+    selector: &str,
+    models: &'a [OmpModelInfo],
+) -> RoleCatalogMatch<'a> {
+    // Match the catalog this role's picker actually offers (modelsForRole).
+    let eligible = models.iter().filter(|model| match role {
+        "image" => model.kind == "image",
+        "web" => matches!(model.kind.as_str(), "search" | "chat"),
+        "speech" => model.kind == "tts",
+        "dictation" => model.kind == "stt",
+        "judge" => matches!(model.kind.as_str(), "judge" | "tiny" | "chat"),
+        "tiny" | "memory" => matches!(model.kind.as_str(), "tiny" | "chat"),
+        _ => model.kind == "chat",
+    });
+    // Strip the optional effort from the original spelling, not from a lowercased
+    // model ID. OMP's qualified reference resolver tests exact case before folded.
+    let base = &selector[..strip_thinking(&selector.to_ascii_lowercase()).len()];
+    for candidate in std::iter::once(selector).chain((base != selector).then_some(base)) {
+        let provider_id = candidate.split_once('/');
+        let mut exact = eligible.clone().filter(|model| {
+            model.selector == candidate
+                || provider_id.is_some_and(|(provider, id)| {
+                    model.provider.eq_ignore_ascii_case(provider) && model.id == id
+                })
+        });
+        if let Some(model) = exact.next() {
+            return if exact.next().is_none() {
+                RoleCatalogMatch::Found(model)
+            } else {
+                RoleCatalogMatch::Ambiguous
+            };
+        }
+        let mut qualified = eligible.clone().filter(|model| {
+            model.selector.eq_ignore_ascii_case(candidate)
+                || provider_id.is_some_and(|(provider, id)| {
+                    model.provider.eq_ignore_ascii_case(provider)
+                        && model.id.eq_ignore_ascii_case(id)
+                })
+        });
+        if let Some(model) = qualified.next() {
+            return if qualified.next().is_none() {
+                RoleCatalogMatch::Found(model)
+            } else {
+                RoleCatalogMatch::Ambiguous
+            };
+        }
+        let mut bare = eligible
+            .clone()
+            .filter(|model| model.id.eq_ignore_ascii_case(candidate));
+        if let Some(model) = bare.next() {
+            return if candidate.contains('/') {
+                // A raw slash ID may resolve as written or be locked to its
+                // named provider by OMP's bundled catalog. We lack that evidence.
+                RoleCatalogMatch::Runtime
+            } else if bare.next().is_none() {
+                RoleCatalogMatch::Found(model)
+            } else {
+                RoleCatalogMatch::Ambiguous
+            };
+        }
+    }
+    RoleCatalogMatch::Missing
+}
+
+fn role_warning(role: &OmpRoleInfo) -> Option<OmpConfigWarning> {
+    if role.selector.trim().is_empty()
+        || matches!(role.status.as_str(), "ok" | "ambiguous" | "runtime")
+    {
+        return None;
+    }
+    Some(OmpConfigWarning {
+        source: "model-role".to_owned(),
+        code: format!("{}_{}", role.role, role.status),
+        message: format!(
+            "Роль {}: {}",
+            role.role,
+            role.detail
+                .as_deref()
+                .unwrap_or("нет доступного маршрута к выбранной модели")
+        ),
+    })
+}
+
 fn build_roles(roles: &BTreeMap<String, String>, models: &[OmpModelInfo]) -> Vec<OmpRoleInfo> {
     let mut names = KNOWN_ROLES
         .iter()
@@ -2863,31 +2942,39 @@ fn build_roles(roles: &BTreeMap<String, String>, models: &[OmpModelInfo]) -> Vec
                 };
             }
 
-            let base = strip_thinking(&selector);
-            let matched = models.iter().find(|model| {
-                model.selector.eq_ignore_ascii_case(&base)
-                    || model.id.eq_ignore_ascii_case(&base)
-                    || format!("{}/{}", model.provider, model.id).eq_ignore_ascii_case(&base)
-            });
-
-            if let Some(model) = matched {
-                OmpRoleInfo {
+            match role_catalog_match(&role, &selector, models) {
+                RoleCatalogMatch::Found(model) => OmpRoleInfo {
                     role,
                     selector,
                     model: Some(model.clone()),
                     available: model.available,
                     status: model.status.clone(),
                     detail: model.detail.clone(),
-                }
-            } else {
-                OmpRoleInfo {
+                },
+                RoleCatalogMatch::Ambiguous => OmpRoleInfo {
+                    role,
+                    selector,
+                    model: None,
+                    available: false,
+                    status: "ambiguous".to_owned(),
+                    detail: None,
+                },
+                RoleCatalogMatch::Runtime => OmpRoleInfo {
+                    role,
+                    selector,
+                    model: None,
+                    available: false,
+                    status: "runtime".to_owned(),
+                    detail: None,
+                },
+                RoleCatalogMatch::Missing => OmpRoleInfo {
                     role,
                     selector: selector.clone(),
                     model: None,
                     available: false,
                     status: "missing".to_owned(),
                     detail: Some(format!("Model not found in catalog: {selector}")),
-                }
+                },
             }
         })
         .collect()
@@ -3916,6 +4003,230 @@ mod tests {
             input: None,
             cost: None,
             pricing_status: None,
+        }
+    }
+
+    #[test]
+    fn role_health_does_not_borrow_one_provider_for_a_shared_catalog_id() {
+        for id in ["gpt-5.5", "gpt-6.1-sol"] {
+            let mut api = model("openai", id);
+            api.status = "exhausted".into();
+            api.available = false;
+            api.detail = Some("API fixture limit".into());
+            let codex = model("openai-codex", id);
+            for models in [[api.clone(), codex.clone()], [codex.clone(), api.clone()]] {
+                for (selector, status, provider) in [
+                    (id.to_owned(), "ambiguous", None),
+                    (format!("{id}:high"), "ambiguous", None),
+                    (api.selector.clone(), "exhausted", Some("openai")),
+                    (
+                        format!("{}:high", codex.selector),
+                        "ok",
+                        Some("openai-codex"),
+                    ),
+                    ("missing".into(), "missing", None),
+                ] {
+                    let roles = build_roles(
+                        &BTreeMap::from([("default".into(), selector.clone())]),
+                        &models,
+                    );
+                    let role = roles.iter().find(|r| r.role == "default").unwrap();
+                    assert_eq!(role.selector, selector);
+                    assert_eq!(role.status, status);
+                    assert_eq!(role.model.as_ref().map(|m| m.provider.as_str()), provider);
+                    assert_eq!(role.available, status == "ok");
+                    assert_eq!(
+                        role_warning(role).map(|w| w.code),
+                        match status {
+                            "exhausted" | "missing" => Some(format!("default_{status}")),
+                            _ => None,
+                        }
+                    );
+                    if status == "ambiguous" {
+                        assert!(role.detail.is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn role_health_uses_only_applicable_kinds_and_leaves_missing_evidence_unconfirmed() {
+        let chat = model("chat-provider", "shared");
+        let mut image = model("media-provider", "shared");
+        image.kind = "image".into();
+        image.available = false;
+        image.status = "auth-error".into();
+        let roles = BTreeMap::from([
+            ("default".into(), "shared".into()),
+            ("image".into(), "shared".into()),
+        ]);
+        let catalog = [image.clone(), chat.clone()];
+        let snapshot = build_roles(&roles, &catalog);
+        for (role, expected) in [("default", &chat), ("image", &image)] {
+            let item = snapshot.iter().find(|r| r.role == role).unwrap();
+            assert_eq!(item.model.as_ref().unwrap().selector, expected.selector);
+            assert_eq!(item.status, expected.status);
+        }
+        let unknown = OmpModelInfo {
+            status: "unknown".into(),
+            available: false,
+            ..model("other-chat", "shared")
+        };
+        let ambiguous = build_roles(&roles, &[unknown, chat]);
+        let item = ambiguous.iter().find(|r| r.role == "default").unwrap();
+        assert_eq!(item.status, "ambiguous");
+        assert!(item.model.is_none() && item.detail.is_none() && role_warning(item).is_none());
+        let empty = build_roles(&roles, &[]);
+        let item = empty.iter().find(|r| r.role == "default").unwrap();
+        assert_eq!(item.status, "missing");
+        assert!(item.model.is_none() && !item.available);
+        assert_eq!(item.selector, "shared");
+    }
+
+    #[test]
+    fn role_health_defers_raw_slash_ids_and_preserves_qualified_exact_case() {
+        let custom = model("my-proxy", "anthropic/claude-opus-5");
+        let aggregator = model("openrouter", "openai/gpt-oss-120b");
+        let suffix = model("my-proxy", "anthropic/claude-opus-5:high");
+        let mut upper = model("openai", "ModelA");
+        upper.available = false;
+        upper.status = "exhausted".into();
+        let lower = model("openai", "modela");
+        let named = model("anthropic", "claude-opus-5");
+        let cases = [
+            (
+                "anthropic/claude-opus-5",
+                vec![custom.clone()],
+                "runtime",
+                None,
+            ),
+            (
+                "anthropic/claude-opus-5:high",
+                vec![custom.clone()],
+                "runtime",
+                None,
+            ),
+            (
+                "anthropic/claude-opus-5:high",
+                vec![suffix, named.clone()],
+                "runtime",
+                None,
+            ),
+            (
+                "anthropic/claude-opus-5",
+                vec![custom.clone(), named.clone()],
+                "ok",
+                Some(named.selector.as_str()),
+            ),
+            (
+                "my-proxy/anthropic/claude-opus-5",
+                vec![custom.clone(), named.clone()],
+                "ok",
+                Some(custom.selector.as_str()),
+            ),
+            (
+                "openai/gpt-oss-120b",
+                vec![aggregator.clone()],
+                "runtime",
+                None,
+            ),
+            (
+                "openrouter/openai/gpt-oss-120b",
+                vec![aggregator.clone()],
+                "ok",
+                Some(aggregator.selector.as_str()),
+            ),
+            (
+                "openai/ModelA",
+                vec![lower.clone(), upper.clone()],
+                "exhausted",
+                Some(upper.selector.as_str()),
+            ),
+            (
+                "OPENAI/ModelA:HIGH",
+                vec![lower.clone(), upper.clone()],
+                "exhausted",
+                Some(upper.selector.as_str()),
+            ),
+            (
+                "openai/modela",
+                vec![upper.clone(), lower.clone()],
+                "ok",
+                Some(lower.selector.as_str()),
+            ),
+            (
+                "openai/MODELA",
+                vec![upper.clone(), lower.clone()],
+                "ambiguous",
+                None,
+            ),
+            (
+                "ModelA",
+                vec![upper.clone(), lower.clone()],
+                "ambiguous",
+                None,
+            ),
+            (
+                "openai/ModelA",
+                vec![upper.clone(), upper.clone(), lower.clone()],
+                "ambiguous",
+                None,
+            ),
+            (
+                "openai/MODELA",
+                vec![upper.clone()],
+                "exhausted",
+                Some("openai/ModelA"),
+            ),
+            ("absent/model", vec![custom.clone()], "missing", None),
+        ];
+        for (selector, mut catalog, status, expected) in cases {
+            for _ in 0..2 {
+                let snapshot = build_roles(
+                    &BTreeMap::from([("default".into(), selector.into())]),
+                    &catalog,
+                );
+                let r = snapshot.iter().find(|r| r.role == "default").unwrap();
+                assert_eq!(r.selector, selector);
+                assert_eq!(r.status, status, "selector {selector}");
+                assert_eq!(r.model.as_ref().map(|m| m.selector.as_str()), expected);
+                if matches!(status, "runtime" | "ambiguous") {
+                    assert!(r.detail.is_none() && !r.available && role_warning(r).is_none());
+                }
+                catalog.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn role_health_uses_literal_and_qualified_identity_before_suffixes_and_bare_ids() {
+        let shadow = model("custom", "openai/shared");
+        let primary = model("openai", "shared");
+        let literal = model("other", "shared:high");
+        for (selector, models, expected) in [
+            (
+                "openai/shared",
+                vec![shadow.clone(), primary.clone()],
+                Some(primary.selector.clone()),
+            ),
+            (
+                "shared:high",
+                vec![primary.clone(), literal.clone()],
+                Some(literal.selector.clone()),
+            ),
+            ("openai/shared", vec![shadow], None),
+            ("shared", vec![primary.clone()], Some(primary.selector)),
+        ] {
+            let roles = build_roles(
+                &BTreeMap::from([("default".into(), selector.into())]),
+                &models,
+            );
+            let role = roles.iter().find(|r| r.role == "default").unwrap();
+            assert_eq!(
+                role.model.as_ref().map(|m| m.selector.as_str()),
+                expected.as_deref()
+            );
         }
     }
 

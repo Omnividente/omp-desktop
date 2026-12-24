@@ -1404,6 +1404,11 @@ export const UI_TEXT = {
     statusLimited: "близко к лимиту",
     statusExhausted: "лимит исчерпан",
     statusAuthError: "ошибка авторизации",
+    statusHelpRuntime:
+      "Этот селектор совпадает с ID модели другого провайдера. Только OMP проверит, какой маршрут разрешён.",
+    statusAmbiguous: "несколько совпадений",
+    statusHelpAmbiguous:
+      "Этому селектору соответствуют несколько записей каталога. Статус конкретного маршрута неизвестен, пока OMP его не выбрал.",
     statusMissing: "нет в каталоге",
     statusUnset: "не назначена",
     statusHelpOk: "Модель найдена и может использоваться.",
@@ -2968,6 +2973,11 @@ export const UI_TEXT = {
     statusLimited: "near limit",
     statusExhausted: "limit exhausted",
     statusAuthError: "authentication error",
+    statusHelpRuntime:
+      "This selector matches another provider’s model ID. Only OMP can resolve whether that route is allowed.",
+    statusAmbiguous: "multiple catalog matches",
+    statusHelpAmbiguous:
+      "This selector matches more than one catalog entry. The route status is unknown until OMP selects one.",
     statusMissing: "not in catalog",
     statusUnset: "not assigned",
     statusHelpOk: "The model is present and ready to use.",
@@ -4448,6 +4458,9 @@ export const UI_TEXT = {
     statusLimited: "接近上限",
     statusExhausted: "上限已用尽",
     statusAuthError: "认证错误",
+    statusHelpRuntime: "此选择器与其他提供商的模型 ID 匹配。只有 OMP 能确定该路由是否允许。",
+    statusAmbiguous: "目录中有多个匹配项",
+    statusHelpAmbiguous: "此选择器与多个目录条目匹配。在 OMP 选定路由之前，无法确定其状态。",
     statusMissing: "不在目录中",
     statusUnset: "未分配",
     statusHelpOk: "模型已就绪，可直接使用。",
@@ -4643,6 +4656,8 @@ export function statusLabel(lang: Lang | string | null | undefined, status: stri
     ok: "statusOk",
     limited: "statusLimited",
     exhausted: "statusExhausted",
+    ambiguous: "statusAmbiguous",
+    runtime: "modelSelectorRuntime",
     missing: "statusMissing",
     "auth-error": "statusAuthError",
     unset: "statusUnset",
@@ -4656,6 +4671,8 @@ export function statusDescription(lang: Lang | string | null | undefined, status
     limited: "statusHelpLimited",
     exhausted: "statusHelpExhausted",
     "auth-error": "statusHelpAuthError",
+    ambiguous: "statusHelpAmbiguous",
+    runtime: "statusHelpRuntime",
     missing: "statusHelpMissing",
     unset: "statusHelpUnset",
   }
