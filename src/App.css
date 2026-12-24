@@ -1833,9 +1833,10 @@ button:disabled {
 }
 .provider-account-freshness {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
   margin: -6px 0 12px;
   padding: 7px 9px;
   color: var(--chrome-text-soft, #758079);
@@ -1852,6 +1853,21 @@ button:disabled {
 
 .provider-account-freshness time {
   color: inherit;
+}
+
+.provider-account-report-summary {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.provider-account-age-summary,
+.provider-account-header div > .provider-account-usage-age {
+  color: var(--chrome-warning-text, #dfb169);
+  font-size: 0.625rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .provider-account {

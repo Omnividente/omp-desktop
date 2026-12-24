@@ -248,6 +248,60 @@ describe("SettingsPanel model navigation across ordinary clock tick", () => {
     expect(saveSettingsBundleMock).not.toHaveBeenCalled()
   })
 
+  it("keeps quota age independent of the envelope through clock catch-up, manual refresh and errors", async () => {
+    const start = Date.now()
+    const source = ompConfig.accounts[0]
+    const boundary = { ...source, id: "boundary", fetchedAt: start - 600_000 }
+    const future = { ...source, id: "future", fetchedAt: start + 1_000 }
+    const snapshot = { ...ompConfig, usageObservedAt: start, accounts: [boundary, future] }
+    await mount(snapshot)
+    tab("providers")
+    const badge = (id: string) =>
+      container.querySelector(
+        `[data-testid="provider-account-${id}"] summary .provider-account-usage-age`,
+      )
+    const banner = () => container.querySelector(".provider-account-freshness")!
+    expect(badge("boundary")).toBeNull()
+    expect(badge("future")?.textContent).toBe("Возраст данных о лимитах неизвестен")
+    tab("general")
+    tickClock(1_000)
+    tab("providers")
+    expect(badge("boundary")?.textContent).toBe("Данные о лимитах старше 10 мин")
+    expect(badge("future")).toBeNull()
+    expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+
+    // A provider hold may retain this account report even after explicitly refreshing usage.
+    refreshOmpConfigMock.mockResolvedValueOnce({ ...snapshot, usageObservedAt: Date.now() })
+    await act(async () => refresh().click())
+    expect(banner().textContent).toContain("Отчёт сформирован")
+    expect(banner().textContent).toContain("С данными о лимитах старше 10 мин: 1")
+    expect(badge("boundary")).not.toBeNull()
+    expect(
+      container
+        .querySelector('[data-testid="provider-account-boundary"] [role="meter"]')
+        ?.getAttribute("aria-valuenow"),
+    ).toBe("82")
+    tickClock(30_000)
+
+    refreshOmpConfigMock.mockRejectedValueOnce(new Error("Synthetic refresh unavailable"))
+    await act(async () => refresh().click())
+    expect(badge("boundary")).not.toBeNull()
+    expect(banner().textContent).toContain("С данными о лимитах старше 10 мин: 1")
+    tickClock(30_000)
+
+    // Only an actually newer account timestamp clears the age disclosure.
+    refreshOmpConfigMock.mockResolvedValueOnce({
+      ...snapshot,
+      usageObservedAt: Date.now(),
+      accounts: [{ ...boundary, fetchedAt: Date.now() }, future],
+    })
+    await act(async () => refresh().click())
+    expect(badge("boundary")).toBeNull()
+    expect(banner().querySelector(".provider-account-age-summary")).toBeNull()
+    expect(refreshOmpConfigMock).toHaveBeenCalledTimes(3)
+    expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+  })
+
   it.each([
     { key: "Enter", tick: 1000 },
     { key: " ", tick: 1000 },
