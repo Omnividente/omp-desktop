@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
@@ -9,7 +9,12 @@ import {
 } from "./projectPromptDraft"
 import { useModalFocus } from "./useModalFocus"
 
-export type ProjectPromptDraftTarget = { path: string; name: string; proposedText?: string }
+export type ProjectPromptDraftTarget = {
+  path: string
+  name: string
+  proposedText?: string
+  templatePath?: string
+}
 
 export function ProjectPromptDraftDialog({
   project,
@@ -24,6 +29,17 @@ export function ProjectPromptDraftDialog({
 }) {
   const panel = useRef<HTMLElement>(null)
   const editor = useRef<HTMLTextAreaElement>(null)
+  const transferEnter = useRef<{ button: HTMLButtonElement; code: string } | null>(null)
+  useEffect(() => {
+    const cancel = () => {
+      transferEnter.current = null
+    }
+    window.addEventListener("blur", cancel)
+    return () => {
+      window.removeEventListener("blur", cancel)
+      cancel()
+    }
+  }, [])
   const titleId = useId()
   const detailsId = useId()
   const editorId = useId()
@@ -55,9 +71,68 @@ export function ProjectPromptDraftDialog({
     setConfirmClose(false)
   }
   const keepEditing = () => {
+    if (!confirmClose) return
     setConfirmClose(false)
     editor.current?.focus({ preventScroll: true })
   }
+  const replaceEditor = () => {
+    if (!replacement || dirty) return
+    setText(replacement)
+    setReplacement(undefined)
+    setFeedback(null)
+    setConfirmClose(false)
+    editor.current?.focus({ preventScroll: true })
+  }
+
+  // The keyboard activation must finish before focus enters an editable field.
+  // A native click on Enter keydown would send held-key repeats to the draft.
+  const editorTransfer = (action: () => void) => ({
+    onClick: (event: MouseEvent<HTMLButtonElement>) => {
+      // A redundant pointer or Space click on the armed button must not move
+      // focus into the draft while the original Enter can still repeat.
+      if (transferEnter.current?.button === event.currentTarget) return
+      transferEnter.current = null
+      action()
+    },
+    onBlur: () => {
+      transferEnter.current = null
+    },
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== "Enter") return
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) {
+        transferEnter.current = null
+        return
+      }
+      event.preventDefault()
+      if (!event.repeat) {
+        transferEnter.current =
+          !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+            ? { button: event.currentTarget, code: event.code }
+            : null
+      }
+    },
+    onKeyUp: (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== "Enter") return
+      const pending = transferEnter.current
+      transferEnter.current = null
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      if (
+        pending?.button !== event.currentTarget ||
+        pending.code !== event.code ||
+        document.activeElement !== event.currentTarget ||
+        !event.currentTarget.isConnected ||
+        event.currentTarget.disabled ||
+        event.repeat ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return
+      action()
+    },
+  })
 
   return (
     <div className="settings-backdrop" role="presentation">
@@ -88,22 +163,33 @@ export function ProjectPromptDraftDialog({
         </header>
         <div className="settings-scroll project-prompt-draft-body">
           <p id={detailsId}>{t(lang, "projectPromptDraftScope")}</p>
+          {project.templatePath && (
+            <p className="project-draft-template-source">
+              {t(lang, "projectPromptsDraftSource")} <bdi>{project.templatePath}</bdi>
+            </p>
+          )}
           {replacement && (
             <div className="project-draft-source">
-              <p>{t(lang, "projectDraftReplaceHint")}</p>
+              <p>
+                {t(
+                  lang,
+                  project.templatePath
+                    ? "projectDraftReplaceTemplateHint"
+                    : "projectDraftReplaceHint",
+                )}
+              </p>
               <button
                 type="button"
                 className="button secondary"
                 disabled={dirty}
-                onClick={() => {
-                  setText(replacement)
-                  setReplacement(undefined)
-                  setFeedback(null)
-                  setConfirmClose(false)
-                  editor.current?.focus({ preventScroll: true })
-                }}
+                {...editorTransfer(replaceEditor)}
               >
-                {t(lang, "projectDraftReplaceEditor")}
+                {t(
+                  lang,
+                  project.templatePath
+                    ? "projectDraftReplaceTemplateEditor"
+                    : "projectDraftReplaceEditor",
+                )}
               </button>
             </div>
           )}
@@ -139,7 +225,7 @@ export function ProjectPromptDraftDialog({
         <footer className="settings-actions project-prompt-draft-actions">
           {confirmClose && (
             <>
-              <button className="button secondary" type="button" onClick={keepEditing}>
+              <button className="button secondary" type="button" {...editorTransfer(keepEditing)}>
                 {t(lang, "projectPromptDraftKeep")}
               </button>
               <button className="button secondary" type="button" onClick={onClose}>

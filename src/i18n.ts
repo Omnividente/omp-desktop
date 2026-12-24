@@ -59,6 +59,14 @@ export const UI_TEXT = {
     projectPromptsReadError:
       "Файл недоступен, изменился или не подходит для просмотра. Выберите его снова или закройте список.",
     projectPromptsCopySource: "Копировать исходник",
+    projectPromptsUseDraft: "В черновик проекта",
+    projectPromptsDraftEmpty: "Пустой исходник нельзя использовать как черновик.",
+    projectPromptsDraftTooLong:
+      "Исходник превышает 16 384 кодовые единицы UTF-16. Скопируйте его отдельно или сократите.",
+    projectPromptsDraftSource: "Загруженный исходник шаблона (параметры не подставлены):",
+    projectDraftReplaceTemplateEditor: "В редактор вместо черновика",
+    projectDraftReplaceTemplateHint:
+      "Есть сохранённый черновик. Можно поставить в редактор исходник шаблона вместо него. Сохранённый черновик изменится только по кнопке «Сохранить».",
     otherProjectHistory: "Недавняя история других проектов",
     otherProjectHistoryHelp:
       "До восьми сессий из видимых проектов по последнему списку. Ищите название, ID, сохранённую модель, имя или путь проекта, либо путь файла истории. Вставленный абсолютный путь сравнивается точно по написанию. Открывается только выбранная история, текущий проект не меняется.",
@@ -1580,6 +1588,14 @@ export const UI_TEXT = {
     projectPromptsReadError:
       "This file is unavailable, has changed, or cannot be previewed. Select it again or close the list.",
     projectPromptsCopySource: "Copy source",
+    projectPromptsUseDraft: "Use template source in draft",
+    projectPromptsDraftEmpty: "An empty template source cannot be used as a draft.",
+    projectPromptsDraftTooLong:
+      "The source exceeds 16,384 UTF-16 code units. Copy it separately or shorten it.",
+    projectPromptsDraftSource: "Loaded template source (arguments are not expanded):",
+    projectDraftReplaceTemplateEditor: "Use the template source in the editor",
+    projectDraftReplaceTemplateHint:
+      "A saved draft already exists. You can put the loaded template source in the editor instead. The saved draft changes only on Save.",
     otherProjectHistory: "Recent history in other projects",
     otherProjectHistoryHelp:
       "Up to eight sessions from the last visible project list. Search title, ID, recorded model, project name/path or history file path. A pasted absolute path matches its exact spelling. Reading a selected history does not switch the current project.",
@@ -3093,6 +3109,13 @@ export const UI_TEXT = {
     projectPromptsPartial: "部分文件已跳过，列表不完整。",
     projectPromptsReadError: "文件不可用、已更改或无法预览。请重新选择该文件或关闭列表。",
     projectPromptsCopySource: "复制源文本",
+    projectPromptsUseDraft: "将模板源文本用于草稿",
+    projectPromptsDraftEmpty: "空的模板源文本不能用作草稿。",
+    projectPromptsDraftTooLong: "源文本超过 16,384 个 UTF-16 代码单元。请单独复制或缩短文本。",
+    projectPromptsDraftSource: "已加载的模板源文本（参数未展开）：",
+    projectDraftReplaceTemplateEditor: "在编辑器中使用模板源文本",
+    projectDraftReplaceTemplateHint:
+      "已有已保存的草稿。可以在编辑器中改用已加载的模板源文本。只有点击保存才会更改已保存的草稿。",
     otherProjectHistory: "其他项目的最近历史",
     otherProjectHistoryHelp:
       "最多显示上次项目列表中其他可见项目的八个会话。可搜索标题、ID、记录的模型、项目名称或路径及历史文件路径。粘贴的绝对路径按精确拼写匹配。阅读所选历史不会切换当前项目。",

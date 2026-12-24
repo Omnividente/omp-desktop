@@ -151,3 +151,140 @@ it("keeps oversized input intact and refuses to save a truncated prompt", async 
   await press("Save draft")
   expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: "shortened" })
 })
+
+it("identifies staged template source, retains the saved draft through replacement/discard, then saves only explicitly", async () => {
+  expect(saveProjectPromptDraft(project.path, "", "saved earlier")).toBe("saved")
+  const proposedText = "  ---\ndescription: Test\n---\n$1 {{ args[0] }}\n  "
+  const target = { ...project, proposedText, templatePath: "team/проверка.md" }
+  await show(target)
+  expect(field().value).toBe("saved earlier")
+  expect(container.textContent).toContain("Loaded template source (arguments are not expanded)")
+  expect(container.textContent).toContain(target.templatePath)
+  expect(control("Save draft").disabled).toBe(true)
+  await press("Use the template source in the editor")
+  expect(field().value).toBe(proposedText)
+  expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: "saved earlier" })
+  await press("Close")
+  await press("Close without saving")
+  expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: "saved earlier" })
+  await show(target)
+  await press("Use the template source in the editor")
+  await press("Save draft")
+  expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: proposedText })
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+async function enter(
+  button: HTMLButtonElement,
+  kind: "keydown" | "keyup",
+  options: KeyboardEventInit = {},
+) {
+  const event = new KeyboardEvent(kind, {
+    bubbles: true,
+    cancelable: true,
+    key: "Enter",
+    code: "Enter",
+    ...options,
+  })
+  await act(async () => button.dispatchEvent(event))
+  return event.defaultPrevented
+}
+
+it.each(["template", "message"] as const)(
+  "defers %s replacement until the same unmodified Enter is released",
+  async (kind) => {
+    expect(saveProjectPromptDraft(project.path, "", "saved earlier")).toBe("saved")
+    const proposedText = "raw\r\n" + "😀".repeat(8189) + "x"
+    expect(proposedText.length).toBe(MAX_PROJECT_PROMPT_DRAFT_CHARS)
+    await show({
+      ...project,
+      proposedText,
+      ...(kind === "template" ? { templatePath: "same.md" } : {}),
+    })
+    const replace = control(
+      kind === "template"
+        ? "Use the template source in the editor"
+        : "Use the message in the editor",
+    )
+    replace.focus()
+    // A repeat without an originating keydown, a modified key, mismatched code and
+    // loss of focus must not later activate the button.
+    expect(await enter(replace, "keydown", { repeat: true })).toBe(true)
+    await enter(replace, "keyup")
+    expect(field().value).toBe("saved earlier")
+    await enter(replace, "keydown", { ctrlKey: true })
+    await enter(replace, "keyup", { ctrlKey: true })
+    expect(field().value).toBe("saved earlier")
+    await enter(replace, "keydown")
+    await enter(replace, "keyup", { code: "NumpadEnter" })
+    expect(field().value).toBe("saved earlier")
+    await enter(replace, "keydown")
+    field().focus()
+    replace.focus()
+    await enter(replace, "keyup")
+    expect(field().value).toBe("saved earlier")
+    await enter(replace, "keydown")
+    window.dispatchEvent(new Event("blur"))
+    await enter(replace, "keyup")
+    expect(field().value).toBe("saved earlier")
+
+    expect(await enter(replace, "keydown")).toBe(true)
+    // Native pointer/Space activation can produce clicks while Enter is armed.
+    // These clicks must not transfer focus or clear the pending Enter intent.
+    await act(async () => replace.click())
+    await act(async () =>
+      replace.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })),
+    )
+    expect(field().value).toBe("saved earlier")
+    for (let i = 0; i < 5; i++) expect(await enter(replace, "keydown", { repeat: true })).toBe(true)
+    expect(document.activeElement).toBe(replace)
+    expect(field().value).toBe("saved earlier")
+    expect(control("Save draft").disabled).toBe(true)
+    expect(await enter(replace, "keyup")).toBe(true)
+    expect(document.activeElement).toBe(field())
+    expect(field().value).toBe(proposedText.replaceAll("\r\n", "\n"))
+    expect(control("Save draft").disabled).toBe(false)
+    expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: "saved earlier" })
+    await press("Save draft")
+    expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: proposedText })
+    expect(writeText).not.toHaveBeenCalled()
+  },
+)
+
+it("only returns to editing after the armed Enter is released, preserving unsaved text", async () => {
+  await show()
+  await write("unsaved line")
+  await act(async () =>
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  )
+  const keep = control("Keep editing")
+  keep.focus()
+  expect(await enter(keep, "keydown")).toBe(true)
+  await act(async () => keep.click())
+  await act(async () => keep.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })))
+  expect(await enter(keep, "keydown", { repeat: true })).toBe(true)
+  expect(document.activeElement).toBe(keep)
+  expect(field().value).toBe("unsaved line")
+  await enter(keep, "keyup")
+  expect(document.activeElement).toBe(field())
+  expect(field().value).toBe("unsaved line")
+  expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: "" })
+  await write("unsaved line\nnew line")
+  expect(field().value).toBe("unsaved line\nnew line")
+})
+
+it("accepts a fresh pointer action after canceling the pending Enter on blur", async () => {
+  expect(saveProjectPromptDraft(project.path, "", "saved earlier")).toBe("saved")
+  await show({ ...project, proposedText: "fresh snapshot", templatePath: "same.md" })
+  const replace = control("Use the template source in the editor")
+  replace.focus()
+  await enter(replace, "keydown")
+  field().focus()
+  replace.focus()
+  await enter(replace, "keyup")
+  expect(field().value).toBe("saved earlier")
+  await act(async () => replace.click())
+  expect(field().value).toBe("fresh snapshot")
+  expect(document.activeElement).toBe(field())
+  expect(readProjectPromptDraft(project.path)).toEqual({ status: "ready", text: "saved earlier" })
+})

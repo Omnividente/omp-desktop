@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react"
 import { listProjectPrompts, readProjectPrompt, type ProjectPromptCatalog } from "./api"
 import { CopyButton } from "./CopyButton"
 import { t, type Lang } from "./i18n"
+import { projectTemplateDraftIssue } from "./projectPromptDraft"
 
 type CatalogState =
   { kind: "closed" | "loading" | "error" } | { kind: "ready"; catalog: ProjectPromptCatalog }
@@ -9,24 +10,35 @@ type CatalogState =
 type PreviewState =
   | { kind: "none" }
   | { kind: "loading" | "error"; path: string }
-  | { kind: "ready"; path: string; text: string }
+  | { kind: "ready"; path: string; text: string; requestId: number }
 
 export function ProjectPromptTemplates({
   workspacePath,
   lang,
   onError,
+  onUseDraft,
 }: {
   workspacePath: string
   lang: Lang
   onError: (message: string) => void
+  onUseDraft?: (relativePath: string, text: string) => void
 }) {
   const panelId = useId()
   const previewId = useId()
+  const draftReasonId = useId()
   const request = useRef(0)
   const readButton = useRef<HTMLButtonElement | null>(null)
   const source = useRef<HTMLTextAreaElement | null>(null)
   const [catalog, setCatalog] = useState<CatalogState>({ kind: "closed" })
   const [preview, setPreview] = useState<PreviewState>({ kind: "none" })
+  const draftIssue = preview.kind === "ready" ? projectTemplateDraftIssue(preview.text) : null
+
+  useLayoutEffect(
+    () => () => {
+      ++request.current
+    },
+    [],
+  )
 
   useLayoutEffect(() => {
     // When the user is still on the chosen file, move straight into the source
@@ -64,7 +76,7 @@ export function ProjectPromptTemplates({
     setPreview({ kind: "loading", path })
     try {
       const text = await readProjectPrompt(workspacePath, path)
-      if (request.current === current) setPreview({ kind: "ready", path, text })
+      if (request.current === current) setPreview({ kind: "ready", path, text, requestId: current })
     } catch {
       if (request.current === current) setPreview({ kind: "error", path })
     }
@@ -133,12 +145,46 @@ export function ProjectPromptTemplates({
                           rows={8}
                           value={preview.text}
                         />
-                        <CopyButton
-                          label={t(lang, "projectPromptsCopySource")}
-                          lang={lang}
-                          onError={onError}
-                          text={preview.text}
-                        />
+                        <div className="project-prompt-preview-actions">
+                          <CopyButton
+                            label={t(lang, "projectPromptsCopySource")}
+                            lang={lang}
+                            onError={onError}
+                            text={preview.text}
+                          />
+                          {onUseDraft && (
+                            <button
+                              aria-describedby={draftIssue ? draftReasonId : undefined}
+                              aria-haspopup="dialog"
+                              className="button secondary project-prompt-use-draft"
+                              disabled={draftIssue !== null}
+                              key={preview.requestId}
+                              onClick={(event) => {
+                                // A replaced preview must not inherit a held native button action.
+                                if (request.current !== preview.requestId || draftIssue !== null)
+                                  return
+                                event.currentTarget.focus({ preventScroll: true })
+                                onUseDraft(preview.path, preview.text)
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" && event.repeat) event.preventDefault()
+                              }}
+                              type="button"
+                            >
+                              {t(lang, "projectPromptsUseDraft")}
+                            </button>
+                          )}
+                        </div>
+                        {onUseDraft && draftIssue && (
+                          <p id={draftReasonId} className="project-prompt-note">
+                            {t(
+                              lang,
+                              draftIssue === "empty"
+                                ? "projectPromptsDraftEmpty"
+                                : "projectPromptsDraftTooLong",
+                            )}
+                          </p>
+                        )}
                       </>
                     )}
                   </section>

@@ -10317,6 +10317,71 @@ describe("App lifecycle serialization", () => {
     expect(element(".codex-import-panel").querySelectorAll("[role=alert]")).toHaveLength(1)
   })
 
+  it("stages a loaded project template in the exact project's draft without clipboard or reread", async () => {
+    const projects = workspacePayload("Alpha", "Beta")
+    projects.workspaces = projects.workspaces.map((workspace) => ({ ...workspace, pinned: true }))
+    const [first, second] = projects.workspaces
+    const source = "  ---\ndescription: Preview\n---\n$1 {{ args[0] }}\n  "
+    const draftKey = (path: string) => "omp-desktop.project-prompt-draft.v1:" + JSON.stringify(path)
+    localStorage.setItem(draftKey(first.path), JSON.stringify("existing A"))
+    localStorage.setItem(draftKey(second.path), JSON.stringify("existing B"))
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...projects,
+      settings: {
+        ...projects.settings,
+        language: "en",
+        recentWorkspaces: [first.path, second.path],
+        lastWorkspace: first.path,
+      },
+    })
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_project_prompts")
+        return Promise.resolve({ paths: ["team/проверка.md"], partial: false })
+      if (command === "read_project_prompt") return Promise.resolve(source)
+      if (command === "read_project_launch_declaration" || command === "read_project_git_checkout")
+        return Promise.resolve(null)
+      throw new Error(`Unexpected fixture command: ${command}`)
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".project-prompt-card .card-heading button").click())
+    await act(async () => element(".project-prompt-file").click())
+    const use = element(".project-prompt-use-draft")
+    await act(async () => use.click())
+    const field = () => element<HTMLTextAreaElement>(".project-prompt-draft textarea")
+    const modalAction = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>(".project-prompt-draft button")].find(
+        (button) => button.textContent === label || button.getAttribute("aria-label") === label,
+      )!
+    expect(field().value).toBe("existing A")
+    expect(element(".project-prompt-draft").textContent).toContain(first.path)
+    expect(element(".project-prompt-draft").textContent).toContain("team/проверка.md")
+    expect(modalAction("Save draft").disabled).toBe(true)
+    await act(async () => modalAction("Use the template source in the editor").click())
+    expect(field().value).toBe(source)
+    expect(JSON.parse(localStorage.getItem(draftKey(first.path))!)).toBe("existing A")
+    await act(async () => modalAction("Close").click())
+    await act(async () => modalAction("Close without saving").click())
+    expect(container.querySelector(".project-prompt-draft")).toBeNull()
+    expect(document.activeElement).toBe(use)
+    expect(JSON.parse(localStorage.getItem(draftKey(first.path))!)).toBe("existing A")
+    await act(async () => use.click())
+    await act(async () => modalAction("Use the template source in the editor").click())
+    await act(async () => modalAction("Save draft").click())
+    expect(JSON.parse(localStorage.getItem(draftKey(first.path))!)).toBe(source)
+    expect(JSON.parse(localStorage.getItem(draftKey(second.path))!)).toBe("existing B")
+    const commands = invokeMock.mock.calls.map(([command]) => command)
+    expect(commands.filter((command) => command === "list_project_prompts")).toHaveLength(1)
+    expect(commands.filter((command) => command === "read_project_prompt")).toHaveLength(1)
+    expect(invokeMock).toHaveBeenCalledWith(
+      "read_project_prompt",
+      { workspacePath: first.path, relativePath: "team/проверка.md" },
+      undefined,
+    )
+    expect(commands.some((command) => String(command).includes("clipboard"))).toBe(false)
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+  })
+
   it.each(["bound", "other-cwd", "unverified", "replacement", "response-path"] as const)(
     "stages only an eligible user prompt from a bound current-project history (%s)",
     async (mode) => {

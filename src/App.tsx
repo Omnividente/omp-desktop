@@ -96,7 +96,7 @@ import { RecentlyClosedTabsDialog } from "./RecentlyClosedTabsDialog"
 import { ProjectRail } from "./ProjectRail"
 import { ProjectRailResize, readProjectRailSize } from "./ProjectRailResize"
 import { ProjectPromptDraftDialog, type ProjectPromptDraftTarget } from "./ProjectPromptDraftDialog"
-import { projectDraftMessageText } from "./projectPromptDraft"
+import { projectDraftMessageText, projectTemplateDraftIssue } from "./projectPromptDraft"
 import {
   hasMatchingProjectPresetEvidence,
   launchPresetIsAvailable,
@@ -5394,14 +5394,31 @@ function App() {
             if (workspaceSessions.includes(session)) void loadProjectShortcut(session)
           }}
           transcriptReaderOpen={transcriptSession !== null}
-          onOpenProjectPromptDraft={() => {
+          onOpenProjectPromptDraft={(template) => {
             if (
-              selectedWorkspace &&
-              !installingClientUpdate &&
-              !document.querySelector('[aria-modal="true"]')
-            ) {
-              setProjectPromptDraft({ path: selectedWorkspace.path, name: selectedWorkspace.name })
-            }
+              !selectedWorkspace ||
+              installingClientUpdate ||
+              document.querySelector('[aria-modal="true"]')
+            )
+              return
+            if (
+              template &&
+              (currentWorkspacePathRef.current !== template.workspacePath ||
+                selectedWorkspace.key !== template.workspaceKey ||
+                selectedWorkspace.path !== template.workspacePath ||
+                !selectedWorkspace.pinned ||
+                selectedWorkspace.directoryMissing ||
+                projectTemplateDraftIssue(template.text) !== null)
+            )
+              return
+            setProjectPromptDraft({
+              path: selectedWorkspace.path,
+              name: selectedWorkspace.name,
+              ...(template && {
+                proposedText: template.text,
+                templatePath: template.relativePath,
+              }),
+            })
           }}
           onReorderTabs={handleReorderTabs}
           onReady={handleTerminalReady}
