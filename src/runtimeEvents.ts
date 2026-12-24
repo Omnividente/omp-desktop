@@ -1,4 +1,5 @@
 import { splitSelector } from "./ModelPicker"
+import { stampedModelEvidence } from "./sessionModelSelection"
 import type { PtyRuntimeEvent, TerminalTab } from "./types"
 
 export type RuntimeEventFeedback =
@@ -132,7 +133,12 @@ export function selectionAfterReceipt(
   hasLevel: boolean,
 ): NonNullable<TerminalTab["selection"]> {
   if (!previous || receipt.phase !== "bound") return receipt
-  if (!model) return { ...previous, ...receipt, phase: previous.phase }
+  if (!model) {
+    const next = { ...previous, ...receipt, phase: previous.phase }
+    // Receipt provenance is not inherited from saved/requested state.
+    if (!receipt.modelEvidence) delete next.modelEvidence
+    return next
+  }
   const request = previous.requested
   return !hasLevel && request?.thinkingLevel && request.selector === model
     ? { ...receipt, requested: request }
@@ -194,6 +200,24 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
     event.kind === "thinkingLevelChange" &&
     event.thinkingLevel === null &&
     event.configuredThinkingLevel === null
+  const previousEvidence = tab.selection?.modelEvidence
+  const modelEvidence = temporary
+    ? undefined
+    : event.kind === "modelChange"
+      ? stampedModelEvidence(
+          event.model,
+          event.toolApprovalScope,
+          event.selectorThrough,
+          event.selectorGeneration,
+        )
+      : event.kind === "thinkingLevelChange" &&
+          !changedJournal &&
+          previousEvidence?.selector === tab.currentModel &&
+          (event.model === null || event.model === previousEvidence?.selector) &&
+          previousEvidence?.scope === event.toolApprovalScope &&
+          previousEvidence?.generation === (event.selectorGeneration ?? 0)
+        ? previousEvidence
+        : undefined
   return {
     ...tab,
     ...(selectorEvent && scoped
@@ -205,6 +229,7 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
               through: event.selectorThrough,
               generation: event.selectorGeneration,
               scope: event.toolApprovalScope,
+              ...(modelEvidence ? { modelEvidence } : {}),
             },
             event.model ?? tab.currentModel,
             event.kind === "thinkingLevelChange",

@@ -128,6 +128,26 @@ export function clearSessionSelection(
   }
 }
 
+// Call only for a model-bearing observation, not a cursor or effort alone.
+export function stampedModelEvidence(
+  selector: string | null | undefined,
+  scope: number | undefined,
+  through: number | undefined,
+  generation = 0,
+): NonNullable<TerminalTab["selection"]>["modelEvidence"] {
+  return selector &&
+    scope !== undefined &&
+    Number.isSafeInteger(scope) &&
+    scope > 0 &&
+    through !== undefined &&
+    Number.isSafeInteger(through) &&
+    through > 0 &&
+    Number.isSafeInteger(generation) &&
+    generation >= 0
+    ? { selector, scope, generation }
+    : undefined
+}
+
 export function applySessionSelection(tab: TerminalTab, event: PtySelectionEvent): TerminalTab {
   if (
     tab.id !== event.terminalId ||
@@ -170,9 +190,17 @@ export function applySessionSelection(tab: TerminalTab, event: PtySelectionEvent
   )
     return tab
   const state = event.state
+  const modelEvidence =
+    state.modelRole !== "fallback"
+      ? stampedModelEvidence(state.model, event.scope, event.through)
+      : undefined
   return {
     ...tab,
-    selection: { phase: state.model ? "bound" : "fresh", through: event.through },
+    selection: {
+      phase: state.model ? "bound" : "fresh",
+      through: event.through,
+      ...(modelEvidence ? { modelEvidence } : {}),
+    },
     firstVerifiedSwitch: undefined,
     currentModel: state.model ?? undefined,
     currentModelRole: state.modelRole,

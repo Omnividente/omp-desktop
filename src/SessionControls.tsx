@@ -38,6 +38,7 @@ export function SessionControls({
   const [modelQuery, setModelQuery] = useState("")
   const [modelSearchOpen, setModelSearchOpen] = useState(false)
   const modelSearchId = useId()
+  const modelIdentityId = useId()
   const startupRequestId = useId()
   const manualEffortHintId = useId()
   const focusOnEnterRelease = useRef<string | null>(null)
@@ -127,6 +128,41 @@ export function SessionControls({
         ? "sessionDetailsModel"
         : "sessionModel",
   )
+  // A grouped native select hides the provider in its closed value. Reveal
+  // only an exact stamped model whose display name collides across providers,
+  // never a default, requested model or ambiguous bare selector.
+  const modelEvidence = tab.selection?.modelEvidence
+  const confirmedModel =
+    tab.selection?.phase === "bound" &&
+    modelEvidence?.selector === tab.currentModel &&
+    modelEvidence?.scope === tab.toolApprovalScope &&
+    modelEvidence?.generation === (tab.selection.generation ?? 0) &&
+    tab.currentModelRole !== "fallback" &&
+    tab.selection.through !== undefined &&
+    Number.isSafeInteger(tab.selection.through) &&
+    tab.selection.through > 0 &&
+    tab.sessionPath !== null &&
+    !modelUnconfirmed &&
+    !awaitingLiveSelection &&
+    !tab.switching &&
+    !tab.primaryProviderPinPending &&
+    !tab.switchRecovery &&
+    selectedModel?.selector === tab.currentModel &&
+    selectedModel?.provider &&
+    selectedModel.selector.startsWith(`${selectedModel.provider}/`)
+      ? selectedModel
+      : undefined
+  const sharedName = confirmedModel?.name.normalize("NFC")
+  const disambiguatedModel =
+    confirmedModel &&
+    chatModels.some(
+      (model) =>
+        model.provider &&
+        model.provider.toLowerCase() !== confirmedModel.provider.toLowerCase() &&
+        model.name.normalize("NFC") === sharedName,
+    )
+      ? confirmedModel
+      : undefined
   const requestedLevel =
     tab.selection?.requested?.thinkingLevel ??
     (tab.selection?.phase === "fresh" ? requested?.thinkingLevel : null)
@@ -364,12 +400,16 @@ export function SessionControls({
           )}
           <div className="session-model-choice">
             <select
-              aria-describedby={startupPending ? startupPendingId : undefined}
+              aria-describedby={
+                startupPending ? startupPendingId : disambiguatedModel ? modelIdentityId : undefined
+              }
               aria-label={modelTitle}
               className="session-model-select"
               disabled={modelControlsDisabled}
               onChange={handleModelChange}
-              title={modelTitle}
+              title={
+                disambiguatedModel ? `${modelTitle}: ${disambiguatedModel.selector}` : modelTitle
+              }
               value={baseModel}
             >
               {tab.selection && !baseModel && (
@@ -419,6 +459,16 @@ export function SessionControls({
               <Icon name={modelSearchOpen ? "close" : "search"} size={13} />
             </button>
           </div>
+          {disambiguatedModel && (
+            <>
+              <bdi aria-hidden="true" className="session-model-provider">
+                {disambiguatedModel.provider}
+              </bdi>
+              <span className="sr-only" id={modelIdentityId}>
+                {t(lang, "modelPassportSelector")}: {disambiguatedModel.selector}
+              </span>
+            </>
+          )}
         </div>
         <select
           aria-describedby={startupPending ? startupPendingId : undefined}

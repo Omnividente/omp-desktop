@@ -90,6 +90,8 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Model search supports canonically equivalent Unicode. Comparing the selected model with the highlighted candidate shows only known catalog metadata; it neither changes the assignment nor probes provider capabilities.
 
+- When an exact model is confirmed by the current session and other loaded providers use the same display name, the toolbar shows its provider below the model selector. The tooltip and accessible description identify the exact catalog selector. Waiting, requested and ambiguous model identities are not guessed; this is recorded model/provider identity, not proof of the account, routing or charges.
+
 - The declared-image-input checkbox intersects model search without resetting the current model or thinking. It filters the catalog's `input: image` declaration, not actual provider image compatibility.
 
 - Settings reuses the loaded OMP snapshot for up to 10 minutes for the same runtime; simultaneous main-window and Settings loads share one request. Expiry, a runtime change, or a save without a returned snapshot triggers a new read; explicit refresh remains available. Saves submit only changed roles, while untouched assignments are preserved from the fresh OMP configuration rather than the window's older snapshot. An empty selector clears only the specified role assignment.

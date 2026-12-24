@@ -87,6 +87,7 @@ import {
   clearSessionSelection,
   sessionControlSelection,
   sessionModelSelection,
+  stampedModelEvidence,
 } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
@@ -520,7 +521,12 @@ function App() {
     >(),
   )
   const earlyApprovalRef = useRef(new Map<string, PendingRuntimeTab>())
-  const earlySelectionRef = useRef(new Map<string, PtySelectionEvent>())
+  // For a pending fresh snapshot only, remember whether all later accepted
+  // selector receipts were effort-only. This is display provenance, not a
+  // source of current model/effort values or a retained event log.
+  const earlySelectionRef = useRef(
+    new Map<string, PtySelectionEvent & { effortOnlyThrough?: number | null }>(),
+  )
   const completionNotifiedRef = useRef(new Set<string>())
   const settingsWarningShownRef = useRef<string | null>(null)
   const pendingInitialInputRef = useRef(new Map<string, string>())
@@ -2078,6 +2084,34 @@ function App() {
       if (prepublication) {
         rememberPendingRuntimeTab(earlyRuntimeRef.current, event)
         const early = earlyRuntimeRef.current.get(event.terminalId)
+        const pendingSnapshot = earlySelections.get(event.terminalId)
+        if (
+          pendingSnapshot?.kind === "snapshot" &&
+          (event.kind === "modelChange" ||
+            event.kind === "thinkingLevelChange" ||
+            event.kind === "retryFallbackApplied")
+        ) {
+          const through = event.selectorThrough
+          const effortOnlyThrough =
+            pendingSnapshot.effortOnlyThrough !== null &&
+            event.kind === "thinkingLevelChange" &&
+            event.model === null &&
+            event.modelRole === null &&
+            event.toolApprovalScope === pendingSnapshot.scope &&
+            (event.selectorGeneration ?? 0) === 0 &&
+            through !== undefined &&
+            Number.isSafeInteger(through) &&
+            through > (pendingSnapshot.effortOnlyThrough ?? pendingSnapshot.through) &&
+            early?.selection?.phase === "bound" &&
+            early.selection.scope === pendingSnapshot.scope &&
+            (early.selection.generation ?? 0) === 0 &&
+            early.selection.through === through &&
+            (early.currentModel == null || early.currentModel === pendingSnapshot.state.model) &&
+            early.currentModelRole !== "fallback"
+              ? through
+              : null
+          earlySelections.set(event.terminalId, { ...pendingSnapshot, effortOnlyThrough })
+        }
         if (early && pendingLaunch.startupModel) {
           rememberStartupAttestation(event.terminalId, {
             ...early,
@@ -3132,6 +3166,31 @@ function App() {
           !(pendingSelection.kind === "restored" && earlyProof && earlyState.currentModel)
             ? applySessionSelection(tab, pendingSelection)
             : tab
+        // The fresh snapshot may arrive before the start ACK, followed by a
+        // newer effort-only journal receipt. Keep its actual model proof only
+        // if the snapshot was accepted for this tab and every later selector
+        // receipt is a matching, newer effort observation in its lineage.
+        const snapshotEvidence = initial.selection?.modelEvidence
+        const keepSnapshotEvidence =
+          pendingSelection?.kind === "snapshot" &&
+          initial !== tab &&
+          initial.selection?.phase === "bound" &&
+          snapshotEvidence?.selector === initial.currentModel &&
+          snapshotEvidence?.scope === initial.toolApprovalScope &&
+          snapshotEvidence?.generation === 0 &&
+          earlyProof &&
+          earlyState.selection?.phase === "bound" &&
+          !earlyState.selection.modelEvidence &&
+          earlyState.selection.scope === snapshotEvidence.scope &&
+          (earlyState.selection.generation ?? 0) === 0 &&
+          pendingSelection.effortOnlyThrough === earlyState.selection.through &&
+          earlyState.selection.through !== undefined &&
+          earlyState.selection.through > pendingSelection.through &&
+          (earlyState.currentModel == null ||
+            earlyState.currentModel === snapshotEvidence.selector) &&
+          earlyState.currentModelRole !== "fallback"
+            ? snapshotEvidence
+            : undefined
         const publishedTab = settleProjectPresetRequest({
           ...initial,
           ...Object.fromEntries(
@@ -3141,7 +3200,9 @@ function App() {
             ? {
                 selection: selectionAfterReceipt(
                   initial.selection,
-                  earlyState.selection,
+                  keepSnapshotEvidence
+                    ? { ...earlyState.selection, modelEvidence: keepSnapshotEvidence }
+                    : earlyState.selection,
                   earlyState.currentModel,
                   earlyState.currentThinking != null ||
                     earlyState.currentThinkingConfigured != null ||
@@ -3746,6 +3807,25 @@ function App() {
                   requested: { selector: runtime.model, thinkingLevel: null },
                 },
               }
+            // The Rust switch only waits for a new model record when the
+            // requested model differs from its command source. A verified
+            // effort-only response can retain, but cannot create, model proof.
+            const previousEvidence = candidate.selection?.modelEvidence
+            const modelEvidence =
+              runtime.sessionPath === candidate.sessionPath &&
+              runtime.modelRole !== "fallback" &&
+              runtime.model.toLowerCase() === model.toLowerCase() &&
+              (source.sourceModel?.toLowerCase() !== model.toLowerCase() ||
+                (previousEvidence?.selector === runtime.model &&
+                  previousEvidence.scope === candidate.toolApprovalScope &&
+                  previousEvidence.generation === generation))
+                ? stampedModelEvidence(
+                    runtime.model,
+                    candidate.toolApprovalScope,
+                    runtime.verifiedThrough,
+                    generation,
+                  )
+                : undefined
             return {
               ...candidate,
               switching: false,
@@ -3754,6 +3834,7 @@ function App() {
                 phase: "bound" as const,
                 generation,
                 through: runtime.verifiedThrough,
+                ...(modelEvidence ? { modelEvidence } : {}),
               },
               requestedStartupModel: undefined,
               startupPresetAutoSeen: undefined,

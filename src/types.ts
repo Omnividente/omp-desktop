@@ -761,6 +761,9 @@ export interface TerminalTab {
     requested?: StartupModelSelection
     through?: number
     generation?: number
+    // Display-only provenance: a stamped model observation, not an effort
+    // receipt or a configured/requested selector. Never a PTY command source.
+    modelEvidence?: { selector: string; scope: number; generation: number }
   }
   requestedStartupModel?: StartupModelSelection
   startupPresetAutoSeen?: boolean

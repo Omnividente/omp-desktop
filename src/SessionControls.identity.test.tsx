@@ -4,7 +4,9 @@ import { act, type ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SessionControls } from "./SessionControls"
-import type { OmpModelInfo, TerminalTab } from "./types"
+import { applyRuntimeEventToTab } from "./runtimeEvents"
+import { applySessionSelection } from "./sessionModelSelection"
+import type { OmpModelInfo, PtyRuntimeEvent, TerminalTab } from "./types"
 
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -285,6 +287,242 @@ describe("running-session catalog identity", () => {
       expect(props.onSwitch).not.toHaveBeenCalled()
     },
   )
+
+  describe("confirmed same-name provider disambiguation", () => {
+    const api = { ...model("openai", "gpt-6.1-sol"), name: "GPT-6.1 Sol" }
+    const codex = { ...model("openai-codex", "gpt-6.1-sol"), name: "GPT-6.1 Sol" }
+    const confirmed = (currentModel: string): TerminalTab => ({
+      ...tab,
+      currentModel,
+      toolApprovalScope: 2,
+      selection: {
+        phase: "bound",
+        through: 110,
+        modelEvidence: { selector: currentModel, scope: 2, generation: 0 },
+      },
+    })
+    const displayedProvider = () => container.querySelector<HTMLElement>(".session-model-provider")
+    const describedIdentity = () =>
+      document.getElementById(select().getAttribute("aria-describedby") ?? "")?.textContent
+
+    it.each(["en", "ru", "zh"] as const)(
+      "shows the exact current provider without changing selection or effort (%s)",
+      (lang) => {
+        props = { ...props, lang }
+        render([api, codex], confirmed(codex.selector))
+        expect(select().value).toBe(codex.selector)
+        expect(select().selectedOptions[0].textContent).toBe(codex.name)
+        expect(thinking().value).toBe("high")
+        expect(displayedProvider()?.textContent).toBe(codex.provider)
+        expect(select().title).toContain(codex.selector)
+        expect(describedIdentity()).toContain(codex.selector)
+        expect(props.onSwitch).not.toHaveBeenCalled()
+
+        // Exact option activation remains separate from the current receipt.
+        choose(api.selector)
+        expect(props.onSwitch).toHaveBeenCalledExactlyOnceWith(tab.id, api.selector, "high")
+        expect(displayedProvider()?.textContent).toBe(codex.provider)
+        render([api, codex], confirmed(api.selector))
+        expect(select().value).toBe(api.selector)
+        expect(thinking().value).toBe("high")
+        expect(displayedProvider()?.textContent).toBe(api.provider)
+        expect(select().title).toContain(api.selector)
+        expect(describedIdentity()).toContain(api.selector)
+      },
+    )
+
+    it("uses the full catalog, preserves exact current identity across reorder/filter and hides only when collision disappears", () => {
+      render([api, codex], confirmed(codex.selector))
+      select().focus()
+      render([codex, api])
+      expect(document.activeElement).toBe(select())
+      expect(displayedProvider()?.textContent).toBe(codex.provider)
+      const searchToggle = container.querySelector<HTMLButtonElement>(
+        ".session-model-search-toggle",
+      )!
+      act(() => searchToggle.click())
+      const search = container.querySelector<HTMLInputElement>(".session-model-search")!
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          search,
+          "no matching model",
+        )
+        search.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      expect(displayedProvider()?.textContent).toBe(codex.provider)
+      expect(select().value).toBe(codex.selector)
+      expect(props.onSwitch).not.toHaveBeenCalled()
+      render([codex])
+      expect(displayedProvider()).toBeNull()
+      expect(select().hasAttribute("aria-describedby")).toBe(false)
+      expect(select().title).not.toContain(codex.selector)
+      expect(props.onSwitch).not.toHaveBeenCalled()
+      render([codex, { ...model(codex.provider, "other"), name: codex.name }])
+      expect(displayedProvider()).toBeNull()
+      render([codex, { ...api, name: "Different visible name" }])
+      expect(displayedProvider()).toBeNull()
+      render([codex, api])
+      expect(displayedProvider()?.textContent).toBe(codex.provider)
+      expect(thinking().value).toBe("high")
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+
+    it("does not label waiting, requested, ambiguous bare, saved-only, temporary or superseded model as confirmed", () => {
+      const current = confirmed(codex.selector)
+      const unknown: TerminalTab[] = [
+        { ...current, selection: { phase: "waiting" }, currentModel: undefined },
+        {
+          ...current,
+          selection: { phase: "requested" },
+          currentModel: undefined,
+          requestedStartupModel: { selector: api.selector, thinkingLevel: "high" },
+        },
+        { ...current, currentModel: "gpt-6.1-sol" },
+        { ...current, selection: { phase: "bound" } },
+        { ...current, selection: { phase: "unconfirmed" }, requiresLiveSelection: true },
+        { ...current, selection: { phase: "temporary", through: 110 } },
+        { ...current, selection: { phase: "changing", through: 110 } },
+        { ...current, resumeModelUnconfirmed: true },
+        { ...current, switching: true },
+        { ...current, primaryProviderPinPending: true },
+        { ...current, selection: undefined },
+      ]
+      for (const candidate of unknown) {
+        render([api, codex], candidate)
+        expect(displayedProvider()).toBeNull()
+        expect(select().title).not.toContain(codex.selector)
+      }
+      render([api, codex], {
+        ...current,
+        requestedStartupModel: { selector: api.selector, thinkingLevel: "high" },
+      })
+      // A genuine confirmed receipt of a differing model identifies the actual
+      // provider, not the requested provider.
+      expect(displayedProvider()?.textContent).toBe(codex.provider)
+      expect(describedIdentity()).toContain(codex.selector)
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+
+    it("requires a model-bearing stamp, not an effort cursor or an inherited role", () => {
+      const runtimeEvent = (overrides: Partial<PtyRuntimeEvent>): PtyRuntimeEvent => ({
+        terminalId: tab.id,
+        kind: "thinkingLevelChange",
+        toolApprovalScope: 2,
+        selectorThrough: 110,
+        model: null,
+        modelRole: null,
+        thinkingLevel: "high",
+        configuredThinkingLevel: "high",
+        activity: null,
+        errorMessage: null,
+        fallbackFrom: null,
+        fallbackTo: null,
+        fallbackRole: null,
+        resolvedModelIsFallback: null,
+        ...overrides,
+      })
+      const legacy = { ...tab, currentModel: api.selector, toolApprovalScope: 2 }
+      let current = applyRuntimeEventToTab(legacy, runtimeEvent({}))
+      render([api, codex], current)
+      expect(select().value).toBe(api.selector)
+      expect(displayedProvider()).toBeNull()
+      current = applyRuntimeEventToTab(
+        current,
+        runtimeEvent({ kind: "modelChange", model: codex.selector, selectorThrough: 120 }),
+      )
+      render([api, codex], current)
+      expect(displayedProvider()?.textContent).toBe(codex.provider)
+      current = applyRuntimeEventToTab(current, runtimeEvent({ selectorThrough: 130 }))
+      render([api, codex], current)
+      expect(displayedProvider()?.textContent).toBe(codex.provider)
+      // Old role/model retained after a new binding is not live proof.
+      const old = current
+      current = {
+        ...current,
+        toolApprovalScope: 3,
+        selection: { phase: "bound" },
+      }
+      current = applyRuntimeEventToTab(
+        current,
+        runtimeEvent({ toolApprovalScope: 3, selectorThrough: 140 }),
+      )
+      render([api, codex], current)
+      expect(displayedProvider()).toBeNull()
+      current = applyRuntimeEventToTab(
+        current,
+        runtimeEvent({
+          kind: "modelChange",
+          model: api.selector,
+          toolApprovalScope: 3,
+          selectorThrough: 150,
+        }),
+      )
+      render([api, codex], current)
+      expect(displayedProvider()?.textContent).toBe(api.provider)
+      // New generation effort alone cannot inherit earlier model evidence.
+      current = applyRuntimeEventToTab(
+        current,
+        runtimeEvent({ toolApprovalScope: 3, selectorGeneration: 1 }),
+      )
+      render([api, codex], current)
+      expect(displayedProvider()).toBeNull()
+      render([api, codex], { ...old, currentModel: api.selector })
+      expect(displayedProvider()).toBeNull()
+      render([api, codex], { ...old, toolApprovalScope: 4 })
+      expect(displayedProvider()).toBeNull()
+      render(
+        [api, codex],
+        applySessionSelection(old, {
+          kind: "invalidated",
+          terminalId: old.id,
+          scope: 2,
+        }),
+      )
+      expect(displayedProvider()).toBeNull()
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+
+    it("accepts a model-bearing fresh snapshot but not a snapshot with only effort", () => {
+      const fresh: TerminalTab = {
+        ...tab,
+        currentModel: undefined,
+        toolApprovalScope: 2,
+        selection: { phase: "fresh" },
+      }
+      const snapshot = {
+        kind: "snapshot" as const,
+        terminalId: tab.id,
+        scope: 2,
+        sessionPath: tab.sessionPath!,
+        through: 110,
+        state: {
+          model: null,
+          modelRole: null,
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+        },
+      }
+      render([api, codex], applySessionSelection(fresh, snapshot))
+      expect(displayedProvider()).toBeNull()
+      const current = applySessionSelection(fresh, {
+        ...snapshot,
+        state: { ...snapshot.state, model: codex.selector },
+      })
+      render([api, codex], current)
+      expect(displayedProvider()?.textContent).toBe(codex.provider)
+      render([api, codex], { ...current, selection: { phase: "bound", through: 130 } })
+      expect(displayedProvider()).toBeNull()
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+
+    it("never guesses provider identity from a malformed catalog row or duplicate exact selector", () => {
+      render([api, { ...codex, provider: "wrong-provider" }], confirmed(codex.selector))
+      expect(displayedProvider()).toBeNull()
+      render([api, codex, { ...codex }], confirmed(codex.selector))
+      expect(displayedProvider()).toBeNull()
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+  })
 
   it("rejects duplicate canonical selectors instead of selecting whichever came first", () => {
     render([initial, exact, { ...exact, name: "Duplicate declaration", thinking: ["low"] }])
