@@ -261,7 +261,8 @@
   font-weight: 700;
 }
 
-.transcript-panel .transcript-jump-row select {
+.transcript-panel .transcript-jump-row select,
+.transcript-panel .transcript-reference-bar select {
   flex: 1 1 15rem;
   min-width: 0;
   max-width: 100%;

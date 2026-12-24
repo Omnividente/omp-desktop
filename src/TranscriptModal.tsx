@@ -31,6 +31,16 @@ import {
   readTranscriptBookmarks,
   writeTranscriptBookmark,
 } from "./transcriptBookmarks"
+import {
+  makeReferenceMark,
+  readReferenceMarks,
+  referenceEntries,
+  referenceMarkKey,
+  referenceTarget,
+  setReferenceMark,
+  type ReferenceMark,
+} from "./transcriptReferenceMarks"
+import { TranscriptReferenceChooser } from "./TranscriptReferenceChooser"
 import "./WorkspaceDialogs.css"
 import type { TranscriptMode } from "./useTranscript"
 import { TranscriptPages } from "./TranscriptPages"
@@ -79,6 +89,55 @@ interface TranscriptModalProps {
 // rows in this snapshot so the exact match and measured heights do not alias.
 const transcriptEntryKey = (entry: SessionTranscript["entries"][number], index: number): string =>
   `${index}:${entry.id}`
+
+// A native press begun against the old membership must not toggle the new
+// state when released. The capacity chooser changes device-wide eligibility:
+// retire all pin targets on its entry/exit, including a different pressed row.
+function TranscriptReferencePin({
+  lang,
+  pinned,
+  managing,
+  onChange,
+}: {
+  lang: Lang
+  pinned: boolean
+  managing: boolean
+  onChange: (pinned: boolean, currentButton: () => HTMLButtonElement | null) => void
+}) {
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const restoreFocus = useRef(false)
+  const bindButton = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) {
+      // Preserve focus only for an actually focused retiring button, not when
+      // the user has moved to another row or to a different reader snapshot.
+      restoreFocus.current = buttonRef.current === document.activeElement
+      buttonRef.current = null
+      return
+    }
+    buttonRef.current = button
+    if (restoreFocus.current && document.activeElement === document.body)
+      button.focus({ preventScroll: true })
+    restoreFocus.current = false
+  }, [])
+
+  return (
+    <button
+      key={`${pinned}:${managing}`}
+      ref={bindButton}
+      aria-label={t(lang, "transcriptReferencePin")}
+      aria-pressed={pinned}
+      className="icon-button compact transcript-reference-pin"
+      title={t(lang, "transcriptReferencePin")}
+      type="button"
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && event.repeat) event.preventDefault()
+      }}
+      onClick={() => onChange(!pinned, () => buttonRef.current)}
+    >
+      <Icon name="star" size={14} />
+    </button>
+  )
+}
 
 const recordedCompactionMethods = {
   remote: "transcriptCompactionRemote",
@@ -301,6 +360,132 @@ export function TranscriptModal({
     if (next) setBookmarks(next)
     else onError(t(lang, "transcriptBookmarkSaveError"))
     return next !== null
+  }
+
+  const [referenceState, setReferenceState] = useState(readReferenceMarks)
+  const referenceSelectionKey = JSON.stringify([
+    transcriptSession.filePath,
+    transcriptSession.cwd,
+    transcriptSession.id,
+    transcriptSession.createdAt,
+    transcriptSession.projectKey,
+  ])
+  const referenceScope = useMemo(
+    () => ({
+      transcriptToken,
+      referenceSelectionKey,
+      transcriptMode,
+      transcriptLoading,
+      transcriptError,
+      paging,
+      suspended,
+    }),
+    [
+      transcriptToken,
+      referenceSelectionKey,
+      transcriptMode,
+      transcriptLoading,
+      transcriptError,
+      paging,
+      suspended,
+    ],
+  )
+  // Retire actual DOM activation targets on every observed reader-snapshot change.
+  // A held pointer/Space on a prior row or chooser cannot activate a new snapshot,
+  // even when a refresh restores the same literal path and source ID.
+  const [referenceActivation, setReferenceActivation] = useState({
+    scope: referenceScope,
+    epoch: 0,
+  })
+  if (referenceActivation.scope !== referenceScope)
+    setReferenceActivation({ scope: referenceScope, epoch: referenceActivation.epoch + 1 })
+  const liveReferenceScope = useRef(referenceScope)
+  liveReferenceScope.current = referenceScope
+  const referenceSnapshot =
+    !transcriptLoading && !transcriptError && !branchView && !paging && !suspended
+      ? transcript
+      : null
+  const eligibleReferenceEntries = useMemo(
+    () => referenceEntries(referenceSnapshot, transcriptSession),
+    [referenceSnapshot, transcriptSession],
+  )
+  const visibleReferenceEntries = useMemo(() => new Set(visibleEntries), [visibleEntries])
+  const referenceMarks = useMemo(
+    () => (referenceState.ok ? referenceState.marks : []),
+    [referenceState],
+  )
+  const referenceMarksHere = useMemo(
+    () => referenceMarks.filter((mark) => mark.path === transcriptSession.filePath),
+    [referenceMarks, transcriptSession.filePath],
+  )
+  const referenceKeys = useMemo(
+    () => new Set(referenceMarksHere.map(referenceMarkKey)),
+    [referenceMarksHere],
+  )
+  const [referenceManageScope, setReferenceManageScope] = useState<typeof referenceScope | null>(
+    null,
+  )
+  const manageReferences = referenceManageScope === referenceScope
+  const referenceManageTrigger = useRef<(() => HTMLButtonElement | null) | null>(null)
+  useLayoutEffect(() => {
+    if (!manageReferences) referenceManageTrigger.current = null
+  }, [manageReferences])
+  const getReferenceTarget = (mark: ReferenceMark) => {
+    const entry = referenceTarget(mark, transcriptSession, eligibleReferenceEntries)
+    return entry && visibleReferenceEntries.has(entry) ? entry : undefined
+  }
+
+  function closeReferenceManagement() {
+    setReferenceManageScope(null)
+    const trigger = referenceManageTrigger.current?.()
+    referenceManageTrigger.current = null
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+    else scrollRef.current?.focus({ preventScroll: true })
+  }
+
+  function changeReferenceMark(
+    mark: ReferenceMark,
+    pinned: boolean,
+    currentButton?: () => HTMLButtonElement | null,
+  ) {
+    if (
+      liveReferenceScope.current !== referenceScope ||
+      transcriptLoading ||
+      suspended ||
+      (pinned && !getReferenceTarget(mark)) ||
+      (!pinned && !manageReferences && mark.path !== transcriptSession.filePath)
+    )
+      return false
+    const next = setReferenceMark(mark, pinned)
+    if (next.ok) {
+      setReferenceState(next)
+      if (manageReferences && !pinned) closeReferenceManagement()
+      return true
+    }
+    // A concurrent local change may have filled the device since this reader opened.
+    // The limit route lists only stored identity metadata, not other histories.
+    if (next.reason === "deviceLimit" && pinned) {
+      const current = readReferenceMarks()
+      setReferenceState(current)
+      if (current.ok) {
+        referenceManageTrigger.current = currentButton ?? null
+        setReferenceManageScope(referenceScope)
+        return false
+      }
+    }
+    onError(
+      t(
+        lang,
+        next.reason === "sessionLimit"
+          ? "transcriptReferenceSessionLimit"
+          : next.reason === "deviceLimit"
+            ? "transcriptReferenceDeviceLimit"
+            : next.reason === "invalid"
+              ? "transcriptReferenceInvalid"
+              : "transcriptReferenceSaveError",
+      ),
+    )
+    return false
   }
 
   const [menu, setMenu] = useState<{
@@ -1239,6 +1424,34 @@ export function TranscriptModal({
           </div>
         )}
 
+        {!transcriptLoading &&
+          !suspended &&
+          (referenceMarksHere.length > 0 || manageReferences) && (
+            <TranscriptReferenceChooser
+              key={`${referenceActivation.epoch}:${manageReferences ? "manage" : "reader"}`}
+              lang={lang}
+              marks={manageReferences ? referenceMarks : referenceMarksHere}
+              target={getReferenceTarget}
+              manage={manageReferences}
+              onJump={(mark, focusFrom) => {
+                if (liveReferenceScope.current !== referenceScope || !getReferenceTarget(mark))
+                  return
+                onClearSearch()
+                setMessageRequest({
+                  path: transcriptSession.filePath,
+                  entryId: mark.entryId,
+                  token: transcriptToken,
+                  focusFrom,
+                })
+              }}
+              onRemove={(mark) => changeReferenceMark(mark, false)}
+              onCloseManage={closeReferenceManagement}
+              onReturnFocus={() => {
+                if (!manageReferences) scrollRef.current?.focus({ preventScroll: true })
+              }}
+            />
+          )}
+
         {(branchView || (transcript && transcript.entries.length > 0)) && (
           <div className="transcript-toolbar">
             {branchView && (
@@ -1641,6 +1854,12 @@ export function TranscriptModal({
               {virtualItems.map((vi) => {
                 const entry = vi.item
                 const copyable = entry.category !== "compaction" && !(entry.hasAudio && !entry.text)
+                const referenceMark =
+                  eligibleReferenceEntries.get(entry.id) === entry
+                    ? makeReferenceMark(transcriptSession, entry.id)
+                    : null
+                const pinnedReference =
+                  !!referenceMark && referenceKeys.has(referenceMarkKey(referenceMark))
                 return (
                   <article
                     key={transcriptEntryKey(entry, vi.index)}
@@ -1649,9 +1868,9 @@ export function TranscriptModal({
                     data-category={entry.category}
                     data-role={entry.role}
                     data-virtual-index={vi.index}
-                    tabIndex={entry.answerTiming ? -1 : undefined}
+                    tabIndex={entry.answerTiming || pinnedReference ? -1 : undefined}
                     onKeyDown={
-                      entry.answerTiming
+                      entry.answerTiming || pinnedReference
                         ? (event) => {
                             // A jump can focus this article outside the Tab order.
                             // Continue natively to its own controls, not the modal boundary.
@@ -1713,6 +1932,18 @@ export function TranscriptModal({
                           >
                             <Icon name="pin" size={14} />
                           </button>
+                        )}
+                        {referenceMark && (
+                          <TranscriptReferencePin
+                            key={referenceActivation.epoch}
+                            lang={lang}
+                            pinned={pinnedReference}
+                            managing={manageReferences}
+                            onChange={(pinned, currentButton) => {
+                              if (getReferenceTarget(referenceMark) !== entry) return
+                              changeReferenceMark(referenceMark, pinned, currentButton)
+                            }}
+                          />
                         )}
                         {excerptSelection && canSelectDialogueEntry(entry) && (
                           <input
