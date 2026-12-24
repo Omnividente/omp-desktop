@@ -85,16 +85,22 @@ export function selectProjectFileJournals(
       continue
     }
     // Bootstrap supplies newest-first order. Do not locate or enumerate additional histories.
-    if (candidates.length === PROJECT_FILE_JOURNAL_SESSIONS) return { candidates, limited: true }
     candidates.push(session)
   }
-  return { candidates, limited: false }
+  return candidates
+}
+
+export function projectFileJournalBatch(candidates: readonly SessionSummary[], offset = 0) {
+  return {
+    candidates: candidates.slice(offset, offset + PROJECT_FILE_JOURNAL_SESSIONS),
+    limited: offset + PROJECT_FILE_JOURNAL_SESSIONS < candidates.length,
+  }
 }
 
 let reading = false
 
 export async function searchProjectFileJournals(
-  selected: ReturnType<typeof selectProjectFileJournals>,
+  selected: ReturnType<typeof projectFileJournalBatch>,
   query: string,
   platform: string,
   isCurrent: () => boolean,
