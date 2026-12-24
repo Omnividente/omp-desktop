@@ -13,7 +13,12 @@ import {
 } from "./api"
 import { Icon } from "./Icon"
 import { KeyboardShortcuts } from "./KeyboardShortcuts"
-import { SettingsJump, type SettingDestination, type SettingsSection } from "./SettingsJump"
+import {
+  SettingsJump,
+  type OperationSearchEntry,
+  type SettingDestination,
+  type SettingsSection,
+} from "./SettingsJump"
 import {
   resolveLang,
   roleDescription,
@@ -70,6 +75,37 @@ function operationHelp(language: Lang, setting: OmpOperationalSetting, key: UiKe
   return setting.key === "modelRoleStorage" && setting.choices.includes("session")
     ? help + (language === "zh" ? "" : " ") + t(language, "operationRoleStoragePresetHelp")
     : help
+}
+
+// The global search receives display metadata only, not current values or drafts.
+function operationSearchEntry(
+  language: Lang,
+  setting: OmpOperationalSetting,
+): OperationSearchEntry {
+  const labels = operationLabels(setting.key)
+  return {
+    key: setting.key,
+    label: labels ? t(language, labels[0]) : setting.key,
+    description: labels
+      ? `${setting.description} ${operationHelp(language, setting, labels[1])}`
+      : setting.description,
+  }
+}
+
+function operationMatchesQuery(
+  language: Lang,
+  setting: OmpOperationalSetting,
+  search: string,
+): boolean {
+  const query = search.trim().toLocaleLowerCase()
+  if (!query) return true
+  const labels = operationLabels(setting.key)
+  const localized = labels
+    ? t(language, labels[0]) + " " + operationHelp(language, setting, labels[1])
+    : ""
+  return `${setting.key} ${setting.description} ${localized} ${t(language, OPERATION_LABELS[setting.category])}`
+    .toLocaleLowerCase()
+    .includes(query)
 }
 
 function operationChoice(language: Lang, key: string, choice: string): string {
@@ -954,22 +990,20 @@ export function SettingsPanel({
   const usageIsStale = usageAgeMs !== null && usageAgeMs > OMP_CONFIG_STALE_MS
   const refreshCooldownSeconds = Math.max(0, Math.ceil((refreshCooldownUntil - clockNow) / 1_000))
 
+  const operationCatalogSearch = useMemo(
+    () =>
+      (ompConfig?.operationalSettings ?? []).map((setting) =>
+        operationSearchEntry(language, setting),
+      ),
+    [ompConfig?.operationalSettings, language],
+  )
   const operationGroups = useMemo(() => {
-    const query = operationSearch.trim().toLocaleLowerCase()
-    const visible = (ompConfig?.operationalSettings ?? []).filter((setting) => {
-      const labels = operationLabels(setting.key)
-      const localized = labels
-        ? t(language, labels[0]) + " " + operationHelp(language, setting, labels[1])
-        : ""
-      return (
+    const visible = (ompConfig?.operationalSettings ?? []).filter(
+      (setting) =>
         (operationCategory === "all" || setting.category === operationCategory) &&
         (!operationsModifiedOnly || operationDrafts[setting.key] !== undefined) &&
-        (!query ||
-          `${setting.key} ${setting.description} ${localized} ${t(language, OPERATION_LABELS[setting.category])}`
-            .toLocaleLowerCase()
-            .includes(query))
-      )
-    })
+        operationMatchesQuery(language, setting, operationSearch),
+    )
     return OPERATION_CATEGORIES.map((category) => ({
       category,
       settings: visible.filter((setting) => setting.category === category),
@@ -1252,7 +1286,9 @@ export function SettingsPanel({
   useLayoutEffect(() => {
     if (!settingDestination) return
     const scroller = panelRef.current?.querySelector<HTMLElement>(".settings-scroll")
-    const target = scroller?.querySelector<HTMLElement>(`#${settingDestination.id}`)
+    // Operational keys contain literal dots; find the ID, not a CSS selector.
+    const element = document.getElementById(settingDestination.id)
+    const target = element && scroller?.contains(element) ? element : null
     if (scroller) {
       const focus = target && !target.matches(":disabled") ? target : scroller
       focus.focus({ preventScroll: true })
@@ -1561,9 +1597,24 @@ export function SettingsPanel({
 
         <SettingsJump
           language={language}
+          operations={operationCatalogSearch}
           onChoose={(destination) => {
             setOpenRole(null)
             setActiveSection(destination.section)
+            if ("operationKey" in destination) {
+              const setting = ompConfig?.operationalSettings?.find(
+                (item) => item.key === destination.operationKey,
+              )
+              if (setting) {
+                // Reveal the chosen row without discarding changes or resetting filters that already include it.
+                if (operationCategory !== "all" && operationCategory !== setting.category)
+                  setOperationCategory(setting.category)
+                if (operationsModifiedOnly && operationDrafts[setting.key] === undefined)
+                  setOperationsModifiedOnly(false)
+                if (!operationMatchesQuery(language, setting, operationSearch))
+                  setOperationSearch(setting.key)
+              }
+            }
             setSettingDestination(destination)
           }}
         />
