@@ -3810,6 +3810,7 @@ button:disabled {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  margin-block: 4px;
   min-width: 0;
   color: var(--chrome-text-soft, #8e9891);
   font-size: 0.7rem;
