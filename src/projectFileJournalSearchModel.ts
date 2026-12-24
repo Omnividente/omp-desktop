@@ -6,6 +6,7 @@ const MAX_MATCHES = 24
 const MAX_QUERY_CHARS = 240
 
 type Match = {
+  revision: string
   session: SessionSummary
   file: RecordedFileChanges["files"][number]
   relativePath: string
@@ -135,7 +136,7 @@ export async function searchProjectFileJournals(
         const value = exactRelative ? relativePath : relativePath.split("/").at(-1)
         if (expected !== value) continue
         if (result.matches.length === MAX_MATCHES) result.omittedMatches += 1
-        else result.matches.push({ session, file, relativePath })
+        else result.matches.push({ session, file, relativePath, revision: info.revision })
       }
     }
     return result

@@ -116,6 +116,7 @@ test("accepts only exact filenames or project-relative paths; states unavailable
     omittedMatches: 0,
     matches: [
       {
+        revision: "a".repeat(64),
         session: a,
         file: { path: "/projects/p/src/item.ts", changes: 2, lastChangeAt: 10 },
         relativePath: "src/item.ts",
