@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { RecordedEditsPreview } from "./RecordedEditsPreview"
 import { t, type Lang } from "./i18n"
 import {
+  projectFileJournalBatch,
   projectFileJournalQuery,
   type ProjectFileJournalResult,
   searchProjectFileJournals,
@@ -11,8 +12,9 @@ import type { SessionSummary } from "./types"
 import { localeTag } from "./uiUtils"
 
 type State =
-  | { kind: "idle" | "running" | "invalid" | "busy" }
-  | { kind: "done"; result: ProjectFileJournalResult }
+  | { kind: "idle" | "invalid" }
+  | { kind: "running" | "busy"; offset: number }
+  | { kind: "done"; offset: number; result: ProjectFileJournalResult }
 
 export function ProjectFileJournalSearch({
   lang,
@@ -40,24 +42,29 @@ export function ProjectFileJournalSearch({
   const generation = useRef(0)
   const inFlight = useRef(false)
   const [query, setQuery] = useState("")
-  const selected = useMemo(
+  const candidates = useMemo(
     () => selectProjectFileJournals(sessions, projectKey, workspacePath, platform),
     [sessions, projectKey, workspacePath, platform],
   )
-  const scope = JSON.stringify([
-    platform,
-    projectKey,
-    workspacePath,
-    selected.limited,
-    selected.candidates.map(({ filePath, id, cwd, createdAt, title, updatedAt }) => [
-      filePath,
-      id,
-      cwd,
-      createdAt,
-      title,
-      updatedAt,
-    ]),
-  ])
+  // Pagination belongs to the exact discovered candidate order. A refresh
+  // anywhere in that order invalidates the cursor and the displayed results.
+  const scope = useMemo(
+    () =>
+      JSON.stringify([
+        platform,
+        projectKey,
+        workspacePath,
+        candidates.map(({ filePath, id, cwd, createdAt, title, updatedAt }) => [
+          filePath,
+          id,
+          cwd,
+          createdAt,
+          title,
+          updatedAt,
+        ]),
+      ]),
+    [platform, projectKey, workspacePath, candidates],
+  )
   const [searchState, setSearchState] = useState<{ scope: string; value: State }>({
     scope,
     value: { kind: "idle" },
@@ -73,9 +80,20 @@ export function ProjectFileJournalSearch({
   )
   const state: State = searchState?.scope === scope ? searchState.value : { kind: "idle" }
   const setState = (value: State) => setSearchState({ scope, value })
+  useLayoutEffect(() => {
+    // Keep the request guard until its result has committed to the UI.
+    if (searchState.value.kind !== "running") inFlight.current = false
+  }, [searchState])
 
-  if (!selected.candidates.length) return null
-  const search = async () => {
+  if (!candidates.length) return null
+  const nextOffset =
+    state.kind === "done"
+      ? state.offset + state.result.checked
+      : state.kind === "busy"
+        ? state.offset
+        : 0
+  const canSearchOlder = nextOffset > 0 && nextOffset < candidates.length
+  const search = async (older = false) => {
     if (!open || composing.current || inFlight.current) return
     const file = projectFileJournalQuery(query, platform)
     if (file === null) {
@@ -83,19 +101,26 @@ export function ProjectFileJournalSearch({
       inputRef.current?.focus()
       return
     }
+    if (older && !canSearchOlder) return
+    const offset = older ? nextOffset : 0
+    const batch = projectFileJournalBatch(candidates, offset)
+    if (older) inputRef.current?.focus()
     const current = ++generation.current
     inFlight.current = true
-    setState({ kind: "running" })
+    setDisclosed(null)
+    setState({ kind: "running", offset })
     const result = await searchProjectFileJournals(
-      selected,
+      batch,
       file,
       platform,
       () => generation.current === current,
     )
     if (generation.current !== current) return
-    inFlight.current = false
-    if (result === null) return
-    setState(result === "busy" ? { kind: "busy" } : { kind: "done", result })
+    if (result === null) {
+      setState({ kind: "idle" })
+      return
+    }
+    setState(result === "busy" ? { kind: "busy", offset } : { kind: "done", offset, result })
   }
 
   const result = state.kind === "done" ? state.result : null
@@ -124,6 +149,9 @@ export function ProjectFileJournalSearch({
       <div hidden={!open} id={bodyId}>
         <p id={helpId}>{t(lang, "projectFileJournalHelp")}</p>
         <form
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && event.repeat) event.preventDefault()
+          }}
           onSubmit={(event) => {
             event.preventDefault()
             void search()
@@ -163,15 +191,40 @@ export function ProjectFileJournalSearch({
         {state.kind === "invalid" && <p role="status">{t(lang, "projectFileJournalInvalid")}</p>}
         {state.kind === "running" && <p role="status">{t(lang, "projectFileJournalLoading")}</p>}
         {state.kind === "busy" && <p role="status">{t(lang, "projectFileJournalBusy")}</p>}
+        {state.kind === "done" && (
+          <p role="status">
+            {t(lang, "projectFileJournalRange")
+              .replace("{first}", String(state.offset + 1))
+              .replace("{last}", String(state.offset + state.result.checked))
+              .replace("{total}", String(candidates.length))}{" "}
+            {t(lang, "projectFileJournalSummary")
+              .replace("{checked}", String(state.result.checked))
+              .replace("{unavailable}", String(state.result.unavailable))
+              .replace("{partial}", String(state.result.partial))}
+          </p>
+        )}
+        {canSearchOlder && (
+          <>
+            <p>
+              {t(lang, "projectFileJournalMoreSessions").replace(
+                "{count}",
+                String(candidates.length - nextOffset),
+              )}
+            </p>
+            <button
+              className="button secondary"
+              onClick={() => void search(true)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && event.repeat) event.preventDefault()
+              }}
+              type="button"
+            >
+              {t(lang, "projectFileJournalSearchOlder")}
+            </button>
+          </>
+        )}
         {result && (
           <>
-            <p role="status">
-              {t(lang, "projectFileJournalSummary")
-                .replace("{checked}", String(result.checked))
-                .replace("{unavailable}", String(result.unavailable))
-                .replace("{partial}", String(result.partial))}
-            </p>
-            {result.limited && <p>{t(lang, "projectFileJournalMoreSessions")}</p>}
             {result.omittedMatches > 0 && <p>{t(lang, "projectFileJournalMoreMatches")}</p>}
             {result.matches.length === 0 ? (
               <p>{t(lang, "projectFileJournalNoMatches")}</p>

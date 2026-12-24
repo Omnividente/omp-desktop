@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest"
 import {
+  projectFileJournalBatch,
   projectFileJournalQuery,
   PROJECT_FILE_JOURNAL_SESSIONS,
   searchProjectFileJournals,
@@ -41,26 +42,33 @@ function snapshot(paths: string[], partial = false): RecordedFileChanges {
   }
 }
 
-test("only includes current project native unique histories, newest first up to eight", () => {
+test("only includes current project native unique histories in newest-first order, in batches of eight", () => {
   const candidates = Array.from({ length: 10 }, (_, i) => row(String(i)))
   const duplicate = row("duplicate")
-  expect(
-    selectProjectFileJournals(
-      [
-        row("other", { projectKey: "other" }),
-        row("same key, wrong path", { cwd: "/projects/other" }),
-        row("codex", { source: "codex" }),
-        row("imported", { filePath: "/sessions/synthetic-copy.jsonl" }),
-        row("no id evidence", { createdAt: "" }),
-        duplicate,
-        { ...duplicate, projectKey: "other", cwd: "/projects/other" },
-        ...candidates,
-      ],
-      "p",
-      "/projects/p",
-      "linux",
-    ),
-  ).toEqual({ candidates: candidates.slice(0, PROJECT_FILE_JOURNAL_SESSIONS), limited: true })
+  const selected = selectProjectFileJournals(
+    [
+      row("other", { projectKey: "other" }),
+      row("same key, wrong path", { cwd: "/projects/other" }),
+      row("codex", { source: "codex" }),
+      row("imported", { filePath: "/sessions/synthetic-copy.jsonl" }),
+      row("no id evidence", { createdAt: "" }),
+      duplicate,
+      { ...duplicate, projectKey: "other", cwd: "/projects/other" },
+      ...candidates,
+    ],
+    "p",
+    "/projects/p",
+    "linux",
+  )
+  expect(selected).toEqual(candidates)
+  expect(projectFileJournalBatch(selected)).toEqual({
+    candidates: candidates.slice(0, PROJECT_FILE_JOURNAL_SESSIONS),
+    limited: true,
+  })
+  expect(projectFileJournalBatch(selected, PROJECT_FILE_JOURNAL_SESSIONS)).toEqual({
+    candidates: candidates.slice(PROJECT_FILE_JOURNAL_SESSIONS),
+    limited: false,
+  })
 })
 
 test("validates a relative exact query without filesystem interpretation", () => {
@@ -84,7 +92,9 @@ test("accepts only exact filenames or project-relative paths; states unavailable
   const a = row("a"),
     b = row("b"),
     c = row("c")
-  const selection = selectProjectFileJournals([a, b, c], "p", "/projects/p", "linux")
+  const selection = projectFileJournalBatch(
+    selectProjectFileJournals([a, b, c], "p", "/projects/p", "linux"),
+  )
   const read = vi.fn(async (session: SessionSummary) => {
     if (session === b) return null
     if (session === c) throw new Error("Unusable")
@@ -130,11 +140,13 @@ test("accepts only exact filenames or project-relative paths; states unavailable
 })
 
 test("Windows slash differences are accepted but spelling, other folders and absolute query are not", async () => {
-  const sel = selectProjectFileJournals(
-    [row("win", { cwd: "D:\\projects\\p" })],
-    "p",
-    "D:\\projects\\p",
-    "windows",
+  const sel = projectFileJournalBatch(
+    selectProjectFileJournals(
+      [row("win", { cwd: "D:\\projects\\p" })],
+      "p",
+      "D:\\projects\\p",
+      "windows",
+    ),
   )
   const read = vi.fn(async () =>
     snapshot([
@@ -153,7 +165,9 @@ test("Windows slash differences are accepted but spelling, other folders and abs
 })
 
 test("does not queue after context invalidation or overlap a native read across views", async () => {
-  const sel = selectProjectFileJournals([row("a"), row("b")], "p", "/projects/p", "linux")
+  const sel = projectFileJournalBatch(
+    selectProjectFileJournals([row("a"), row("b")], "p", "/projects/p", "linux"),
+  )
   let current = true
   let release!: () => void
   const read = vi.fn(
