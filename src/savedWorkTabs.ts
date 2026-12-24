@@ -111,10 +111,26 @@ export function readSavedWorkTabs(
   return { status: "invalid", tabs: [] }
 }
 
+/** Exact stored bytes for an explicit replacement chooser; undefined means unreadable. */
+export function readSavedWorkTabsRevision(
+  storage: SnapshotStorage | null = getStorage(),
+): string | null | undefined {
+  if (!storage) return undefined
+  try {
+    const raw = storage.getItem(storageKey)
+    if (raw === null) return null
+    if (raw.length <= maxSnapshotLength && parseTabs(JSON.parse(raw))) return raw
+  } catch {
+    // Do not turn unreadable storage into permission to replace it.
+  }
+  return undefined
+}
+
 export function saveWorkTabs(
   tabs: readonly SavedWorkTab[],
   storage: SnapshotStorage | null = getStorage(),
-): "saved" | "invalid" | "unavailable" {
+  expectedRevision?: string | null,
+): "saved" | "invalid" | "unavailable" | "stale" {
   if (!storage) return "unavailable"
   const previous = readSavedWorkTabs(storage)
   if (previous.status !== "ready") return previous.status
@@ -123,6 +139,8 @@ export function saveWorkTabs(
   const raw = JSON.stringify(snapshot)
   if (raw.length > maxSnapshotLength) return "invalid"
   try {
+    if (expectedRevision !== undefined && storage.getItem(storageKey) !== expectedRevision)
+      return "stale"
     storage.setItem(storageKey, raw)
     return storage.getItem(storageKey) === raw ? "saved" : "unavailable"
   } catch {
