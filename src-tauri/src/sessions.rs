@@ -2093,8 +2093,8 @@ fn saved_answer_previews_from_regions(regions: TranscriptRegions) -> SavedAnswer
 }
 
 fn saved_answer_preview_for_record(entry: TranscriptEntry, record: &Value) -> SavedAnswerPreview {
-    let timestamp = (!entry.timestamp.is_empty() && entry.timestamp.len() <= 64)
-        .then_some(entry.timestamp);
+    let timestamp =
+        (!entry.timestamp.is_empty() && entry.timestamp.len() <= 64).then_some(entry.timestamp);
     SavedAnswerPreview {
         body: entry.dialogue_text.unwrap_or_default(),
         timestamp,
@@ -7155,7 +7155,13 @@ mod tests {
         };
         let mut aborted = row("later aborted", "later", "later", 999, 999);
         aborted["message"]["stopReason"] = json!("aborted");
-        let mut tool = row("tool text must not be a completed answer", "tool", "tool", 999, 999);
+        let mut tool = row(
+            "tool text must not be a completed answer",
+            "tool",
+            "tool",
+            999,
+            999,
+        );
         tool["message"]["content"] = json!([
             {"type":"text","text":"tool text"}, {"type":"toolCall","name":"fixture"}
         ]);
@@ -7247,8 +7253,7 @@ mod tests {
         let path = root.join("bounded.jsonl");
         let created_at = "2026-12-01T10:00:00Z";
         let key = super::path_key(&project.to_string_lossy());
-        let header =
-            json!({"type":"session","id":"bounded","cwd":project,"timestamp":created_at});
+        let header = json!({"type":"session","id":"bounded","cwd":project,"timestamp":created_at});
         let read = || {
             super::read_saved_answer_previews(
                 &path.to_string_lossy(),
@@ -7281,11 +7286,7 @@ mod tests {
             assert!(answer.cropped && answer.partial);
             assert_eq!(answer.body.len(), super::SAVED_ANSWER_PREVIEW_BYTES - 1);
         }
-        let retained_bytes: usize = batch
-            .answers
-            .iter()
-            .map(|answer| answer.body.len())
-            .sum();
+        let retained_bytes: usize = batch.answers.iter().map(|answer| answer.body.len()).sum();
         assert!(retained_bytes <= 8 * super::SAVED_ANSWER_PREVIEW_BYTES);
         fs::write(
             &path,
