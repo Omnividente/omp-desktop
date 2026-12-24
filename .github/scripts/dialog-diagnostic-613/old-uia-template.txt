@@ -1,0 +1,17 @@
+$ErrorActionPreference='Stop';Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes
+Add-Type -Name Window -Namespace Restore613 -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+'@
+$p=Get-Process -Id ${app.pid};if($p.Path -ine ${exeLiteral}){throw 'desktop-owner'}
+$h=[Restore613.Window]::GetForegroundWindow();[uint32]$owner=0
+if(!$h -or ![Restore613.Window]::GetWindowThreadProcessId($h,[ref]$owner) -or $owner -ne ${app.pid}){return 'waiting'}
+$dlg=[System.Windows.Automation.AutomationElement]::FromHandle($h)
+if(!$dlg -or $dlg.Current.Name -cne 'Recover session ownership'){return 'waiting'}
+if($dlg.Current.IsOffscreen -or $dlg.Current.ProcessId -ne ${app.pid} -or $dlg.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window){throw 'dialog'}
+$bt=[System.Windows.Automation.AndCondition]::new(
+ [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Cancel'),
+ [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button))
+$bs=@($dlg.FindAll([System.Windows.Automation.TreeScope]::Descendants,$bt))
+if($bs.Count -ne 1 -or !$bs[0].Current.IsEnabled -or $bs[0].Current.IsOffscreen -or $bs[0].Current.ProcessId -ne ${app.pid}){throw 'cancel'}
+$pattern=$bs[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern);$pattern.Invoke();'cancelled'

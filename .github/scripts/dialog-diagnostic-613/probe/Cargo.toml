@@ -1,0 +1,15 @@
+[package]
+name = "omp613-dialog-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rfd = { version = "=0.18.0", default-features = false, features = ["gtk3", "common-controls-v6"] }
+raw-window-handle = "=0.6.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk-sys = "=0.19.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_Graphics_Gdi"] }

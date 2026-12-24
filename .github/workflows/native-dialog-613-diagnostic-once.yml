@@ -1,0 +1,131 @@
+# Private, non-executable template. Activation is an exact one-shot renamed .yml.
+name: One-shot owned native dialog cancellation diagnostic
+on:
+  push:
+    branches: [dot/proof-saved-restore-dialog-diag-once]
+    paths: ['.github/workflows/native-dialog-613-diagnostic-once.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-saved-restore-dialog-diag-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '9a537d902163c7bb400a4cf9fe657408c75aea3e' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      SOURCE_SHA: 9a537d902163c7bb400a4cf9fe657408c75aea3e
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_NET_RETRY: '0'
+      CARGO_HTTP_TIMEOUT: '20'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Admit exact private proof transition and immutable original native source
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          anchor=9a537d902163c7bb400a4cf9fe657408c75aea3e
+          prior=78bbe7a8bfb1c623ecd60f94972ce031e3cbbbc9
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = b3617a59988d8dfad23fae9cf15bdd5799ef363b
+          expected="$(printf '%s\n' $'A\t.github/scripts/dialog-diagnostic-613/admit.py' $'A\t.github/scripts/dialog-diagnostic-613/driver.mjs' $'A\t.github/scripts/dialog-diagnostic-613/driver.test.mjs' $'A\t.github/scripts/dialog-diagnostic-613/old-uia-template.txt' $'A\t.github/scripts/dialog-diagnostic-613/probe/Cargo.lock' $'A\t.github/scripts/dialog-diagnostic-613/probe/Cargo.toml' $'A\t.github/scripts/dialog-diagnostic-613/probe/app.manifest' $'A\t.github/scripts/dialog-diagnostic-613/probe/build.rs' $'A\t.github/scripts/dialog-diagnostic-613/probe/src/main.rs' $'A\t.github/scripts/dialog-diagnostic-613/windows-dialog.ps1' $'A\t.github/workflows/native-dialog-613-diagnostic-once.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact workflow blob and full tree independently.
+          sha256sum --strict -c <<'PINS'
+          0466675f335c4bbd11adabc73a144b0c2808dd203deb82a593beb694730b3097  .github/scripts/dialog-diagnostic-613/admit.py
+          41fecfb1e7c5b197c7d21d49aea1fc988eb43ab97dcd2c398030d18627fbd321  .github/scripts/dialog-diagnostic-613/driver.mjs
+          cb427a2e041a930229dc8be81684bae37cf5649251d6fd29a67b501af6bd5e97  .github/scripts/dialog-diagnostic-613/driver.test.mjs
+          80f36bf4a980a491a6f124bfa8ca9e3f791e747aa1d0e415b4bb20f40677bac4  .github/scripts/dialog-diagnostic-613/old-uia-template.txt
+          03f07820f2959c0d1ee56fec1f9ac04e468c0585af7165df40b525bc7f65c7a5  .github/scripts/dialog-diagnostic-613/probe/Cargo.lock
+          1aca9f807ea5fd524aa6ed5f2e6251971dd7df0e6e62da69686354f55e9e8563  .github/scripts/dialog-diagnostic-613/probe/Cargo.toml
+          4636f3ba46080315ac3277d473d433b79c00863c9cdca1c93c0c83554c6a3d43  .github/scripts/dialog-diagnostic-613/probe/app.manifest
+          f4a18fa37d79b20e54ceefde52dc654d4c4bd741dbf5f1279a7a016066e00966  .github/scripts/dialog-diagnostic-613/probe/build.rs
+          6923124d04c3bf48c013a917bdc5ef0d528dc78fd53e3b5fdb004a74fe0350c4  .github/scripts/dialog-diagnostic-613/probe/src/main.rs
+          ce33f2a7a87a1f38f65c31806f097602850a4056e20cedc848d753e036d0d069  .github/scripts/dialog-diagnostic-613/windows-dialog.ps1
+          PINS
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "$prior"
+          test "$(git rev-parse FETCH_HEAD)" = "$prior"
+          test "$(git rev-parse "$prior^{tree}")" = 4fdbfe9d5f3c846ca1cf22c66046b49080d9dcf9
+          test "$(git cat-file -p "$prior" | grep '^parent ')" = "parent $anchor"
+          node --test .github/scripts/dialog-diagnostic-613/driver.test.mjs
+          python .github/scripts/dialog-diagnostic-613/admit.py
+      - name: Install only exact stock GTK3 and input tools
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          test "$(. /etc/os-release; printf '%s/%s' "$ID" "$VERSION_ID")" = ubuntu/24.04
+          gtk=3.24.41-4ubuntu1.3
+          xdo='1:3.20160805.1-5build1'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "libgtk-3-dev=$gtk" "libgtk-3-0t64=$gtk" "libgtk-3-common=$gtk" "libxdo3=$xdo" "xdotool=$xdo" xvfb xauth x11-utils openbox dbus-x11
+          for p in libgtk-3-dev libgtk-3-0t64 libgtk-3-common; do test "$(dpkg-query -W -f='${Version}' "$p")" = "$gtk"; done
+          for p in libxdo3 xdotool; do test "$(dpkg-query -W -f='${Version}' "$p")" = "$xdo"; done
+          dpkg-query -W -f='${Package} ${Version}\n' libgtk-3-0t64 libgtk-3-dev libxdo3 xdotool > "$DIAG_ROOT/packages.txt"
+      - name: Build only small locked rfd diagnostic (no product dependencies)
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          if test "$RUNNER_OS" = Windows; then platform=x86_64-pc-windows-msvc; else platform=x86_64-unknown-linux-gnu; fi
+          rustup toolchain install stable --profile minimal
+          (cd "$DIAG_ROOT"; cargo +stable metadata --format-version 1 --locked --filter-platform "$platform" > metadata.json)
+          python .github/scripts/dialog-diagnostic-613/admit.py --metadata
+          (cd "$DIAG_ROOT"; cargo +stable build --locked)
+      - name: Actual owned Windows TaskDialog/UIAutomation or focused Escape
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference='Stop'
+          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0 -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') { throw 'not a fresh hosted interactive witness' }
+          node .github/scripts/dialog-diagnostic-613/driver.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual owned Linux GTK3 / original directed and focused Escape, offline
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo -n env -i PATH="$PATH" HOME="$DIAG_ROOT/home" XDG_RUNTIME_DIR="$DIAG_ROOT/runtime" TMPDIR="$DIAG_ROOT" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" DIAG_ROOT="$DIAG_ROOT" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" SOURCE_SHA="$SOURCE_SHA" \
+            GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 LANG=C.UTF-8 \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+              test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+              exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+              _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 & manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/dialog-diagnostic-613/driver.mjs'
+      - name: Retain bounded actual diagnostic result only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dialog-613-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/omp613-dialog-diag/receipt.json
+            ${{ runner.temp }}/omp613-dialog-diag/packages.txt
+          if-no-files-found: warn
+          retention-days: 7
