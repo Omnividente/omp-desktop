@@ -239,6 +239,14 @@ export const UI_TEXT = {
     savedWorkTabsCleared: "Список удалён. Истории сессий остались на месте.",
     savedWorkTabsSaveFailed: "Не удалось изменить сохранённый список.",
     savedWorkTabsLimit: "Можно сохранить не больше {count} вкладок. Прежний список не изменён.",
+    savedWorkTabsChoose: "Выбрать вкладки для сохранения",
+    savedWorkTabsChooseHelp:
+      "Отметьте нужные работающие вкладки (до 16). Остальные вкладки продолжат работу. Список заменится только после проверки выбранных историй.",
+    savedWorkTabsSelectedCount: "Выбрано: {count} из 16",
+    savedWorkTabsSelectionChanged:
+      "Выбранная вкладка изменилась или закрылась. Проверьте выбор заново.",
+    savedWorkTabsListChanged:
+      "Сохранённый список изменился. Закройте окно и откройте выбор заново.",
     savedWorkTabsInvalid: "Список не читается. Можно удалить список, не затрагивая истории.",
     savedWorkTabsStorage: "Локальное хранилище недоступно.",
     savedWorkTabsAlreadyOpen: "Сессия уже открыта",
@@ -1787,6 +1795,12 @@ export const UI_TEXT = {
     savedWorkTabsCleared: "The list was removed. Session history was not deleted.",
     savedWorkTabsSaveFailed: "Could not change the saved list.",
     savedWorkTabsLimit: "Save up to {count} tabs. The previous list was not changed.",
+    savedWorkTabsChoose: "Choose tabs to save",
+    savedWorkTabsChooseHelp:
+      "Choose up to 16 running tabs. Other tabs keep running. The saved list is replaced only after the selected histories are verified.",
+    savedWorkTabsSelectedCount: "Selected: {count} of 16",
+    savedWorkTabsSelectionChanged: "A selected tab changed or closed. Review your selection again.",
+    savedWorkTabsListChanged: "The saved list changed. Close and reopen the chooser.",
     savedWorkTabsInvalid:
       "The list could not be read. Removing it will not affect session history.",
     savedWorkTabsStorage: "Local storage is unavailable.",
@@ -3366,6 +3380,12 @@ export const UI_TEXT = {
     savedWorkTabsCleared: "列表已删除，会话记录未删除。",
     savedWorkTabsSaveFailed: "无法更新已保存的列表。",
     savedWorkTabsLimit: "最多可保存 {count} 个标签页。原有列表未更改。",
+    savedWorkTabsChoose: "选择要保存的标签页",
+    savedWorkTabsChooseHelp:
+      "最多选择 16 个正在运行的标签页。其他标签页将继续运行。仅在验证所选历史记录后才会替换保存的列表。",
+    savedWorkTabsSelectedCount: "已选择：{count} / 16",
+    savedWorkTabsSelectionChanged: "所选标签页已更改或关闭。请重新检查选择。",
+    savedWorkTabsListChanged: "已保存的列表已更改。请关闭并重新打开选择窗口。",
     savedWorkTabsInvalid: "无法读取列表。删除列表不会影响会话记录。",
     savedWorkTabsStorage: "本地存储不可用。",
     savedWorkTabsAlreadyOpen: "会话已打开",

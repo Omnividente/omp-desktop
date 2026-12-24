@@ -492,3 +492,45 @@ button.answer-comparison-trigger:focus:not(:disabled) {
   justify-content: start;
   text-align: start;
 }
+
+.saved-work-chooser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 6px;
+}
+
+.saved-work-tab-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.saved-work-tab-choice input {
+  flex: none;
+  margin-top: 3px;
+}
+
+.saved-work-tab-choice span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.saved-work-tab-choice small {
+  color: var(--text-soft);
+}
+
+.saved-work-chooser-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-block-start: 10px;
+}

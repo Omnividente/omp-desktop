@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react"
 import { captureSavedWorkTabStamps } from "./api"
 import { Icon } from "./Icon"
+import { SavedWorkTabsChooser } from "./SavedWorkTabsChooser"
 import { resolveClosedSavedTab } from "./closedSavedTab"
 import { t, type Lang } from "./i18n"
 import {
@@ -8,6 +9,7 @@ import {
   clearSavedWorkTabs,
   collectSavedWorkTabs,
   readSavedWorkTabs,
+  readSavedWorkTabsRevision,
   removeSavedWorkTab,
   savedWorkTabAction,
   saveWorkTabs,
@@ -33,6 +35,19 @@ export function SavedWorkTabsPanel({
   const [saved, setSaved] = useState(readSavedWorkTabs)
   const [announcement, setAnnouncement] = useState<{ error: boolean; text: string } | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
+  const [chooser, setChooser] = useState<{ revision: string | null } | null>(null)
+  const chooseRef = useRef<HTMLButtonElement>(null)
+  const restoreChooseFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (!chooser && restoreChooseFocus.current) {
+      restoreChooseFocus.current = false
+      if (document.activeElement === document.body || !document.activeElement?.isConnected) {
+        if (chooseRef.current && !chooseRef.current.disabled)
+          chooseRef.current.focus({ preventScroll: true })
+        else headingRef.current?.focus({ preventScroll: true })
+      }
+    }
+  }, [chooser])
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
   const mounted = useRef(false)
@@ -45,11 +60,35 @@ export function SavedWorkTabsPanel({
   const candidates = collectSavedWorkTabs(tabs).filter((target) =>
     resolveClosedSavedTab(target, sessions),
   )
-  if (!announcement && candidates.length === 0 && saved.status !== "invalid" && !saved.tabs.length)
+  if (
+    !chooser &&
+    !announcement &&
+    candidates.length === 0 &&
+    saved.status !== "invalid" &&
+    !saved.tabs.length
+  )
     return null
 
+  function openChooser() {
+    if (chooser || launchDisabled || savingRef.current || candidates.length < 2) return
+    const revision = readSavedWorkTabsRevision()
+    if (revision === undefined) {
+      setAnnouncement({ error: true, text: t(lang, "savedWorkTabsSaveFailed") })
+      return
+    }
+    setChooser({ revision })
+  }
+
+  function closeChooser() {
+    restoreChooseFocus.current =
+      document.activeElement === document.body ||
+      !!document.activeElement?.closest(".saved-work-chooser")
+    setChooser(null)
+  }
+
   async function save() {
-    if (launchDisabled || savingRef.current || candidates.length > SAVED_WORK_TABS_LIMIT) return
+    if (chooser || launchDisabled || savingRef.current || candidates.length > SAVED_WORK_TABS_LIMIT)
+      return
     savingRef.current = true
     setSaving(true)
     setAnnouncement(null)
@@ -75,7 +114,7 @@ export function SavedWorkTabsPanel({
   }
 
   function clear() {
-    if (savingRef.current) return
+    if (chooser || savingRef.current) return
     const result = clearSavedWorkTabs()
     if (result === "cleared") headingRef.current?.focus({ preventScroll: true })
     setSaved(readSavedWorkTabs())
@@ -86,7 +125,7 @@ export function SavedWorkTabsPanel({
   }
 
   function remove(target: SavedWorkTab, button: HTMLButtonElement) {
-    if (savingRef.current) return
+    if (chooser || savingRef.current) return
     const result = removeSavedWorkTab(target)
     if ((result === "removed" || result === "stale") && document.activeElement === button) {
       headingRef.current?.focus({ preventScroll: true })
@@ -117,13 +156,17 @@ export function SavedWorkTabsPanel({
         </h2>
       </div>
       <p>{t(lang, "savedWorkTabsDescription")}</p>
-      <div className="saved-work-tabs-actions">
+      <div
+        className="saved-work-tabs-actions"
+        key={chooser ? "actions:choosing" : "actions:ordinary"}
+      >
         {candidates.length > 0 && (
           <button
             className="button secondary"
             disabled={
               launchDisabled ||
               saving ||
+              !!chooser ||
               saved.status !== "ready" ||
               candidates.length > SAVED_WORK_TABS_LIMIT
             }
@@ -136,8 +179,28 @@ export function SavedWorkTabsPanel({
             )}
           </button>
         )}
+        {candidates.length > 1 && (
+          <button
+            ref={chooseRef}
+            className="button secondary saved-work-tabs-choose"
+            aria-haspopup="dialog"
+            disabled={launchDisabled || saving || !!chooser || saved.status !== "ready"}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && event.repeat) event.preventDefault()
+            }}
+            onClick={openChooser}
+            type="button"
+          >
+            {t(lang, "savedWorkTabsChoose")}
+          </button>
+        )}
         {(saved.tabs.length > 0 || saved.status === "invalid") && (
-          <button className="button secondary" disabled={saving} onClick={clear} type="button">
+          <button
+            className="button secondary"
+            disabled={saving || !!chooser}
+            onClick={clear}
+            type="button"
+          >
             {t(lang, "savedWorkTabsClear")}
           </button>
         )}
@@ -152,7 +215,10 @@ export function SavedWorkTabsPanel({
       )}
       {announcement && <p role={announcement.error ? "alert" : "status"}>{announcement.text}</p>}
       {saved.tabs.length > 0 && (
-        <ol className="recent-list saved-work-tabs-list">
+        <ol
+          className="recent-list saved-work-tabs-list"
+          key={chooser ? "list:choosing" : "list:ordinary"}
+        >
           {saved.tabs.map((target, index) => {
             const session = resolveClosedSavedTab(target, sessions)
             const title = session?.title ?? t(lang, "savedWorkTabsMissing")
@@ -166,7 +232,9 @@ export function SavedWorkTabsPanel({
                 <button
                   aria-label={session ? `${label}: ${title} · ${target.cwd}` : undefined}
                   className="button secondary saved-work-tabs-resume"
-                  disabled={!session || launchDisabled || saving || action.kind === "blocked"}
+                  disabled={
+                    !session || launchDisabled || saving || !!chooser || action.kind === "blocked"
+                  }
                   onClick={() => onResume(target)}
                   type="button"
                 >
@@ -187,7 +255,7 @@ export function SavedWorkTabsPanel({
                 <button
                   aria-label={`${t(lang, "savedWorkTabRemove")}: ${title}${session ? ` · ${target.cwd}` : ` (${index + 1})`}`}
                   className="button secondary saved-work-tabs-remove"
-                  disabled={saving}
+                  disabled={saving || !!chooser}
                   onClick={(event) => remove(target, event.currentTarget)}
                   title={t(lang, "savedWorkTabRemove")}
                   type="button"
@@ -198,6 +266,22 @@ export function SavedWorkTabsPanel({
             )
           })}
         </ol>
+      )}
+      {chooser && (
+        <SavedWorkTabsChooser
+          lang={lang}
+          candidates={candidates}
+          tabs={tabs}
+          sessions={sessions}
+          disabled={launchDisabled}
+          revision={chooser.revision}
+          onClose={closeChooser}
+          onSaved={() => {
+            setSaved(readSavedWorkTabs())
+            setAnnouncement({ error: false, text: t(lang, "savedWorkTabsSaved") })
+            closeChooser()
+          }}
+        />
       )}
     </section>
   )
