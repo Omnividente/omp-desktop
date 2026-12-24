@@ -4025,6 +4025,83 @@ describe("App lifecycle serialization", () => {
       expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
     })
 
+    it.each(["ordinary", "title whitespace", "folder whitespace", "path whitespace"] as const)(
+      "distinguishes saved histories in the %s case before opening or removing one",
+      async (variant) => {
+        const projects = workspacePayload("Alpha", "Beta")
+        const [alpha, beta] = projects.sessions
+        alpha.title = "Monthly review"
+        alpha.filePath = "C:/fixture/sessions/Working Draft.jsonl"
+        if (variant === "folder whitespace") alpha.cwd = "C:/fixture/Alpha project"
+        const twin = {
+          ...alpha,
+          id: "another-id",
+          title: variant === "title whitespace" ? "Monthly  review" : alpha.title,
+          cwd: variant === "folder whitespace" ? "C:/fixture/Alpha  project" : alpha.cwd,
+          filePath:
+            variant === "path whitespace"
+              ? "C:/fixture/sessions/Working  Draft.jsonl"
+              : "C:/fixture/sessions/Second.jsonl",
+        }
+        const other = { ...beta, title: alpha.title }
+        const missing = { ...alpha, filePath: `${alpha.filePath}.hidden.jsonl` }
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...projects, sessions: [twin, other, alpha] })
+        expect(
+          saveWorkTabs([alpha, twin, other, missing].map((s) => ({ ...s, fileStamp: alphaStamp }))),
+        ).toBe("saved")
+        await act(async () => root.render(<App />))
+        const [a, b, separate, hidden] = rows()
+        const removeButton = (row: HTMLButtonElement) =>
+          row.parentElement!.querySelector<HTMLButtonElement>(".saved-work-tabs-remove")!
+        for (const [row, session, position] of [
+          [a, alpha, 1],
+          [b, twin, 2],
+        ] as const) {
+          const order = `В списке: ${position}`
+          expect(row.textContent).toContain(order)
+          expect(row.getAttribute("aria-label")).toContain(order)
+          expect(removeButton(row).getAttribute("aria-label")).toContain(order)
+          expect(row.textContent).toContain(session.filePath)
+          expect(row.getAttribute("aria-label")).toContain(session.filePath)
+          expect(removeButton(row).getAttribute("aria-label")).toContain(session.filePath)
+        }
+        expect(separate.textContent).not.toContain(other.filePath)
+        expect(hidden.disabled).toBe(true)
+        expect(hidden.parentElement!.outerHTML).not.toContain(missing.filePath)
+        expect(hidden.parentElement!.outerHTML).not.toContain(missing.cwd)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        expect(api.captureSavedWorkTabStamps).not.toHaveBeenCalled()
+        await act(async () => {
+          removeButton(a).focus()
+          removeButton(a).click()
+        })
+        expect(document.activeElement).toBe(element(`${panel} h2`))
+        const [remaining] = rows()
+        expect(remaining.textContent).toBe(twin.title + twin.cwd)
+        expect(remaining.getAttribute("aria-label")).not.toContain(twin.filePath)
+        expect(removeButton(remaining).getAttribute("aria-label")).not.toContain(twin.filePath)
+        expect(readSavedWorkTabs().tabs.map((s) => s.filePath)).toEqual([
+          twin.filePath,
+          other.filePath,
+          missing.filePath,
+        ])
+        expect(api.deleteSession).not.toHaveBeenCalled()
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        await act(async () => remaining.click())
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          twin.cwd,
+          twin.filePath,
+          120,
+          36,
+          null,
+          false,
+          null,
+          undefined,
+          { id: twin.id, cwd: twin.cwd, createdAt: twin.createdAt, fileStamp: alphaStamp },
+        )
+      },
+    )
+
     it("removes one unavailable saved tab and retains the other after remount", async () => {
       const projects = workspacePayload("Alpha", "Beta")
       const [alpha, beta] = projects.sessions
