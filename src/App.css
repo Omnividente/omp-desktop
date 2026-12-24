@@ -4547,6 +4547,17 @@ label.project-dialogue-workspace {
   width: 0;
 }
 
+.session-model-provider {
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
+  padding-inline: 8px;
+  color: var(--chrome-text-soft, #b8c2b4);
+  font-size: 0.625rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
 .session-model-search-panel {
   position: absolute;
   z-index: 20;

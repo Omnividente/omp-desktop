@@ -1558,6 +1558,245 @@ describe("App lifecycle serialization", () => {
       await act(async () => root.render(<App />))
       await act(async () => element(".new-session-button").click())
     }
+    it("only displays a provider after model evidence across effort receipts, changes and restart", async () => {
+      const other = "other/Actual"
+      const fixture = catalog()
+      fixture.models[1] = {
+        ...fixture.models[1],
+        provider: "other",
+        selector: other,
+        name: fixture.models[0].name,
+      }
+      vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+      vi.mocked(api.startTerminal).mockResolvedValue({ ...launch, scopedSelection: false })
+      await start()
+      await emit("pty-session", {
+        ...binding,
+        selectorBinding: undefined,
+        session: { ...binding.session, model: null, thinkingLevel: null },
+      })
+      const badge = () => container.querySelector(".session-model-provider")?.textContent
+      const scheduler = runtimeScheduler()
+      const report = async (patch: Partial<PtyRuntimeEvent>) => {
+        await act(async () => {
+          runtimeInput()({ activity: null, toolApprovalScope: 2, ...patch })
+          scheduler.flush()
+        })
+      }
+      const switchReceipt = (model: string, thinkingLevel: string, verifiedThrough: number) => {
+        vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+          terminalId: started.terminalId,
+          model,
+          modelRole: "default",
+          thinkingLevel,
+          configuredThinkingLevel: thinkingLevel,
+          sessionPath: session.filePath,
+          verifiedThrough,
+        })
+      }
+      expect(pair()).toEqual([initialModel, "medium"])
+      expect(badge()).toBeUndefined()
+      await report({
+        kind: "thinkingLevelChange",
+        thinkingLevel: "high",
+        configuredThinkingLevel: "high",
+        selectorThrough: 110,
+      })
+      expect(pair()).toEqual([initialModel, "high"])
+      expect(badge()).toBeUndefined()
+      switchReceipt(initialModel, "low", 125)
+      await choose(effort(), "low")
+      expect(pair()).toEqual([initialModel, "low"])
+      expect(badge()).toBeUndefined()
+      await report({
+        kind: "modelChange",
+        model: other,
+        modelRole: "default",
+        selectorThrough: 135,
+      })
+      expect(badge()).toBe("other")
+      await report({
+        kind: "thinkingLevelChange",
+        thinkingLevel: "medium",
+        configuredThinkingLevel: "medium",
+        selectorThrough: 145,
+      })
+      expect(badge()).toBe("other")
+      switchReceipt(initialModel, "medium", 160)
+      await choose(model(), initialModel)
+      expect(badge()).toBe("provider")
+      switchReceipt(initialModel, "high", 170)
+      await choose(effort(), "high")
+      expect(badge()).toBe("provider")
+      expect(
+        vi.mocked(api.switchTerminal).mock.calls.map((call) => [call[1], call[2], call[4]]),
+      ).toEqual([
+        [initialModel, "low", initialModel],
+        [initialModel, "medium", other],
+        [initialModel, "high", initialModel],
+      ])
+      const replacement = { ...launch, terminalId: "replacement-terminal", toolApprovalScope: 3 }
+      vi.mocked(api.setTerminalPrimaryProviderPin).mockResolvedValueOnce(replacement)
+      await act(async () => element(".primary-provider-pin").click())
+      expect(badge()).toBeUndefined()
+      await report({
+        terminalId: replacement.terminalId,
+        toolApprovalScope: 3,
+        kind: "thinkingLevelChange",
+        thinkingLevel: "medium",
+        configuredThinkingLevel: "medium",
+        selectorThrough: 180,
+      })
+      expect(badge()).toBeUndefined()
+      await report({
+        terminalId: replacement.terminalId,
+        toolApprovalScope: 3,
+        kind: "modelChange",
+        model: other,
+        modelRole: "default",
+        selectorThrough: 190,
+      })
+      expect(badge()).toBe("other")
+      expect(model().title).toContain(other)
+      expect(api.startTerminal).toHaveBeenCalledTimes(1)
+      expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledTimes(1)
+      expect(api.switchTerminal).toHaveBeenCalledTimes(3)
+      expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ["snapshot-only", "other", "high"],
+      ["effort-only", "other", "low"],
+      ["stale-rejected", "other", "low"],
+      ["null-model-change", undefined, "low"],
+      ["new-generation", undefined, "medium"],
+      ["fallback", undefined, ""],
+      ["new-model", "provider", "low"],
+      ["invalidated", undefined, null],
+      ["handoff", undefined, null],
+    ] as const)(
+      "keeps only genuine prepublication model proof (%s)",
+      async (kind, provider, level) => {
+        const other = "other/Actual"
+        const fixture = catalog()
+        fixture.models[1] = {
+          ...fixture.models[1],
+          provider: "other",
+          selector: other,
+          name: fixture.models[0].name,
+        }
+        vi.mocked(api.loadOmpConfig).mockResolvedValue(fixture)
+        const pending = deferred<TerminalStarted>()
+        vi.mocked(api.startTerminal).mockReturnValueOnce(pending.promise)
+        await start()
+        expect(container.querySelector(".session-model-select")).toBeNull()
+        await emit("pty-session", binding)
+        await emit("pty-selection", { ...observation, state: { ...selected, model: other } })
+        const scheduler = runtimeScheduler()
+        const report = async (patch: Partial<PtyRuntimeEvent>) => {
+          await act(async () => {
+            runtimeInput()({ activity: null, toolApprovalScope: 2, ...patch })
+            scheduler.flush()
+          })
+        }
+        if (kind === "stale-rejected") {
+          await report({ kind: "modelChange", model: initialModel, selectorThrough: 105 })
+          await report({
+            kind: "modelChange",
+            model: initialModel,
+            selectorThrough: 200,
+            toolApprovalScope: 1,
+          })
+        }
+        if (
+          kind === "null-model-change" ||
+          kind === "fallback" ||
+          kind === "invalidated" ||
+          kind === "handoff"
+        ) {
+          await report({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+            selectorThrough: 112,
+          })
+        }
+        if (kind === "null-model-change") {
+          await report({ kind: "modelChange", model: null, selectorThrough: 115 })
+        }
+        if (kind === "fallback") {
+          await report({ kind: "retryFallbackApplied", model: initialModel, selectorThrough: 115 })
+        }
+        if (kind === "new-model") {
+          await report({
+            kind: "modelChange",
+            model: initialModel,
+            modelRole: "default",
+            selectorThrough: 115,
+          })
+        }
+        if (kind === "invalidated") {
+          await emit("pty-selection", {
+            kind: "invalidated",
+            terminalId: started.terminalId,
+            scope: 2,
+          })
+        }
+        if (kind === "handoff") {
+          await emit("pty-session", {
+            ...binding,
+            selectorBinding: "handoff",
+            toolApprovalScope: 3,
+            session: { ...binding.session, id: "different-session", filePath: "new-scope.jsonl" },
+          })
+          await report({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+            selectorThrough: 120,
+            toolApprovalScope: 3,
+          })
+        }
+        if (kind === "new-generation") {
+          await report({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+            selectorThrough: 90,
+            selectorGeneration: 1,
+          })
+        } else if (kind !== "snapshot-only") {
+          await report({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+            selectorThrough: 120,
+          })
+          await report({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "low",
+            configuredThinkingLevel: "low",
+            selectorThrough: 130,
+          })
+        }
+        await act(async () => pending.resolve(launch))
+        const badge = container.querySelector(".session-model-provider")
+        expect(badge?.textContent).toBe(provider)
+        if (level !== null) expect(effort().value).toBe(level)
+        if (provider) {
+          const selector = provider === "other" ? other : initialModel
+          expect(model().value).toBe(selector)
+          expect(model().title).toContain(selector)
+        } else {
+          expect(model().title).not.toContain(other)
+          expect(model().title).not.toContain(initialModel)
+        }
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+      },
+    )
+
     describe("one-time workspace launch plan", () => {
       const action = () => element<HTMLButtonElement>(".workspace-one-time-launch")
       const dialog = () => element<HTMLElement>(".one-time-launch-dialog .project-preset-form")
