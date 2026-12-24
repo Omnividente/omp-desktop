@@ -1,0 +1,235 @@
+# Private, non-executable template. GitHub only discovers .yml/.yaml.
+# A separately reviewed activation may rename this to native-project-file-result-edits-r2-once.yml.
+name: One-shot project file result recorded edits in native desktop views
+on:
+  push:
+    branches: [dot/proof-project-file-result-edits-r2-native]
+    paths: ['.github/workflows/native-project-file-result-edits-r2-once.yml']
+permissions:
+  contents: read
+jobs:
+  settings:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-project-file-result-edits-r2-native' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '74ae28b0be4a74102eac5d783f679088397741cc' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_BRANCH: dot/proof-project-file-result-edits-r2-native
+      SOURCE_SHA: 74ae28b0be4a74102eac5d783f679088397741cc
+      SCENARIO: ProjectFileEdits
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the reviewed single-parent transition and exact PR source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor="$SOURCE_SHA"
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = d0a18828925241de719b270c63895bffa243e233
+          # On activation the unarmed template is renamed, never duplicated.
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/edits-cap.mjs' $'A\t.github/scripts/native-smoke/edits-receipt.mjs' $'A\t.github/scripts/native-smoke/edits.mjs' $'A\t.github/scripts/native-smoke/edits.test.mjs' $'M\t.github/scripts/native-smoke/host.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/workflows/native-project-file-result-edits-r2-once.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact activation workflow blob/tree out of band.
+          sha256sum --strict -c <<'STEERING_SHA256'
+          a4533ee49531f94a7e086a71a4b671d7f2714ea91f90cdb4d28cc980b427dd54  .github/scripts/native-smoke/edits-cap.mjs
+          07a9f4ebd4f2ce1c4b48de0655e556b89b30583a992d479b4441c6f801e90419  .github/scripts/native-smoke/edits-receipt.mjs
+          7b9a2cb125d8598a98575ebee6368a50d0f4c6f04b50fbf9d332f159a6527edb  .github/scripts/native-smoke/edits.mjs
+          74610f54a0029fdac00401799144e3e5df8bfbaca230a5a7d75b06306dc4cd9b  .github/scripts/native-smoke/edits.test.mjs
+          a007829770ef163b81e9c229ba73c07b67b65862431e4b565ab41006b714308a  .github/scripts/native-smoke/host.mjs
+          2c68a8c6fd6185755867c4883648b3413398e7c224c97fa306b182ff962c55f9  .github/scripts/native-smoke/receiver.rs
+          0b3ef1612fc46523d6d326d9004d761d9f4d5b53b5b3cb8693f9f4e7936e0c9b  .github/scripts/native-smoke/run.mjs
+          STEERING_SHA256
+          test "$(git cat-file -p "$anchor" | grep '^parent ')" = "parent 149516b4d8f1c6523c83f5f4fb5f3d0957a6c125"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/pull/599/head
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = 149516b4d8f1c6523c83f5f4fb5f3d0957a6c125
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = d0a18828925241de719b270c63895bffa243e233
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool x11-xserver-utils dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop and inert test receiver without bundles
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          # Product UI and backend source are stock. For this single test binary only,
+          # remove every opener permission BEFORE compiling; even a fallback IPC
+          # transport cannot start a real explorer. Never replace a user's binary.
+          node ../.github/scripts/native-smoke/edits-cap.mjs
+          test "$(git diff --name-only)" = src-tauri/capabilities/default.json
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          cd ..
+          node --test .github/scripts/native-smoke/edits.test.mjs
+      - name: Native Windows witness with a pinned WebView2 runtime and effective outbound block
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:GITHUB_REPOSITORY -cne 'Omnividente/omp-desktop' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/proof-project-file-result-edits-r2-native' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+            throw 'not the disposable Windows witness job'
+          }
+          # Use a private copy of the runner's installed Microsoft WebView2 files, never
+          # change the installed runtime, default firewall policy, or any user's profile.
+          $homePath=Join-Path "${env:ProgramFiles(x86)}" 'Microsoft\EdgeWebView\Application'
+          $source=Get-ChildItem -LiteralPath $homePath -Directory | Where-Object {
+            $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'msedgewebview2.exe') -PathType Leaf)
+          } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$source -or $source.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+              @(Get-ChildItem -LiteralPath $source.FullName -Recurse -Force -Attributes ReparsePoint).Count) {
+            throw 'no plain installed WebView2 directory'
+          }
+          $original=Join-Path $source.FullName 'msedgewebview2.exe'
+          $sig=Get-AuthenticodeSignature -LiteralPath $original
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+            throw 'unqualified Microsoft WebView2 executable'
+          }
+          $token=[guid]::NewGuid().ToString('N')
+          $runtime=Join-Path $env:RUNNER_TEMP "omp593-wv2-$token"
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          Copy-Item -LiteralPath @(Get-ChildItem -LiteralPath $source.FullName -Force | ForEach-Object FullName) -Destination $runtime -Recurse -Force
+          $browser=(Resolve-Path -LiteralPath (Join-Path $runtime 'msedgewebview2.exe')).Path
+          if ((Get-FileHash -LiteralPath $browser).Hash -cne (Get-FileHash -LiteralPath $original).Hash) {
+            throw 'WebView2 copy mismatch'
+          }
+          # Microsoft's Fixed Version AppContainer ACLs, on the newly created runtime
+          # directory only. These are read/execute grants, not sandbox or policy changes.
+          & "$env:SystemRoot\System32\icacls.exe" $runtime '/grant' '*S-1-15-2-2:(OI)(CI)(RX)' '*S-1-15-2-1:(OI)(CI)(RX)' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'sealed runtime ACL setup failed' }
+          $programs=@((Resolve-Path -LiteralPath 'product/src-tauri/target/debug/omp-desktop.exe').Path,
+            (Resolve-Path -LiteralPath "$env:RUNNER_TEMP/receiver.exe").Path) +
+            @(Get-ChildItem -LiteralPath $runtime -Recurse -File -Filter '*.exe' | ForEach-Object FullName)
+          if ($browser -notin $programs -or @($programs | Sort-Object -Unique).Count -ne $programs.Count) {
+            throw 'ambiguous executable scope'
+          }
+          $remote=@('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          function Normalize-IpRange([string]$value) {
+            $ends=@($value -split '-', 2)
+            if ($ends.Count -ne 2) { throw 'non-range firewall address' }
+            return (($ends | ForEach-Object { [IPAddress]::Parse($_).ToString() }) -join '-')
+          }
+          function Is-Any($value) { return @( $value ).Count -eq 1 -and [string]$value -eq 'Any' }
+          $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ((($profiles.Name | Sort-Object) -join ',') -ne 'Domain,Private,Public' -or
+              @($profiles | Where-Object {
+                $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' -or
+                @($_.DisabledInterfaceAliases | Where-Object { $_ -and $_ -notin @('None','NotConfigured') }).Count
+              }).Count) { throw 'unsuitable effective firewall profiles' }
+          $override=@(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Action Allow -Direction Outbound |
+            Get-NetFirewallSecurityFilter | Where-Object OverrideBlockRules -eq 'True')
+          if ($override.Count) { throw 'active outbound policy can override a block' }
+          $created=[System.Collections.Generic.List[string]]::new()
+          # Deliberately retain case-scoped block rules until the hosted VM is destroyed,
+          # on success, failure and cancellation. An orphan may outlive taskkill/Node.
+          # Removing a rule based on a parent exit or a process snapshot would race it.
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $id="OMP593-$env:GITHUB_RUN_ID-$token-$i"
+            $created.Add($id)
+            New-NetFirewallRule -Name $id -DisplayName $id -Direction Outbound -Program $programs[$i] `
+              -Action Block -Profile Any -Enabled True -Protocol Any -LocalAddress Any -RemoteAddress $remote | Out-Null
+          }
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $rules=@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $created[$i])
+            if ($rules.Count -ne 1) { throw 'ambiguous effective rule' }
+            $rule=$rules[0]
+            $app=$rule | Get-NetFirewallApplicationFilter
+            $addr=$rule | Get-NetFirewallAddressFilter
+            $port=$rule | Get-NetFirewallPortFilter
+            $iface=$rule | Get-NetFirewallInterfaceFilter
+            $net=$rule | Get-NetFirewallInterfaceTypeFilter
+            $service=$rule | Get-NetFirewallServiceFilter
+            $got=@($addr.RemoteAddress | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            $want=@($remote | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or
+                $rule.Profile -ne 'Any' -or $app.Program -ine $programs[$i] -or !(Is-Any $addr.LocalAddress) -or
+                $got.Count -ne $want.Count -or ($got -join '|') -cne ($want -join '|') -or
+                !(Is-Any $port.Protocol) -or !(Is-Any $port.LocalPort) -or !(Is-Any $port.RemotePort) -or
+                !(Is-Any $iface.InterfaceAlias) -or !(Is-Any $net.InterfaceType) -or !(Is-Any $service.Service)) {
+              throw 'incorrect effective firewall scope'
+            }
+          }
+          # The Node host uses only this runtime folder, then verifies the executable
+          # path of the actual descendant that owns the loopback CDP listener.
+          $env:NATIVE_593_WV2=$browser
+          & node .github/scripts/native-smoke/run.mjs --edits
+          if ($LASTEXITCODE -ne 0) { throw 'native Windows witness failed' }
+      - name: Native Linux witness in an isolated synthetic profile
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          umask 077
+          # Dedicated loopback-only netns; then drop back to the original hosted runner UID/GID.
+          # Do not expose build or GitHub credentials to Xvfb, the app or the receiver.
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            SOURCE_BRANCH="$SOURCE_BRANCH" SOURCE_SHA="$SOURCE_SHA" SCENARIO="$SCENARIO" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            # Establish autorepeat only on this private Xvfb display. The proof
+            # still requires actual trusted repeat keydown events in the WebView.
+            xset r on
+            xset r rate 250 20
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/run.mjs --edits
+          '
+      - name: Admit data-only receipt from this exact run
+        id: safe_receipt
+        if: always()
+        shell: bash
+        run: node .github/scripts/native-smoke/edits-receipt.mjs
+      - name: Retain only the newly staged bounded result
+        if: always() && steps.safe_receipt.outputs.safe == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: project-file-edits-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-staged/result.json
+            ${{ runner.temp }}/native-staged/steps.json
+          if-no-files-found: error
+          retention-days: 7
