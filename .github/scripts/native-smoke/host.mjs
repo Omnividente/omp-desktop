@@ -4,10 +4,11 @@ import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile, readdir, readlink, realpath } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export const windows = process.platform === 'win32'
+export function bashAxSelector615(selector){return /^\.transcript-panel article\[data-virtual-index="1"\]\[data-role="bashExecution"\] \.markdown-copy-button\[aria-label="Copy output"\]$/.test(selector)}
 
 export function requireThat(condition, code) {
   if (!condition) throw new Error(code)
@@ -48,8 +49,10 @@ async function request(url, method = 'GET', body) {
 }
 
 // Only a successful query with zero listeners may retry. Never log shell output.
-export function probeWindowsListener(pid, port, shell = ps) {
+export function probeWindowsListener(pid, port, shell = ps, expectedExecutable) {
   requireThat(Number.isSafeInteger(pid) && pid > 0 && Number.isInteger(port) && port > 0 && port <= 65535, 'webview-probe-input')
+  const bindPath = expectedExecutable === undefined ? '' :
+    `if ($p.ExecutablePath -ine ${windowsExecutableLiteral(expectedExecutable)}) { return 'webview-browser-path' }`
   let verdict
   try {
     verdict = shell(`
@@ -62,6 +65,7 @@ export function probeWindowsListener(pid, port, shell = ps) {
           $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$r.OwningProcess)
           if (!$p) { return 'webview-browser-missing' }
           if ($p.Name -ine 'msedgewebview2.exe') { return 'webview-browser-name' }
+          ${bindPath}
           for ($i=0; $p -and $p.ProcessId -ne ${pid} -and $i -lt 12; $i++) {
             $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.ParentProcessId)
           }
@@ -77,9 +81,15 @@ export function probeWindowsListener(pid, port, shell = ps) {
   }
   if (verdict === 'owned') return true
   if (verdict === 'pending') return false
-  if (['webview-listener-address', 'webview-browser-missing', 'webview-browser-name',
+  if (['webview-listener-address', 'webview-browser-missing', 'webview-browser-name', 'webview-browser-path',
     'webview-listener-ancestry', 'webview-probe-query'].includes(verdict)) throw new Error(verdict)
   throw new Error('webview-probe-result')
+}
+
+function windowsExecutableLiteral(path) {
+  requireThat(typeof path === 'string' && win32.isAbsolute(path) &&
+    win32.basename(path).toLowerCase() === 'msedgewebview2.exe' && !/[\r\n\0]/.test(path), 'webview-probe-input')
+  return "'" + path.replaceAll("'", "''") + "'"
 }
 
 // A failed taskkill must not replace the attach diagnosis with its command line.
@@ -88,10 +98,10 @@ export async function failWindowsAttach(error, stop) {
   throw error
 }
 
-async function attachWindows(app, port, base, stop) {
+async function attachWindows(app, port, base, stop, expectedExecutable) {
   await until('webview-listener', () => {
     requireThat(app.exitCode === null, 'desktop-exit')
-    return probeWindowsListener(app.pid, port)
+    return probeWindowsListener(app.pid, port, ps, expectedExecutable)
   }, 45000)
   const page = await until('webview-page', async () => {
     const targets = (await request(base + '/json/list')).filter(t => t.type === 'page' &&
@@ -120,7 +130,7 @@ async function attachWindows(app, port, base, stop) {
         }, { signal: controller.signal })
         socket.send(JSON.stringify({ id: sequence, method, params }))
       })
-      requireThat(!reply.error, 'cdp-command')
+      if (reply.error) throw Object.assign(new Error('cdp-command'), { proofCdpMethod: method })
       return reply.result
     } finally {
       clearTimeout(timer)
@@ -136,6 +146,27 @@ async function attachWindows(app, port, base, stop) {
   requireThat(version, 'webview-version')
   return {
     pid: app.pid, engine: 'WebView2', version, evaluate,
+    async axName(selector){
+      requireThat(bashAxSelector615(selector),'ax-selector')
+      const root=(await send('DOM.getDocument',{depth:0})).root
+      const {nodeId}=await send('DOM.querySelector',{nodeId:root.nodeId,selector})
+      requireThat(Number.isSafeInteger(nodeId)&&nodeId>0,'ax-node')
+      const node=(await send('DOM.describeNode',{nodeId})).node
+      const rows=(await send('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false})).nodes
+      const matches=rows.filter(v=>v.backendDOMNodeId===node.backendNodeId)
+      requireThat(matches.length===1&&!matches[0].ignored&&typeof matches[0].name?.value==='string','ax-node')
+      return {role:matches[0].role?.value,name:matches[0].name.value}
+    },
+    async halfKey(key,down){
+      const spec={End:[35,'End'],Enter:[13,'Enter'],Space:[32,' ']}[key];requireThat(spec&&typeof down==='boolean','unsupported-key')
+      await send('Input.dispatchKeyEvent',{type:down?'keyDown':'keyUp',key:spec[1],code:key,windowsVirtualKeyCode:spec[0],nativeVirtualKeyCode:spec[0],
+        ...(down && {text:key==='Enter'?'\r':key==='Space'?' ':''})})
+    },
+    async halfPointer(point,down){
+      requireThat(Number.isInteger(point?.x)&&Number.isInteger(point.y)&&typeof down==='boolean','click-target')
+      if(down)await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point})
+      await send('Input.dispatchMouseEvent',{type:down?'mousePressed':'mouseReleased',...point,button:'left',buttons:down?1:0,clickCount:1})
+    },
     async click(selector) {
       const point = await until('click-target', () => evaluate(`(() => {
         const el = document.querySelector(${JSON.stringify(selector)})
@@ -150,12 +181,12 @@ async function attachWindows(app, port, base, stop) {
     text: text => send('Input.insertText', { text }),
     async key(chord) {
       const key = chord === 'Control+Shift+F6' ? 'F6' : chord
-      const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
+      const vk = { Enter: 13, Escape: 27, Tab: 9, Space: 32, F6: 117 }[key]
       requireThat(vk, 'unsupported-key')
       for (const type of ['keyDown', 'keyUp']) {
-        await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: vk,
+        await send('Input.dispatchKeyEvent', { type, key:key==='Space'?' ':key, code:key, windowsVirtualKeyCode: vk,
           nativeVirtualKeyCode: vk, modifiers: key === 'F6' ? 10 : 0,
-          text: type === 'keyDown' && key === 'Enter' ? '\r' : '' })
+          text: type === 'keyDown' && key === 'Enter' ? '\r' : type === 'keyDown' && key === 'Space' ? ' ' : '' })
       }
     },
     resize(width, height) {
@@ -207,6 +238,27 @@ async function attachLinux(driver, port, base, exe, stop) {
   }
   return {
     pid, engine: 'WebKitGTK', version: command('dpkg-query', ['-W', '-f=${Version}', 'libwebkit2gtk-4.1-0']), evaluate,
+    async axName(selector){
+      requireThat(bashAxSelector615(selector),'ax-selector')
+      const uri=endpoint+await element('document.querySelector('+JSON.stringify(selector)+')')
+      const probe=async suffix=>{
+        const reply=await fetch(uri+suffix,{redirect:'error',signal:AbortSignal.timeout(10000)})
+        const value=(await reply.json()).value
+        if(!reply.ok&&['unknown command','unsupported operation'].includes(value?.error))return null
+        requireThat(reply.ok&&typeof value==='string','ax-driver');return value
+      }
+      const role=await probe('/computedrole');if(role===null)return {unsupported:true}
+      const name=await probe('/computedlabel');return name===null?{unsupported:true}:{role,name}
+    },
+    async halfKey(key,down){
+      const value={End:'\uE010',Enter:'\uE007',Space:'\uE00D'}[key];requireThat(value&&typeof down==='boolean'&&x('getwindowfocus')===window,'gtk-foreground')
+      await post('/actions',{actions:[{type:'key',id:'waiting-keys',actions:[{type:down?'keyDown':'keyUp',value}]}]})
+    },
+    async halfPointer(point,down){
+      requireThat(Number.isInteger(point?.x)&&Number.isInteger(point.y)&&typeof down==='boolean'&&x('getwindowfocus')===window,'gtk-foreground')
+      await post('/actions',{actions:[{type:'pointer',id:'waiting-mouse',parameters:{pointerType:'mouse'},actions:[
+        ...(down?[{type:'pointerMove',duration:0,origin:'viewport',...point}]:[]),{type:down?'pointerDown':'pointerUp',button:0}]}]})
+    },
     click: async selector => post(await element(`document.querySelector(${JSON.stringify(selector)})`) + '/click', {}),
     text: async text => {
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
@@ -215,7 +267,7 @@ async function attachLinux(driver, port, base, exe, stop) {
       else await post(await element('document.activeElement') + '/value', { text })
     },
     key(key) {
-      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
+      const chord = { Enter: 'Return', Escape: 'Escape', Tab:'Tab', Space:'space', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
       requireThat(chord, 'unsupported-key')
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       x('key', chord)
@@ -234,37 +286,49 @@ async function attachLinux(driver, port, base, exe, stop) {
   }
 }
 
-export async function launch(root, env, exe) {
+export async function launch(root, env, exe, expectedExecutable) {
+  if (expectedExecutable !== undefined) {
+    requireThat(windows && await realpath(expectedExecutable) === expectedExecutable, 'webview-probe-input')
+    windowsExecutableLiteral(expectedExecutable)
+  }
   const port = await freePort()
   const base = `http://127.0.0.1:${port}`
   const child = spawn(windows ? exe : '/usr/bin/WebKitWebDriver', windows ? [] : ['--host=127.0.0.1', `--port=${port}`], {
     cwd: root, stdio: 'ignore', detached: !windows,
     env: windows ? { ...env, WEBVIEW2_USER_DATA_FOLDER: join(root, 'wv-data'),
+      ...(expectedExecutable !== undefined && { WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: dirname(expectedExecutable) }),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--disable-background-networking --disable-component-update --force-device-scale-factor=1 --remote-debugging-port=${port}`
     } : { ...env, TAURI_AUTOMATION: 'true', TAURI_WEBVIEW_AUTOMATION: 'true' },
   })
   await once(child, 'spawn')
   const stop = async () => {
+    let action='already-exited'
     try {
       await stop.disconnect?.()
     } finally {
       if (child.exitCode === null && child.signalCode === null) {
-        if (windows) command('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)])
+        if (windows && expectedExecutable !== undefined) {
+          // libuv signals the ORIGINAL CreateProcess handle, never a PID lookup.
+          // The outer exclusive Job verifies the whole owned group after this.
+          action=child.kill('SIGKILL')?'original-handle':'exit-confirmed'
+        } else if (windows) command('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)])
         else process.kill(-child.pid, 'SIGKILL')
       }
       await until('shutdown', () => child.exitCode !== null || child.signalCode !== null)
     }
+    return action
   }
   try {
-    const host = windows ? await attachWindows(child, port, base, stop) : await attachLinux(child, port, base, exe, stop)
-    return { ...host, async stop() {
-      await stop()
+    const host = windows ? await attachWindows(child, port, base, stop, expectedExecutable) : await attachLinux(child, port, base, exe, stop)
+    return { ...host, ...(expectedExecutable !== undefined && {proofPort:port}), async stop() {
+      const stopped=await stop()
       if (!windows) await until('desktop-shutdown', async () => {
         try { return await realpath(`/proc/${host.pid}/exe`) !== exe } catch (error) {
           if (error.code === 'ENOENT') return true
           throw error
         }
       })
+      return stopped
     } }
   } catch (error) {
     if (windows) return failWindowsAttach(error, stop)
