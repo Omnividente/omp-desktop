@@ -1,0 +1,50 @@
+// Test-only ACL: disposable detached build metadata, never an installed or release binary.
+import {readFile,readdir,writeFile,lstat} from 'node:fs/promises'
+import {createHash} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import {strict as a} from 'node:assert'
+const base='src-tauri/',dir=base+'capabilities/',cap=dir+'default.json',build=base+'build.rs'
+const apps=['bootstrap','load_omp_config','sample_resource_health','read_project_launch_declaration','read_project_git_checkout','desktop_update_status','check_omp_update','read_session_transcript']
+const core={'core:app:allow-version':'version','core:event:allow-listen':'listen','core:event:allow-unlisten':'unlisten','core:window:allow-set-progress-bar':'set_progress_bar','core:window:allow-is-focused':'is_focused'}
+const perm=cmd=>'allow-'+cmd.replaceAll('_','-'),permissions=[...apps.map(perm),...Object.keys(core)]
+const hash=b=>createHash('sha256').update(b).digest('hex')
+const git=args=>execFileSync('git',args,{encoding:'utf8'}).trim()
+const checked=async(p,d)=>{a.equal(hash(await readFile(p)),d);return p}
+const missing=async p=>{try{await lstat(p);a.fail('unexpected ACL input')}catch(e){if(e.code!=='ENOENT')throw e}}
+const buildText=`fn main() {
+    let manifest = tauri_build::AppManifest::new().commands(&[${apps.map(c=>'"'+c+'"').join(', ')}]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("witness ACL build");
+}
+`
+const capability={$schema:'../gen/schemas/desktop-schema.json',identifier:'default',description:'Isolated native UI witness only',windows:['main'],permissions}
+const capText=JSON.stringify(capability,null,2)+'\n'
+a.equal(git(['rev-parse','HEAD^{tree}']),'5fb8cc364d845d2ba8015b273636fdee071baa88')
+a.equal(process.env.TAURI_CONFIG,undefined);a.equal(process.env.REMOVE_UNUSED_COMMANDS,undefined)
+a.deepEqual(await readdir(dir),['default.json'])
+await checked(base+'Cargo.lock','874e9e7a5ab6d0ab3faa1aca65033e514dd77288702c9c8b6171b5f6d540241d')
+await checked(base+'tauri.conf.json','440a697f01d5db035babc94839aef870e943c67879e56407104e857ba3eb7234')
+await checked(base+'src/lib.rs','f20946dceeff9d294e23707b7b0d1f3ffdb404ff1bd0667db19d29db19ea1693')
+if(process.argv.length===2){
+ a.equal(git(['diff','--name-only']),'');a.equal(git(['status','--porcelain','--untracked-files=normal']),'')
+ await missing(base+'permissions');await missing(base+'gen/schemas/acl-manifests.json');await missing(base+'gen/schemas/capabilities.json')
+ await checked(build,'487059eaf8a947b80f20a9aacac038a5047b2ad69d2401b827376c67d6fe847f')
+ await checked(cap,'103d91e107f6e3cc78b90371e53f24743f33499a72d18f5f36f876454c60dc0d')
+ await writeFile(build,buildText);await writeFile(cap,capText)
+}else{
+ a.deepEqual(process.argv.slice(2),['--verify-built'])
+ a.deepEqual(git(['diff','--name-only']).split('\n'),[build,cap])
+ a.equal(await readFile(build,'utf8'),buildText);a.equal(await readFile(cap,'utf8'),capText)
+ const manifests=JSON.parse(await readFile(base+'gen/schemas/acl-manifests.json','utf8')),m=manifests['__app-acl__']
+ a.ok(m&&m.default_permission===null);a.deepEqual(m.permission_sets,{})
+ a.deepEqual(Object.keys(m.permissions).sort(),apps.flatMap(c=>[perm(c),perm(c).replace(/^allow-/,'deny-')]).sort())
+ for(const c of apps){a.deepEqual(m.permissions[perm(c)].commands,{allow:[c],deny:[]});a.deepEqual(m.permissions[perm(c).replace(/^allow-/,'deny-')].commands,{allow:[],deny:[c]})}
+ const caps=JSON.parse(await readFile(base+'gen/schemas/capabilities.json','utf8'))
+ a.deepEqual(Object.keys(caps),['default']);const x=caps.default
+ a.equal(x.identifier,'default');a.equal(x.local,true);a.deepEqual(x.windows,['main']);a.deepEqual(x.permissions,permissions)
+ a.ok(x.remote==null&&x.platforms==null&&(!x.webviews||x.webviews.length===0))
+ for(const [id,cmd] of Object.entries(core)){
+  const split=id.lastIndexOf(':'),m=manifests[id.slice(0,split)],p=m?.permissions?.[id.slice(split+1)]
+  a.deepEqual(p?.commands,{allow:[cmd],deny:[]})
+ }
+ console.log('Exact generated app and core ACL permission allowlist verified')
+}
