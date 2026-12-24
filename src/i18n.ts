@@ -42,6 +42,8 @@ export const UI_TEXT = {
     projectFileJournalMoreSessions: "Более старые сессии не проверялись.",
     projectFileJournalMoreMatches: "Показаны первые 24 совпадения. Уточните путь.",
     projectFileJournalNoMatches: "В проверенных записях совпадений нет.",
+    projectFileJournalEditsUnavailable:
+      "Правки недоступны. Если журнал изменился, повторите поиск.",
     projectPromptsTitle: "Шаблоны проекта",
     projectPromptsBrowse: "Посмотреть шаблоны",
     projectPromptsScope:
@@ -1539,6 +1541,7 @@ export const UI_TEXT = {
     projectFileJournalMoreSessions: "Older sessions were not checked.",
     projectFileJournalMoreMatches: "Showing the first 24 matches. Use a more specific path.",
     projectFileJournalNoMatches: "No matches in the records checked.",
+    projectFileJournalEditsUnavailable: "Edits unavailable. If the journal changed, search again.",
     projectPromptsTitle: "Project templates",
     projectPromptsBrowse: "Browse templates",
     projectPromptsScope:
@@ -3029,6 +3032,7 @@ export const UI_TEXT = {
     projectFileJournalMoreSessions: "未检查较早的会话。",
     projectFileJournalMoreMatches: "仅显示前 24 条结果，请输入更具体的路径。",
     projectFileJournalNoMatches: "已检查的记录中没有匹配项。",
+    projectFileJournalEditsUnavailable: "改动不可用。如果日志已更改，请重新搜索。",
     projectPromptsTitle: "项目模板",
     projectPromptsBrowse: "查看模板",
     projectPromptsScope: "仅显示 .omp/prompts 中 Markdown 文件的源文本。不展开参数，也不启动 OMP。",

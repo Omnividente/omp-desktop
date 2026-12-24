@@ -9,12 +9,14 @@ export function RecordedEditsPreview({
   path,
   revision,
   session,
+  unavailableText = t(lang, "recordedEditsUnavailable"),
 }: {
   date: Intl.DateTimeFormat
   lang: Lang
   path: string
   revision: string
   session: SessionSummary
+  unavailableText?: string
 }) {
   const [snapshot, setSnapshot] = useState<RecordedFileEdits | null>()
   useEffect(() => {
@@ -36,7 +38,7 @@ export function RecordedEditsPreview({
     <section className="recorded-edits-preview" aria-label={t(lang, "recordedEditsButton")}>
       <p>{t(lang, "recordedEditsScope")}</p>
       {snapshot === undefined && <p role="status">{t(lang, "recordedEditsLoading")}</p>}
-      {snapshot === null && <p role="status">{t(lang, "recordedEditsUnavailable")}</p>}
+      {snapshot === null && <p role="status">{unavailableText}</p>}
       {snapshot && (
         <>
           {snapshot.omittedWrites > 0 && (

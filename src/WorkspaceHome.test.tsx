@@ -310,6 +310,39 @@ it("uses the current project's raw folder as well as its normalized key and refu
 it("searches existing file journals only on submit, exposes the path and drops old scope results", async () => {
   const api = await import("./api")
   const journal = vi.spyOn(api, "readRecordedFileChanges")
+  const edits = vi.spyOn(api, "readRecordedFileEdits")
+  let finish!: (value: Awaited<ReturnType<typeof api.readRecordedFileEdits>>) => void
+  const accepted = {
+    writes: [
+      {
+        at: 123,
+        preview: {
+          kind: "inline" as const,
+          hunks: [
+            {
+              originalLine: 3,
+              removedLines: 1,
+              insertedLines: 1,
+              insertedText: "<test>literal old result</test>",
+              shortened: false,
+            },
+          ],
+          omittedHunks: 0,
+        },
+      },
+    ],
+    omittedWrites: 0,
+  }
+
+  edits
+    .mockResolvedValueOnce(accepted)
+    .mockResolvedValueOnce(null)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
@@ -402,6 +435,47 @@ it("searches existing file journals only on submit, exposes the path and drops o
     expect(panel.querySelector('[role="status"]')?.textContent).toContain(
       "unavailable: 1; partial: 1",
     )
+    expect(edits).not.toHaveBeenCalled()
+    const preview = results.querySelector<HTMLButtonElement>("li button")!
+    expect(preview?.textContent).toBe("View edits")
+    expect(preview.getAttribute("aria-expanded")).toBe("false")
+    await act(async () => preview.click())
+    expect(edits.mock.calls).toEqual([[old, "/synthetic/src/a.ts", "a".repeat(64)]])
+    expect(results.querySelector("pre")?.textContent).toBe("<test>literal old result</test>")
+    expect(results.querySelector("test")).toBeNull()
+    act(() => preview.click())
+    expect(results.querySelector("pre")).toBeNull()
+    await act(async () => preview.click())
+    expect(panel.textContent).toContain("search again")
+    expect(journal).toHaveBeenCalledTimes(2)
+    act(() => preview.click())
+    expect(preview.getAttribute("aria-expanded")).toBe("false")
+    act(() => preview.click())
+    expect(preview.getAttribute("aria-expanded")).toBe("true")
+    expect(panel.textContent).toContain("Reading recorded edits")
+    // Native buttons activate on Enter keydown, including auto-repeat unless canceled.
+    for (let index = 0; index < 10; index++) {
+      const repeat = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      expect(preview.dispatchEvent(repeat)).toBe(false)
+    }
+    expect(preview.getAttribute("aria-expanded")).toBe("true")
+    expect(edits).toHaveBeenCalledTimes(3)
+    for (const [key, repeat] of [
+      ["Enter", false],
+      [" ", true],
+      [" ", false],
+    ] as const) {
+      expect(
+        preview.dispatchEvent(
+          new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }),
+        ),
+      ).toBe(true)
+    }
     expect(props.onLaunch).not.toHaveBeenCalled()
     expect(props.onReadTranscript).not.toHaveBeenCalled()
     expect(props.onReveal).not.toHaveBeenCalled()
@@ -413,11 +487,15 @@ it("searches existing file journals only on submit, exposes the path and drops o
     expect(container.querySelectorAll(".project-file-journal")).toHaveLength(1)
     expect(container.querySelectorAll("[data-other-project-history]")).toHaveLength(1)
     expect(input.value).toBe("a.ts")
+    await act(async () => finish(accepted))
+    expect(panel.textContent).not.toContain("literal old result")
     expect(journal).toHaveBeenCalledTimes(2)
+    expect(edits).toHaveBeenCalledTimes(3)
   } finally {
     act(() => root.unmount())
     container.remove()
     journal.mockRestore()
+    edits.mockRestore()
   }
 })
 

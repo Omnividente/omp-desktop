@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { RecordedEditsPreview } from "./RecordedEditsPreview"
 import { t, type Lang } from "./i18n"
 import {
   projectFileJournalQuery,
@@ -31,6 +32,10 @@ export function ProjectFileJournalSearch({
   const sectionId = useId()
   const composing = useRef(false)
   const [open, setOpen] = useState(false)
+  // A new search returns new match objects, even for the same path. Do not revive an old preview.
+  const [disclosed, setDisclosed] = useState<ProjectFileJournalResult["matches"][number] | null>(
+    null,
+  )
   const inputRef = useRef<HTMLInputElement>(null)
   const generation = useRef(0)
   const inFlight = useRef(false)
@@ -172,18 +177,44 @@ export function ProjectFileJournalSearch({
               <p>{t(lang, "projectFileJournalNoMatches")}</p>
             ) : (
               <ul className="recorded-files-list">
-                {result.matches.map(({ file, relativePath, session }) => (
-                  <li key={JSON.stringify([session.filePath, file.path])}>
-                    <strong dir="auto">{session.title}</strong>
-                    <code dir="auto">{relativePath}</code>
-                    <span>
-                      {t(lang, "recordedFilesRows").replace("{count}", String(file.changes))}
-                      <time dateTime={new Date(file.lastChangeAt).toISOString()}>
-                        {date.format(file.lastChangeAt)}
-                      </time>
-                    </span>
-                  </li>
-                ))}
+                {result.matches.map((match) => {
+                  const { file, relativePath, session } = match
+                  return (
+                    <li key={JSON.stringify([session.filePath, file.path])}>
+                      <strong dir="auto">{session.title}</strong>
+                      <code dir="auto">{relativePath}</code>
+                      <span>
+                        {t(lang, "recordedFilesRows").replace("{count}", String(file.changes))}
+                        <time dateTime={new Date(file.lastChangeAt).toISOString()}>
+                          {date.format(file.lastChangeAt)}
+                        </time>
+                      </span>
+                      <button
+                        aria-expanded={disclosed === match}
+                        aria-label={`${t(lang, "recordedEditsButton")}: ${session.title} · ${relativePath}`}
+                        className="button secondary recorded-edits-button"
+                        onClick={() => setDisclosed(disclosed === match ? null : match)}
+                        onKeyDown={(event) => {
+                          // Holding Enter must not repeatedly reopen and read the journal.
+                          if (event.key === "Enter" && event.repeat) event.preventDefault()
+                        }}
+                        type="button"
+                      >
+                        {t(lang, "recordedEditsButton")}
+                      </button>
+                      {disclosed === match && (
+                        <RecordedEditsPreview
+                          date={date}
+                          lang={lang}
+                          session={session}
+                          path={file.path}
+                          revision={match.revision}
+                          unavailableText={t(lang, "projectFileJournalEditsUnavailable")}
+                        />
+                      )}
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </>
