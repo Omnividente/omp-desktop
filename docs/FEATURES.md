@@ -78,6 +78,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 ## Providers and models
 
+- If a role selector matches several catalog entries, Settings shows that ambiguity instead of reporting one provider’s availability. Qualify the selector as `provider/model` to see an exact catalog route. If a slash-containing ID matches another provider rather than an exact qualified entry, Settings leaves resolution to OMP instead of claiming absence or choosing the route. Desktop does not change the selector or choose the live provider.
 - Primary-provider pinning is stored per session: toggling it while idle restarts the exact `--session` target with a local no-model/usage-fallback overlay and transfers the pin to the active continuation after handoff. Focus returns to the switch after restart unless the user chose another control; attaching the replacement terminal does not override that choice.
 
 - Desktop Proxy Mode is enabled per provider in Settings: new and restarted sessions receive a local overlay that keeps fallback within the selected provider without overriding OpenAI Codex transport. OMP settings and model/provider capabilities determine WebSocket or SSE behavior. The old forced `openaiWebsockets: off` is removed from the generated overlay on the next terminal start or restart; already-running sessions are unchanged.
@@ -120,6 +121,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 - Codex discovery honors `CODEX_HOME`. Search over loaded titles, projects, models, and previews retains hidden selections and reports their count; the list is virtualized. The target project is visible before confirmation and captured for the submitted batch.
 
 - Saved-session deletion coordinates JSONL, artifacts, and settings pins through a transaction journal. A pre-commit error preserves original data; recovery after process interruption completes a consistent rollback or commit rather than reporting partial history loss as success.
+- In **Dialogue + service**, saved OMP shell commands show the exact inline output as plain, searchable text. If OMP marked it truncated, the reader labels it as partial. It never runs the command or reads a full-output log. Context-excluded commands (`!!`) are not shown; command output is not part of dialogue search or export.
 
 - Individual Codex file selection is locked while an import batch is pending, alongside the other controls. Selection becomes available after a failure; a late click cannot suggest that a file joined the already submitted batch.
 

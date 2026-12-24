@@ -3600,6 +3600,44 @@ fn transcript_entry_with_timing(
         "message" => {
             let message = value.get("message").unwrap_or(value);
             let role = message.get("role").and_then(Value::as_str)?.to_owned();
+            if role == "bashExecution" {
+                // Only inline output; do not extract commands, images or spill metadata.
+                // The native flag is nested. A contradictory/unknown envelope must not
+                // reveal the text of an otherwise excluded record.
+                let message = value.get("message")?;
+                let included = |part: &Value| {
+                    matches!(
+                        part.get("excludeFromContext"),
+                        None | Some(Value::Bool(false))
+                    ) && matches!(part.get("display"), None | Some(Value::Bool(true)))
+                };
+                if !included(value) || !included(message) || !message.get("command")?.is_string() {
+                    return None;
+                }
+                let truncated = message.get("truncated")?.as_bool()?;
+                let output = message.get("output")?.as_str()?;
+                if output.trim().is_empty() {
+                    return None;
+                }
+                return Some(TranscriptEntry {
+                    id,
+                    timestamp,
+                    role,
+                    text: output.to_owned(),
+                    category: TranscriptEntryCategory::Service,
+                    kind: truncated.then(|| "bashOutputTruncated".to_owned()),
+                    bookmarkable: false,
+                    dialogue_text: None,
+                    answer_outcome: None,
+                    has_audio: false,
+                    context_tokens_before: None,
+                    context_tokens_after: None,
+                    compaction_method: None,
+                    model: None,
+                    recorded_model_event: None,
+                    answer_timing: None,
+                });
+            }
             let (mut text, mut dialogue_text, audio_block) =
                 transcript_content_texts(message.get("content"));
             let has_audio = audio_block && matches!(role.as_str(), "user" | "toolResult");
@@ -9532,6 +9570,104 @@ mod tests {
             assert!(!wire.to_string().contains("PRIVATE_UNSENT"));
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn transcript_projects_only_visible_inline_bash_output_as_service_text() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bash.jsonl");
+        let body = "  **literal** &amp; 中文\n[raw output: local://7.log] \x1b[31mWARN\x1b[0m  ";
+        let message = json!({"role":"bashExecution","command":"PRIVATE_COMMAND","output":body,
+            "exitCode":0,"truncated":false,"cancelled":false,"timestamp":1});
+        let row =
+            |id: &str, msg: serde_json::Value| json!({"type":"message","id":id,"message":msg});
+        let mut rows = vec![
+            json!({"type":"session","id":"bash","cwd":"/test","timestamp":"2026-01-01T00:00:00Z"}),
+            row("older-inline", message.clone()),
+        ];
+        for (id, has_spill) in [("truncated", true), ("no-spill", false)] {
+            let mut msg = message.clone();
+            msg["truncated"] = json!(true);
+            msg["excludeFromContext"] = json!(false);
+            if has_spill {
+                msg["meta"] = json!({"truncation":{"artifactId":"PRIVATE_SPILL"}});
+                msg["images"] = json!([{"data":"PRIVATE_IMAGE"}]);
+            }
+            let mut value = row(id, msg);
+            value["excludeFromContext"] = json!(false);
+            value["display"] = json!(true);
+            rows.push(value);
+        }
+        for (key, val) in [
+            ("excludeFromContext", json!(true)),
+            ("excludeFromContext", json!("false")),
+            ("excludeFromContext", json!(null)),
+            ("display", json!(false)),
+            ("truncated", json!(null)),
+            ("output", json!({"text":"PRIVATE_OBJECT"})),
+            ("output", json!("")),
+            ("command", json!(null)),
+            ("role", json!("bash")),
+        ] {
+            let mut msg = message.clone();
+            msg[key] = val;
+            rows.push(row("ignore", msg));
+        }
+        for (outer_key, outer_value, nested_excluded) in [
+            ("excludeFromContext", json!(true), None),
+            ("excludeFromContext", json!("true"), None),
+            ("excludeFromContext", json!(null), None),
+            ("excludeFromContext", json!(true), Some(false)),
+            ("excludeFromContext", json!(false), Some(true)),
+            ("display", json!(false), None),
+            ("display", json!("true"), None),
+            ("display", json!(null), None),
+        ] {
+            let mut hidden = row("hidden", message.clone());
+            hidden[outer_key] = outer_value;
+            hidden["message"]["output"] = json!("PRIVATE_EXCLUDED_OUTPUT");
+            if let Some(flag) = nested_excluded {
+                hidden["message"]["excludeFromContext"] = json!(flag);
+            }
+            rows.push(hidden);
+        }
+        let mut flat = message;
+        flat["type"] = json!("message");
+        rows.push(flat);
+        fs::write(
+            &path,
+            rows.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let transcript = read_session_transcript(path.to_str().unwrap(), dir.path()).unwrap();
+        assert_eq!(transcript.entries.len(), 3);
+        for (index, entry) in transcript.entries.iter().enumerate() {
+            assert_eq!(entry.role, "bashExecution");
+            assert_eq!(entry.category, TranscriptEntryCategory::Service);
+            assert_eq!(entry.text, body);
+            assert_eq!(
+                entry.kind.as_deref(),
+                (index != 0).then_some("bashOutputTruncated")
+            );
+            assert!(entry.dialogue_text.is_none() && !entry.bookmarkable && !entry.has_audio);
+        }
+        assert!(!serde_json::to_string(&transcript)
+            .unwrap()
+            .contains("PRIVATE_"));
+        assert!(
+            super::read_session_answers(path.to_str().unwrap(), dir.path())
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        for (index, value) in rows.iter().enumerate().skip(1) {
+            assert!(super::transcript_page_message(value, index).is_none());
+        }
     }
 
     #[test]
