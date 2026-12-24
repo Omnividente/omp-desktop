@@ -10489,6 +10489,252 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("remounts a replaced exact other-project result before a pending native activation can select it", async () => {
+    const payload = workspacePayload("Fixture", "Other")
+    const original = payload.sessions[1]
+    let snapshot = {
+      ...payload,
+      settings: {
+        ...payload.settings,
+        lastWorkspace: payload.workspaces[0].path,
+        language: "en" as const,
+      },
+    }
+    vi.mocked(api.bootstrap).mockImplementation(async () => snapshot)
+    await act(async () => root.render(<App />))
+    const section = element<HTMLDetailsElement>(".other-project-history")
+    section.open = true
+    const input = section.querySelector<HTMLInputElement>("input")!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        original.filePath,
+      )
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    const result = () => section.querySelector<HTMLButtonElement>(".recent-resume")!
+    const readCalls = () =>
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript")
+    const refresh = async (replacement: typeof original) => {
+      snapshot = { ...snapshot, sessions: [payload.sessions[0], replacement] }
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.find(
+          ([event]) => event === "single-instance",
+        )![1] as EventCallback<SingleInstanceEvent>
+      await act(async () =>
+        receive({ event: "single-instance", id: 880, payload: { workspace: null, error: null } }),
+      )
+    }
+    const originalButton = result()
+    originalButton.focus()
+    // A rename or append is the same exact history; keep focus and native button.
+    await refresh({ ...original, title: "Renamed", updatedAt: 12 })
+    expect(result()).toBe(originalButton)
+    expect(document.activeElement).toBe(originalButton)
+    act(() =>
+      originalButton.dispatchEvent(
+        new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }),
+      ),
+    )
+    expect(readCalls()).toHaveLength(0)
+    const replacement = {
+      ...original,
+      id: "replacement-id",
+      createdAt: "2026-12-24T05:00:00Z",
+      title: "Replacement",
+    }
+    await refresh(replacement)
+    const replacementButton = result()
+    expect(replacementButton).not.toBe(originalButton)
+    expect(originalButton.isConnected).toBe(false)
+    expect(document.activeElement).not.toBe(replacementButton)
+    act(() =>
+      originalButton.dispatchEvent(
+        new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true }),
+      ),
+    )
+    expect(readCalls()).toHaveLength(0)
+    expect(replacementButton.textContent).toContain(replacement.id)
+    // Only a new explicit activation may read the new exact identity.
+    expect(
+      replacementButton.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    ).toBe(false)
+    expect(readCalls()).toHaveLength(0)
+    invokeMock.mockResolvedValueOnce({
+      session: replacement,
+      entries: [],
+      updatedAt: 1,
+      truncated: false,
+      malformedRecords: 0,
+      incompleteLastRecord: false,
+    })
+    await act(async () => replacementButton.click())
+    expect(readCalls()).toEqual([
+      [
+        "read_session_transcript",
+        {
+          path: replacement.filePath,
+          expectedIdentity: {
+            id: replacement.id,
+            cwd: replacement.cwd,
+            createdAt: replacement.createdAt,
+          },
+        },
+        undefined,
+      ],
+    ])
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("finds an older exact other-project history by pasted path and ID before the eight-title cap", async () => {
+    const payload = workspacePayload("Fixture", "Alpha", "Bravo", "Hidden")
+    const target = {
+      ...payload.sessions[1],
+      id: "exact-old-session-id",
+      title: "Repeated review",
+      model: "provider/recorded-model",
+      filePath: "C:/fixture/sessions/" + "Long folder/".repeat(18) + "résumé.jsonl",
+      updatedAt: 1,
+    }
+    const newer = Array.from({ length: 22 }, (_, i) => ({
+      ...payload.sessions[(i % 2) + 1],
+      id: "new-" + i,
+      title: "Repeated review exact-old-session-id",
+      filePath: "C:/fixture/sessions/new-" + i + ".jsonl",
+      updatedAt: 100 - i,
+    }))
+    const normalizedNeighbor = {
+      ...target,
+      id: "neighbor",
+      filePath: target.filePath.replace("résumé", "re\u0301sume\u0301"),
+      updatedAt: 2,
+    }
+    const sharedA = {
+      ...payload.sessions[1],
+      id: "shared-id",
+      title: "Shared review",
+      filePath: "C:/fixture/sessions/shared-A.jsonl",
+    }
+    const sharedB = {
+      ...payload.sessions[2],
+      id: "shared-id",
+      title: "Shared review",
+      filePath: "C:/fixture/sessions/shared-B.jsonl",
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, lastWorkspace: payload.workspaces[0].path, language: "en" },
+      runtime: { ...payload.runtime, language: "en" },
+      workspaces: payload.workspaces.slice(0, 3),
+      sessions: [
+        payload.sessions[0],
+        ...newer,
+        payload.sessions[3],
+        normalizedNeighbor,
+        sharedA,
+        sharedB,
+        target,
+      ],
+    })
+    await act(async () => root.render(<App />))
+    const section = element<HTMLDetailsElement>(".other-project-history")
+    section.open = true
+    const input = section.querySelector<HTMLInputElement>("input")!
+    const rows = () => [...section.querySelectorAll<HTMLButtonElement>(".recent-resume")]
+    const reads = () =>
+      invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript")
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    expect(rows()).toHaveLength(8)
+    expect(section.textContent).not.toContain(target.filePath)
+    expect(reads()).toHaveLength(0)
+    // A real long path from Details or logs, with Explorer Copy as path quotes.
+    type('"' + target.filePath.replaceAll("/", "\\").replace(/^C:/, "c:") + '"')
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent).toContain(target.filePath)
+    expect(rows()[0].textContent).toContain(target.id)
+    expect(rows()[0].textContent).toContain(target.model)
+    expect(reads()).toHaveLength(0)
+    type(target.filePath.replace("résumé", "RÉSUMÉ"))
+    expect(rows()).toHaveLength(0)
+    type(payload.workspaces[1].path + "/")
+    expect(rows()).toHaveLength(8)
+    expect(rows().every((button) => button.textContent?.includes(payload.workspaces[1].path))).toBe(
+      true,
+    )
+    type("x".repeat(4097))
+    expect(rows()).toHaveLength(0)
+    expect(input.getAttribute("aria-invalid")).toBe("true")
+    expect(section.querySelector('[role="status"]')?.textContent).toContain("4096")
+    expect(reads()).toHaveLength(0)
+    type(target.id)
+    expect(rows()).toHaveLength(8)
+    expect(rows()[0].textContent).toContain(target.filePath)
+    type("provider/recorded-model")
+    expect(rows()).toHaveLength(2)
+    type("shared-id")
+    expect(rows()).toHaveLength(2)
+    expect(rows().map((button) => button.textContent)).toEqual([
+      expect.stringContaining(sharedA.filePath),
+      expect.stringContaining(sharedB.filePath),
+    ])
+    input.focus()
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    expect(reads()).toHaveLength(0)
+    type(target.filePath)
+    expect(rows()).toHaveLength(1)
+    expect(input.hasAttribute("aria-invalid")).toBe(false)
+    expect(
+      rows()[0].dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    ).toBe(false)
+    expect(reads()).toHaveLength(0)
+    const selectionWrites = vi.mocked(api.saveWorkspaceSelection).mock.calls.length
+    invokeMock.mockResolvedValueOnce({
+      session: target,
+      entries: [],
+      updatedAt: 1,
+      truncated: false,
+      malformedRecords: 0,
+      incompleteLastRecord: false,
+    })
+    await act(async () => rows()[0].click())
+    expect(element(".transcript-panel").textContent).toContain(target.title)
+    expect(reads()).toEqual([
+      [
+        "read_session_transcript",
+        {
+          path: target.filePath,
+          expectedIdentity: { id: target.id, cwd: target.cwd, createdAt: target.createdAt },
+        },
+        undefined,
+      ],
+    ])
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    expect(api.saveWorkspaceSelection).toHaveBeenCalledTimes(selectionWrites)
+    expect(element(".topbar-context").textContent).toContain("Fixture")
+  })
+
   it("reads a visible other project's exact saved session without selecting it or starting OMP", async () => {
     const payload = workspacePayload("Fixture", "Other", "Hidden")
     const other = { ...payload.sessions[1], title: "Archived synthetic review" }
