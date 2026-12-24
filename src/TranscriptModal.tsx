@@ -1903,7 +1903,9 @@ export function TranscriptModal({
                         )}
                         {entry.role === "bashExecution"
                           ? entry.kind === "bashOutputTruncated" && (
-                              <span>{t(lang, "transcriptBashOutputTruncated")}</span>
+                              <span className="transcript-bash-output-partial">
+                                {t(lang, "transcriptBashOutputTruncated")}
+                              </span>
                             )
                           : entry.kind && <span title={entry.kind}>{entry.kind}</span>}
                         {entry.model && <span title={entry.model}>{entry.model}</span>}

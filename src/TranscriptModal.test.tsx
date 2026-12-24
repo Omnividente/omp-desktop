@@ -461,8 +461,11 @@ it.each(["ru", "en", "zh"] as const)(
     expect(output.querySelector("a")).toBeNull()
     expect(output.querySelectorAll("button")).toHaveLength(1)
     expect(output.textContent).toContain(t(lang, "transcriptRoleBashOutput"))
-    expect(output.textContent).toContain(t(lang, "transcriptBashOutputTruncated"))
-    expect(older.textContent).not.toContain(t(lang, "transcriptBashOutputTruncated"))
+    expect(output.querySelector(".transcript-bash-output-partial")?.textContent).toBe(
+      t(lang, "transcriptBashOutputTruncated"),
+    )
+    expect(older.querySelector(".transcript-bash-output-partial")).toBeNull()
+    expect(answer.querySelector(".transcript-bash-output-partial")).toBeNull()
     const reads = vi.mocked(readSessionTranscript).mock.calls.length
     await searchFor("**build**")
     expect(currentOccurrence()?.closest("article")?.dataset.role).toBe("bashExecution")
