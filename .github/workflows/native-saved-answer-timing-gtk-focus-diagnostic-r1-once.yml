@@ -1,0 +1,318 @@
+# Private, non-executable diagnostic; only reviewed activation may rename .disabled to .yml.
+name: One-shot WebKitGTK modal focus-trigger diagnostic
+on:
+  push:
+    branches: [dot/proof-saved-answer-timing-gtk-focus-diagnostic-r1]
+    paths: ['.github/workflows/native-saved-answer-timing-gtk-focus-diagnostic-r1-once.yml']
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  diagnostic:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-saved-answer-timing-gtk-focus-diagnostic-r1' &&
+          github.run_attempt == '1' && !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '6df2bafef3bcaba313c9ad63eccd7fb7931ba83b' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Admit exact one-file diagnostic and immutable PR chain without checkout
+        timeout-minutes: 2
+        env:
+          READ_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 - <<'PY'
+          import json,os,re,urllib.request,urllib.error
+          H='6df2bafef3bcaba313c9ad63eccd7fb7931ba83b';T='eea17861bb87ee6646fa683a81405dea88185498'
+          R='7d007f7b427462ef08c78a7e37ed79895843c34e';RT='570b5537d8a08dd85cdfaeee46b9113be12d6b2e';B='d365b6510c79671766744ee98653a50ffeaf5d86'
+          path='.github/workflows/native-saved-answer-timing-gtk-focus-diagnostic-r1-once.yml'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl): raise urllib.error.HTTPError(req.full_url,code,'redirect denied',headers,None)
+          def require(b):
+              if not b: raise ValueError('admission')
+          try:
+              e=os.environ;sha=e['GITHUB_SHA'];require(re.fullmatch(r'[0-9a-f]{40}',sha) and sha!=H and e['RUNNER_ENVIRONMENT']=='github-hosted' and e['RUNNER_OS']=='Linux' and e['RUNNER_ARCH']=='X64' and e['GITHUB_REPOSITORY']=='Omnividente/omp-desktop' and e['GITHUB_EVENT_NAME']=='push' and e['GITHUB_RUN_ATTEMPT']=='1' and e['GITHUB_REF']=='refs/heads/dot/proof-saved-answer-timing-gtk-focus-diagnostic-r1')
+              op=urllib.request.build_opener(NoRedirect())
+              def get(s):
+                  url='https://api.github.com/repos/Omnividente/omp-desktop/'+s
+                  q=urllib.request.Request(url,headers={'Accept':'application/vnd.github+json','Authorization':'Bearer '+e['READ_TOKEN'],'User-Agent':'read-only exact diagnostic admission'})
+                  with op.open(q,timeout=10) as r:
+                      require(r.geturl()==url and r.status==200);raw=r.read(262145);require(len(raw)<=262144);return json.loads(raw)
+              c=get('commits/'+sha);require(c['sha']==sha and [x['sha'] for x in c['parents']]==[H] and len(c['files'])==1 and c['files'][0]['filename']==path and c['files'][0]['status']=='added')
+              h=get('git/commits/'+H);r=get('git/commits/'+R)
+              require(h['sha']==H and h['tree']['sha']==T and [x['sha'] for x in h['parents']]==[R])
+              require(r['sha']==R and r['tree']['sha']==RT and [x['sha'] for x in r['parents']]==[B])
+              p=get('pulls/608');require(p['draft'] is True and p['head']['sha']==H and p['base']['sha']==B)
+              require(get('git/ref/heads/main')['object']['sha']==B)
+              print('exact one-file diagnostic and product chain admitted')
+          except Exception:
+              raise SystemExit('diagnostic admission failed')
+          PY
+      - name: Install only stock exact WebKitGTK and X11 diagnostic packages
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$( . /etc/os-release; printf '%s/%s' "$ID" "$VERSION_ID")" = ubuntu/24.04
+          v=2.52.6-0ubuntu0.24.04.2
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "libwebkit2gtk-4.1-0=$v" "gir1.2-webkit2-4.1=$v" "webkit2gtk-driver=$v" gir1.2-gtk-3.0=3.24.41-4ubuntu1.3 python3-gi xvfb xauth xdotool x11-xserver-utils dbus-x11 openbox
+          for p in libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 webkit2gtk-driver; do
+            test "$(dpkg-query -W -f='${Version}' "$p")" = "$v"
+          done
+          test "$(dpkg-query -W -f='${Version}' gir1.2-gtk-3.0)" = 3.24.41-4ubuntu1.3
+      - name: Disposable real Gtk3 WebKit X11 focus diagnostic (no Rust or app build)
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/gtk-focus-diagnostic"
+          mkdir "$root" "$root/home" "$root/config" "$root/cache" "$root/data" "$root/runtime"
+          test "$(realpath "$root")" = "$root"
+          cat >"$root/probe.py" <<'PY'
+          import gi,json,os,re,subprocess,sys,time
+          gi.require_version('Gtk','3.0');gi.require_version('WebKit2','4.1')
+          from gi.repository import Gtk,WebKit2,GLib
+          from pathlib import Path
+          title='OMP isolated focus diagnostic'
+          def ck(b):
+              if not b: raise ValueError('diagnostic predicate')
+          def pump():
+              ctx=GLib.MainContext.default()
+              for _ in range(128):
+                  if not ctx.pending():break
+                  ctx.iteration(False)
+          def until(f,seconds=5):
+              end=time.monotonic()+seconds
+              while time.monotonic()<end:
+                  pump();v=f()
+                  if v: return v
+                  time.sleep(.025)
+              raise TimeoutError('bounded diagnostic wait')
+          def x(*a):
+              r=subprocess.run(['/usr/bin/xdotool',*map(str,a)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=4,check=True)
+              ck(len(r.stdout)<=256);return r.stdout.decode('ascii').strip()
+          html=r"""<!doctype html><meta charset=utf-8><title>Fixture only</title>
+          <style>body{margin:24px;font:18px sans-serif;background:#181818;color:white}
+          button,input{font:inherit;margin:8px;padding:8px;border:0;color:white;background:#333}
+          :is(button,input):focus-visible{outline:2px solid #60d890;outline-offset:2px}
+          section{position:fixed;inset:80px 24px 24px;background:#242424;padding:20px}
+          </style>
+          <button id=opener>Compare saved answers</button><main id=host></main>
+          <script>
+          const opener=document.querySelector('#opener'),host=document.querySelector('#host')
+          const trace={opClick:false,readClick:false,readPointerFocused:false,busyPanelFocused:false,keys:[],bad:false}
+          function target(){const a=document.activeElement;if(!a)return 'other';return a===opener?'opener':a===document.querySelector('#panel')?'panel':a===document.querySelector('#close')?'close':a===document.querySelector('#search')?'search':a===document.querySelector('#read')?'read':a===document.body?'body':'other'}
+          for(const type of ['keydown','keyup'])document.addEventListener(type,e=>{
+            if(!['Tab','Escape'].includes(e.key))return
+            if(trace.keys.length>=16||!e.isTrusted||!document.hasFocus())trace.bad=true
+            else trace.keys.push({key:e.key,type,target:target(),trusted:e.isTrusted})
+          },true)
+          opener.addEventListener('click',e=>{
+            trace.opClick=e.isTrusted&&e.button===0&&e.detail===1;opener.focus({preventScroll:true});const previous=document.activeElement
+            const panel=document.createElement('section');panel.id='panel';panel.tabIndex=-1;panel.setAttribute('role','dialog')
+            panel.innerHTML='<button id=close aria-label=Close>Close</button><input id=search aria-label=Search><button id=read>Read answers</button>'
+            host.append(panel);panel.focus({preventScroll:true})
+            function close(){panel.remove();if(previous?.isConnected&&!previous.disabled)previous.focus({preventScroll:true})}
+            panel.addEventListener('keydown',e=>{
+              if(e.key==='Escape'){if(e.target instanceof HTMLSelectElement)return;e.preventDefault();e.stopPropagation();close()}
+              else if(e.key==='Tab'&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){
+                const a=document.activeElement
+                if(a===panel||a===document.querySelector('#read')||a===document.body){
+                  e.preventDefault();document.querySelector('#close').focus({preventScroll:true})
+                }
+              }
+            })
+            const read=panel.querySelector('#read')
+            read.addEventListener('click',e=>{
+              trace.readClick=e.isTrusted&&e.button===0&&e.detail===1;trace.readPointerFocused=document.activeElement===read
+              read.disabled=true;const a=document.activeElement
+              if(a===document.body||(panel.contains(a)&&a.disabled))panel.focus({preventScroll:true})
+              trace.busyPanelFocused=document.activeElement===panel
+              requestAnimationFrame(()=>requestAnimationFrame(()=>{read.disabled=false;read.dataset.ready='true'}))
+            })
+          })
+          function nontransparent(c){return typeof c==='string'&&c!==''&&c!=='transparent'&&!/rgba\([^)]*,\s*0(?:\.0+)?\s*\)/.test(c)&&!/\/\s*0(?:\.0+)?%?\s*\)/.test(c)}
+          function glyph(e){if(!e||!e.getClientRects().length)return false;const style=getComputedStyle(e)
+            if(!nontransparent(style.color)||!nontransparent(style.webkitTextFillColor||style.color))return false
+            for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p);if(s.visibility!=='visible'||s.display==='none'||!(Number(s.opacity)>0))return false}
+            const r=document.createRange();r.selectNodeContents(e);const rects=[...r.getClientRects()].filter(x=>x.width>0&&x.height>0)
+            return rects.length>0&&rects.every(x=>x.left>=0&&x.top>=0&&x.right<=innerWidth&&x.bottom<=innerHeight&&e.contains(document.elementFromPoint((x.left+x.right)/2,(x.top+x.bottom)/2)))
+          }
+          function ink(e){if(!e)return false;const s=getComputedStyle(e),r=e.getBoundingClientRect()
+            return s.outlineStyle!=='none'&&parseFloat(s.outlineWidth)>0&&nontransparent(s.outlineColor)&&r.left>=4&&r.top>=4&&r.right+4<=innerWidth&&r.bottom+4<=innerHeight
+          }
+          function state(){const a=document.activeElement;return {modal:!!document.querySelector('#panel'),target:target(),documentFocus:document.hasFocus(),focusVisible:a?.matches(':focus-visible')===true,outlineVisible:ink(a),openerGlyph:glyph(opener),openerFocused:a===opener,openerFocusVisible:opener.matches(':focus-visible'),openerOutline:ink(opener),readReady:document.querySelector('#read')?.dataset.ready==='true',trace:JSON.parse(JSON.stringify(trace))}}
+          </script>"""
+          root=Path(sys.argv[1]);ck(root.resolve()==root and root.is_dir())
+          ck((WebKit2.get_major_version(),WebKit2.get_minor_version(),WebKit2.get_micro_version())==(2,52,6) and Gtk.get_major_version()==3)
+          ck(re.fullmatch(r':\d+',os.environ.get('DISPLAY','')) and os.environ.get('XDG_RUNTIME_DIR')==str(root/'runtime'))
+          win=Gtk.Window(title=title);win.set_decorated(False);win.set_default_size(1100,760)
+          view=WebKit2.WebView();win.add(view);win.show_all();view.grab_focus();win.present()
+          def evaluate(script):
+              box=[]
+              def done(obj,result,*_):
+                  try:
+                      v=obj.evaluate_javascript_finish(result);box.append((True,json.loads(v.to_json(0))))
+                  except Exception: box.append((False,None))
+              view.evaluate_javascript(script,-1,None,None,None,done,None)
+              until(lambda:box,4);ok,value=box[0];ck(ok);return value
+          def state(): return evaluate('state()')
+          def load():
+              loaded=[]
+              handler=view.connect('load-changed',lambda v,event:loaded.append(True) if event==WebKit2.LoadEvent.FINISHED else None)
+              try:
+                  view.load_html(html,None);until(lambda:loaded,6)
+              finally:view.disconnect(handler)
+              ck(evaluate('typeof state==="function"'))
+              def find_window():
+                  try:return x('search','--all','--onlyvisible','--pid',os.getpid(),'--name','^'+title+'$')
+                  except subprocess.CalledProcessError as e:
+                      if e.returncode==1:return None
+                      raise
+              xid=until(find_window)
+              ck(re.fullmatch(r'\d+',xid) and int(x('getwindowpid',xid))==os.getpid())
+              x('windowactivate','--sync',xid);until(lambda:x('getwindowfocus')==xid and state()['documentFocus'])
+              return xid
+          def click(xid,sel):
+              ck(x('getwindowfocus')==xid and int(x('getwindowpid',xid))==os.getpid())
+              pt=evaluate('(()=>{const e=document.querySelector('+json.dumps(sel)+');if(!e)return null;const r=e.getBoundingClientRect(),x=Math.round((r.left+r.right)/2),y=Math.round((r.top+r.bottom)/2);return e.contains(document.elementFromPoint(x,y))?[x,y]:null})()')
+              ck(isinstance(pt,list) and len(pt)==2 and all(isinstance(n,int) and 0<=n<=1200 for n in pt))
+              x('mousemove','--window',xid,*pt,'click',1)
+          def key(xid,k):
+              ck(x('getwindowfocus')==xid and int(x('getwindowpid',xid))==os.getpid());x('key',k)
+          def case(tab):
+              xid=load();click(xid,'#opener')
+              until(lambda:state()['modal'] and state()['target']=='panel')
+              click(xid,'#read')
+              until(lambda:state()['readReady'])
+              pre=state()
+              if tab:
+                  key(xid,'Tab');until(lambda:state()['target']=='close')
+                  key(xid,'Tab');until(lambda:state()['target']=='search')
+              before=state()
+              key(xid,'Escape')
+              # Await actual release even if closure or active focus fails.
+              until(lambda:any(k['key']=='Escape' and k['type']=='keyup' for k in state()['trace']['keys']))
+              evaluate('(()=>{window.__frames=0;requestAnimationFrame(()=>requestAnimationFrame(()=>window.__frames=2));return true})()')
+              until(lambda:evaluate('window.__frames===2'))
+              after=state();events=after['trace']['keys'];actual=[(v['key'],v['type'],v['target']) for v in events]
+              trusted=not after['trace']['bad'] and all(v['trusted'] for v in events)
+              # Down targets and actual focus transitions are mandatory. Native
+              # keyup can target the just-transferred or former control.
+              prefix=(len(actual)==6 and actual[0]==('Tab','keydown','panel') and actual[1][:2]==('Tab','keyup') and actual[1][2] in ('panel','close') and actual[2]==('Tab','keydown','close') and actual[3][:2]==('Tab','keyup') and actual[3][2] in ('close','search')) if tab else len(actual)==2
+              escape=len(actual)>=2 and actual[-2]==('Escape','keydown','search' if tab else 'panel') and actual[-1][:2]==('Escape','keyup')
+              return {'pointerTrusted':pre['trace']['opClick'] and pre['trace']['readClick'],'readPointerFocused':pre['trace']['readPointerFocused'],'busyPanelFocused':pre['trace']['busyPanelFocused'],'preTarget':before['target'],'preDocumentFocus':before['documentFocus'],'preFocusVisible':before['focusVisible'],'preOutline':before['outlineVisible'],'trustedKeys':trusted and prefix and escape,'modalClosed':not after['modal'],'documentFocus':after['documentFocus'],'openerFocused':after['openerFocused'],'openerGlyph':after['openerGlyph'],'focusVisible':after['openerFocusVisible'],'outlineVisible':after['openerOutline']}
+          result=None
+          try:
+              pointer=case(False);tab=case(True)
+              # Negative-only style changes: do not modify any positive sample.
+              if tab['openerGlyph'] and tab['outlineVisible']:
+                  evaluate("(()=>{const e=document.createElement('style');e.id='neg';e.textContent='#opener{opacity:0!important}';document.head.append(e);return true})()")
+                  hidden=not state()['openerGlyph']
+                  evaluate("(()=>{document.querySelector('#neg').textContent='#opener{outline:none!important}';return true})()")
+                  outline=not state()['openerOutline']
+                  evaluate("(()=>{document.querySelector('#neg').remove();return true})()")
+              else:hidden=False;outline=False
+              result={'pointer':pointer,'tab':tab,'hiddenGlyphRejected':hidden,'hiddenOutlineRejected':outline}
+          finally:
+              win.destroy();pump()
+          # No hidden GUI state or raw text leaves this process.
+          ck(result is not None)
+          with (root/'probe.json').open('x') as out:json.dump(result,out,separators=(',',':'),ensure_ascii=True)
+          PY
+          cat >"$root/cleanup.py" <<'PY'
+          import os,time
+          me=os.getpid();parent=os.getppid();ns=os.readlink('/proc/self/ns/net')
+          for _ in range(50):
+              count=0
+              for x in os.listdir('/proc'):
+                  if not x.isdigit() or int(x) in (me,parent):continue
+                  try:
+                      if os.readlink('/proc/'+x+'/ns/net')==ns:count+=1
+                  except OSError:pass
+              if count==0:break
+              time.sleep(.1)
+          else:raise SystemExit(1)
+          PY
+          cat >"$root/gui.sh" <<'SH'
+          set -euo pipefail
+          openbox >/dev/null 2>&1 & manager=$!
+          trap 'kill "$manager" 2>/dev/null || true; wait "$manager" 2>/dev/null || true' EXIT
+          /usr/bin/python3 "$ROOT/probe.py" "$ROOT"
+          SH
+          cat >"$root/isolate.sh" <<'SH'
+          set -euo pipefail
+          ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+          test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+          set +e
+          setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs env HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/config" XDG_CACHE_HOME="$ROOT/cache" XDG_DATA_HOME="$ROOT/data" XDG_RUNTIME_DIR="$ROOT/runtime" GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 LANG=C.UTF-8 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a -s '-screen 0 1200x820x24 -nolisten tcp' dbus-run-session -- /bin/bash "$ROOT/gui.sh"
+          status=$?
+          set -e
+          # Only root supervisor and this cleanup script may remain in private
+          # netns. No command lines or private paths are read.
+          /usr/bin/python3 "$ROOT/cleanup.py"
+          test "$status" -eq 0
+          SH
+          # Loopback-only namespace and stripped environment, drop back to hosted UID.
+          if ! sudo -n env -i PATH="/usr/sbin:/usr/bin:/sbin:/bin" ROOT="$root" unshare --net -- /bin/bash "$root/isolate.sh" "$(id -u)" "$(id -g)" >/dev/null 2>&1; then
+            echo 'standalone focus diagnostic incomplete'
+            exit 1
+          fi
+          # Original hosted UID writes only after the supervisor exited successfully.
+          printf "clean\n" >"$root/cleanup.ok"
+      - name: Stage bounded enum-only diagnostic receipt
+        if: always()
+        id: receipt
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 - <<'PY'
+          import json,os,re,stat
+          from pathlib import Path
+          e=os.environ;root=Path(e['RUNNER_TEMP'])/'gtk-focus-diagnostic';out=Path(e['RUNNER_TEMP'])/'gtk-focus-diagnostic-staged'
+          def require(b):
+              if not b:raise ValueError('invalid')
+          def read(p,limit=4096):
+              require(p.parent.resolve()==p.parent and p.parent.is_dir())
+              fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+              with os.fdopen(fd,'rb') as f:
+                  a=os.fstat(f.fileno());require(stat.S_ISREG(a.st_mode) and a.st_nlink==1 and a.st_size<=limit);v=f.read(limit+1);b=os.fstat(f.fileno())
+                  require(len(v)==a.st_size and (a.st_dev,a.st_ino,a.st_size,a.st_mtime_ns)==(b.st_dev,b.st_ino,b.st_size,b.st_mtime_ns));return v
+          fields={'pointerTrusted','readPointerFocused','busyPanelFocused','preTarget','preDocumentFocus','preFocusVisible','preOutline','trustedKeys','modalClosed','documentFocus','openerFocused','openerGlyph','focusVisible','outlineVisible'}
+          def validate_case(x):
+              require(type(x) is dict and set(x)==fields and x['preTarget'] in ('panel','search','close','read','body','other','opener'))
+              require(all(type(x[k]) is bool for k in fields-{'preTarget'}));return x
+          def classify(p,t,neg):
+              common=('pointerTrusted','readPointerFocused','busyPanelFocused','preDocumentFocus','trustedKeys','modalClosed','documentFocus','openerFocused','openerGlyph')
+              if not all(p[k] and t[k] for k in common) or p['preTarget']!='panel' or t['preTarget']!='search' or not (t['preFocusVisible'] and t['preOutline'] and t['focusVisible'] and t['outlineVisible'] and all(neg)):return 'inconclusive'
+              if not p['preFocusVisible'] and not p['preOutline'] and not p['focusVisible'] and not p['outlineVisible']:return 'pointer-focus-ink-gap'
+              if p['focusVisible'] and p['outlineVisible']:return 'both-visible'
+              return 'inconclusive'
+          witness=e.get('GITHUB_SHA','');run=e.get('GITHUB_RUN_ID','')
+          result={'schema':1,'productHead':'6df2bafef3bcaba313c9ad63eccd7fb7931ba83b','witness':witness if re.fullmatch('[0-9a-f]{40}',witness) else 'unknown','run':run if re.fullmatch('[0-9]{1,20}',run) else 'unknown','attempt':'1','expectedEnginePackage':'2.52.6-0ubuntu0.24.04.2','diagnosticOnly':True,'status':'inconclusive','cleanupVerified':False}
+          try:
+              require(re.fullmatch('[0-9a-f]{40}',result['witness'] or '') and re.fullmatch('[0-9]{1,20}',result['run'] or '') and e.get('GITHUB_RUN_ATTEMPT')=='1')
+              require(read(root/'cleanup.ok',16)==b'clean\n')
+              raw_bytes=read(root/'probe.json');raw=json.loads(raw_bytes);require(json.dumps(raw,separators=(',',':'),ensure_ascii=True).encode()==raw_bytes and type(raw) is dict and set(raw)=={'pointer','tab','hiddenGlyphRejected','hiddenOutlineRejected'})
+              p=validate_case(raw['pointer']);t=validate_case(raw['tab']);neg=[raw['hiddenGlyphRejected'],raw['hiddenOutlineRejected']];require(all(type(x) is bool for x in neg))
+              result.update(cleanupVerified=True,enginePackage='2.52.6-0ubuntu0.24.04.2',engine='WebKitGTK',pointer=p,tab=t,hiddenGlyphRejected=neg[0],hiddenOutlineRejected=neg[1],status=classify(p,t,neg))
+          except Exception:pass
+          out.mkdir(mode=0o700);require(out.resolve()==out)
+          with (out/'result.json').open('x') as f:json.dump(result,f,separators=(',',':'),ensure_ascii=True)
+          with open(e['GITHUB_OUTPUT'],'a') as f:f.write('safe=true\n')
+          if not result['cleanupVerified'] or result['status']=='inconclusive':raise SystemExit(1)
+          PY
+      - name: Retain only bounded diagnostic receipt
+        if: always() && steps.receipt.outputs.safe == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gtk-focus-diagnostic-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gtk-focus-diagnostic-staged/result.json
+          if-no-files-found: error
+          retention-days: 7
