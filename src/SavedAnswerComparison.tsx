@@ -80,6 +80,45 @@ function RecordedTokens({
   )
 }
 
+function RecordedTiming({
+  lang,
+  timing,
+}: {
+  lang: Lang
+  timing: SavedAnswerPreview["recordedTiming"]
+}) {
+  const labelId = useId()
+  const validMs = (ms: unknown): ms is number =>
+    typeof ms === "number" && Number.isFinite(ms) && ms > 0 && ms <= 0xffffffff
+  const duration = timing?.requestMs
+  const first = timing?.firstTokenMs
+  const number = new Intl.NumberFormat(localeTag(lang), { maximumFractionDigits: 1 })
+  const format = (ms: number) => {
+    if (ms < 0.1) return `< ${number.format(0.1)} ${t(lang, "transcriptTimingMs")}`
+    return ms < 1000
+      ? `${number.format(ms)} ${t(lang, "transcriptTimingMs")}`
+      : `${number.format(ms / 1000)} ${t(lang, "transcriptTimingSeconds")}`
+  }
+  const missing = t(lang, "transcriptTimingMissing")
+  return (
+    <div className="answer-comparison-usage">
+      <p id={labelId}>{t(lang, "answerCompareTimingLabel")}</p>
+      <dl aria-labelledby={labelId} className="answer-comparison-timings">
+        <div>
+          <dt>{t(lang, "transcriptTimingFirstToken")}</dt>
+          <dd>
+            {validMs(duration) && validMs(first) && first <= duration ? format(first) : missing}
+          </dd>
+        </div>
+        <div>
+          <dt>{t(lang, "transcriptTimingTotal")}</dt>
+          <dd>{validMs(duration) ? format(duration) : missing}</dd>
+        </div>
+      </dl>
+    </div>
+  )
+}
+
 function AnswerSide({
   lang,
   label,
@@ -158,6 +197,7 @@ function AnswerSide({
                 )}
               </p>
               <RecordedTokens lang={lang} tokens={result.recordedTokens} />
+              <RecordedTiming lang={lang} timing={result.recordedTiming} />
               <pre aria-label={label} className="answer-comparison-text" tabIndex={0}>
                 {result.body}
               </pre>
@@ -273,6 +313,11 @@ export function SavedAnswerComparison({
           </button>
         </header>
         <p className="field-help">{t(lang, "answerCompareHelp")}</p>
+        {visibleResults &&
+          ((visibleResults.a.state === "loaded" && Boolean(visibleResults.a.body)) ||
+            (visibleResults.b.state === "loaded" && Boolean(visibleResults.b.body))) && (
+            <p className="field-help">{t(lang, "transcriptTimingScope")}</p>
+          )}
         <label className="answer-comparison-filter">
           <span>{t(lang, "answerCompareSearch")}</span>
           <input

@@ -62,14 +62,16 @@
   background: var(--chrome-surface-raised, #141715);
 }
 
-.answer-comparison-tokens {
+.answer-comparison-tokens,
+.answer-comparison-timings {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
   margin: 4px 0 0;
 }
 
-.answer-comparison-tokens dd {
+.answer-comparison-tokens dd,
+.answer-comparison-timings dd {
   margin: 0;
   color: var(--text);
   font-variant-numeric: tabular-nums;

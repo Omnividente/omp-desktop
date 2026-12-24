@@ -44,6 +44,7 @@ function preview(body: string, flags: Partial<SavedAnswerPreview> = {}): SavedAn
     timestamp: "2026-11-30T12:00:00Z",
     authorModel: null,
     recordedTokens: null,
+    recordedTiming: null,
     partial: false,
     cropped: false,
     ...flags,
@@ -190,14 +191,88 @@ describe("Compare saved answers", () => {
     await act(async () => compare().click())
     const sides = container.querySelectorAll(".answer-comparison-side")
     expect(sides[0].textContent).toContain("Tokens recorded by OMP (not a quota)")
-    expect([...sides[0].querySelectorAll("dl div")].map((row) => row.textContent)).toEqual([
-      "Input including cache510,123",
-      "Cache read499,000",
-      "Cache write0",
-      "Output17",
-    ])
+    expect(
+      [...sides[0].querySelectorAll(".answer-comparison-tokens div")].map((row) => row.textContent),
+    ).toEqual(["Input including cache510,123", "Cache read499,000", "Cache write0", "Output17"])
     expect(sides[1].textContent).toContain("Token data for this answer is unavailable.")
-    expect(sides[1].querySelector("dl")).toBeNull()
+    expect(sides[1].querySelector(".answer-comparison-tokens")).toBeNull()
+  })
+
+  it("shows each selected answer's own recorded request measurements beside model and tokens", async () => {
+    read
+      .mockResolvedValueOnce(
+        preview("A", {
+          authorModel: { id: "model-a", provider: "provider-a" },
+          recordedTiming: { requestMs: 1234.5, firstTokenMs: 250.25 },
+        }),
+      )
+      .mockResolvedValueOnce(
+        preview("B", {
+          authorModel: { id: "model-b", provider: "provider-b" },
+          recordedTiming: { requestMs: 5200 },
+          partial: true,
+        }),
+      )
+    await show([first, second])
+    await choose(0, first.filePath)
+    await choose(1, second.filePath)
+    expect(container.querySelector(".answer-comparison-timings")).toBeNull()
+    await act(async () => compare().click())
+    const values = () =>
+      [...container.querySelectorAll(".answer-comparison-timings")].map((table) =>
+        [...table.querySelectorAll("dd")].map((node) => node.textContent),
+      )
+    expect(values()).toEqual([
+      ["250.3 ms", "1.2 s"],
+      ["Not recorded", "5.2 s"],
+    ])
+    expect(container.textContent).toContain("Timings recorded by OMP")
+    expect(container.textContent).toContain("The first token may not be the first visible text")
+    expect(container.textContent).toContain("Request time is not total turn time")
+    expect(container.textContent).toContain("history was only partially read")
+    expect(read).toHaveBeenCalledTimes(2)
+    await show([{ ...first, createdAt: "2026-12-01T00:00:00Z" }, second])
+    expect(values()).toEqual([])
+    expect(compare().disabled).toBe(true)
+  })
+
+  it("does not display absent, contradictory or invalid timing as a measured value", async () => {
+    await show([first, second])
+    await choose(0, first.filePath)
+    await choose(1, second.filePath)
+    const values = () =>
+      [...container.querySelectorAll(".answer-comparison-timings")].map((table) =>
+        [...table.querySelectorAll("dd")].map((node) => node.textContent),
+      )
+    for (const invalid of [0, -1, Infinity, NaN, 0x100000000]) {
+      read
+        .mockResolvedValueOnce(
+          preview("invalid duration", { recordedTiming: { requestMs: invalid, firstTokenMs: 1 } }),
+        )
+        .mockResolvedValueOnce(preview("missing duration"))
+      await act(async () => compare().click())
+      expect(values()).toEqual([
+        ["Not recorded", "Not recorded"],
+        ["Not recorded", "Not recorded"],
+      ])
+    }
+    read
+      .mockResolvedValueOnce(
+        preview("contradictory first", { recordedTiming: { requestMs: 500, firstTokenMs: 501 } }),
+      )
+      .mockResolvedValueOnce(
+        preview("small", { recordedTiming: { requestMs: 500, firstTokenMs: 0.025 } }),
+      )
+    await act(async () => compare().click())
+    expect(values()).toEqual([
+      ["Not recorded", "500 ms"],
+      ["< 0.1 ms", "500 ms"],
+    ])
+    read
+      .mockResolvedValueOnce(preview("", { recordedTiming: { requestMs: 300, firstTokenMs: 200 } }))
+      .mockRejectedValueOnce(new Error("unavailable"))
+    await act(async () => compare().click())
+    expect(values()).toEqual([])
   })
 
   it("refuses stale identity, keeps an independently readable answer, and labels partial history and crop", async () => {
