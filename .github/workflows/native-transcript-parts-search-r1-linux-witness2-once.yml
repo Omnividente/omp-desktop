@@ -1,0 +1,133 @@
+# Private, non-executable template. GitHub only discovers .yml/.yaml.
+# A separately reviewed activation may rename this to native-transcript-parts-search-r1-linux-witness2-once.yml.
+name: One-shot bounded transcript parts search (Linux witness2)
+on:
+  push:
+    branches: [dot/proof-transcript-parts-search-r1-linux-witness2]
+    paths: ['.github/workflows/native-transcript-parts-search-r1-linux-witness2-once.yml']
+permissions:
+  contents: read
+jobs:
+  settings:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-transcript-parts-search-r1-linux-witness2' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '6afe7cabdd6b79c413c3a6fa6b07cdabc829bd5b' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      SOURCE_BRANCH: dot/proof-transcript-parts-search-r1-linux-witness2
+      SOURCE_SHA: 6afe7cabdd6b79c413c3a6fa6b07cdabc829bd5b
+      SCENARIO: TranscriptPartsSearch
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit the reviewed single-parent transition and exact PR source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          anchor="$SOURCE_SHA"
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$anchor"
+          test "$(git rev-parse "$anchor^{tree}")" = 8c43b7bdcdfa93aaa2d77bffdbdb43b0ef8de799
+          # On activation the unarmed template is renamed, never duplicated.
+          expected="$(printf '%s\n' $'M\t.github/scripts/native-smoke/host.mjs' $'A\t.github/scripts/native-smoke/parts-cap.mjs' $'A\t.github/scripts/native-smoke/parts-receipt.mjs' $'A\t.github/scripts/native-smoke/parts.mjs' $'A\t.github/scripts/native-smoke/parts.test.mjs' $'M\t.github/scripts/native-smoke/receiver.rs' $'M\t.github/scripts/native-smoke/run.mjs' $'A\t.github/workflows/native-transcript-parts-search-r1-linux-witness2-once.yml')"
+          test "$(git diff --no-renames --name-status "$anchor" HEAD)" = "$expected"
+          # The coordinator verifies the exact activation workflow blob/tree out of band.
+          sha256sum --strict -c <<'STEERING_SHA256'
+          a066ac1992d7dfb94bb879247728603b06943ccda0771111e9853312df4adeb1  .github/scripts/native-smoke/host.mjs
+          3b82d902b2c8ca738e87236f4b7eb3c27757738a8ca6ef3608eaad87fe3662dc  .github/scripts/native-smoke/parts-cap.mjs
+          6fcc1eb4d44021c0d22e2f37f0151ebbcb4432259d252e3dc043e76ba971538d  .github/scripts/native-smoke/parts-receipt.mjs
+          675ac2abd4c49c1b6335c9060b81331b59690bd8a9a96448af213b33b51405e3  .github/scripts/native-smoke/parts.mjs
+          a72365d01ac35ff268ba0b35c45c46f96a1d110177d1f7d03810eda5af115d78  .github/scripts/native-smoke/parts.test.mjs
+          f256aa1d40342741f3c940050c0e4b716c91889d5b713b649cfac50ebe3c8d33  .github/scripts/native-smoke/receiver.rs
+          44b7778baee5e7cbfed2f8ff6845f4d8027a039acf22af004c58f67579573d72  .github/scripts/native-smoke/run.mjs
+          STEERING_SHA256
+          test "$(git cat-file -p "$anchor" | grep '^parent ')" = "parent 458a50ee4e6c6ff209ac137dda3e0b07c22d80ee"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/pull/602/head
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = 458a50ee4e6c6ff209ac137dda3e0b07c22d80ee
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = 8c43b7bdcdfa93aaa2d77bffdbdb43b0ef8de799
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool x11-xserver-utils dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop and inert test receiver without bundles
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          node --test .github/scripts/native-smoke/parts.test.mjs
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          # Product UI and backend source are stock. For this single test binary only,
+          # remove every opener permission BEFORE compiling; even a fallback IPC
+          # transport cannot start a real explorer. Never replace a user's binary.
+          node ../.github/scripts/native-smoke/parts-cap.mjs
+          test "$(git diff --name-only)" = src-tauri/capabilities/default.json
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          cd ..
+      - name: Native Linux witness in an isolated synthetic profile
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          umask 077
+          # Dedicated loopback-only netns; then drop back to the original hosted runner UID/GID.
+          # Do not expose build or GitHub credentials to Xvfb, the app or the receiver.
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            SOURCE_BRANCH="$SOURCE_BRANCH" SOURCE_SHA="$SOURCE_SHA" SCENARIO="$SCENARIO" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            # Establish autorepeat only on this private Xvfb display. The proof
+            # still requires actual trusted repeat keydown events in the WebView.
+            xset r on
+            xset r rate 250 20
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/run.mjs --parts-search
+          '
+      - name: Admit data-only receipt from this exact run
+        id: safe_receipt
+        if: always()
+        shell: bash
+        run: node .github/scripts/native-smoke/parts-receipt.mjs
+      - name: Retain only the newly staged bounded result
+        if: always() && steps.safe_receipt.outputs.safe == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: transcript-parts-linux-witness2-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-staged/result.json
+            ${{ runner.temp }}/native-staged/steps.json
+          if-no-files-found: error
+          retention-days: 7
