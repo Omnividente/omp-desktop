@@ -7161,7 +7161,10 @@ mod tests {
             assert!(c.recorded_timing.is_none());
         }
         let mut absent = reply("selected without duration", json!(5200), json!(80));
-        absent["message"].as_object_mut().unwrap().remove("duration");
+        absent["message"]
+            .as_object_mut()
+            .unwrap()
+            .remove("duration");
         let c = preview("c.jsonl", absent);
         assert_eq!(c.body, "selected without duration");
         assert!(serde_json::to_value(c).unwrap()["recordedTiming"].is_null());
