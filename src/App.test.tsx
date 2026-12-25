@@ -481,6 +481,199 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
+  async function toggleScanWarnings() {
+    await act(async () => element<HTMLButtonElement>(".app-warning-toggle").click())
+  }
+
+  it("exposes a native disclosure and the complete named list only when expanded", async () => {
+    const warnings = [
+      { path: "A & B.jsonl", message: "Missing session header" },
+      { path: "A & B.jsonl", message: "Cannot read file" },
+      { path: "C.jsonl", message: "Unexpected record" },
+    ]
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, sessionWarnings: warnings })
+    await act(async () => root.render(<App />))
+    const group = element<HTMLElement>(".app-session-warnings")
+    const toggle = group.querySelector<HTMLButtonElement>("button")!
+    expect(toggle).not.toBeNull()
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(group.getAttribute("role")).toBe("group")
+    expect(group.getAttribute("aria-labelledby")).toBe(toggle.id)
+    const panel = document.getElementById(toggle.getAttribute("aria-controls")!)!
+    expect(group.contains(panel)).toBe(true)
+    expect(panel.hidden).toBe(true)
+    expect(panel.childElementCount).toBe(0)
+    await toggleScanWarnings()
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(panel.hidden).toBe(false)
+    const list = panel.querySelector('[role="list"]')!
+    expect(list).not.toBeNull()
+    const rows = [...list.querySelectorAll('[role="listitem"]')]
+    expect(rows).toHaveLength(3)
+    const names = new Set<string>()
+    for (const [index, row] of rows.entries()) {
+      const ids = row.getAttribute("aria-labelledby")!.split(" ")
+      expect(ids).toHaveLength(2)
+      const action = row.querySelector("button")!
+      expect(action.getAttribute("aria-describedby")).toBe(ids.join(" "))
+      for (const [id, value] of ids.map((id, i) => [
+        id,
+        [warnings[index].path, warnings[index].message][i],
+      ])) {
+        const node = document.getElementById(id)!
+        expect(row.contains(node)).toBe(true)
+        expect(node.textContent).toBe(value)
+        expect(names.has(id)).toBe(false)
+        names.add(id)
+      }
+    }
+    rows[2].querySelector("button")!.focus()
+    await toggleScanWarnings()
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(panel.hidden).toBe(true)
+    expect(panel.childElementCount).toBe(0)
+    expect(document.activeElement).toBe(toggle)
+    expect(api.bootstrap).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a moved focused warning visible without scrolling for other controls or unchanged scans", async () => {
+    const scan = (paths: string[]) => ({
+      ...bootstrap,
+      sessionWarnings: paths.map((path) => ({ path, message: "Unreadable" })),
+    })
+    let snapshot = scan(["a", "b", "c"])
+    vi.mocked(api.bootstrap).mockImplementation(async () => snapshot)
+    await act(async () => root.render(<App />))
+    await toggleScanWarnings()
+    const active = element<HTMLButtonElement>(".app-session-warnings li:nth-child(2) button")
+    const pane = element<HTMLElement>(".app-notices")
+    const bounds = (top: number, bottom: number) => new DOMRect(0, top, 300, bottom - top)
+    vi.spyOn(pane, "getBoundingClientRect").mockImplementation(() => bounds(0, 100))
+    const rect = vi
+      .spyOn(active, "getBoundingClientRect")
+      .mockImplementation(() => bounds(200, 230))
+    const scroll = vi.fn()
+    active.scrollIntoView = scroll
+    const refresh = async (paths: string[]) => {
+      snapshot = scan(paths)
+      await act(async () => element('button[title="Обновить список"]').click())
+    }
+    active.focus()
+    await refresh(["c", "a", "b"])
+    expect(document.activeElement).toBe(active)
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "nearest", inline: "nearest" })
+    scroll.mockClear()
+    await refresh(["c", "a", "b"])
+    expect(scroll).not.toHaveBeenCalled()
+    rect.mockImplementation(() => bounds(-20, 10))
+    await refresh(["added", "c", "a", "b"])
+    expect(scroll).toHaveBeenCalledOnce()
+    scroll.mockClear()
+    rect.mockImplementation(() => bounds(10, 40))
+    await refresh(["b", "added", "c", "a"])
+    expect(scroll).not.toHaveBeenCalled()
+    const main = element<HTMLElement>("#workspace-main")
+    main.focus()
+    rect.mockImplementation(() => bounds(250, 280))
+    await refresh(["added", "c", "a", "b"])
+    expect(scroll).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(main)
+  })
+
+  it("builds scan warning details only while open, from the latest scan", async () => {
+    const scan = (paths: string[]) => ({
+      ...bootstrap,
+      sessionWarnings: paths.map((path) => ({ path, message: `Unreadable: ${path}` })),
+    })
+    let snapshot = scan(["old.jsonl"])
+    vi.mocked(api.bootstrap).mockImplementation(async () => snapshot)
+    await act(async () => root.render(<App />))
+    const summary = element<HTMLButtonElement>(".app-warning-toggle")
+    const details = summary.closest(".app-session-warnings")!
+    expect(summary.textContent).toBe("Часть истории недоступна: 1")
+    expect(details.querySelector("ul, .app-warning-actions, li button")).toBeNull()
+
+    snapshot = scan(["first.jsonl", "last.jsonl"])
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(details.querySelector("li, .app-warning-actions, li button")).toBeNull()
+    expect(summary.textContent).toBe("Часть истории недоступна: 2")
+    summary.focus()
+    await toggleScanWarnings()
+    expect(document.activeElement).toBe(summary)
+    expect([...details.querySelectorAll("li strong")].map((el) => el.textContent)).toEqual([
+      "first.jsonl",
+      "last.jsonl",
+    ])
+    expect(details.textContent).toContain("Unreadable: last.jsonl")
+    expect(api.bootstrap).toHaveBeenCalledTimes(2)
+    const last = element<HTMLButtonElement>(".app-session-warnings li:last-child button")
+    const reveal = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: reveal })
+    try {
+      await act(async () => last.click())
+      expect(reveal).toHaveBeenCalledExactlyOnceWith(
+        "plugin:opener|reveal_item_in_dir",
+        { paths: ["last.jsonl"] },
+        undefined,
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(api.bootstrap).toHaveBeenCalledTimes(2)
+
+    last.focus()
+    snapshot = scan(["last.jsonl", "last.jsonl", "extra.jsonl"])
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(details.querySelectorAll("li")).toHaveLength(3)
+    expect(details.querySelector("li button")).toBe(last)
+    expect(document.activeElement).toBe(last)
+    const duplicate = element<HTMLButtonElement>(".app-session-warnings li:nth-child(2) button")
+    duplicate.focus()
+    snapshot = scan(["last.jsonl", "extra.jsonl"])
+    snapshot.sessionWarnings[0].message = "Changed read error"
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(details.querySelector("li span")?.textContent).toBe("Changed read error")
+    expect(document.activeElement).toBe(last)
+
+    const retry = element<HTMLButtonElement>(".app-warning-actions button")
+    const pending = deferred<BootstrapPayload>()
+    vi.mocked(api.bootstrap).mockReturnValueOnce(pending.promise)
+    retry.focus()
+    await act(async () => retry.click())
+    await act(async () => retry.click())
+    expect(api.bootstrap).toHaveBeenCalledTimes(5)
+    snapshot = scan(["updated.jsonl"])
+    await act(async () => pending.resolve(snapshot))
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(document.activeElement).toBe(retry)
+    expect(details.querySelector("li span")?.textContent).toBe("Unreadable: updated.jsonl")
+    expect(details.textContent).not.toContain("last.jsonl")
+    element<HTMLButtonElement>(".app-session-warnings li button").focus()
+    snapshot = scan(["replacement.jsonl"])
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(document.activeElement).toBe(summary)
+    expect(details.querySelector("li strong")?.textContent).toBe("replacement.jsonl")
+    await toggleScanWarnings()
+    expect(details.querySelector("li, .app-warning-actions, li button")).toBeNull()
+    await toggleScanWarnings()
+    expect(details.querySelectorAll("li")).toHaveLength(1)
+    expect(api.bootstrap).toHaveBeenCalledTimes(6)
+
+    vi.mocked(api.bootstrap).mockRejectedValueOnce(new Error("Fixture scan failure"))
+    await act(async () => element<HTMLButtonElement>(".app-warning-actions button").click())
+    expect(document.body.textContent).toContain("Fixture scan failure")
+    expect(details.querySelector("li strong")?.textContent).toBe("replacement.jsonl")
+    snapshot = scan([])
+    element<HTMLButtonElement>(".app-session-warnings li button").focus()
+    await act(async () => element<HTMLButtonElement>(".app-warning-actions button").click())
+    expect(container.querySelector(".app-session-warnings")).toBeNull()
+    expect(document.activeElement).toBe(element("#workspace-main"))
+    snapshot = scan(["new.jsonl"])
+    await act(async () => element('button[title="Обновить список"]').click())
+    expect(element(".app-warning-toggle").getAttribute("aria-expanded")).toBe("false")
+    expect(container.querySelector(".app-session-warnings li")).toBeNull()
+  })
+
   it.each([
     "file",
     "directory",
@@ -546,6 +739,7 @@ describe("App lifecycle serialization", () => {
     expect(container.querySelector(".session-item.is-selected")).toBeNull()
     expect(container.querySelector(`[aria-label="${older.title}"]`)).toBeNull()
     expect(element(".workspace-resume").textContent).toBe("Продолжить последнюю")
+    await toggleScanWarnings()
     expect(element(".app-session-warnings").textContent).toContain(
       "Synthetic temporary read failure",
     )
@@ -558,13 +752,13 @@ describe("App lifecycle serialization", () => {
     }
     if (mode === "authoritative-missing") {
       snapshot = { ...complete, sessions: [latest], sessionWarnings: [] }
-      await act(async () => element<HTMLButtonElement>(".app-session-warnings button").click())
+      await act(async () => element<HTMLButtonElement>(".app-warning-actions button").click())
       expect(container.querySelector(".app-session-warnings")).toBeNull()
       expect(container.querySelector(".session-item.is-selected")).toBeNull()
     }
     snapshot = complete
     if (mode === "authoritative-missing") await externalRefresh()
-    else await act(async () => element<HTMLButtonElement>(".app-session-warnings button").click())
+    else await act(async () => element<HTMLButtonElement>(".app-warning-actions button").click())
     expect(container.querySelector(".app-session-warnings")).toBeNull()
     expect(api.startTerminal).not.toHaveBeenCalled()
     if (mode === "authoritative-missing" || mode === "project-override") {
@@ -2959,6 +3153,242 @@ describe("App lifecycle serialization", () => {
     }
     const handoff = { ...binding, selectorBinding: "handoff", session: continuation } as const
     it.each([
+      ["fixed", "handoff", "pin", "new receipt", "uncommitted handoff"],
+      ["fixed", "handoff", "pin", "unrelated receipts", "uncommitted handoff"],
+      ["fixed", "handoff", "switch", "new receipt", "uncommitted handoff"],
+      ["fixed", "handoff", "switch", "unrelated receipts", "uncommitted handoff"],
+      ["model-only", "handoff", "pin", "new receipt", "uncommitted handoff"],
+      ["model-only", "handoff", "pin", "unrelated receipts", "uncommitted handoff"],
+      ["model-only", "handoff", "switch", "new receipt", "uncommitted handoff"],
+      ["model-only", "handoff", "switch", "unrelated receipts", "uncommitted handoff"],
+      ["fixed", "direct", "switch", "new receipt", "rendered"],
+      ["model-only", "direct", "switch", "new receipt", "rendered"],
+      ["fixed", "handoff", "switch", "new receipt", "rendered"],
+      ["model-only", "handoff", "switch", "new receipt", "rendered"],
+      ["fixed", "direct", "pin", "new receipt", "rendered"],
+      ["model-only", "direct", "pin", "new receipt", "rendered"],
+      ["fixed", "handoff", "pin", "new receipt", "rendered"],
+      ["model-only", "handoff", "pin", "new receipt", "rendered"],
+      ["fixed", "direct", "switch", "unrelated receipts", "rendered"],
+      ["model-only", "handoff", "pin", "unrelated receipts", "rendered"],
+      ["fixed", "direct", "switch", "new receipt", "before first render"],
+      ["model-only", "direct", "switch", "new receipt", "before first render"],
+      ["fixed", "handoff", "switch", "new receipt", "before first render"],
+      ["model-only", "handoff", "switch", "new receipt", "before first render"],
+      ["fixed", "direct", "pin", "new receipt", "before first render"],
+      ["model-only", "direct", "pin", "new receipt", "before first render"],
+      ["fixed", "handoff", "pin", "new receipt", "before first render"],
+      ["model-only", "handoff", "pin", "new receipt", "before first render"],
+      ["fixed", "direct", "switch", "unrelated receipts", "before first render"],
+      ["model-only", "handoff", "pin", "unrelated receipts", "before first render"],
+    ] as const)(
+      "uses the rendered selector only if current for an explicit %s %s resume (%s, %s, %s)",
+      async (choice, route, command, pending, stage) => {
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          runtime: { ...bootstrap.runtime, ompVersion: "omp/19.8.6" },
+          sessions: [session],
+        })
+        invokeMock.mockImplementation(async (command: string) => {
+          if (command !== "read_session_transcript") throw new Error(command)
+          return {
+            session,
+            entries: [],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          } satisfies SessionTranscript
+        })
+        const startupAck = stage === "before first render" ? deferred<TerminalStarted>() : null
+        if (startupAck) vi.mocked(api.startTerminal).mockReturnValueOnce(startupAck.promise)
+        await act(async () => root.render(<App />))
+        await act(async () =>
+          element(".workspace-continuation-actions button:not(.workspace-resume)").click(),
+        )
+        element<HTMLDetailsElement>(".transcript-resume-model").open = true
+        await choose(element(".transcript-resume-model select"), selected.model)
+        const requestedEffort = choice === "fixed" ? "medium" : null
+        if (requestedEffort)
+          await choose(element(".transcript-resume-effort select"), requestedEffort)
+        await act(async () => element(".transcript-resume-model button").click())
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          session.cwd,
+          session.filePath,
+          120,
+          36,
+          null,
+          false,
+          null,
+          { selector: selected.model, thinkingLevel: requestedEffort },
+          { id: session.id, cwd: session.cwd, createdAt: session.createdAt },
+        )
+        if (route === "handoff" && stage !== "uncommitted handoff")
+          await emit("pty-session", handoff)
+        const scope = route === "handoff" ? handoff.toolApprovalScope : launch.toolApprovalScope
+        const currentJournal = route === "handoff" ? continuation : session
+        const scheduler = runtimeScheduler()
+        const receive = runtimeInput()
+        await act(async () => {
+          if (stage === "uncommitted handoff") {
+            const onHandoff = vi
+              .mocked(listen)
+              .mock.calls.find(
+                ([name]) => name === "pty-session",
+              )![1] as EventCallback<PtySessionEvent>
+            onHandoff({ event: "pty-session", id: 1, payload: handoff })
+          }
+          receive({
+            kind: "modelChange",
+            model: selected.model,
+            activity: null,
+            toolApprovalScope: scope,
+            selectorThrough: 110,
+          })
+          receive({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "low",
+            configuredThinkingLevel: "low",
+            activity: null,
+            toolApprovalScope: scope,
+            selectorThrough: 120,
+          })
+          if (stage === "uncommitted handoff") {
+            // 2 real selector packets + 62 ordinary events = production count-limit flush.
+            // No artificial RAF flush, no artificial component call.
+            for (let i = 0; i < 62; i++) receive({ kind: "activity", activity: null })
+            if (pending === "new receipt")
+              receive({
+                kind: "modelChange",
+                model: initialModel,
+                activity: null,
+                toolApprovalScope: scope,
+                selectorThrough: 130,
+              })
+            else {
+              receive({
+                kind: "modelChange",
+                model: initialModel,
+                activity: null,
+                toolApprovalScope: scope,
+                selectorThrough: 115,
+              })
+              receive({
+                kind: "modelChange",
+                model: initialModel,
+                activity: null,
+                toolApprovalScope: scope + 9,
+                selectorThrough: 130,
+              })
+            }
+          } else scheduler.flush()
+        })
+        const queueModelChange = (changes: Partial<PtyRuntimeEvent> = {}) =>
+          receive({
+            kind: "modelChange",
+            model: initialModel,
+            activity: null,
+            toolApprovalScope: scope,
+            selectorThrough: 130,
+            ...changes,
+          })
+        const queueUnrelated = () => {
+          queueModelChange({ terminalId: "unrelated-terminal", selectorThrough: 1_000 })
+          queueModelChange({ toolApprovalScope: scope + 10, selectorThrough: 1_000 })
+          queueModelChange({ selectorThrough: 115 })
+          receive({ kind: "activity", activity: "idle" })
+        }
+        if (startupAck) {
+          await act(async () => {
+            startupAck.resolve(launch)
+            // The invoke has completed, but React has not committed the prepared tab.
+            for (let tick = 0; tick < 10; tick++) await Promise.resolve()
+            expect(container.querySelector(".terminal-tab")).toBeNull()
+            if (pending === "new receipt") queueModelChange()
+            else queueUnrelated()
+          })
+        }
+        const pin = element<HTMLButtonElement>(".primary-provider-pin")
+        expect(pair()).toEqual([selected.model, "low"])
+        expect(effort().disabled).toBe(false)
+        expect(pin.disabled).toBe(false)
+        if (pending === "new receipt") {
+          if (!startupAck && stage !== "uncommitted handoff")
+            await act(async () => queueModelChange())
+          // The accepted receipt is queued, but no frame has replaced Actual/low.
+          expect(pair()).toEqual([selected.model, "low"])
+          if (command === "switch") {
+            vi.mocked(api.switchTerminal).mockReturnValueOnce(
+              deferred<Awaited<ReturnType<typeof api.switchTerminal>>>().promise,
+            )
+            await choose(effort(), "medium")
+            expect(api.switchTerminal).not.toHaveBeenCalled()
+            vi.mocked(api.switchTerminal).mockReset()
+          } else {
+            vi.mocked(api.setTerminalPrimaryProviderPin).mockReturnValueOnce(
+              deferred<TerminalStarted>().promise,
+            )
+            await act(async () => pin.click())
+            expect(api.setTerminalPrimaryProviderPin).not.toHaveBeenCalled()
+            vi.mocked(api.setTerminalPrimaryProviderPin).mockReset()
+          }
+          await act(async () => {
+            receive({
+              kind: "thinkingLevelChange",
+              thinkingLevel: "high",
+              configuredThinkingLevel: "high",
+              activity: null,
+              toolApprovalScope: scope,
+              selectorThrough: 140,
+            })
+            scheduler.flush()
+          })
+          expect(pair()).toEqual([initialModel, "high"])
+        } else {
+          if (!startupAck) await act(async () => queueUnrelated())
+          expect(pair()).toEqual([selected.model, "low"])
+        }
+        if (command === "switch") {
+          const [liveModel, liveEffort] = pair()
+          vi.mocked(api.switchTerminal).mockResolvedValueOnce({
+            ...selected,
+            model: liveModel,
+            terminalId: launch.terminalId,
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "medium",
+            sessionPath: currentJournal.filePath,
+            verifiedThrough: 200,
+          })
+          await choose(effort(), "medium")
+          expect(api.switchTerminal).toHaveBeenCalledExactlyOnceWith(
+            launch.terminalId,
+            liveModel,
+            "medium",
+            expect.any(Array),
+            liveModel,
+            liveEffort,
+            liveEffort,
+            false,
+            scope,
+            0,
+          )
+        } else {
+          vi.mocked(api.setTerminalPrimaryProviderPin).mockResolvedValueOnce({
+            ...launch,
+            terminalId: "pinned-restart",
+            toolApprovalScope: scope + 1,
+          })
+          await act(async () => pin.click())
+          expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledExactlyOnceWith(
+            launch.terminalId,
+            true,
+            scope,
+            0,
+          )
+        }
+      },
+    )
+    it.each([
       ["before", false],
       ["after", false],
       ["before", true],
@@ -4024,6 +4454,83 @@ describe("App lifecycle serialization", () => {
       )
       expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
     })
+
+    it.each(["ordinary", "title whitespace", "folder whitespace", "path whitespace"] as const)(
+      "distinguishes saved histories in the %s case before opening or removing one",
+      async (variant) => {
+        const projects = workspacePayload("Alpha", "Beta")
+        const [alpha, beta] = projects.sessions
+        alpha.title = "Monthly review"
+        alpha.filePath = "C:/fixture/sessions/Working Draft.jsonl"
+        if (variant === "folder whitespace") alpha.cwd = "C:/fixture/Alpha project"
+        const twin = {
+          ...alpha,
+          id: "another-id",
+          title: variant === "title whitespace" ? "Monthly  review" : alpha.title,
+          cwd: variant === "folder whitespace" ? "C:/fixture/Alpha  project" : alpha.cwd,
+          filePath:
+            variant === "path whitespace"
+              ? "C:/fixture/sessions/Working  Draft.jsonl"
+              : "C:/fixture/sessions/Second.jsonl",
+        }
+        const other = { ...beta, title: alpha.title }
+        const missing = { ...alpha, filePath: `${alpha.filePath}.hidden.jsonl` }
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...projects, sessions: [twin, other, alpha] })
+        expect(
+          saveWorkTabs([alpha, twin, other, missing].map((s) => ({ ...s, fileStamp: alphaStamp }))),
+        ).toBe("saved")
+        await act(async () => root.render(<App />))
+        const [a, b, separate, hidden] = rows()
+        const removeButton = (row: HTMLButtonElement) =>
+          row.parentElement!.querySelector<HTMLButtonElement>(".saved-work-tabs-remove")!
+        for (const [row, session, position] of [
+          [a, alpha, 1],
+          [b, twin, 2],
+        ] as const) {
+          const order = `В списке: ${position}`
+          expect(row.textContent).toContain(order)
+          expect(row.getAttribute("aria-label")).toContain(order)
+          expect(removeButton(row).getAttribute("aria-label")).toContain(order)
+          expect(row.textContent).toContain(session.filePath)
+          expect(row.getAttribute("aria-label")).toContain(session.filePath)
+          expect(removeButton(row).getAttribute("aria-label")).toContain(session.filePath)
+        }
+        expect(separate.textContent).not.toContain(other.filePath)
+        expect(hidden.disabled).toBe(true)
+        expect(hidden.parentElement!.outerHTML).not.toContain(missing.filePath)
+        expect(hidden.parentElement!.outerHTML).not.toContain(missing.cwd)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        expect(api.captureSavedWorkTabStamps).not.toHaveBeenCalled()
+        await act(async () => {
+          removeButton(a).focus()
+          removeButton(a).click()
+        })
+        expect(document.activeElement).toBe(element(`${panel} h2`))
+        const [remaining] = rows()
+        expect(remaining.textContent).toBe(twin.title + twin.cwd)
+        expect(remaining.getAttribute("aria-label")).not.toContain(twin.filePath)
+        expect(removeButton(remaining).getAttribute("aria-label")).not.toContain(twin.filePath)
+        expect(readSavedWorkTabs().tabs.map((s) => s.filePath)).toEqual([
+          twin.filePath,
+          other.filePath,
+          missing.filePath,
+        ])
+        expect(api.deleteSession).not.toHaveBeenCalled()
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        await act(async () => remaining.click())
+        expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+          twin.cwd,
+          twin.filePath,
+          120,
+          36,
+          null,
+          false,
+          null,
+          undefined,
+          { id: twin.id, cwd: twin.cwd, createdAt: twin.createdAt, fileStamp: alphaStamp },
+        )
+      },
+    )
 
     it("removes one unavailable saved tab and retains the other after remount", async () => {
       const projects = workspacePayload("Alpha", "Beta")

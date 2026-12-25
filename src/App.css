@@ -107,7 +107,8 @@ button {
   outline-offset: 2px;
 }
 
-button:disabled {
+button:disabled,
+.app-warning-actions button[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.48;
 }
@@ -200,8 +201,25 @@ button:disabled {
   display: block;
 }
 
-.app-session-warnings summary {
+.app-warning-toggle {
+  display: block;
+  width: 100%;
+  padding: 0;
+  background: transparent;
   cursor: pointer;
+  text-align: start;
+  line-height: inherit;
+}
+
+.app-warning-marker {
+  display: inline-block;
+  margin-inline-end: 0.45em;
+  border-block: 0.38em solid transparent;
+  border-inline-start: 0.65em solid currentColor;
+}
+
+.app-warning-toggle[aria-expanded="true"] .app-warning-marker {
+  transform: rotate(90deg);
 }
 
 .app-session-warnings ul {
@@ -4212,10 +4230,23 @@ label.project-dialogue-workspace {
   color: var(--chrome-text-soft, #7c857f);
 }
 
+.terminal-tab-picker-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .terminal-tab-picker-state {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.terminal-tab-picker-folder select {
+  min-width: 0;
 }
 
 .terminal-output-check {

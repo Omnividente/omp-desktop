@@ -72,6 +72,7 @@ import {
 import { CodexImportModal } from "./CodexImportModal"
 import { importFailureMessage } from "./importFailure"
 import { IncidentCenter } from "./IncidentCenter"
+import { SessionScanWarnings } from "./SessionScanWarnings"
 import { SessionCopyModal } from "./SessionCopyModal"
 import { DesktopNavigation, type NavigationDestination } from "./DesktopNavigation"
 import { FileReferenceDialog } from "./FileReferenceDialog"
@@ -218,6 +219,34 @@ type PendingLaunchDiscovery = {
   workspaceSelectionRequest: number
   superseded: boolean
 }
+type StampedSelector = {
+  toolApprovalScope: number
+  selectorThrough: number
+  selectorGeneration?: number
+}
+
+type ExplicitResumeSelectorState = {
+  prepared?: Pick<
+    TerminalTab,
+    "id" | "status" | "toolApprovalScope" | "selection" | "requiresLiveSelection"
+  >
+  observed?: StampedSelector
+}
+
+function hasPendingResumeSelector(tab: TerminalTab, observed?: StampedSelector): boolean {
+  if (!observed || tab.toolApprovalScope === undefined) return false
+  // A verified handoff can advance the live scope before the previous tab commits.
+  if (observed.toolApprovalScope !== tab.toolApprovalScope)
+    return observed.toolApprovalScope > tab.toolApprovalScope
+  const generation = observed.selectorGeneration ?? 0
+  const renderedGeneration = tab.selection?.generation ?? 0
+  return (
+    generation > renderedGeneration ||
+    (generation === renderedGeneration &&
+      (tab.selection?.through === undefined || observed.selectorThrough > tab.selection.through))
+  )
+}
+
 type PendingRuntimeEvent = {
   prepublication: boolean
   event: PtyRuntimeEvent
@@ -474,7 +503,7 @@ function App() {
     >(),
   )
   const unpublishedTerminalIdsRef = useRef(new Set<string>())
-  const explicitResumeTerminalIdsRef = useRef(new Set<string>())
+  const explicitResumeSelectorsRef = useRef(new Map<string, ExplicitResumeSelectorState>())
   useLayoutEffect(() => {
     const unpublished = unpublishedTerminalIdsRef.current
     // A command response may race tab closure; keep only owned live identities.
@@ -482,9 +511,9 @@ function App() {
       if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
         runtimeModelsRef.current.delete(terminalId)
     }
-    for (const terminalId of explicitResumeTerminalIdsRef.current) {
-      if (!tabs.some((tab) => tab.id === terminalId) && !unpublished.has(terminalId))
-        explicitResumeTerminalIdsRef.current.delete(terminalId)
+    for (const [terminalId, state] of explicitResumeSelectorsRef.current) {
+      if (tabs.some((tab) => tab.id === terminalId)) state.prepared = undefined
+      else if (!unpublished.has(terminalId)) explicitResumeSelectorsRef.current.delete(terminalId)
     }
     if (unpublished.size === 0) return
     // A spawned process remains guarded until its tab reaches the committed tree.
@@ -1703,7 +1732,7 @@ function App() {
       const retryCapture =
         !reset &&
         session.historicalRetryEffort === true &&
-        !explicitResumeTerminalIdsRef.current.has(event.terminalId)
+        !explicitResumeSelectorsRef.current.has(event.terminalId)
       const partial = !reset && (!!session.selectionTruncated || retryCapture)
       if (selectorBinding === "handoff") runtimeModels.delete(event.terminalId)
       const cachedRuntime = runtimeModelsRef.current.get(event.terminalId)
@@ -1719,7 +1748,7 @@ function App() {
         !restored &&
         !partial &&
         session.model &&
-        !explicitResumeTerminalIdsRef.current.has(event.terminalId) &&
+        !explicitResumeSelectorsRef.current.has(event.terminalId) &&
         (published || unpublishedTerminalIdsRef.current.has(event.terminalId) || cachedRuntime)
       ) {
         runtimeModelsRef.current.set(event.terminalId, {
@@ -2001,8 +2030,8 @@ function App() {
       if (disposed) return
       if (endedRuntimeTerminalIdsRef.current.includes(event.terminalId)) return
       const terminal = tabsRef.current.find((tab) => tab.id === event.terminalId)
+      const discovered = discoveredSessionsRef.current.get(event.terminalId)
       if (event.selectorThrough !== undefined) {
-        const discovered = discoveredSessionsRef.current.get(event.terminalId)
         const scope = discovered?.selectorScope ?? terminal?.toolApprovalScope
         if (
           discovered?.changing ||
@@ -2013,6 +2042,47 @@ function App() {
         if (discovered) {
           discovered.selectorThrough = event.selectorThrough
           discovered.selectorGeneration = event.selectorGeneration
+        }
+      }
+      // Keep batching React updates; just stop relative controls from using a
+      // selection that an accepted receipt has already superseded.
+      const resumeSelector = explicitResumeSelectorsRef.current.get(event.terminalId)
+      const rendered = terminal ?? resumeSelector?.prepared
+      // An accepted handoff resets the selector on its own scope, even if React
+      // still holds the old tab. Never compare the new file's offsets to that tab.
+      const handoffScope =
+        discovered?.selectorBinding === "handoff" ? discovered.selectorScope : undefined
+      const selectorTab =
+        resumeSelector &&
+        rendered &&
+        handoffScope !== undefined &&
+        handoffScope !== rendered.toolApprovalScope
+          ? {
+              id: rendered.id,
+              status: rendered.status,
+              toolApprovalScope: handoffScope,
+              selection: undefined,
+            }
+          : rendered
+      if (
+        resumeSelector &&
+        selectorTab?.status === "running" &&
+        event.toolApprovalScope !== undefined &&
+        event.toolApprovalScope === selectorTab.toolApprovalScope &&
+        event.selectorThrough !== undefined
+      ) {
+        const observed = resumeSelector.observed
+        if (
+          (!observed ||
+            observed.toolApprovalScope !== event.toolApprovalScope ||
+            selectorFollows(event, observed.selectorThrough, observed.selectorGeneration)) &&
+          applyRuntimeEventToTab(selectorTab, event).selection !== selectorTab.selection
+        ) {
+          resumeSelector.observed = {
+            toolApprovalScope: event.toolApprovalScope,
+            selectorThrough: event.selectorThrough,
+            selectorGeneration: event.selectorGeneration,
+          }
         }
       }
       const savedPath = event.savedAnswerPath
@@ -2068,7 +2138,7 @@ function App() {
           pendingProxyErrorsRef.current,
           event,
           runtimeModelsRef.current.get(event.terminalId)?.currentModel ??
-            (explicitResumeTerminalIdsRef.current.has(event.terminalId)
+            (explicitResumeSelectorsRef.current.has(event.terminalId)
               ? undefined
               : terminal?.currentModel) ??
             earlyRuntimeRef.current.get(event.terminalId)?.currentModel,
@@ -3214,7 +3284,13 @@ function App() {
           requestedStartupModel: startupPresetAttested ? undefined : tab.requestedStartupModel,
           startupPresetAutoSeen: startupPresetAttested ? undefined : startupPresetAutoSeen,
         })
-        if (resumeModelSelector !== undefined) explicitResumeTerminalIdsRef.current.add(tab.id)
+        if (resumeModelSelector !== undefined) {
+          // A receipt can arrive after this ACK but before React publishes the tab.
+          const { id, status, toolApprovalScope, selection, requiresLiveSelection } = publishedTab
+          explicitResumeSelectorsRef.current.set(id, {
+            prepared: { id, status, toolApprovalScope, selection, requiresLiveSelection },
+          })
+        }
         if (publishedTab.currentModel && !publishedTab.resumeModelUnconfirmed)
           runtimeModelsRef.current.set(tab.id, {
             currentModel: publishedTab.currentModel,
@@ -3700,7 +3776,13 @@ function App() {
       if (
         initialDiscovery?.changing ||
         (initialDiscovery?.selectorGeneration ?? generation) !== generation ||
-        (thinking !== null && (source.thinkingUnconfirmed || !source.sourceModel))
+        (thinking !== null &&
+          (source.thinkingUnconfirmed ||
+            !source.sourceModel ||
+            hasPendingResumeSelector(
+              tab,
+              explicitResumeSelectorsRef.current.get(tab.id)?.observed,
+            )))
       )
         return
       const sameBinding = (candidate: TerminalTab) =>
@@ -3993,6 +4075,7 @@ function App() {
         tab.kind !== "agent" ||
         tab.status !== "running" ||
         tab.activity === "thinking" ||
+        hasPendingResumeSelector(tab, explicitResumeSelectorsRef.current.get(tab.id)?.observed) ||
         tab.sessionPath === null ||
         tab.selection?.phase === "changing" ||
         tab.selection?.phase === "temporary" ||
@@ -5131,42 +5214,13 @@ function App() {
           </div>
         )}
         {payload.sessionWarnings.length > 0 && (
-          <details className="transcript-truncated app-notice app-session-warnings">
-            <summary>
-              {t(lang, "sessionScanWarnings").replace(
-                "{count}",
-                String(payload.sessionWarnings.length),
-              )}
-            </summary>
-            <div className="app-warning-actions">
-              <span>{t(lang, "sessionScanWarningsHelp")}</span>
-              <button
-                className="button secondary"
-                disabled={refreshing}
-                onClick={() => void refresh()}
-                type="button"
-              >
-                <Icon name="refresh" size={14} /> {t(lang, "retry")}
-              </button>
-            </div>
-            <ul>
-              {payload.sessionWarnings.map((warning, index) => (
-                <li key={`${warning.path}-${index}`}>
-                  <div className="app-notice-text">
-                    <strong>{warning.path}</strong>
-                    <span>{warning.message}</span>
-                  </div>
-                  <button
-                    className="button secondary"
-                    onClick={() => reveal(warning.path)}
-                    type="button"
-                  >
-                    <Icon name="folderOpen" size={14} /> {t(lang, "showInExplorer")}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </details>
+          <SessionScanWarnings
+            lang={lang}
+            warnings={payload.sessionWarnings}
+            refreshing={refreshing}
+            onRetry={refresh}
+            onReveal={reveal}
+          />
         )}
       </div>
 
@@ -5569,6 +5623,7 @@ function App() {
         <TerminalTabPicker
           activeTabId={activeTabId}
           language={lang}
+          platform={payload.runtime.platform}
           onClose={() => setNavigationTabPickerOpen(false)}
           onSelect={(id) => {
             setNavigationTabPickerOpen(false)

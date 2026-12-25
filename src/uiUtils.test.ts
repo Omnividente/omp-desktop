@@ -14,6 +14,7 @@ import {
   replaceTerminalAfterRestart,
   refreshTabLabels,
   terminalTabLabel,
+  terminalLaunchFolderKey,
   sessionAncestorIds,
   sessionGroupExpansionIds,
   tabMatchesSession,
@@ -98,6 +99,32 @@ describe("normalizedPath", () => {
 
   it("preserves case on non-Windows platforms", () => {
     expect(normalizedPath("/Users/Omniv/Project/", "macos")).toBe("/Users/Omniv/Project")
+  })
+})
+
+describe("terminalLaunchFolderKey", () => {
+  it.each([
+    ["windows", "C:\\Lab\\App\\", "c:/Lab/App"],
+    ["windows", "\\\\HOST\\Share\\App", "//HOST/Share/App/"],
+    ["linux", "/work/App/", "/work/App"],
+  ])("groups only benign physical spellings (%s)", (platform, a, b) => {
+    expect(terminalLaunchFolderKey(a, platform)).toBe(terminalLaunchFolderKey(b, platform))
+  })
+
+  it.each([
+    ["windows", "C:/Lab/App", "C:/lab/App"],
+    ["windows", "C:/Lab/App", "C:/Lab/app"],
+    ["windows", "C:/Lab/App", "C:/Lab/Application"],
+    ["windows", "C:/Lab/App", "C:/Lab/App/child"],
+    ["windows", "C:/", "c:"],
+    ["windows", "//HOST/Share/App", "//host/Share/App"],
+    ["windows", "C:/Lab/é", "C:/Lab/e\u0301"],
+    ["linux", "/case/One", "/case/one"],
+    ["linux", "/literal\\part", "/literal/part"],
+    ["linux", "/work/é", "/work/e\u0301"],
+    ["linux", "/", ""],
+  ])("keeps potentially distinct physical paths separate (%s)", (platform, a, b) => {
+    expect(terminalLaunchFolderKey(a, platform)).not.toBe(terminalLaunchFolderKey(b, platform))
   })
 })
 

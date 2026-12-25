@@ -69,11 +69,13 @@ function Harness({
   tabs = initialTabs,
   tabsWithNewAnswers,
   language = "en",
+  platform = "linux",
   runtimeStatusByTerminal = {},
 }: {
   tabs?: TerminalTab[]
   tabsWithNewAnswers?: ReadonlySet<string>
   language?: Lang
+  platform?: string
   runtimeStatusByTerminal?: Record<string, RuntimeHealthStatus>
 }) {
   const [activeId, setActiveId] = useState("terminal-0")
@@ -89,7 +91,7 @@ function Harness({
       installingDesktopUpdate={false}
       ompConfig={null}
       runtime={{
-        platform: "linux",
+        platform,
         arch: "x86_64",
         language,
         ompAvailable: true,
@@ -205,6 +207,24 @@ describe("open terminal tab search", () => {
     outside.remove()
   })
 
+  function folderSelect() {
+    return dialog()!.querySelector<HTMLSelectElement>(".terminal-tab-picker-folder select")!
+  }
+
+  function chooseFolder(path: string | null) {
+    const select = folderSelect()
+    const option =
+      path === null
+        ? select.options[0]
+        : [...select.options].find((item) => item.textContent === path)
+    expect(option).toBeDefined()
+    act(() => {
+      select.value = option!.value
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    return select
+  }
+
   function setOutputMode() {
     const select = dialog()!.querySelector<HTMLSelectElement>("select")!
     act(() => {
@@ -212,6 +232,199 @@ describe("open terminal tab search", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }))
     })
   }
+
+  it("scopes an explicit terminal-text check to a chosen folder, reaching older tabs outside the global limit", () => {
+    const targetFolder = "/work/alpha/app"
+    const tabs = Array.from({ length: 16 }, (_, index) => ({
+      ...tab(index),
+      cwd:
+        index >= 1 && index <= 4
+          ? targetFolder
+          : index === 5
+            ? targetFolder + "/child"
+            : "/work/beta/app",
+    }))
+    act(() => root.render(<Harness tabs={tabs} />))
+    readBuffer.mockImplementation((id) => (id === "terminal-1" ? "match" : "none"))
+    open()
+    setOutputMode()
+    search("diagnostic")
+    const check = () => dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!
+    expect(readBuffer).not.toHaveBeenCalled()
+    act(() => check().click())
+    expect(readBuffer.mock.calls.map(([id]) => id)).toEqual([
+      "terminal-0",
+      "terminal-15",
+      "terminal-14",
+      "terminal-13",
+      "terminal-12",
+      "terminal-11",
+      "terminal-10",
+      "terminal-9",
+      "terminal-8",
+      "terminal-7",
+      "terminal-6",
+      "terminal-5",
+    ])
+    expect(results()).toHaveLength(0)
+    expect(dialog()?.textContent).toContain("beyond the limit: 4")
+    const folder = dialog()!.querySelector<HTMLSelectElement>(".terminal-tab-picker-folder select")
+    expect(folder).not.toBeNull()
+    const option = [...folder!.options].find((item) => item.textContent === targetFolder)
+    expect(option).toBeDefined()
+    act(() => {
+      folder!.value = option!.value
+      folder!.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(input().value).toBe("diagnostic")
+    expect(readBuffer).toHaveBeenCalledTimes(12)
+    expect(results()).toHaveLength(0)
+    act(() => check().click())
+    expect(readBuffer.mock.calls.slice(12).map(([id]) => id)).toEqual([
+      "terminal-4",
+      "terminal-3",
+      "terminal-2",
+      "terminal-1",
+    ])
+    expect(results()).toHaveLength(1)
+    expect(results()[0].textContent).toContain("Task 1")
+    expect(dialog()?.textContent).toContain("beyond the limit: 0")
+    const result = results()[0]
+    result.focus()
+    key(result, "Enter")
+    key(result, "Enter", { repeat: true })
+    expect(focus).not.toHaveBeenCalled()
+    releaseEnter(result)
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+    expect(readBuffer).toHaveBeenCalledTimes(17)
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it("shows literal launch-folder choices, combines scope with query and resets only on explicit All or Reset", () => {
+    const tabs = [
+      { ...tab(0, "Alpha"), cwd: "C:\\Lab\\App" },
+      { ...tab(1, "Bravo"), cwd: "c:/Lab/App/" },
+      { ...tab(2, "Alpha"), cwd: "C:/Lab/app" },
+      { ...tab(3, "Alpha"), cwd: "C:/Lab/App/child" },
+      { ...tab(4, "Alpha"), cwd: "D:/Other/App" },
+    ]
+    act(() => root.render(<Harness tabs={tabs} platform="windows" />))
+    open()
+    const folder = folderSelect()
+    expect(folder.value).toBe("")
+    expect(results()).toHaveLength(5)
+    expect([...folder.options].map((option) => option.textContent)).toEqual([
+      "All folders",
+      "C:\\Lab\\App",
+      "C:/Lab/app",
+      "C:/Lab/App/child",
+      "D:/Other/App",
+    ])
+    folder.focus()
+    chooseFolder("C:\\Lab\\App")
+    expect(document.activeElement).toBe(folder)
+    expect(results().map((button) => button.querySelector("strong")?.textContent)).toEqual([
+      "Alpha",
+      "Bravo",
+    ])
+    search("Bravo")
+    expect(results()).toHaveLength(1)
+    chooseFolder("C:/Lab/app")
+    expect(input().value).toBe("Bravo")
+    expect(results()).toHaveLength(0)
+    const reset = [...dialog()!.querySelectorAll("button")].find(
+      (button) => button.textContent === "Reset filters",
+    )!
+    act(() => reset.click())
+    expect(folder.value).toBe("")
+    expect(input().value).toBe("")
+    expect(results()).toHaveLength(5)
+    expect(readBuffer).not.toHaveBeenCalled()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it("keeps a vanished selected folder scoped, drops old checks and held selections, and requires explicit recheck", () => {
+    const a = { ...tab(0), cwd: "/work/a" }
+    const b = { ...tab(1), cwd: "/work/b" }
+    const render = (tabs: TerminalTab[]) => act(() => root.render(<Harness tabs={tabs} />))
+    render([a, b])
+    readBuffer.mockImplementation((id) => (id === b.id ? "match" : "none"))
+    open()
+    setOutputMode()
+    search("text")
+    const folder = chooseFolder(b.cwd)
+    const oldKey = folder.value
+    const check = () => dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!
+    act(() => check().click())
+    expect(readBuffer.mock.calls).toEqual([[b.id, "text", "en"]])
+    const result = results()[0]
+    result.focus()
+    key(result, "Enter", { code: "Enter" })
+    render([a])
+    expect(folder.value).toBe(oldKey)
+    expect(folder.selectedOptions[0].textContent).toContain("No open tabs: /work/b")
+    expect(results()).toHaveLength(0)
+    expect(check().disabled).toBe(true)
+    releaseEnter(folder, { code: "Enter" })
+    expect(focus).not.toHaveBeenCalled()
+    render([a, b])
+    expect(folder.value).toBe(oldKey)
+    expect(results()).toHaveLength(0)
+    expect(dialog()?.textContent).toContain(t("en", "terminalTabPickerOutputChanged"))
+    expect(readBuffer).toHaveBeenCalledTimes(1)
+    chooseFolder(null)
+    expect(folder.value).toBe("")
+    expect(input().value).toBe("text")
+    expect(results()).toHaveLength(0)
+    expect(readBuffer).toHaveBeenCalledTimes(1)
+    act(() => check().click())
+    expect(readBuffer.mock.calls.slice(1)).toEqual([
+      [a.id, "text", "en"],
+      [b.id, "text", "en"],
+    ])
+    expect(results()).toHaveLength(1)
+    chooseFolder(a.cwd)
+    expect(readBuffer).toHaveBeenCalledTimes(3)
+    expect(results()).toHaveLength(0)
+    expect(focus).not.toHaveBeenCalled()
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it("intersects launch folder with approval/new-answer filters without hidden reader calls or monitor selection", () => {
+    const a = { ...tab(0), cwd: "/work/a" }
+    const b = { ...tab(1), cwd: "/work/b", toolApprovalScope: 4, toolApprovalPendingScope: 4 }
+    const c = { ...tab(2), cwd: "/work/b", toolApprovalScope: 5, toolApprovalPendingScope: 5 }
+    const d = { ...tab(3), cwd: "/work/c", toolApprovalScope: 6, toolApprovalPendingScope: 6 }
+    act(() =>
+      root.render(<Harness tabs={[a, b, c, d]} tabsWithNewAnswers={new Set([c.id, d.id])} />),
+    )
+    readBuffer.mockReturnValue("match")
+    const monitor = container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!
+    act(() => monitor.click())
+    expect(dialog()?.querySelector("h2")?.textContent).toBe("Show another tab alongside")
+    expect([...folderSelect().options].map((option) => option.textContent)).toEqual([
+      "All folders",
+      b.cwd,
+      d.cwd,
+    ])
+    chooseFolder(b.cwd)
+    filterProcessState("approval")
+    act(() => dialog()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    expect(results().map((button) => button.querySelector("strong")?.textContent)).toEqual([
+      "Task 2",
+    ])
+    expect(focus).not.toHaveBeenCalled()
+    expect(readBuffer).not.toHaveBeenCalled()
+    setOutputMode()
+    search("text")
+    expect(folderSelect().selectedOptions[0].textContent).toBe(b.cwd)
+    expect(readBuffer).not.toHaveBeenCalled()
+    act(() => dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!.click())
+    expect(readBuffer.mock.calls).toEqual([[c.id, "text", "en"]])
+    expect(results()).toHaveLength(1)
+    expect(effect).not.toHaveBeenCalled()
+    expect(focus).not.toHaveBeenCalled()
+  })
 
   it("only checks terminal text on demand, then activates an exact result on Enter release", () => {
     readBuffer.mockImplementation((id, needle) =>
