@@ -233,6 +233,7 @@ type SingleSessionPick = Pick & { cwd: string; projectKey: string }
 type SingleSnapshot = {
   pick: SingleSessionPick
   updatedAt: number
+  fileSizeBytes: SessionSummary["fileSizeBytes"]
   serial: number
   batch: SavedAnswerPreviewBatch
 }
@@ -400,6 +401,7 @@ function SameSessionComparison({
   }, [sessions, workspace.key])
   const current = findSingleSession(byPath, pick)
   const updatedAt = current?.updatedAt
+  const fileSizeBytes = current?.fileSizeBytes
   // Retire the native activation target on every committed strict identity or
   // revision transition. A later ABA return creates a new node as well. A held
   // Space/pointer release from the old button must never read a new capture.
@@ -413,6 +415,7 @@ function SameSessionComparison({
     pick?.projectKey,
     current !== undefined,
     updatedAt,
+    fileSizeBytes,
   ])
   const matching = useMemo(
     () =>
@@ -430,7 +433,12 @@ function SameSessionComparison({
   if (current && !options.some((item) => item.filePath === current.filePath))
     options.unshift(current)
   const visible =
-    current && snapshot?.pick === pick && snapshot.updatedAt === updatedAt ? snapshot : null
+    current &&
+    snapshot?.pick === pick &&
+    snapshot.updatedAt === updatedAt &&
+    snapshot.fileSizeBytes === fileSizeBytes
+      ? snapshot
+      : null
   const first = choices?.serial === visible?.serial ? (choices?.first ?? null) : null
   const second = choices?.serial === visible?.serial ? (choices?.second ?? null) : null
   const chooseAnswer = (serial: number, side: "first" | "second", choice: number | null) => {
@@ -460,7 +468,7 @@ function SameSessionComparison({
     setSnapshot(null)
     setChoices(null)
     setError(false)
-  }, [pick, updatedAt, workspace.key, workspace.path])
+  }, [pick, updatedAt, fileSizeBytes, workspace.key, workspace.path])
   const changeSession = (path: string) => {
     if (inFlight.current) return
     hasCapture.current = false
@@ -495,10 +503,11 @@ function SameSessionComparison({
         current.id,
         current.projectKey,
         current.createdAt,
+        current.cwd,
       )
       if (mounted.current && request.current === serial) {
         if (validBatch(batch)) {
-          setSnapshot({ pick, updatedAt: current.updatedAt, serial, batch })
+          setSnapshot({ pick, updatedAt: current.updatedAt, fileSizeBytes, serial, batch })
           setChoices({ serial, first: null, second: null })
         } else setError(true)
       }

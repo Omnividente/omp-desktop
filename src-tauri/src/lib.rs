@@ -2767,6 +2767,7 @@ async fn read_saved_answer_preview(
     expected_project_key: String,
     expected_created_at: String,
     recent_answers: Option<bool>,
+    expected_cwd: Option<String>,
     app: AppHandle,
 ) -> Result<SavedAnswerPreviewResponse, AppError> {
     run_blocking(
@@ -2784,6 +2785,9 @@ async fn read_saved_answer_preview(
                     &expected_id,
                     &expected_project_key,
                     &expected_created_at,
+                    expected_cwd
+                        .as_deref()
+                        .ok_or_else(|| "Не удалось подтвердить выбранную сессию".to_owned())?,
                 )
                 .map(SavedAnswerPreviewResponse::Recent)
             } else {

@@ -565,12 +565,14 @@ export function readSavedAnswerPreviews(
   expectedId: string,
   expectedProjectKey: string,
   expectedCreatedAt: string,
+  expectedCwd: string,
 ): Promise<SavedAnswerPreviewBatch> {
   return invoke("read_saved_answer_preview", {
     path,
     expectedId,
     expectedProjectKey,
     expectedCreatedAt,
+    expectedCwd,
     recentAnswers: true,
   })
 }
