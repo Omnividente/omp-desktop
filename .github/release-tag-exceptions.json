@@ -51,5 +51,11 @@
     "kind": "opt-in-prerelease",
     "releaseId": 492430779,
     "reason": "Keep the immutable v0.11.8 preview off Stable. Cargo reordered two lockfile entries during the production probe build, invalidating source verification. Qualify its successor directly from v0.11.7."
+  },
+  {
+    "tag": "v0.11.10",
+    "kind": "opt-in-prerelease",
+    "releaseId": 494933415,
+    "reason": "Keep v0.11.10 as an immutable preview. The next candidate includes the subsequent session, project and history fixes and qualifies directly from Stable v0.11.9."
   }
 ]

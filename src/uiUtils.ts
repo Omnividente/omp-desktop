@@ -114,7 +114,7 @@ export function normalizedPath(path: string, platform: string): string {
   return platform === "windows" ? normalized.toLocaleLowerCase("en-US") : normalized
 }
 
-function overviewLiteralPath(path: string, platform: string): string | null {
+export function overviewLiteralPath(path: string, platform: string): string | null {
   if (path.includes("\0") || path.includes("\ufffd")) return null
   if (platform === "windows") {
     const separated = path.replaceAll("\\", "/")
@@ -127,6 +127,16 @@ function overviewLiteralPath(path: string, platform: string): string | null {
   // The legacy workspace key replaces '\' even on Unix, where it is literal.
   if (!path.startsWith("/") || path.includes("\\")) return null
   return path.replace(/\/+$/, "") || null
+}
+
+/** Group reported launch folders, not guessed workspace names or lexical path keys. */
+export function terminalLaunchFolderKey(cwd: string, platform: string): string {
+  // Start returns a physical folder. Reuse the conservative path spelling used
+  // for overview navigation: never fold distinct component case, Unicode or a
+  // literal POSIX backslash. Unknown spellings remain exact literal choices,
+  // tagged so a drive-relative spelling cannot collide with a drive root.
+  const literal = overviewLiteralPath(cwd, platform)
+  return JSON.stringify(literal === null ? ["raw", cwd] : ["physical", literal])
 }
 
 export function otherTerminalProject(

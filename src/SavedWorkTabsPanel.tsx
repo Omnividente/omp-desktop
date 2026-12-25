@@ -17,6 +17,12 @@ import {
 } from "./savedWorkTabs"
 import type { SavedWorkTab, SessionSummary, TerminalTab } from "./types"
 
+// Compare labels as read, not as filesystem identities. HTML and accessible
+// names collapse runs of whitespace; canonically equivalent text can look alike.
+function displayKey(text: string): string {
+  return text.normalize("NFC").trim().replace(/\s+/gu, " ")
+}
+
 interface SavedWorkTabsPanelProps {
   lang: Lang
   tabs: readonly TerminalTab[]
@@ -144,6 +150,17 @@ export function SavedWorkTabsPanel({
     })
   }
 
+  const rowCounts = new Map<string, number>()
+  const rows = saved.tabs.map((target) => {
+    const session = resolveClosedSavedTab(target, sessions)
+    // Only confirmed, visible sessions may contribute a title or a path.
+    const group = session
+      ? JSON.stringify([displayKey(session.title), displayKey(target.cwd)])
+      : null
+    if (group !== null) rowCounts.set(group, (rowCounts.get(group) ?? 0) + 1)
+    return { target, session, group }
+  })
+
   return (
     <section
       aria-busy={saving}
@@ -219,9 +236,15 @@ export function SavedWorkTabsPanel({
           className="recent-list saved-work-tabs-list"
           key={chooser ? "list:choosing" : "list:ordinary"}
         >
-          {saved.tabs.map((target, index) => {
-            const session = resolveClosedSavedTab(target, sessions)
+          {rows.map(({ target, session, group }, index) => {
+            const showPath = group !== null && (rowCounts.get(group) ?? 0) > 1
+            const position = showPath
+              ? t(lang, "savedWorkTabPosition").replace("{position}", String(index + 1))
+              : null
             const title = session?.title ?? t(lang, "savedWorkTabsMissing")
+            const description = session
+              ? `${title} · ${target.cwd}${position ? ` · ${position} · ${target.filePath}` : ""}`
+              : `${title} (${index + 1})`
             const action = savedWorkTabAction(target, tabs)
             const label = t(
               lang,
@@ -230,7 +253,7 @@ export function SavedWorkTabsPanel({
             return (
               <li className="recent-session" key={target.filePath}>
                 <button
-                  aria-label={session ? `${label}: ${title} · ${target.cwd}` : undefined}
+                  aria-label={session ? `${label}: ${description}` : undefined}
                   className="button secondary saved-work-tabs-resume"
                   disabled={
                     !session || launchDisabled || saving || !!chooser || action.kind === "blocked"
@@ -244,6 +267,11 @@ export function SavedWorkTabsPanel({
                   <span className="recent-copy">
                     <strong title={title}>{title}</strong>
                     {session && <small title={target.cwd}>{target.cwd}</small>}
+                    {position && (
+                      <small>
+                        {position} · <bdi>{target.filePath}</bdi>
+                      </small>
+                    )}
                     {session && action.kind !== "resume" && (
                       <small>
                         {action.kind === "focus" ? label : t(lang, "savedWorkTabsAlreadyOpen")}
@@ -253,7 +281,7 @@ export function SavedWorkTabsPanel({
                   {session && <Icon name="arrow" size={16} />}
                 </button>
                 <button
-                  aria-label={`${t(lang, "savedWorkTabRemove")}: ${title}${session ? ` · ${target.cwd}` : ` (${index + 1})`}`}
+                  aria-label={`${t(lang, "savedWorkTabRemove")}: ${description}`}
                   className="button secondary saved-work-tabs-remove"
                   disabled={saving || !!chooser}
                   onClick={(event) => remove(target, event.currentTarget)}

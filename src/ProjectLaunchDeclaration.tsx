@@ -8,6 +8,7 @@ type Fields = Awaited<ReturnType<typeof readProjectLaunchDeclaration>>
 const modelMember =
   /^(?:\*|@[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:-]*)+)$/u
 const previewLevels = new Set([
+  "off",
   "minimal",
   "low",
   "medium",
@@ -17,6 +18,15 @@ const previewLevels = new Set([
   "persistent",
   "auto",
 ])
+
+function previewableMember(member: string) {
+  const value = member.trim()
+  if (!value.startsWith("@")) return modelMember.test(value)
+  const colon = value.indexOf(":")
+  return colon < 0
+    ? modelMember.test(value)
+    : modelMember.test(value.slice(0, colon)) && previewLevels.has(value.slice(colon + 1))
+}
 
 // TypeScript does not validate IPC replies. Only a literal null means "file missing".
 function isField(
@@ -43,9 +53,7 @@ function isReply(value: unknown): value is Fields {
       !Array.isArray(value) &&
       "modelSelector" in value &&
       "defaultThinkingLevel" in value &&
-      isField(value.modelSelector, (s) =>
-        s.split(",").every((member) => modelMember.test(member.trim())),
-      ) &&
+      isField(value.modelSelector, (s) => s.split(",").every(previewableMember)) &&
       isField(value.defaultThinkingLevel, (s) => previewLevels.has(s)))
   )
 }

@@ -2744,6 +2744,72 @@ it("retires a focused pin activation on either membership transition without rem
   localStorage.removeItem(referenceMarksKey)
 })
 
+it.each(["ru", "en", "zh"] as const)(
+  "manages a removed session's only pin before the cap without opening its history (%s)",
+  async (lang) => {
+    const orphan = makeReferenceMark({ ...session, filePath: "/tmp/private-old.jsonl" }, "old-id")!
+    const raw = JSON.stringify([orphan], null, 2)
+    localStorage.setItem(referenceMarksKey, raw)
+    await act(async () => root.render(null))
+    await act(async () => root.render(<Harness lang={lang} />))
+    await flushFrames()
+    const reads = vi.mocked(readSessionTranscript).mock.calls.length
+    const bar = () => container.querySelector<HTMLElement>(".transcript-reference-bar")!
+    const open = t(lang, "transcriptReferenceAll")
+    expect(bar().querySelector("select")).toBeNull()
+    expect(bar().outerHTML).not.toContain(orphan.path)
+    await click(open)
+    expect(document.activeElement).toBe(bar().querySelector("select"))
+    expect(bar().textContent).not.toContain(t(lang, "transcriptReferenceDeviceLimit"))
+    expect(bar().querySelector<HTMLButtonElement>(".icon-button")!.disabled).toBe(true)
+    await click(t(lang, "cancel"))
+    expect(document.activeElement).toBe(bar().querySelector("button"))
+    expect(bar().outerHTML).not.toContain(orphan.path)
+    expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+    await click(open)
+    const select = bar().querySelector("select")!
+    await act(async () => {
+      select.value = referenceMarkKey(orphan)
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+    await click(t(lang, "transcriptReferenceRemove"))
+    expect(readSessionTranscript).toHaveBeenCalledTimes(reads)
+    expect(localStorage.getItem(referenceMarksKey)).toBe("[]")
+    expect(bar()).toBeNull()
+    expect(document.activeElement).toBe(container.querySelector(".transcript-scroll"))
+    localStorage.removeItem(referenceMarksKey)
+  },
+)
+
+it("keeps other files out of the local chooser and removes only the explicitly selected pin", async () => {
+  const here = makeReferenceMark(session, "entry-1")!
+  const other = makeReferenceMark({ ...session, filePath: "/tmp/elsewhere.jsonl" }, here.entryId)!
+  localStorage.setItem(referenceMarksKey, JSON.stringify([here, other]))
+  await act(async () => root.render(null))
+  await act(async () => root.render(<Harness />))
+  await flushFrames()
+  const bar = container.querySelector<HTMLElement>(".transcript-reference-bar")!
+  expect(bar.outerHTML).not.toContain(other.path)
+  expect(bar.querySelector("select")!.options[1].value).toBe(referenceMarkKey(here))
+  const open = t("en", "transcriptReferenceAll")
+  await click(open)
+  const select = container.querySelector<HTMLSelectElement>(".transcript-reference-bar select")!
+  expect(Array.from(select.options, (option) => option.value)).toEqual([
+    "",
+    referenceMarkKey(here),
+    referenceMarkKey(other),
+  ])
+  await act(async () => {
+    select.value = referenceMarkKey(other)
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  await click(t("en", "transcriptReferenceRemove"))
+  expect(localStorage.getItem(referenceMarksKey)).toBe(JSON.stringify([here]))
+  expect(container.querySelector(".transcript-reference-bar")!.textContent).not.toContain(open)
+  localStorage.removeItem(referenceMarksKey)
+})
+
 it("retires the cap origin on manager open and close, returns focus to the fresh star without adding", async () => {
   const all = Array.from({ length: 128 }, (_, i) =>
     makeReferenceMark({ ...session, filePath: `/tmp/removed-${i}.jsonl` }, "source")!,
@@ -2784,7 +2850,10 @@ it("retires the cap origin on manager open and close, returns focus to the fresh
   expect(document.activeElement).toBe(after)
   expect(otherDuring.isConnected).toBe(false)
   expect(pin(0).getAttribute("aria-pressed")).toBe("false")
-  expect(container.querySelector(".transcript-reference-bar")).toBeNull()
+  expect(container.querySelector(".transcript-reference-bar select")).toBeNull()
+  expect(container.querySelector(".transcript-reference-bar button")!.textContent).toBe(
+    t("en", "transcriptReferenceAll"),
+  )
   const remaining = JSON.stringify(all.filter((_, n) => n !== 10))
   expect(localStorage.getItem(referenceMarksKey)).toBe(remaining)
   await act(async () => {

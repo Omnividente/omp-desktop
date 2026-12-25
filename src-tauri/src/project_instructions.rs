@@ -107,8 +107,14 @@ fn declared_field(value: Option<&serde_json::Value>, accepts: fn(&str) -> bool) 
     }
 }
 
-// Recognize a bounded, safe display spelling. Never look up a role, select a
-// list member, or interpret a colon as a reasoning suffix rather than an ID.
+fn previewable_level(value: &str) -> bool {
+    matches!(
+        value,
+        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent" | "auto"
+    )
+}
+
+// Validate display spelling only. Never resolve a role or split a provider's model ID.
 fn previewable_selector(value: &str) -> bool {
     if value.is_empty() || value.len() > 256 || value.bytes().any(|b| b.is_ascii_control()) {
         return false;
@@ -124,7 +130,10 @@ fn previewable_selector(value: &str) -> bool {
             return true;
         }
         if let Some(role) = member.strip_prefix('@') {
-            return segment(role, false);
+            return match role.split_once(':') {
+                Some((name, level)) => segment(name, false) && previewable_level(level),
+                None => segment(role, false),
+            };
         }
         member.split_once('/').is_some_and(|(provider, id)| {
             segment(provider, false) && id.split('/').all(|part| segment(part, true))
@@ -153,12 +162,8 @@ fn parse_launch_declaration(text: &str) -> io::Result<ProjectLaunchDeclaration> 
         Some(Value::Object(roles)) => declared_field(roles.get("default"), previewable_selector),
         _ => DeclaredField::Unsupported,
     };
-    let default_thinking_level = declared_field(fields.get("defaultThinkingLevel"), |value| {
-        matches!(
-            value,
-            "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent" | "auto"
-        )
-    });
+    let default_thinking_level =
+        declared_field(fields.get("defaultThinkingLevel"), previewable_level);
     Ok(ProjectLaunchDeclaration {
         model_selector,
         default_thinking_level,
@@ -556,6 +561,21 @@ mod tests {
     }
 
     #[test]
+    fn role_effort_and_explicit_off_are_independent_literals() {
+        let fields = parse_launch_declaration(
+            "modelRoles: {default: '@slow:xhigh'}\ndefaultThinkingLevel: 'off'",
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(fields).unwrap(),
+            serde_json::json!({
+                "modelSelector": {"state":"literal","value":"@slow:xhigh"},
+                "defaultThinkingLevel": {"state":"literal","value":"off"}
+            })
+        );
+    }
+
+    #[test]
     fn unreadable_selector_never_discards_explicit_level_or_leaks_its_input() {
         let overlong = format!("modelRoles: {{default: 'p/{}'}}", "opaque".repeat(98));
         for fields in [
@@ -564,6 +584,8 @@ mod tests {
             "modelRoles: {default: {nested: never-send}}",
             "modelRoles: {default: [p/first, [never-send]]}",
             "modelRoles: {default: 'p/first,,p/second'}",
+            "modelRoles: {default: '@slow:never-send'}",
+            "modelRoles: {default: '@slow:high:low'}",
             "modelRoles: [never-send]",
             &overlong,
         ] {

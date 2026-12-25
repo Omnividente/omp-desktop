@@ -156,6 +156,7 @@ describe("Compare saved answers", () => {
       first.id,
       workspace.key,
       first.createdAt,
+      first.cwd,
     )
     expect(read).not.toHaveBeenCalled()
     expect(bodies()).toEqual([])
@@ -201,21 +202,31 @@ describe("Compare saved answers", () => {
     expect(read).not.toHaveBeenCalled()
   })
 
-  it("discards a pending or loaded capture after same-path identity/freshness changes", async () => {
+  it.each([
+    {
+      change: "identity and timestamp",
+      pending: { createdAt: "2026-12-01T00:00:00Z" },
+      loaded: { updatedAt: 8 },
+    },
+    { change: "file size alone", pending: { fileSizeBytes: 240 }, loaded: { fileSizeBytes: 240 } },
+  ])("discards pending and loaded captures on changes to $change", async ({ pending, loaded }) => {
+    const original = { ...first, fileSizeBytes: 120 }
     let finish!: (value: SavedAnswerPreviewBatch) => void
     readRecent.mockReturnValueOnce(
       new Promise((resolve) => {
         finish = resolve
       }),
     )
-    await openSingle()
-    await choose(0, first.filePath)
-    await act(async () => readCaptured().click())
+    await openSingle([original, second, other])
+    await choose(0, original.filePath)
+    const button = readCaptured()
+    await act(async () => button.click())
     expect(readCaptured().disabled).toBe(true)
     expect(twoMode().disabled).toBe(true)
-    // Same path, different session identity; later old catalog ABA must not restore a pending capture.
-    await show([{ ...first, createdAt: "2026-12-01T00:00:00Z" }, second, other])
-    await show([first, second, other])
+    // Returning to the original catalog revision must not restore a pending capture.
+    await show([{ ...original, ...pending }, second, other])
+    expect(button.isConnected).toBe(false)
+    await show([original, second, other])
     await act(async () => finish(capture([preview("obsolete A"), preview("obsolete B")])))
     expect(bodies()).toEqual([])
     expect(container.querySelectorAll("select")).toHaveLength(1)
@@ -226,11 +237,11 @@ describe("Compare saved answers", () => {
     await choose(1, "0")
     await choose(2, "1")
     expect(bodies()).toEqual(["fresh A", "fresh B"])
-    await show([{ ...first, updatedAt: 8 }, second, other])
+    await show([{ ...original, ...loaded }, second, other])
     expect(bodies()).toEqual([])
     expect(container.textContent).toContain("The saved history changed. Read recent answers again.")
     expect(readRecent).toHaveBeenCalledTimes(2)
-    await show([first, second, other])
+    await show([original, second, other])
     expect(bodies()).toEqual([])
   })
 
@@ -281,6 +292,7 @@ describe("Compare saved answers", () => {
       first.id,
       workspace.key,
       first.createdAt,
+      first.cwd,
     )
   })
 

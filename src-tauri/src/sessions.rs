@@ -1328,6 +1328,7 @@ struct TranscriptRegions {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TranscriptEntryFilter {
     All,
+    VerifiedCrossProject,
     CompletedAnswers,
     ComparisonAnswers,
 }
@@ -1914,6 +1915,7 @@ pub(crate) fn read_saved_answer_preview(
         expected_id,
         expected_project_key,
         expected_created_at,
+        None,
     )
     .map(saved_answer_preview_from_regions)
 }
@@ -1924,6 +1926,7 @@ pub(crate) fn read_saved_answer_previews(
     expected_id: &str,
     expected_project_key: &str,
     expected_created_at: &str,
+    expected_cwd: &str,
 ) -> Result<SavedAnswerPreviewBatch, String> {
     read_verified_saved_answer_regions(
         requested,
@@ -1931,6 +1934,7 @@ pub(crate) fn read_saved_answer_previews(
         expected_id,
         expected_project_key,
         expected_created_at,
+        Some(expected_cwd),
     )
     .map(saved_answer_previews_from_regions)
 }
@@ -1943,8 +1947,13 @@ fn read_verified_saved_answer_regions(
     expected_id: &str,
     expected_project_key: &str,
     expected_created_at: &str,
+    expected_cwd: Option<&str>,
 ) -> Result<TranscriptRegions, String> {
     let path = validated_session_file(requested, session_root)?;
+    // Canonicalization can otherwise redirect an exact selection to another file inside the root.
+    if expected_cwd.is_some() && !matches_transcript_path(requested, session_root, &path) {
+        return Err("Не удалось подтвердить выбранную сессию".to_owned());
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -1980,6 +1989,7 @@ fn read_verified_saved_answer_regions(
             expected_id,
             expected_project_key,
             expected_created_at,
+            expected_cwd,
         )
     };
     let before = open_transcript_stamp(&file)
@@ -1999,6 +2009,7 @@ fn read_verified_saved_answer_regions(
         expected_id,
         expected_project_key,
         expected_created_at,
+        expected_cwd,
     )?;
     // An in-place rewrite can preserve the open descriptor but replace the header
     // between prefix and tail reads. Check the header again on that descriptor.
@@ -2016,6 +2027,7 @@ fn verify_saved_answer_header(
     expected_id: &str,
     expected_project_key: &str,
     expected_created_at: &str,
+    expected_cwd: Option<&str>,
 ) -> Result<(), String> {
     let mismatch = || "Сохранённая сессия больше не соответствует выбранной".to_owned();
     // OMP may write a title slot before the session record. A random later JSONL
@@ -2040,7 +2052,10 @@ fn verify_saved_answer_header(
             .get("cwd")
             .and_then(Value::as_str)
             .filter(|cwd| !cwd.trim().is_empty())
-            .is_none_or(|cwd| path_key(cwd) != expected_project_key)
+            .is_none_or(|cwd| {
+                expected_cwd.is_some_and(|expected| cwd != expected)
+                    || path_key(cwd) != expected_project_key
+            })
     {
         return Err(mismatch());
     }
@@ -2222,6 +2237,11 @@ pub(crate) fn read_verified_session_transcript(
     let (path, mut file) = open_verified_transcript(requested, session_root)?;
     let unverified = || "Не удалось подтвердить выбранную сессию".to_owned();
     let before = open_transcript_stamp(&file).ok_or_else(unverified)?;
+    let before_matches = before.size <= (TRANSCRIPT_PREFIX_BYTES + TRANSCRIPT_TAIL_BYTES) as u64
+        && open_header_matches(&mut file, |bytes| {
+            transcript_header_matches(bytes, expected)
+        });
+    file.seek(SeekFrom::Start(0)).map_err(|_| unverified())?;
     let regions = read_transcript_regions_from_file(
         &mut file,
         &path,
@@ -2246,13 +2266,19 @@ pub(crate) fn read_verified_session_transcript(
                 && session.created_at == expected.created_at
         })
         .ok_or_else(unverified)?;
-    Ok(assemble_session_transcript(
-        &path,
-        session,
-        regions,
-        TranscriptEntryFilter::All,
-        None,
-    ))
+    // Only opt into unique message IDs. The ordinary whole-file metadata
+    // (schedules, labels and exit annotations) stays out of this route.
+    let verified =
+        before_matches && transcript_source_still_matches(&mut file, before, &regions, &session);
+    let filter = if verified {
+        TranscriptEntryFilter::VerifiedCrossProject
+    } else {
+        TranscriptEntryFilter::All
+    };
+    let mut result = assemble_session_transcript(&path, session, regions, filter, None);
+    result.source_identity_verified =
+        verified && result.malformed_records == 0 && !result.incomplete_last_record;
+    Ok(result)
 }
 
 fn open_verified_transcript(
@@ -2549,22 +2575,25 @@ fn preserve_transcript_root_alias(
     session_root: &Path,
     path: &Path,
 ) {
-    if requested == session.file_path {
-        return;
-    }
-    let Ok(relative) = Path::new(requested).strip_prefix(session_root) else {
-        return;
-    };
-    if relative
-        .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)))
-        && session_root
-            .canonicalize()
-            .map(normalize_windows_verbatim_path)
-            .is_ok_and(|root| root.join(relative) == path)
-    {
+    if requested != session.file_path && matches_transcript_path(requested, session_root, path) {
         requested.clone_into(&mut session.file_path);
     }
+}
+
+fn matches_transcript_path(requested: &str, session_root: &Path, path: &Path) -> bool {
+    if path.to_str() == Some(requested) {
+        return true;
+    }
+    // Substitute only the configured root. Path equality alone collapses ./ and
+    // repeated separators, which would let an unscanned spelling pass as exact.
+    let Ok(root) = session_root
+        .canonicalize()
+        .map(normalize_windows_verbatim_path)
+    else {
+        return false;
+    };
+    path.strip_prefix(root)
+        .is_ok_and(|relative| session_root.join(relative).to_str() == Some(requested))
 }
 
 fn read_session_transcript_with_filter(
@@ -2719,10 +2748,11 @@ fn assemble_session_transcript(
     });
     // Only a complete snapshot can prove that a source ID is unique. Bind it
     // to the header in the same bytes rather than the earlier summary alone.
-    let mut bookmark_reader = (entry_filter == TranscriptEntryFilter::All
-        && !regions.truncated
-        && regions.whole_file_stamp_stable
-        && bookmark_header_matches(&regions.prefix, &session))
+    let mut bookmark_reader = (entry_filter == TranscriptEntryFilter::VerifiedCrossProject
+        || (entry_filter == TranscriptEntryFilter::All
+            && !regions.truncated
+            && regions.whole_file_stamp_stable
+            && bookmark_header_matches(&regions.prefix, &session)))
     .then(TranscriptBookmarkReader::default);
     let mut entries = Vec::new();
     let mut collect_entry = |entry, _: &Value| entries.push(entry);
@@ -2783,7 +2813,9 @@ fn assemble_session_transcript(
 
     let omp_labels = bookmark_reader
         .filter(|_| {
-            prefix_malformed + tail_malformed == 0 && !prefix_incomplete && !tail_incomplete
+            entry_filter == TranscriptEntryFilter::All
+                && malformed_records == 0
+                && !incomplete_last_record
         })
         .and_then(|reader| reader.finish(&entries));
     let recorded_exit = if matches!(entry_filter, TranscriptEntryFilter::All)
@@ -2949,6 +2981,12 @@ fn recorded_session_exit(snapshot: &[u8], session: &SessionSummary) -> Option<Re
 const TRANSCRIPT_SOURCE_HEADER_BYTES: u64 = 32 * 1024;
 
 fn check_open_transcript_header(file: &mut fs::File, session: &SessionSummary) -> bool {
+    open_header_matches(file, |bytes| {
+        transcript_snapshot_header_matches(bytes, session)
+    })
+}
+
+fn open_header_matches(file: &mut fs::File, matches: impl FnOnce(&[u8]) -> bool) -> bool {
     if file.seek(SeekFrom::Start(0)).is_err() {
         return false;
     }
@@ -2957,7 +2995,7 @@ fn check_open_transcript_header(file: &mut fs::File, session: &SessionSummary) -
         .take(TRANSCRIPT_SOURCE_HEADER_BYTES)
         .read_to_end(&mut bytes)
         .is_ok()
-        && transcript_snapshot_header_matches(&bytes, session)
+        && matches(&bytes)
 }
 
 fn transcript_source_still_matches(
@@ -3318,6 +3356,7 @@ fn parse_transcript_region(
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
     let mut matched_entry = None;
+    let mut saw_session_header = false;
     let mut offset = start;
     for row in region.split_inclusive(|byte| *byte == b'\n') {
         let row_offset = offset;
@@ -3349,8 +3388,18 @@ fn parse_transcript_region(
         }
         match serde_json::from_slice::<Value>(row) {
             Ok(value) => {
+                // A concatenated journal cannot attest any message to one session,
+                // even if the second header lies beyond the discovery window.
+                if value.get("type").and_then(Value::as_str) == Some("session") {
+                    if saw_session_header {
+                        malformed_records += 1;
+                    }
+                    saw_session_header = true;
+                }
                 let bookmark_id = bookmark_reader.as_mut().and_then(|reader| {
-                    reader.observe_label(&value);
+                    if entry_filter == TranscriptEntryFilter::All {
+                        reader.observe_label(&value);
+                    }
                     let id = bookmark_source_id(&value)?;
                     *reader.source_ids.entry(id.to_owned()).or_default() += 1;
                     Some(id)
@@ -3363,7 +3412,11 @@ fn parse_transcript_region(
                     if let Some(mut entry) = transcript_entry_with_timing(
                         &value,
                         current_index,
-                        entry_filter == TranscriptEntryFilter::All,
+                        matches!(
+                            entry_filter,
+                            TranscriptEntryFilter::All
+                                | TranscriptEntryFilter::VerifiedCrossProject
+                        ),
                     ) {
                         entry.bookmarkable = bookmark_id.is_some()
                             && entry.category == TranscriptEntryCategory::Dialogue;
@@ -3389,7 +3442,7 @@ fn parse_transcript_region(
 impl TranscriptEntryFilter {
     fn allows(self, value: &Value) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::VerifiedCrossProject => true,
             Self::CompletedAnswers | Self::ComparisonAnswers => {
                 is_completed_assistant_answer(value)
             }
@@ -3616,7 +3669,7 @@ fn transcript_entry_with_timing(
                 }
                 let truncated = message.get("truncated")?.as_bool()?;
                 let output = message.get("output")?.as_str()?;
-                if output.trim().is_empty() {
+                if output.is_empty() {
                     return None;
                 }
                 return Some(TranscriptEntry {
@@ -6963,10 +7016,14 @@ mod tests {
     #[test]
     fn compared_answer_root_project_can_have_an_empty_canonical_key() {
         let metadata = b"{\"type\":\"session\",\"id\":\"fixture\",\"cwd\":\"/\",\"timestamp\":\"2026-12-01T10:00:00Z\"}";
-        assert!(
-            super::verify_saved_answer_header(metadata, "fixture", "", "2026-12-01T10:00:00Z")
-                .is_ok()
-        );
+        assert!(super::verify_saved_answer_header(
+            metadata,
+            "fixture",
+            "",
+            "2026-12-01T10:00:00Z",
+            Some("/")
+        )
+        .is_ok());
     }
 
     fn comparison_fixture(path: &std::path::Path, project: &std::path::Path, id: &str, text: &str) {
@@ -7174,6 +7231,44 @@ mod tests {
     }
 
     #[test]
+    fn recent_saved_answers_reject_redirected_paths_and_equivalent_but_different_cwd() {
+        let fixture = ProjectDialogueFixture::new();
+        let root = super::normalize_windows_verbatim_path(
+            fixture.0.join("sessions").canonicalize().unwrap(),
+        );
+        let project = fixture.0.join("project");
+        let original = root.join("a.jsonl");
+        let replacement = root.join("b.jsonl");
+        let alias = project.join("");
+        let cwd = project.to_str().unwrap();
+        let key = super::path_key(cwd);
+        assert_ne!(alias.to_str(), Some(cwd));
+        assert_eq!(super::path_key(alias.to_str().unwrap()), key);
+        let read = |path: &Path| {
+            super::read_saved_answer_previews(
+                path.to_str().unwrap(),
+                &root,
+                "same",
+                &key,
+                "2026-12-01T10:00:00Z",
+                cwd,
+            )
+        };
+        comparison_fixture(&original, &project, "same", "original");
+        assert_eq!(read(&original).unwrap().answers[0].body, "original");
+        comparison_fixture(&replacement, &alias, "same", "another cwd");
+        assert!(read(&replacement).is_err());
+        comparison_fixture(&replacement, &project, "same", "another file");
+        assert!(read(&root.join(".").join("b.jsonl")).is_err());
+        #[cfg(unix)]
+        {
+            fs::remove_file(&original).unwrap();
+            std::os::unix::fs::symlink(&replacement, &original).unwrap();
+            assert!(read(&original).is_err());
+        }
+    }
+
+    #[test]
     fn recent_saved_answers_capture_distinct_records_once_with_exact_metadata() {
         use crate::models::SavedAnswerPreviewResponse;
         use serde_json::json;
@@ -7224,6 +7319,7 @@ mod tests {
             "same-session",
             &key,
             created_at,
+            project.to_str().unwrap(),
         )
         .unwrap();
         assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
@@ -7269,6 +7365,7 @@ mod tests {
             "changed-id",
             &key,
             created_at,
+            project.to_str().unwrap(),
         )
         .is_err());
         assert!(super::read_saved_answer_previews(
@@ -7277,6 +7374,7 @@ mod tests {
             "same-session",
             "wrong-project",
             created_at,
+            project.to_str().unwrap(),
         )
         .is_err());
     }
@@ -7299,6 +7397,7 @@ mod tests {
                 "bounded",
                 &key,
                 created_at,
+                project.to_str().unwrap(),
             )
             .unwrap()
         };
@@ -7884,6 +7983,16 @@ mod tests {
         );
         assert_eq!(session.file_path, transcript.session.file_path);
         assert_eq!(session.id, transcript.session.id);
+        let previews = super::read_saved_answer_previews(
+            &session.file_path,
+            &alias,
+            &session.id,
+            &super::path_key(&session.cwd),
+            &session.created_at,
+            &session.cwd,
+        )
+        .unwrap();
+        assert_eq!(previews.answers.last().unwrap().body, "current");
         use crate::models::{SavedBranchIdentity, ScopedTranscriptView};
         let mut expected = SavedBranchIdentity {
             file_path: transcript.session.file_path,
@@ -9533,6 +9642,8 @@ mod tests {
         .unwrap();
         assert_eq!(other_project_view.session.id, snapshot.session.id);
         assert!(other_project_view.saved_schedule.is_none());
+        assert!(other_project_view.session.saved_schedule.is_none());
+        assert!(other_project_view.source_identity_verified);
         assert!(other_project_view
             .entries
             .iter()
@@ -9633,6 +9744,10 @@ mod tests {
             }
             rows.push(hidden);
         }
+        let whitespace = " \t\r\n  ";
+        let mut blank = message.clone();
+        blank["output"] = json!(whitespace);
+        rows.push(row("whitespace", blank));
         let mut flat = message;
         flat["type"] = json!("message");
         rows.push(flat);
@@ -9645,14 +9760,14 @@ mod tests {
         )
         .unwrap();
         let transcript = read_session_transcript(path.to_str().unwrap(), dir.path()).unwrap();
-        assert_eq!(transcript.entries.len(), 3);
+        assert_eq!(transcript.entries.len(), 4);
         for (index, entry) in transcript.entries.iter().enumerate() {
             assert_eq!(entry.role, "bashExecution");
             assert_eq!(entry.category, TranscriptEntryCategory::Service);
-            assert_eq!(entry.text, body);
+            assert_eq!(entry.text, if index == 3 { whitespace } else { body });
             assert_eq!(
                 entry.kind.as_deref(),
-                (index != 0).then_some("bashOutputTruncated")
+                matches!(index, 1 | 2).then_some("bashOutputTruncated")
             );
             assert!(entry.dialogue_text.is_none() && !entry.bookmarkable && !entry.has_audio);
         }
@@ -10046,6 +10161,31 @@ mod tests {
             || super::read_verified_session_transcript(path.to_str().unwrap(), &root, &expected);
         let saved = read().unwrap();
         assert_eq!(saved.session.title, "Saved title");
+        assert!(saved.source_identity_verified);
+        assert!(saved.entries[0].bookmarkable);
+        let padding = "{\"type\":\"custom\"}\n".repeat(12);
+        let second = replacement.replace("\"m1\"", "\"m2\"");
+        fs::write(&path, format!("{original}{padding}{second}")).unwrap();
+        for mixed in [
+            read().unwrap(),
+            read_session_transcript(path.to_str().unwrap(), &root).unwrap(),
+        ] {
+            assert!(!mixed.source_identity_verified);
+            assert!(mixed.entries.iter().all(|entry| !entry.bookmarkable));
+            assert_eq!(mixed.malformed_records, 1);
+        }
+        for suffix in ["{broken}\n", "{\"type\":"] {
+            fs::write(&path, format!("{original}{suffix}")).unwrap();
+            let damaged = read().unwrap();
+            assert!(!damaged.source_identity_verified);
+            assert!(!damaged.entries[0].bookmarkable);
+        }
+        fs::write(
+            &path,
+            format!("{original}{{\"type\":\"custom\",\"id\":\"m1\"}}\n"),
+        )
+        .unwrap();
+        assert!(!read().unwrap().entries[0].bookmarkable);
         assert_eq!(
             saved.entries[0].dialogue_text.as_deref(),
             Some("Saved answer")

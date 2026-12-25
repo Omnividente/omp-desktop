@@ -29,7 +29,11 @@ export function ProjectPromptDraftDialog({
 }) {
   const panel = useRef<HTMLElement>(null)
   const editor = useRef<HTMLTextAreaElement>(null)
-  const transferEnter = useRef<{ button: HTMLButtonElement; code: string } | null>(null)
+  const transferEnter = useRef<{
+    button: HTMLButtonElement
+    code: string
+    activate: boolean
+  } | null>(null)
   useEffect(() => {
     const cancel = () => {
       transferEnter.current = null
@@ -104,11 +108,13 @@ export function ProjectPromptDraftDialog({
         return
       }
       event.preventDefault()
-      if (!event.repeat) {
-        transferEnter.current =
-          !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-            ? { button: event.currentTarget, code: event.code }
-            : null
+      if (!event.repeat || !transferEnter.current) {
+        transferEnter.current = {
+          button: event.currentTarget,
+          code: event.code,
+          activate:
+            !event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey,
+        }
       }
     },
     onKeyUp: (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -118,7 +124,8 @@ export function ProjectPromptDraftDialog({
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
       event.preventDefault()
       if (
-        pending?.button !== event.currentTarget ||
+        !pending?.activate ||
+        pending.button !== event.currentTarget ||
         pending.code !== event.code ||
         document.activeElement !== event.currentTarget ||
         !event.currentTarget.isConnected ||
