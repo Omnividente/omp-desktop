@@ -163,7 +163,7 @@ const chooseByKeyboard=async(selector,value)=>{
  const steps=await host.evaluate('(()=>{const s='+query(selector)+';const i=Array.from(s.options).findIndex(o=>o.value==='+JSON.stringify(value)+' && !o.disabled);return i>0 && s.selectedIndex===0?Array.from(s.options).slice(1,i+1).filter(o=>!o.disabled).length:0})()')
  requireThat(steps>0 && steps<12,'unexpected-options')
  for(let i=0;i<steps;i++)await host.key('ArrowDown')
- await host.key('Enter');await wait('selected',query(selector)+'.value==='+JSON.stringify(value))
+ await wait('selected',query(selector)+'.value==='+JSON.stringify(value))
 }
 try {
  const {models,agentConfig,files,B}=await seed()

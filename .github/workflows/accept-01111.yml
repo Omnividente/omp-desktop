@@ -73,7 +73,7 @@ jobs:
           curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 "https://github.com/can1357/oh-my-pi/releases/download/v19.8.9/$name" -o "$dest"
           printf '%s  %s\n' "$sha" "$dest" | sha256sum -c -
           chmod +x "$dest"
-      - name: Exercise actual Desktop
+      - name: Check explicit resume using keyboard navigation in native selects
         id: exercise
         timeout-minutes: 6
         shell: bash
