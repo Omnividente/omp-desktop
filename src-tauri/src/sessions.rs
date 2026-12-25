@@ -1951,7 +1951,7 @@ fn read_verified_saved_answer_regions(
 ) -> Result<TranscriptRegions, String> {
     let path = validated_session_file(requested, session_root)?;
     // Canonicalization can otherwise redirect an exact selection to another file inside the root.
-    if expected_cwd.is_some() && path.to_str() != Some(requested) {
+    if expected_cwd.is_some() && !matches_transcript_path(requested, session_root, &path) {
         return Err("Не удалось подтвердить выбранную сессию".to_owned());
     }
     let mut options = fs::OpenOptions::new();
@@ -2575,22 +2575,25 @@ fn preserve_transcript_root_alias(
     session_root: &Path,
     path: &Path,
 ) {
-    if requested == session.file_path {
-        return;
-    }
-    let Ok(relative) = Path::new(requested).strip_prefix(session_root) else {
-        return;
-    };
-    if relative
-        .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)))
-        && session_root
-            .canonicalize()
-            .map(normalize_windows_verbatim_path)
-            .is_ok_and(|root| root.join(relative) == path)
-    {
+    if requested != session.file_path && matches_transcript_path(requested, session_root, path) {
         requested.clone_into(&mut session.file_path);
     }
+}
+
+fn matches_transcript_path(requested: &str, session_root: &Path, path: &Path) -> bool {
+    if path.to_str() == Some(requested) {
+        return true;
+    }
+    // Substitute only the configured root. Path equality alone collapses ./ and
+    // repeated separators, which would let an unscanned spelling pass as exact.
+    let Ok(root) = session_root
+        .canonicalize()
+        .map(normalize_windows_verbatim_path)
+    else {
+        return false;
+    };
+    path.strip_prefix(root)
+        .is_ok_and(|relative| session_root.join(relative).to_str() == Some(requested))
 }
 
 fn read_session_transcript_with_filter(
@@ -3353,6 +3356,7 @@ fn parse_transcript_region(
     let mut malformed_records = 0;
     let mut incomplete_last_record = false;
     let mut matched_entry = None;
+    let mut saw_session_header = false;
     let mut offset = start;
     for row in region.split_inclusive(|byte| *byte == b'\n') {
         let row_offset = offset;
@@ -3384,6 +3388,14 @@ fn parse_transcript_region(
         }
         match serde_json::from_slice::<Value>(row) {
             Ok(value) => {
+                // A concatenated journal cannot attest any message to one session,
+                // even if the second header lies beyond the discovery window.
+                if value.get("type").and_then(Value::as_str) == Some("session") {
+                    if saw_session_header {
+                        malformed_records += 1;
+                    }
+                    saw_session_header = true;
+                }
                 let bookmark_id = bookmark_reader.as_mut().and_then(|reader| {
                     if entry_filter == TranscriptEntryFilter::All {
                         reader.observe_label(&value);
@@ -7971,6 +7983,16 @@ mod tests {
         );
         assert_eq!(session.file_path, transcript.session.file_path);
         assert_eq!(session.id, transcript.session.id);
+        let previews = super::read_saved_answer_previews(
+            &session.file_path,
+            &alias,
+            &session.id,
+            &super::path_key(&session.cwd),
+            &session.created_at,
+            &session.cwd,
+        )
+        .unwrap();
+        assert_eq!(previews.answers.last().unwrap().body, "current");
         use crate::models::{SavedBranchIdentity, ScopedTranscriptView};
         let mut expected = SavedBranchIdentity {
             file_path: transcript.session.file_path,
@@ -10141,6 +10163,17 @@ mod tests {
         assert_eq!(saved.session.title, "Saved title");
         assert!(saved.source_identity_verified);
         assert!(saved.entries[0].bookmarkable);
+        let padding = "{\"type\":\"custom\"}\n".repeat(12);
+        let second = replacement.replace("\"m1\"", "\"m2\"");
+        fs::write(&path, format!("{original}{padding}{second}")).unwrap();
+        for mixed in [
+            read().unwrap(),
+            read_session_transcript(path.to_str().unwrap(), &root).unwrap(),
+        ] {
+            assert!(!mixed.source_identity_verified);
+            assert!(mixed.entries.iter().all(|entry| !entry.bookmarkable));
+            assert_eq!(mixed.malformed_records, 1);
+        }
         for suffix in ["{broken}\n", "{\"type\":"] {
             fs::write(&path, format!("{original}{suffix}")).unwrap();
             let damaged = read().unwrap();
