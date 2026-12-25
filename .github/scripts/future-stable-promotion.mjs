@@ -11,6 +11,7 @@ import {
 } from "./future-publication-preflight.mjs"
 import {
   createProductionEvidenceTransport,
+  EvidenceRedirectRejection,
   productionDeliveryHosts,
 } from "./production-evidence-transport.mjs"
 import { harnessRefName } from "./production-harness-ref.mjs"
@@ -435,14 +436,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     need(process.argv.length === 2, "unexpected Stable gate argument")
     console.log(await requireFutureStablePromotion(process.cwd(), process.env))
   } catch (error) {
-    console.error(
+    if (error instanceof EvidenceRedirectRejection) {
+      console.error(`Future Stable admission: ${error.message}`)
+    } else if (
       typeof error?.message === "string" &&
-        /^(?:Future Stable admission|Future publication preflight|Future promotion evidence): /.test(
-          error.message,
-        )
-        ? error.message
-        : "Future Stable admission: exact authenticated source or native receipt evidence unavailable",
-    )
+      /^(?:Future Stable admission|Future publication preflight|Future promotion evidence): /.test(
+        error.message,
+      )
+    ) {
+      console.error(error.message)
+    } else {
+      console.error("Future Stable admission: exact authenticated source or native receipt evidence unavailable")
+    }
     process.exitCode = 1
   }
 }

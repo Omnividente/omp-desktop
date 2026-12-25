@@ -2,7 +2,10 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import test from "node:test"
-import { createProductionEvidenceTransport } from "./production-evidence-transport.mjs"
+import {
+  createProductionEvidenceTransport,
+  productionDeliveryHosts,
+} from "./production-evidence-transport.mjs"
 
 const project = "Omnividente/omp-desktop"
 const api = `https://api.github.com/repos/${project}/actions`
@@ -162,6 +165,33 @@ for (const [label, location, hosts] of [
     )
     await assert.rejects(load(f), /redirect/)
     assert.equal(f.calls.length, 3)
+  })
+}
+
+for (const account of [7, 18]) {
+  test(`reviewed account ${account} serves logs and receipts but not release manifests`, async () => {
+    const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
+    const location = signed.replace(storage, `productionresultssa${account}.blob.core.windows.net`)
+    const redirect = () => new Response(null, { status: 302, headers: { location } })
+    f.routes.set(`https://api.github.com${stepPath}`, redirect)
+    f.routes.set(location, () => new Response("log bytes"))
+    assert.equal((await f.transport.readStepLog(stepPath, { maxBytes: 64 })).toString(), "log bytes")
+    f.routes.set(archivePath, redirect)
+    f.routes.set(location, () => new Response(normalZip))
+    assert.deepEqual(await load(f), JSON.parse(jsonReceipt))
+
+    f.routes.set(`https://api.github.com/repos/${project}/releases/assets/85`, redirect)
+    await assert.rejects(
+      f.transport.readPublishedManifestAsset({
+        assetId: 85,
+        maxBytes: 64,
+        digest: `sha256:${sha256("manifest")}`,
+      }),
+      /manifest redirect host or URL is not approved/,
+    )
+    const downloads = f.calls.filter(({ url }) => url === location)
+    assert.equal(downloads.length, 2)
+    for (const { opts } of downloads) assert.deepEqual(opts.headers, { "accept-encoding": "identity" })
   })
 }
 
