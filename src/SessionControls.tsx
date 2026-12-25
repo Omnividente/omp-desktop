@@ -143,7 +143,6 @@ export function SessionControls({
     tab.selection.through > 0 &&
     tab.sessionPath !== null &&
     !modelUnconfirmed &&
-    !awaitingLiveSelection &&
     !tab.switching &&
     !tab.primaryProviderPinPending &&
     !tab.switchRecovery &&

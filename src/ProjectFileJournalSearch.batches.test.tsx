@@ -82,6 +82,34 @@ function setup(sessions: SessionSummary[]) {
   }
 }
 
+test("same-title matches identify the exact journal before reading any edits", async () => {
+  const sessions = [row(1), { ...row(2), title: row(1).title }]
+  const journal = vi.spyOn(api, "readRecordedFileChanges").mockResolvedValue({
+    files: [{ path: "/synthetic/src/a.ts", changes: 1, lastChangeAt: 123 }],
+    omittedPaths: 0,
+    skippedRecords: 0,
+    revision: "a".repeat(64),
+  })
+  const edits = vi.spyOn(api, "readRecordedFileEdits").mockResolvedValue(null)
+  const ui = setup(sessions)
+  try {
+    ui.type("a.ts")
+    await ui.submit()
+    const buttons = ui.host.querySelectorAll<HTMLButtonElement>(".recorded-edits-button")
+    for (const [i, session] of sessions.entries()) {
+      expect(buttons[i].closest("li")?.textContent).toContain(session.filePath)
+      expect(buttons[i].getAttribute("aria-label")).toContain(session.filePath)
+    }
+    expect(edits).not.toHaveBeenCalled()
+    await act(async () => buttons[1].click())
+    expect(edits.mock.calls).toEqual([[sessions[1], "/synthetic/src/a.ts", "a".repeat(64)]])
+  } finally {
+    ui.cleanup()
+    journal.mockRestore()
+    edits.mockRestore()
+  }
+})
+
 test("explicit older batches reach an edit outside the sixteen most recent eligible sessions", async () => {
   const sessions = Array.from({ length: 17 }, (_, i) => row(i + 1))
   const duplicate = row(90)

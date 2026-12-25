@@ -232,9 +232,16 @@ export function ProjectFileJournalSearch({
               <ul className="recorded-files-list">
                 {result.matches.map((match) => {
                   const { file, relativePath, session } = match
+                  const ambiguous = result.matches.some(
+                    (other) =>
+                      other.session.filePath !== session.filePath &&
+                      other.session.title === session.title &&
+                      other.relativePath === relativePath,
+                  )
                   return (
                     <li key={JSON.stringify([session.filePath, file.path])}>
                       <strong dir="auto">{session.title}</strong>
+                      {ambiguous && <code dir="auto">{session.filePath}</code>}
                       <code dir="auto">{relativePath}</code>
                       <span>
                         {t(lang, "recordedFilesRows").replace("{count}", String(file.changes))}
@@ -244,7 +251,7 @@ export function ProjectFileJournalSearch({
                       </span>
                       <button
                         aria-expanded={disclosed === match}
-                        aria-label={`${t(lang, "recordedEditsButton")}: ${session.title} · ${relativePath}`}
+                        aria-label={`${t(lang, "recordedEditsButton")}: ${session.title} · ${relativePath}${ambiguous ? ` · ${session.filePath}` : ""}`}
                         className="button secondary recorded-edits-button"
                         onClick={() => setDisclosed(disclosed === match ? null : match)}
                         onKeyDown={(event) => {

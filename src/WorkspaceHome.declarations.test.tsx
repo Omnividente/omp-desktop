@@ -247,6 +247,7 @@ it.each([
 
 it("accepts every declared effort and preserves Rust-supported selector spellings literally", async () => {
   const examples = [
+    ["@slow:xhigh", "off"],
     ["  *  ", "minimal"],
     ["@custom_1.keep-this", "low"],
     ["ABC/Ab_C.D-E:High", "medium"],

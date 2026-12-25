@@ -17,7 +17,8 @@ describe("projectSearchMatcher", () => {
   })
 
   it("matches the whole quoted absolute path, preserving the original row", () => {
-    expect(found(String.raw`  "d:\work\Client A\APP"  `)).toEqual([drive])
+    expect(found(String.raw`  "d:\Work\Client A\App"  `)).toEqual([drive])
+    expect(found(String.raw`"D:\Work\Client A\app"`)).toEqual([])
     expect(found('"//files/Team Folder/Release/App"')).toEqual([unc])
     expect(found(String.raw`"d:\work\client A\App too"`)).toEqual([])
     expect(found(String.raw`"App"`)).toEqual([])
@@ -43,8 +44,8 @@ describe("projectSearchMatcher", () => {
 
   it("keeps Unicode path spellings distinct in whole-path mode but searchable as text", () => {
     const rows = ["D:/Work/Café", "D:/Work/Cafe\u0301"].map((path) => ({ name: "Twin", path }))
-    expect(rows.filter(projectSearchMatcher('"d:/work/café"', "windows"))).toEqual([rows[0]])
-    expect(rows.filter(projectSearchMatcher('"d:/work/cafe\u0301"', "windows"))).toEqual([rows[1]])
+    expect(rows.filter(projectSearchMatcher('"d:/Work/Café"', "windows"))).toEqual([rows[0]])
+    expect(rows.filter(projectSearchMatcher('"d:/Work/Cafe\u0301"', "windows"))).toEqual([rows[1]])
     expect(rows.filter(projectSearchMatcher("Café", "windows"))).toEqual(rows)
   })
 

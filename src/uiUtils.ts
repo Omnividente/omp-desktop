@@ -114,7 +114,7 @@ export function normalizedPath(path: string, platform: string): string {
   return platform === "windows" ? normalized.toLocaleLowerCase("en-US") : normalized
 }
 
-function overviewLiteralPath(path: string, platform: string): string | null {
+export function overviewLiteralPath(path: string, platform: string): string | null {
   if (path.includes("\0") || path.includes("\ufffd")) return null
   if (platform === "windows") {
     const separated = path.replaceAll("\\", "/")

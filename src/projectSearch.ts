@@ -1,5 +1,5 @@
 import type { WorkspaceSummary } from "./types"
-import { normalizedPath } from "./uiUtils"
+import { overviewLiteralPath } from "./uiUtils"
 
 const fold = (value: string) => value.normalize("NFC").toLowerCase()
 const windowsSlashes = (value: string) => value.replaceAll("\\", "/")
@@ -15,10 +15,9 @@ export function projectSearchMatcher(
   const windows = platform === "windows"
   const quoted = windows ? /^"([^"]+)"$/.exec(trimmed)?.[1] : undefined
   if (quoted && absoluteWindowsFolder.test(quoted)) {
-    // Match the backend's lexical path spelling, not NFC search text. Verify
-    // both roots before dropping trailing separators so D: never matches D:/.
-    const key = normalizedPath(quoted, platform)
-    return ({ path }) => absoluteWindowsFolder.test(path) && normalizedPath(path, platform) === key
+    // A quoted path selects a specific folder, including on case-sensitive NTFS.
+    const key = overviewLiteralPath(quoted, platform)
+    return ({ path }) => key !== null && overviewLiteralPath(path, platform) === key
   }
 
   const term = fold(trimmed)

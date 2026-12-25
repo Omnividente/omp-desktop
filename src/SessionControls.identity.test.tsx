@@ -367,6 +367,25 @@ describe("running-session catalog identity", () => {
       expect(props.onSwitch).not.toHaveBeenCalled()
     })
 
+    it.each([true, false])(
+      "identifies a stamped model before effort is known (reasoning: %s)",
+      (reasoning) => {
+        render([api, { ...codex, reasoning }], {
+          ...confirmed(codex.selector),
+          requiresLiveSelection: true,
+          resumeThinkingUnconfirmed: true,
+          currentThinking: undefined,
+          currentThinkingConfigured: undefined,
+        })
+        expect(displayedProvider()?.textContent).toBe(codex.provider)
+        expect(describedIdentity()).toContain(codex.selector)
+        expect(container.querySelector<HTMLButtonElement>(".primary-provider-pin")?.disabled).toBe(
+          true,
+        )
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+
     it("does not label waiting, requested, ambiguous bare, saved-only, temporary or superseded model as confirmed", () => {
       const current = confirmed(codex.selector)
       const unknown: TerminalTab[] = [

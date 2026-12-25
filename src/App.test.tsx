@@ -6194,8 +6194,12 @@ describe("App lifecycle serialization", () => {
         if (surface === "switcher") await act(async () => press(input, "Enter"))
         expect(save).not.toHaveBeenCalled()
         expect(container.querySelector(selector)).toBeNull()
-        // The real row does match without its stored trailing separator.
         await act(async () => changeQuery(input, '"d:/work/Cafe\u0301"'))
+        if (surface === "switcher") await act(async () => press(input, "Enter"))
+        expect(save).not.toHaveBeenCalled()
+        expect(container.querySelector(selector)).toBeNull()
+        // Drive letter case and a trailing separator do not change the folder.
+        await act(async () => changeQuery(input, '"d:/Work/Cafe\u0301"'))
         const rows = [...container.querySelectorAll<HTMLButtonElement>(selector)]
         expect(rows.map((row) => row.querySelector("small")?.textContent)).toEqual([stored])
         expect(save).not.toHaveBeenCalled()
