@@ -14,8 +14,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
-      SOURCE_BRANCH: dot/release-01111-check
-      SOURCE_SHA: 1fd5315c563eddd4f6c9d3f1245d58a2bb137f90
+      SOURCE_BRANCH: release/v0.11.11
+      SOURCE_SHA: e63bbea496a3b578f14d63438eb076bccd362cdb
       SCENARIO: focused
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -56,11 +56,23 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install stable --profile minimal
-          rustc +stable --edition 2021 .github/scripts/native-smoke/proof-receiver.rs --crate-name receiver --out-dir "$RUNNER_TEMP"
           cd product
           npm ci --no-audit --no-fund
           npm run build
           cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Fetch digest-pinned official standalone OMP 19.8.9 for an offline profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          case "$RUNNER_OS" in
+            Linux) name=omp-linux-x64; dest=omp; sha=9e7bc1217986edbf40c013fa89b41bced3b8befd427bace736d0aa74415108e9 ;;
+            Windows) name=omp-windows-x64.exe; dest=omp.exe; sha=e08192da61edf1681d4b552c3300dddd4b4681db5bf659376de1f8d5ab7b58a9 ;;
+            *) exit 1 ;;
+          esac
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 "https://github.com/can1357/oh-my-pi/releases/download/v19.8.9/$name" -o "$dest"
+          printf '%s  %s\n' "$sha" "$dest" | sha256sum -c -
+          chmod +x "$dest"
       - name: Exercise actual Desktop
         id: exercise
         timeout-minutes: 6

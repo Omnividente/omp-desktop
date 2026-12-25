@@ -18,10 +18,10 @@ const evidence = name => join(temp, 'native-evidence', name)
 const diagnostics = join(temp, 'native-diagnostics', 'steps.json')
 const targetDir = local ? env.CARGO_TARGET_DIR : 'product/src-tauri/target'
 const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' : 'omp-desktop'))
-const receiver = await realpath(join(temp, windows ? 'receiver.exe' : 'receiver'))
+const receiver = await realpath(join(temp, windows ? 'omp.exe' : 'omp'))
 const result = {
   ...identity(env, local), status: 'running', scenarios: {}, screenshots: [],
-  terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
+  terminalProgram: 'official standalone OMP 19.8.9 offline', updater: 'out-of-scope',
 }
 const started = Date.now()
 const steps = []
@@ -45,7 +45,7 @@ async function seed() {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(exe)) hash.update(chunk)
   result.binarySha256 = hash.digest('hex')
-  for (const dir of ['workspace', 'second', 'sessions', 'agent', 'home', 'tmp', 'config']) {
+  for (const dir of ['workspace', 'daemon', 'home', 'tmp', 'config']) {
     await mkdir(file(dir), { mode: 0o700 })
   }
   const keys = windows ? ['SystemRoot', 'WINDIR', 'COMSPEC', 'SYSTEMDRIVE', 'ProgramFiles', 'ProgramFiles(x86)',
@@ -56,9 +56,9 @@ async function seed() {
     ...Object.fromEntries(keys.filter(k => env[k]).map(k => [k, env[k]])),
     PATH: windows ? `${env.SystemRoot}\\System32;${env.SystemRoot}` : '/usr/bin:/bin',
     HOME: file('home'), TEMP: file('tmp'), TMP: file('tmp'), TMPDIR: file('tmp'),
-    OMP_EXECUTABLE: receiver, NATIVE_FIXTURE: root, PI_CODING_AGENT_DIR: file('agent'), CODEX_HOME: file('codex'),
+    OMP_EXECUTABLE: receiver, NATIVE_FIXTURE: root, PI_CODING_AGENT_DIR: file('home/.omp/agent'), CODEX_HOME: file('codex'),
     HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost',
-    OMP_OFFLINE: '1', NO_UPDATE_NOTIFIER: '1',
+    OMP_OFFLINE: '1', OMP_SKIP_SETUP:'1', OMP_DAEMON_DIR:file('daemon'), OMP_DAEMON_IDLE_GRACE_MS:'1000', PI_NO_TITLE:'1', OTEL_SDK_DISABLED:'true', AWS_EC2_METADATA_DISABLED:'true', GIT_CONFIG_NOSYSTEM:'1', GIT_TERMINAL_PROMPT:'0', NO_UPDATE_NOTIFIER: '1',
   }
   let config = file('config')
   if (windows) {
@@ -75,31 +75,41 @@ async function seed() {
       XDG_RUNTIME_DIR: file('tmp'), GDK_BACKEND: 'x11', GDK_SCALE: '1', GDK_DPI_SCALE: '1', LANG: 'C.UTF-8',
       LIBGL_ALWAYS_SOFTWARE: '1', WEBKIT_DISABLE_DMABUF_RENDERER: '1' })
   }
-  for (let i=0; i<505; i++) await writeFile(file('sessions/bad-'+i+'.jsonl'), '{}\n',{flag:'wx'})
-  const folder = join(config, 'com.ompdesk.desktop')
-  await mkdir(folder, { mode: 0o700 })
-  settings = join(folder, 'settings.json')
-  const workspace = file('workspace')
-  await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
-    lastWorkspace: workspace, recentWorkspaces: [workspace, file('second')], language: 'en', railMode: 'expanded',
-    desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
-  for (const [title, text] of [
-    ['Cobalt report', '## Native report\n\n```js\n' + codeBlock + '```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
-    ['Amber notes', 'Unrelated saved text'], ['Twin report','First'], ['Twin report','Second'],
-  ]) {
-    const timestamp = new Date().toISOString(), id = randomUUID()
-    const rows = [
-      { type: 'session', version: 3, id, timestamp, cwd: workspace, title, titleSource: 'user' },
-      { type: 'message', id: 'a5460001', parentId: null, timestamp,
-        message: { role: 'user', content: [{ type: 'text', text }], timestamp: Date.parse(timestamp) } },
-    ]
-    const name = `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`
-    if (title === 'Cobalt report') sessionName = name
-    await writeFile(file(`sessions/${name}`),
-      rows.map(row => JSON.stringify(row)).join('\n') + '\n', { flag: 'wx' })
+  const configDir = join(config,'com.ompdesk.desktop'), workspace=file('workspace'), agent=file('home/.omp/agent'), sessions=join(agent,'sessions'), cli=receiver, name='override'
+  await mkdir(configDir,{mode:0o700}); await mkdir(sessions,{recursive:true,mode:0o700});await mkdir(join(agent,'terminal-sessions'),{mode:0o700})
+  const put=(p,body)=>writeFile(p,body,{flag:'wx',mode:0o600}), line=x=>JSON.stringify(x)+'\n'
+  const A='fixture-a/model-a', B='fixture-b/model-b'
+  const yaml=['providers:']
+  for(const key of [A,B]){
+    const [provider,id]=key.split('/')
+    yaml.push(`  ${provider}:`,'    type: vllm','    api: openai-completions','    baseUrl: http://127.0.0.1:1/v1','    apiKey: synthetic-only-not-a-credential','    models:',`      - id: ${id}`,`        name: ${id}`,'        reasoning: true','        input: [text]','        contextWindow: 1000000','        maxTokens: 4096','        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}','        thinking:', '          mode: effort','          efforts: [low, medium, high, max]',`          defaultLevel: ${key===A?'max':'medium'}`)
+    if(name==='context' && key===B)yaml.push('    modelOverrides:',"      'model-*': {contextWindow: 500000}")
   }
+  const models=join(agent,'models.yml'),agentConfig=join(agent,'config.yml'); settings=join(configDir,'settings.json')
+  await put(models,yaml.join('\n')+'\n')
+  await put(agentConfig,line({enabledModels:[A,B],modelRoles:{default:A},defaultThinkingLevel:'max',models:{offline:true},startup:{checkUpdate:false,quiet:true},update:{auto:false},marketplace:{autoUpdate:'off'},compaction:{enabled:false},autoResume:false,statusLine:{compactThinkingLevel:false}}))
+  const presets=['Fixed','Explicit','Inherited'].map((name,i)=>({name,model:{selector:B,thinkingLevel:['high','auto',null][i]}}))
+  await put(settings,line({ompExecutable:cli,sessionRoot:sessions,lastWorkspace:workspace,recentWorkspaces:[workspace],language:'en',railMode:'expanded',desktopTheme:'dark',workspaceLaunchPresets:{[windows?workspace.replaceAll('\\','/').toLowerCase():workspace]:presets},providerEnv:{}}))
+  const files=[],entries=[]
+  const branched=['continuation','fork'].includes(name)
+  if(branched||name==='override'||name==='resume')for(let i=0;i<=(branched?1:0);i++){
+    const id='019b2467-5e00-7000-8000-00000000054'+(4+i), timestamp=`2026-12-15T19:0${i}:00.000Z`,title='Cobalt report'
+    const header={type:'session',version:3,id,timestamp,cwd:workspace,title,titleSource:'user'}
+    if(i){header.parentSession=files[0].id;if(name==='continuation')header.continuationOf=header.parentSession;else header.forkTrigger='fork'}
+    const add=(type,data)=>entries.push({type,id:(entries.length+1).toString(16).padStart(8,'0'),parentId:entries.at(-1)?.id??null,timestamp,...data})
+    const selector=i?B:A,level=i?'high':'max', [provider,model]=selector.split('/')
+    add('model_change',{model:selector,role:'default'})
+    add('thinking_level_change',{thinkingLevel:level,configured:level})
+    const msg=(role,text)=>({role,timestamp:Date.parse(timestamp),content:[{type:'text',text}]})
+    add('message',{message:msg('user',i?'sibling-marker':'shared-marker')})
+    add('message',{message:{...msg('assistant',i?'sibling-reply':'shared-reply'),provider,model,api:'openai-completions',stopReason:'stop',usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}}})
+    const slot={type:'title',v:1,title,source:'user',updatedAt:timestamp,pad:''}
+    slot.pad=' '.repeat(256-Buffer.byteLength(line(slot)))
+    const body=line(slot)+line(header)+entries.map(line).join(''),filePath=join(sessions,`${timestamp.replace(/[:.]/g,'-')}_${id}.jsonl`)
+    await put(filePath,body); files.push({id,filePath,body})
+  }
+  return {models,agentConfig,files,B}
 }
-
 const query = selector => `document.querySelector(${JSON.stringify(selector)})`
 const count = selector => `document.querySelectorAll(${JSON.stringify(selector)}).length`
 const wait = (code, expression) => until(code, () => host.evaluate(expression))
@@ -114,7 +124,7 @@ async function open() {
   host = await launch(root, appEnv, exe)
   result.engine = host.engine
   result.version = host.version
-  await wait('synthetic-surface', `document.title === 'OMP Desktop' && ${visible(target)} && ${visible(other)} && ${visible('.runtime-pill.is-ready')}`)
+  await wait('synthetic-surface', `document.title === 'OMP Desktop' && ${visible(target)} && ${visible('.runtime-pill.is-ready')}`)
 }
 
 async function click(selector) {
@@ -145,82 +155,40 @@ async function capture(name, reference) {
   result.screenshots.push(name + '.png')
 }
 
-async function startTab(index, selector = index === 1 ? '.new-session-button' : '.new-tab-button') {
-  await click(selector)
-  await wait('terminal-focus', `${count('.terminal-tab')} === ${index} && ${focused}`)
-  return until('pty-receipt', async () => {
-    const names = (await readdir(root)).filter(name => new RegExp(`^terminal-${host.pid}-[0-9]+$`).test(name))
-    if (names.length !== index) return false
-    const name = names.sort((a,b) => Number(a.split('-')[2]) - Number(b.split('-')[2])).at(-1)
-    return (await readFile(file(name), 'utf8')) === 'ready\n' && name
-  })
-}
 
-async function send(name, line, expected) {
-  await wait('input-focused', focused)
-  await host.text(line)
-  await host.key('Enter')
-  await until('pty-routing', async () => (await readFile(file(name), 'utf8')) === `ready\n${expected}\n`)
-}
-
-
-let phase='seed'
+let phase='profile'
 const mark=s=>{phase=s;record(s)}
+const chooseByKeyboard=async(selector,value)=>{
+ await wait('select-focus','document.activeElement==='+query(selector))
+ const steps=await host.evaluate('(()=>{const s='+query(selector)+';const i=Array.from(s.options).findIndex(o=>o.value==='+JSON.stringify(value)+' && !o.disabled);return i>0 && s.selectedIndex===0?Array.from(s.options).slice(1,i+1).filter(o=>!o.disabled).length:0})()')
+ requireThat(steps>0 && steps<12,'unexpected-options')
+ for(let i=0;i<steps;i++)await host.key('ArrowDown')
+ await host.key('Enter');await wait('selected',query(selector)+'.value==='+JSON.stringify(value))
+}
 try {
- await seed(); await open(); await host.resize(1400,880)
- mark('warnings')
- const toggle='.app-warning-toggle', entries='.app-session-warnings li'
- await wait('collapsed',query(toggle)+"?.getAttribute('aria-expanded')==='false' && "+query(toggle)+".textContent.includes('505') && "+count(entries)+"===0")
- await click(toggle)
- await wait('expand',count(entries)+'===505 && '+count(entries+' button')+'===505 && '+query(entries+' strong')+".textContent.endsWith('.jsonl')")
- await capture('warnings');await host.key('Enter');await wait('collapse',count(entries)+'===0')
- result.scenarios.warnings=505
-
- mark('pin-message');await host.resize(1040,710)
- const historyOf=title=>'.session-item:has(.session-select[aria-label="'+title+'"]) .session-transcript'
- await click(historyOf('Cobalt report'));await click('.transcript-reference-pin')
- await wait('pinned',count('.transcript-reference-bar select option')+'===2')
- await host.key('Escape');await wait('history-closed',count('.transcript-panel')+'===0')
- mark('pins-other');await click(historyOf('Amber notes'))
- const all='.transcript-reference-bar button:last-of-type', remove='.transcript-reference-bar [aria-label="Remove selected pin"]', choose='.transcript-reference-bar select'
- await wait('all-pins',query(all)+"?.textContent.includes('All pins') && "+count(choose)+'===0')
- await click(all);await wait('pins-focus','document.activeElement==='+query(choose)+' && '+count(choose+' option')+'===2')
- await capture('pins');await click(all);await wait('focus-back','document.activeElement==='+query(all)+' && '+count(choose)+'===0')
- await host.key('Enter');await wait('management-reopened','document.activeElement==='+query(choose));await host.key('ArrowDown');await host.key('Enter')
- await click(remove);await wait('removed-other',count('.transcript-reference-bar')+'===0');await host.key('Escape');await wait('history-closed',count('.transcript-panel')+'===0')
- await click(historyOf('Cobalt report'));await wait('original-unpinned',visible('.transcript-reference-pin')+' && '+count('.transcript-reference-bar')+'===0')
- await host.key('Escape');await wait('history-closed',count('.transcript-panel')+'===0');result.scenarios.pins='persisted-cancelled-and-removed';await host.resize(1400,880)
- mark('twins')
- await click(search);await host.text('twin');await wait('filtered',count('.session-select')+'===2')
- const play='.session-item:not(.is-open) .session-play[title="Resume session"]'
- const names=[]
- for (let i=1;i<=2;i++) {
-  mark('resume-'+i)
-  await wait('available',count(play)+'==='+ (3-i)+' && !'+query(play)+'.disabled')
-  await host.click(play)
-  await wait('resumed',count('.terminal-tab')+'==='+i+' && '+focused)
-  const name=await until('resumed-pty',async()=>{const files=(await readdir(root)).filter(n=>n.startsWith('resumed-terminal-'));return files.length===i && files.find(n=>!names.includes(n))})
-  names.push(name)
-  await send(name.slice(8),i===1?'alpha':'beta',i===1?'alpha':'beta')
+ const {models,agentConfig,files,B}=await seed()
+ const configBefore=await readFile(agentConfig,'utf8'), modelsBefore=await readFile(models,'utf8')
+ mark('launch');await open();await host.resize(1400,880)
+ mark('history');await click('.session-item .session-transcript');await click('details.transcript-resume-model summary')
+ const scope='.transcript-resume-model-content ', model=scope+'label:first-of-type select', effort=scope+'.transcript-resume-effort select'
+ mark('choose-model');await host.key('Tab');await chooseByKeyboard(model,B)
+ mark('choose-effort');await wait('available',visible(effort));await host.key('Tab');await chooseByKeyboard(effort,'high');await capture('request')
+ mark('resume');await click(scope+'button');await wait('one-pty',count('.terminal-tab')+'===1 && '+visible('.terminal-tab.is-active:not(.is-exited)')+' && '+visible(active+' .xterm-screen'))
+ const panel='(()=>{const m=document.querySelector(".terminal-meta .session-model-select"), t=document.querySelector(".terminal-meta .session-thinking-select"),pin=document.querySelector(".terminal-meta .primary-provider-pin");return m&&t&&pin?{model:m.value,effort:t.value,modelLabel:m.selectedOptions[0]?.textContent,effortLabel:t.selectedOptions[0]?.textContent,effortDisabled:t.disabled,pinDisabled:pin.disabled}:null})()'
+ const verify=p=>{if(!p)return;requireThat((!p.model||p.model===B)&&(!p.effort||p.effort==='high')&&!p.modelLabel?.includes('model-a')&&!p.effortLabel?.includes('Max'),'stale-selection');if(!p.effort)requireThat(p.effortDisabled&&p.pinDisabled,'premature-controls')}
+ result.first=await host.evaluate(panel);verify(result.first)
+ for(const word of ['model-b','high']){
+  mark('find-'+word)
+  const find=active+' .terminal-buffer-find:not([hidden])',input=find+' input',status=find+' .terminal-buffer-find-status [role=status]'
+  await click(active+' .terminal-buffer-find-trigger');await wait('find-empty','document.activeElement==='+query(input)+' && '+query(input)+".value===''");await host.text(word)
+  await until('terminal-match',async()=>{
+   requireThat(await host.evaluate('document.activeElement==='+query(input)+' && '+query(input)+'.value==='+JSON.stringify(word)),'find-lost-focus')
+   verify(await host.evaluate(panel));await host.key('Enter');await new Promise(r=>setTimeout(r,200));return host.evaluate(query(status)+"?.innerText==='Match selected.'")
+  },45000)
+  await capture('match-'+word);await host.key('Escape');await wait('closed','!'+query(find))
  }
- const files=await Promise.all(names.map(n=>readFile(file(n),'utf8')))
- requireThat(new Set(files).size===2,'distinct-resume')
- mark('save'); await click('.workspace-overview-button');await click('.saved-work-tabs-actions button:first-child')
- const rows='.saved-work-tabs-resume'
- await wait('saved',count(rows)+'===2 && '+count(rows+' bdi')+'===2')
- const labels=await host.evaluate('Array.from(document.querySelectorAll(".saved-work-tabs-resume"),e=>e.getAttribute("aria-label"))')
- requireThat(new Set(labels).size===2 && files.every(f=>labels.some(l=>l.includes(f))),'distinct-labels')
- await host.evaluate(query(rows)+".scrollIntoView({block:'center',behavior:'instant'})");await capture('twins')
- await click('.saved-work-tabs-list li:first-child .saved-work-tabs-remove');await wait('removed',count(rows)+'===1 && '+count(rows+' bdi')+'===0')
- result.scenarios.saved='distinct-resumed-and-removed'
- mark('second-project');await click('button.project-item[title^="second"]');await wait('second-selected',visible('button.project-item.is-active[title^="second"]'))
- const third=await startTab(3,'.new-session-button');await send(third,'alpha','alpha')
- mark('picker');await host.key('Control+Shift+F6');const trigger='.terminal-tab-picker-trigger[aria-keyshortcuts="Control+Shift+F6"]'
- await wait('shortcut','document.activeElement==='+query(trigger));await host.key('Enter')
- const sel='.terminal-tab-picker-folder select', hits='.terminal-tab-picker-result'
- await wait('folder-options',count(sel+' option')+'===3 && '+count(hits)+'===3 && document.activeElement.matches(".terminal-tab-picker input")')
- await host.key('Tab');await wait('folder-focus','document.activeElement==='+query(sel))
- mark('choose');await host.key('ArrowDown');await host.key('Enter')
- await wait('scoped',query(sel)+'.selectedIndex===1 && '+count(hits)+'===('+query(sel)+'.selectedOptions[0].textContent.endsWith("second")?1:2)')
- await capture('folders');result.scenarios.folders='filtered';result.status='passed';record('complete')
-} catch(err){result.status='failed';result.failure=phase;console.log(phase, /^[a-z-]+$/.test(err.message)?err.message:'transport');record('failed');process.exitCode=1; if(host)await capture('diagnostic').catch(()=>{})}finally{await host?.stop()}
+ mark('selection');result.panel=await until('panel',()=>host.evaluate(panel));verify(result.panel);await capture('live')
+ mark('exact-history');await click('.terminal-meta > button[title^="Read the saved dialogue"]');await wait('same-file',query('.transcript-header small')+'?.title==='+JSON.stringify(files[0].filePath)+' && '+query('.transcript-panel')+"?.innerText.includes('shared-marker')")
+ requireThat(configBefore===await readFile(agentConfig,'utf8') && modelsBefore===await readFile(models,'utf8'),'profile-changed')
+ result.scenarios={override:'model-b/high',history:'same-file',config:'unchanged'};result.status='passed';record('complete')
+} catch(err){result.status='failed';result.failure=phase;result.code=/^[a-z-]+$/.test(err.message)?err.message:'transport';process.exitCode=1;console.log(phase,result.code);if(host)await capture('diagnostic').catch(()=>{});record('failed')}finally{await host?.stop()}
