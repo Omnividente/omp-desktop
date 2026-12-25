@@ -975,6 +975,7 @@ export const UI_TEXT = {
     transcriptReferenceDeviceLimit:
       "Достигнут лимит закреплений на устройстве. Удалите выбранное закрепление, чтобы освободить место.",
     transcriptReferenceManage: "Освободить место для закреплений",
+    transcriptReferenceAll: "Все закрепления",
     transcriptReferenceChooseForRemoval: "Выберите закрепление для удаления",
     transcriptReferenceInvalid:
       "Хранилище закреплений повреждено или не поддерживается. Данные не изменены.",
@@ -2556,6 +2557,7 @@ export const UI_TEXT = {
     transcriptReferenceDeviceLimit:
       "Device pin limit reached. Remove a selected stored pin to make room.",
     transcriptReferenceManage: "Make room for pinned messages",
+    transcriptReferenceAll: "All pins",
     transcriptReferenceChooseForRemoval: "Choose a pin to remove",
     transcriptReferenceInvalid: "Pin storage is damaged or unsupported. Nothing was changed.",
     transcriptReferenceSaveError: "Could not save the pin on this device.",
@@ -4100,6 +4102,7 @@ export const UI_TEXT = {
     transcriptReferenceDeviceLimit:
       "已达到设备固定消息上限。请选择一条已保存的固定消息移除，以释放空间。",
     transcriptReferenceManage: "为固定消息释放空间",
+    transcriptReferenceAll: "所有固定消息",
     transcriptReferenceChooseForRemoval: "选择要移除的固定消息",
     transcriptReferenceInvalid: "固定消息存储已损坏或不受支持。未更改任何数据。",
     transcriptReferenceSaveError: "无法在此设备上保存固定消息。",

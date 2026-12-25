@@ -282,7 +282,7 @@ export function TranscriptModal({
       }
     }
   }, [savedPanelRequest, savedPanelRequestIsCurrent, transcript, transcriptSession])
-  const handleModalKeyDown = useModalFocus(panelRef, onClose, { enabled: !suspended })
+  const handleModalKeyDown = useModalFocus(panelRef, closeActiveLayer, { enabled: !suspended })
   useLayoutEffect(() => {
     if (suspended) return
     const action = returnToDraftSource.current
@@ -422,25 +422,37 @@ export function TranscriptModal({
     () => new Set(referenceMarksHere.map(referenceMarkKey)),
     [referenceMarksHere],
   )
-  const [referenceManageScope, setReferenceManageScope] = useState<typeof referenceScope | null>(
-    null,
-  )
-  const manageReferences = referenceManageScope === referenceScope
-  const referenceManageTrigger = useRef<(() => HTMLButtonElement | null) | null>(null)
+  const [referenceManager, setReferenceManager] = useState<{
+    scope: typeof referenceScope
+    reason: "manual" | "deviceLimit"
+    trigger?: () => HTMLButtonElement | null
+  } | null>(null)
+  const manager = referenceManager?.scope === referenceScope ? referenceManager : null
+  const manageReferences = manager !== null
+  const manageButton = useRef<HTMLButtonElement>(null)
+  const restoreManagerFocus = useRef<typeof referenceManager>(null)
   useLayoutEffect(() => {
-    if (!manageReferences) referenceManageTrigger.current = null
-  }, [manageReferences])
+    const closed = restoreManagerFocus.current
+    restoreManagerFocus.current = null
+    if (!closed || closed.scope !== referenceScope) return
+    // Both the chooser and row buttons get fresh DOM targets on exit.
+    const trigger = closed.reason === "manual" ? manageButton.current : closed.trigger?.()
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+    else scrollRef.current?.focus({ preventScroll: true })
+  }, [manageReferences, referenceScope])
   const getReferenceTarget = (mark: ReferenceMark) => {
     const entry = referenceTarget(mark, transcriptSession, eligibleReferenceEntries)
     return entry && visibleReferenceEntries.has(entry) ? entry : undefined
   }
 
   function closeReferenceManagement() {
-    setReferenceManageScope(null)
-    const trigger = referenceManageTrigger.current?.()
-    referenceManageTrigger.current = null
-    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
-    else scrollRef.current?.focus({ preventScroll: true })
+    restoreManagerFocus.current = manager
+    setReferenceManager(null)
+  }
+
+  function closeActiveLayer() {
+    if (manageReferences) closeReferenceManagement()
+    else onClose()
   }
 
   function changeReferenceMark(
@@ -468,8 +480,11 @@ export function TranscriptModal({
       const current = readReferenceMarks()
       setReferenceState(current)
       if (current.ok) {
-        referenceManageTrigger.current = currentButton ?? null
-        setReferenceManageScope(referenceScope)
+        setReferenceManager({
+          scope: referenceScope,
+          reason: "deviceLimit",
+          trigger: currentButton,
+        })
         return false
       }
     }
@@ -1425,33 +1440,36 @@ export function TranscriptModal({
           </div>
         )}
 
-        {!transcriptLoading &&
-          !suspended &&
-          (referenceMarksHere.length > 0 || manageReferences) && (
-            <TranscriptReferenceChooser
-              key={`${referenceActivation.epoch}:${manageReferences ? "manage" : "reader"}`}
-              lang={lang}
-              marks={manageReferences ? referenceMarks : referenceMarksHere}
-              target={getReferenceTarget}
-              manage={manageReferences}
-              onJump={(mark, focusFrom) => {
-                if (liveReferenceScope.current !== referenceScope || !getReferenceTarget(mark))
-                  return
-                onClearSearch()
-                setMessageRequest({
-                  path: transcriptSession.filePath,
-                  entryId: mark.entryId,
-                  token: transcriptToken,
-                  focusFrom,
-                })
-              }}
-              onRemove={(mark) => changeReferenceMark(mark, false)}
-              onCloseManage={closeReferenceManagement}
-              onReturnFocus={() => {
-                if (!manageReferences) scrollRef.current?.focus({ preventScroll: true })
-              }}
-            />
-          )}
+        {!transcriptLoading && !suspended && referenceMarks.length > 0 && (
+          <TranscriptReferenceChooser
+            key={`${referenceActivation.epoch}:${manageReferences ? "manage" : "reader"}`}
+            lang={lang}
+            marks={manageReferences ? referenceMarks : referenceMarksHere}
+            target={getReferenceTarget}
+            manageReason={manager?.reason}
+            manageButton={manageButton}
+            onManage={
+              referenceMarks.length > referenceMarksHere.length
+                ? () => setReferenceManager({ scope: referenceScope, reason: "manual" })
+                : undefined
+            }
+            onJump={(mark, focusFrom) => {
+              if (liveReferenceScope.current !== referenceScope || !getReferenceTarget(mark)) return
+              onClearSearch()
+              setMessageRequest({
+                path: transcriptSession.filePath,
+                entryId: mark.entryId,
+                token: transcriptToken,
+                focusFrom,
+              })
+            }}
+            onRemove={(mark) => changeReferenceMark(mark, false)}
+            onCloseManage={closeReferenceManagement}
+            onReturnFocus={() => {
+              if (!manageReferences) scrollRef.current?.focus({ preventScroll: true })
+            }}
+          />
+        )}
 
         {(branchView || (transcript && transcript.entries.length > 0)) && (
           <div className="transcript-toolbar">
