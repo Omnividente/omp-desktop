@@ -175,6 +175,21 @@ try {
  await wait('expand',count(entries)+'===505 && '+count(entries+' button')+'===505 && '+query(entries+' strong')+".textContent.endsWith('.jsonl')")
  await capture('warnings');await host.key('Enter');await wait('collapse',count(entries)+'===0')
  result.scenarios.warnings=505
+
+ mark('pin-message');await host.resize(1040,710)
+ const historyOf=title=>'.session-item:has(.session-select[aria-label="'+title+'"]) .session-transcript'
+ await click(historyOf('Cobalt report'));await click('.transcript-reference-pin')
+ await wait('pinned',count('.transcript-reference-bar select option')+'===2')
+ await host.key('Escape');await wait('history-closed',count('.transcript-panel')+'===0')
+ mark('pins-other');await click(historyOf('Amber notes'))
+ const all='.transcript-reference-bar button:last-of-type', remove='.transcript-reference-bar [aria-label="Remove selected pin"]', choose='.transcript-reference-bar select'
+ await wait('all-pins',query(all)+"?.textContent.includes('All pins') && "+count(choose)+'===0')
+ await click(all);await wait('pins-focus','document.activeElement==='+query(choose)+' && '+count(choose+' option')+'===2')
+ await capture('pins');await click(all);await wait('focus-back','document.activeElement==='+query(all)+' && '+count(choose)+'===0')
+ await host.key('Enter');await wait('management-reopened','document.activeElement==='+query(choose));await host.key('ArrowDown');await host.key('Enter')
+ await click(remove);await wait('removed-other',count('.transcript-reference-bar')+'===0');await host.key('Escape');await wait('history-closed',count('.transcript-panel')+'===0')
+ await click(historyOf('Cobalt report'));await wait('original-unpinned',visible('.transcript-reference-pin')+' && '+count('.transcript-reference-bar')+'===0')
+ await host.key('Escape');await wait('history-closed',count('.transcript-panel')+'===0');result.scenarios.pins='persisted-cancelled-and-removed';await host.resize(1400,880)
  mark('twins')
  await click(search);await host.text('twin');await wait('filtered',count('.session-select')+'===2')
  const play='.session-item:not(.is-open) .session-play[title="Resume session"]'

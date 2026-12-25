@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 45
     env:
       SOURCE_BRANCH: dot/release-01111-check
-      SOURCE_SHA: 0a2572a1aa4693380aa28882ec05f40ae91fa9a2
+      SOURCE_SHA: 1fd5315c563eddd4f6c9d3f1245d58a2bb137f90
       SCENARIO: focused
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -24,7 +24,7 @@ jobs:
         id: witness
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Match live branch tip and stage only the verified commit
         shell: bash
@@ -33,7 +33,8 @@ jobs:
           set -euo pipefail
           [[ "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" == github-hosted/X64 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           [[ "$SOURCE_BRANCH" != main || "$SOURCE_SHA" == "$GITHUB_SHA" ]]
-          git merge-base --is-ancestor "$SOURCE_SHA" HEAD
+          git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
+          [[ "$(git rev-parse FETCH_HEAD)" == "$SOURCE_SHA" ]]
           git worktree add --detach product "$SOURCE_SHA"
           [[ "$(git -C product rev-parse HEAD)" == "$SOURCE_SHA" ]]
           mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
