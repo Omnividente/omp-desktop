@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import test from 'node:test'
-import { failWindowsAttach, probeWindowsListener, until } from './host.mjs'
+import { failWindowsAttach, probeWindowsListener, stopWindowsTree, until } from './host.mjs'
 
 const pid = 123, port = 4321
 const run = shell => probeWindowsListener(pid, port, shell)
@@ -32,6 +33,25 @@ test('launch cleanup cannot replace the primary diagnosis with a native command 
       error => error === primary && error.cleanupFailed === (fails || undefined))
     assert.equal(called, 1)
   }
+})
+
+test('Windows shutdown rejects the wrong image and stops the entire owned tree', {
+  skip: process.platform !== 'win32', timeout: 25000,
+}, async t => {
+  // The grandchild holds the same stdout pipe open until it exits. Killing only
+  // the parent would deliver exit but not close before the test deadline.
+  const child = spawn(process.execPath, ['-e', `
+    require('node:child_process').spawn(process.execPath,
+      ['-e', 'console.log("ready"); setTimeout(() => {}, 35000)'], { stdio: 'inherit' })
+  `], { stdio: ['ignore', 'pipe', 'ignore'] })
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill() })
+  const closed = once(child, 'close')
+  const [message] = await once(child.stdout, 'data')
+  assert.equal(message.toString().trim(), 'ready')
+  assert.throws(() => stopWindowsTree(child.pid, "wrong ' image.exe"), code('shutdown'))
+  stopWindowsTree(child.pid, process.execPath)
+  await closed
+  assert.notEqual(child.exitCode, 0)
 })
 
 // Exercise the actual probe script in PowerShell, without querying any real listener or process.

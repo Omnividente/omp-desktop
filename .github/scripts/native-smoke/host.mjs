@@ -82,7 +82,28 @@ export function probeWindowsListener(pid, port, shell = ps) {
   throw new Error('webview-probe-result')
 }
 
-// A failed taskkill must not replace the attach diagnosis with its command line.
+// taskkill /T can report a partial failure as WebView2 subprocesses exit.
+// Keep a handle to the verified process throughout the tree shutdown.
+export function stopWindowsTree(pid, exe) {
+  requireThat(Number.isSafeInteger(pid) && pid > 0, 'shutdown')
+  try {
+    ps(`
+      $app = [Diagnostics.Process]::GetProcessById(${pid})
+      try {
+        $null = $app.Handle
+        $expected = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(exe).toString('base64')}'))
+        if ($app.Path -cne $expected) { throw 'Unexpected executable' }
+        $app.Kill($true)
+        if (!$app.WaitForExit(6000)) { throw 'Shutdown timeout' }
+      } finally { $app.Dispose() }
+    `)
+  } catch {
+    // Never put a command line or the profile path in diagnostics.
+    throw new Error('shutdown')
+  }
+}
+
+// A failed stop must not replace the attach diagnosis with its command line.
 export async function failWindowsAttach(error, stop) {
   try { await stop() } catch { error.cleanupFailed = true }
   throw error
@@ -249,7 +270,7 @@ export async function launch(root, env, exe) {
       await stop.disconnect?.()
     } finally {
       if (child.exitCode === null && child.signalCode === null) {
-        if (windows) command('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)])
+        if (windows) stopWindowsTree(child.pid, exe)
         else process.kill(-child.pid, 'SIGKILL')
       }
       await until('shutdown', () => child.exitCode !== null || child.signalCode !== null)
