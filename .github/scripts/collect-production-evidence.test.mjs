@@ -1547,6 +1547,24 @@ test("the actual Stable Bash step invokes the real configured reader before its 
   assert.match(published, /Verified receipt archive SHA-256/)
   assert.match(readFileSync(positive, "utf8"), /make_latest=true/)
 
+  for (const [kind, path] of [["step", "jobs/101/steps/6/logs"], ["archive", "artifacts/701/zip"]]) {
+    const headers = replies[`${api}/${path}`].headers
+    const original = headers.location
+    headers.location = "https://unreviewed.example/private?sig=untrusted-value"
+    writeFileSync(responses, JSON.stringify(replies))
+    const refused = join(temp, `blocked-${kind}`)
+    assert.throws(() => command(refused), (error) => {
+      assert.equal(error.status, 1)
+      assert.equal(
+        error.stderr.trim(),
+        `Future Stable admission: GitHub ${kind} redirect host or URL is not approved`,
+      )
+      return true
+    })
+    assert.throws(() => readFileSync(refused), { code: "ENOENT" })
+    headers.location = original
+  }
+
   // Replay a Pre-release approval at the Stable route. It is not a Stable approval.
   const stableApprovals = Object.keys(replies).find((url) =>
     url.endsWith(`/runs/${f.env.GITHUB_RUN_ID}/approvals`),

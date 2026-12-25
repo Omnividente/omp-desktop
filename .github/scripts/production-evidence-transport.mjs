@@ -50,6 +50,15 @@ const hash = (value, length) =>
   typeof value === "string" && value.length === length && /^[a-f0-9]+$/.test(value)
 
 class TransportRejection extends Error {}
+
+// Only the internal download kind is safe to show in the Stable job. Never
+// include the signed Location, its hostname, or a fetch exception here.
+export class EvidenceRedirectRejection extends TransportRejection {
+  constructor(kind) {
+    super(`GitHub ${kind} redirect host or URL is not approved`)
+  }
+}
+
 function requireThat(condition, reason) {
   if (!condition) throw new TransportRejection(reason)
 }
@@ -60,7 +69,7 @@ function routeMatches(route, path) {
   return match?.[0] === path && match.slice(1).every((part) => !part || positiveId(Number(part)))
 }
 
-function ordinaryHttpsRedirect(location, hosts) {
+function ordinaryHttpsRedirect(location, hosts, kind) {
   requireThat(
     typeof location === "string" && !/[\u0000-\u0020\u007f\\]/.test(location),
     "Invalid GitHub download redirect",
@@ -78,10 +87,10 @@ function ordinaryHttpsRedirect(location, hosts) {
       !url.password &&
       !url.port &&
       !url.hash &&
-      url.hostname === canonicalHost &&
-      hosts.has(canonicalHost),
-    "GitHub download redirect host or URL is not approved",
+      url.hostname === canonicalHost,
+    "Invalid GitHub download redirect",
   )
+  if (!hosts.has(canonicalHost)) throw new EvidenceRedirectRejection(kind)
   return url.href
 }
 
@@ -288,7 +297,11 @@ export function createProductionEvidenceTransport({
               apiResponse.status === 302 || apiResponse.status === 303,
               "GitHub did not return a signed download redirect",
             )
-            url = ordinaryHttpsRedirect(apiResponse.headers.get("location"), hosts.get(download))
+            url = ordinaryHttpsRedirect(
+              apiResponse.headers.get("location"),
+              hosts.get(download),
+              download,
+            )
           } finally {
             abandon(apiResponse.body)
           }
@@ -438,7 +451,7 @@ export function createProductionEvidenceTransport({
 const resultHosts = (accounts) =>
   Object.freeze(accounts.map((id) => `productionresultssa${id}.blob.core.windows.net`))
 export const productionDeliveryHosts = Object.freeze({
-  step: resultHosts([0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 15, 19, 30, 31, 32]),
-  archive: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 19, 30, 31, 32]),
+  step: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 15, 18, 19, 30, 31, 32]),
+  archive: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 18, 19, 30, 31, 32]),
   manifest: Object.freeze(["release-assets.githubusercontent.com"]),
 })
