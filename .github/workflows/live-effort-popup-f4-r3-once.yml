@@ -1,0 +1,93 @@
+name: One-shot Linux native effort F4 actual Off highlight proof R3
+on:
+  push:
+    branches: [dot/proof-live-effort-popup-f4-r3-once]
+    paths: ['.github/workflows/live-effort-popup-f4-r3-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: live-effort-popup-f4-r3-once
+  cancel-in-progress: false
+jobs:
+  gtk-popup:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-live-effort-popup-f4-r3-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '5b963a984170f121a95684aff09e6544f63ebd3f' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact reviewed F4 product parent and popup witness
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Linux
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git --no-replace-objects cat-file -p HEAD | sed -n '/^$/q;s/^parent //p')" = 5b963a984170f121a95684aff09e6544f63ebd3f
+          test "$(git --no-replace-objects cat-file -p 5b963a984170f121a95684aff09e6544f63ebd3f | sed -n '/^$/q;s/^parent //p')" = 5cca5f6160aa26d03a8c750e53d467b29487b01e
+          test "$(git rev-parse '5cca5f6160aa26d03a8c750e53d467b29487b01e^{tree}')" = 05515f057da5f52923d2d0cae09348bf8bd39b74
+          test "$(git rev-parse '5b963a984170f121a95684aff09e6544f63ebd3f^{tree}')" = 006dea845b578fcd6acf2d0865edf3e8edf535c6
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/effort-select-hover.py' $'A\t.github/scripts/native-smoke/effort-select-paint-fixture.tsx' $'A\t.github/scripts/native-smoke/effort-select-paint.mjs' $'A\t.github/scripts/native-smoke/effort-select-xres.py' $'A\t.github/workflows/live-effort-popup-f4-r3-once.yml')"
+          test "$(git diff --no-renames --name-status 5b963a984170f121a95684aff09e6544f63ebd3f HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          58bfb7f6ac3aea0babcf97a84cf633fc3bb48a3fb2ab5a6fb8f67533c163165c  .github/scripts/native-smoke/effort-select-paint-fixture.tsx
+          3770ffcfdd391a04a5d210948c6ec69869882a2335db1141292cc866d6f5c1b1  .github/scripts/native-smoke/effort-select-paint.mjs
+          3da82f7370dd60f3abb4818ea5c9c8de709c27f856934af33720e50fc533d8d0  .github/scripts/native-smoke/effort-select-hover.py
+          481f2a7c7e3e799de28928ddc2e454cfaba56acb98461c53d24e488fa2fa69c2  .github/scripts/native-smoke/effort-select-xres.py
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=2 origin refs/pull/620/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = 5b963a984170f121a95684aff09e6544f63ebd3f
+          test "$(git --no-replace-objects cat-file -p 5b963a984170f121a95684aff09e6544f63ebd3f | sed -n '/^$/q;s/^parent //p')" = 5cca5f6160aa26d03a8c750e53d467b29487b01e
+          test "$(git rev-parse '5cca5f6160aa26d03a8c750e53d467b29487b01e^{tree}')" = 05515f057da5f52923d2d0cae09348bf8bd39b74
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock V6-matched WebKitGTK native diagnostic tools
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0=2.52.6-0ubuntu0.24.04.2 webkit2gtk-driver=2.52.6-0ubuntu0.24.04.2 \
+            xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk python3-pil tesseract-ocr tesseract-ocr-eng x11-utils libxres1
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = '2.52.6-0ubuntu0.24.04.2'
+          test "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" = '2.52.6-0ubuntu0.24.04.2'
+      - name: Install exact frontend dependencies (no Desktop/Rust build)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Prove actual H4 physical Off native selection
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+          OMP_POPUP_CASE=overlay-text xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/effort-select-paint.mjs
+          '
+      - name: Retain structured proof and native isolated control/menu crops only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: effort-popup-f4-r3-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/effort-select-paint-overlay-text/paint-result.json
+            ${{ runner.temp }}/effort-select-paint-overlay-text/overlay-text-*.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
