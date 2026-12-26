@@ -4597,6 +4597,7 @@ label.project-dialogue-workspace {
 }
 
 .session-controls select:disabled,
+.session-thinking-select[aria-disabled="true"],
 .terminal-tab-text-size:disabled,
 .session-model-search:disabled,
 .session-model-search-toggle:disabled {
@@ -4676,6 +4677,83 @@ label.project-dialogue-workspace {
 .session-thinking-select {
   width: auto;
   max-width: 100%;
+}
+
+.session-live-effort-control {
+  display: inline-grid;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.session-live-effort-control > .session-thinking-select,
+.session-live-effort-value {
+  grid-area: 1 / 1;
+}
+
+.session-live-effort-control > .session-thinking-select {
+  justify-self: stretch;
+}
+
+.session-live-effort-control > .session-thinking-select:disabled,
+.session-live-effort-control > .session-thinking-select[aria-disabled="true"] {
+  opacity: 1;
+}
+
+.session-live-effort-control[data-disabled="true"] {
+  opacity: 0.55;
+}
+
+/* Cover only the collapsed native interior; keep the select's own border,
+   focus outline, pointer target and popup option colors. */
+.session-live-effort-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  margin: 1px;
+  padding: 0 6px 0 7px;
+  border-radius: 3px;
+  color: var(--chrome-text, #b7c0ba);
+  background: var(--chrome-surface, #111512);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.session-live-effort-value > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-live-effort-value > svg {
+  flex: none;
+  transform: rotate(90deg);
+}
+
+@media (forced-colors: active) {
+  .session-live-effort-value {
+    forced-color-adjust: none;
+    color: ButtonText;
+    background: ButtonFace;
+  }
+
+  .session-live-effort-control[data-disabled="true"] {
+    opacity: 1;
+  }
+
+  .session-live-effort-control[data-disabled="true"] .session-live-effort-value {
+    color: GrayText;
+  }
+}
+
+.session-live-effort-hint {
+  max-width: 22em;
+  color: var(--chrome-text-soft, #b8c2b4);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
 .session-effort-help {

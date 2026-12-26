@@ -1194,11 +1194,19 @@ export const UI_TEXT = {
     freshSelectionPending:
       "Ждём подтверждения модели и уровня от OMP. Это не значит, что настройки не применились.",
     startupThinkingUnconfirmedHint:
-      "Уровень ещё не подтверждён. Если модель и версия OMP поддерживают /effort, введите команду в терминале этой сессии.",
+      "Уровень ещё не подтверждён. Если модель и версия OMP поддерживают /effort, введите команду в терминале этой сессии. Уже открытую сессию можно переоткрыть, когда удобно.",
     requestedSessionModel: "Запрошена: {model}",
     requestedSessionModelHint: "Запрошенная модель ещё не подтверждена. Проверьте её в терминале.",
     resumeOtherProfile: "Профиль сессии: {profile}. Проверяйте и меняйте модель в терминале.",
     sessionThinking: "Рассуждение текущей сессии",
+    liveEffortChoose: "Выберите фиксированный уровень",
+    liveEffortLoading: "Проверяем текущую сессию…",
+    liveEffortUnavailable:
+      "Нет связи с сессией. Если доступно, используйте /effort в её терминале или переоткройте сессию, когда удобно.",
+    liveEffortBusy: "Дождитесь готовности сессии.",
+    liveEffortSetting: "Применяем уровень…",
+    liveEffortEffective: "Действует: {level}. Для «Авто»: /effort в терминале.",
+    liveEffortRejected: "Смена уровня не подтверждена.",
     primaryProvider: "Основной провайдер",
     pinPrimaryProvider:
       "Включить ожидание основного провайдера без fallback и перезапустить сессию",
@@ -1218,7 +1226,7 @@ export const UI_TEXT = {
     thinkingUnconfirmedHint: "Выберите уровень рассуждений в терминале",
     manualEffortIfSupported: "Если доступно:",
     manualEffortHint:
-      "Если модель и версия OMP поддерживают /effort, введите команду в терминале этой сессии.",
+      "Если модель и версия OMP поддерживают /effort, введите команду в терминале этой сессии. Уже открытую сессию можно переоткрыть, когда удобно.",
     manualEffortFocusTerminal: "Перейти в терминал",
     switchingSession: "Переключаем…",
     switchRecoveryTitle: "Сохранённый ввод",
@@ -2781,11 +2789,19 @@ export const UI_TEXT = {
     freshSelectionPending:
       "Waiting for OMP to confirm the model and reasoning level. This doesn’t mean your settings were ignored.",
     startupThinkingUnconfirmedHint:
-      "The level is not confirmed yet. If the model and OMP version support /effort, type it in this session’s terminal.",
+      "The level is not confirmed yet. If the model and OMP version support /effort, type it in this session’s terminal. You can also reopen the session when convenient.",
     requestedSessionModel: "Requested: {model}",
     requestedSessionModelHint: "The requested model is not confirmed. Check the terminal.",
     resumeOtherProfile: "Session profile: {profile}. Check or change the model in the terminal.",
     sessionThinking: "Current session reasoning",
+    liveEffortChoose: "Choose a fixed level",
+    liveEffortLoading: "Checking the current session…",
+    liveEffortUnavailable:
+      "No live connection. Use /effort in this terminal if supported, or reopen the session when convenient.",
+    liveEffortBusy: "Wait until the session is ready.",
+    liveEffortSetting: "Applying the level…",
+    liveEffortEffective: "Effective: {level}. Auto: /effort in the terminal.",
+    liveEffortRejected: "The change was not confirmed.",
     primaryProvider: "Primary provider",
     pinPrimaryProvider: "Wait for the primary provider without fallback and restart the session",
     unpinPrimaryProvider: "Remove the primary-provider pin and restart the session",
@@ -2804,7 +2820,7 @@ export const UI_TEXT = {
     thinkingUnconfirmedHint: "Choose the reasoning level in the terminal",
     manualEffortIfSupported: "If supported:",
     manualEffortHint:
-      "If the model and OMP version support /effort, type it in this session’s terminal.",
+      "If the model and OMP version support /effort, type it in this session’s terminal. You can also reopen the session when convenient.",
     manualEffortFocusTerminal: "Focus terminal",
     switchingSession: "Switching…",
     switchRecoveryTitle: "Preserved input",
@@ -4311,11 +4327,19 @@ export const UI_TEXT = {
     requestedSessionThinking: "已请求：{level}",
     freshSelectionPending: "正在等待 OMP 确认模型和推理级别。这不表示你的设置未生效。",
     startupThinkingUnconfirmedHint:
-      "推理级别尚未确认。如果模型和 OMP 版本支持 /effort，请在当前会话的终端中输入该命令。",
+      "推理级别尚未确认。如果模型和 OMP 版本支持 /effort，请在当前会话的终端中输入该命令。也可在方便时重新打开会话。",
     requestedSessionModel: "已请求：{model}",
     requestedSessionModelHint: "尚未确认请求的模型，请查看终端。",
     resumeOtherProfile: "会话配置档案：{profile}。请在终端查看或更改模型。",
     sessionThinking: "当前会话思考",
+    liveEffortChoose: "选择固定级别",
+    liveEffortLoading: "正在检查当前会话…",
+    liveEffortUnavailable:
+      "当前会话未连接。如支持，请在此终端中输入 /effort，或在方便时重新打开会话。",
+    liveEffortBusy: "请等待会话就绪。",
+    liveEffortSetting: "正在应用级别…",
+    liveEffortEffective: "实际：{level}。自动模式请在终端中使用 /effort。",
+    liveEffortRejected: "尚未确认更改。",
     primaryProvider: "主提供商",
     pinPrimaryProvider: "等待主提供商且不使用备用，并重启会话",
     unpinPrimaryProvider: "取消主提供商锁定并重启会话",
@@ -4327,7 +4351,8 @@ export const UI_TEXT = {
     thinkingUnconfirmed: "尚未确认",
     thinkingUnconfirmedHint: "请在终端中选择推理级别",
     manualEffortIfSupported: "若支持：",
-    manualEffortHint: "如果模型和 OMP 版本支持 /effort，请在当前会话的终端中输入该命令。",
+    manualEffortHint:
+      "如果模型和 OMP 版本支持 /effort，请在当前会话的终端中输入该命令。也可在方便时重新打开会话。",
     manualEffortFocusTerminal: "转到终端",
     switchingSession: "正在切换…",
     switchRecoveryTitle: "保留的输入",

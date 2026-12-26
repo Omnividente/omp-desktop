@@ -470,6 +470,7 @@ export function replaceTerminalAfterRestart(
   return {
     ...tab,
     id: started.terminalId,
+    effortBridge: started.effortBridge,
     cwd: started.cwd,
     processId: started.processId,
     status: "running",

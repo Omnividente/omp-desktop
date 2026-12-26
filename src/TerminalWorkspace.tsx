@@ -79,6 +79,7 @@ interface TerminalWorkspaceProps {
   onCloseSuccessfulTabs?: () => void
   onError: (message: string) => void
   onExit: (event: PtyExitEvent) => void
+  canSetEffortNow?: (tab: TerminalTab) => boolean
   onFocusActiveTerminal?: (terminalId: string) => void
   onFocusTab: (terminalId: string) => void
   onFocusTerminal: (terminalId: string) => void
@@ -209,6 +210,7 @@ export function TerminalWorkspace({
   onCloseSuccessfulTabs,
   onError,
   onExit,
+  canSetEffortNow,
   onFocusActiveTerminal,
   onFocusTab,
   onFocusTerminal,
@@ -927,6 +929,8 @@ export function TerminalWorkspace({
           <div className="terminal-meta">
             {activeTab && (
               <SessionControls
+                canSetEffortNow={canSetEffortNow}
+                effortLaunchBlocked={launching !== null || !runtime.ompAvailable}
                 lang={language}
                 installingDesktopUpdate={installingDesktopUpdate}
                 ompConfig={ompConfig}
