@@ -1,0 +1,120 @@
+# PRIVATE TEMPLATE – never activate until final source and independent witness review.
+name: One-shot native named saved work sets cold continuation
+on:
+  push:
+    branches: [dot/proof-named-worksets-cold-r4-once]
+    paths: ['.github/workflows/native-named-worksets-cold-r4-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-named-worksets-cold-r4-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-named-worksets-cold-r4-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'ffb248f08cbca1f33e8ae181366bd24bae796665' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: 'ffb248f08cbca1f33e8ae181366bd24bae796665'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact reviewed parent and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = 6dccabdefbe4902268b4fdf27d7dc45eebe5ca4f
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/workset-host.mjs' $'A\t.github/scripts/native-smoke/workset-known-folder-probe.cs' $'A\t.github/scripts/native-smoke/workset-native.mjs' $'A\t.github/scripts/native-smoke/workset-receipt.mjs' $'A\t.github/scripts/native-smoke/workset-receiver.rs' $'A\t.github/scripts/native-smoke/workset-x11-owner.py' $'A\t.github/workflows/native-named-worksets-cold-r4-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          0385251d9fc5b849f5e852ba35399416552ed884737a033cc60e07c8f77cc4a1  .github/scripts/native-smoke/workset-host.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/workset-known-folder-probe.cs
+          8aea4d8bc9463fa734cc5b50c15b79ba7e71fd4d0e8e63c532ff0c648b10d6ec  .github/scripts/native-smoke/workset-native.mjs
+          7416a0521391cd987c898fa1ff66d520cb2f9f27230bc2fb4685351dc48e2b30  .github/scripts/native-smoke/workset-receiver.rs
+          e76b187a9e54251caa10fc74f3d187b2b2991a94c51294ae8b573c31455f37da  .github/scripts/native-smoke/workset-receipt.mjs
+          7d52a18a252638be7eb87016a20ac5b6636a90513204742732e216f1cc38e55d  .github/scripts/native-smoke/workset-x11-owner.py
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/626/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = 6dccabdefbe4902268b4fdf27d7dc45eebe5ca4f
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool x11-utils imagemagick dbus-x11 openbox fonts-noto-cjk libxres1
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          case "$RUNNER_OS" in
+            Windows) receiver="$RUNNER_TEMP/receiver.exe" ;;
+            Linux) receiver="$RUNNER_TEMP/receiver" ;;
+            *) exit 1 ;;
+          esac
+          rustc +stable --edition 2021 -D warnings .github/scripts/native-smoke/workset-receiver.rs -o "$receiver"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual Desktop and isolated real PTY receivers
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/workset-native.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/workset-native.mjs
+            '
+          fi
+      - name: Validate exact native results and artifact set
+        shell: bash
+        timeout-minutes: 1
+        run: node .github/scripts/native-smoke/workset-receipt.mjs
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: named-worksets-cold-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/named-worksets-cold.json
+            ${{ runner.temp }}/native-evidence/cold-unavailable-b.png
+            ${{ runner.temp }}/native-evidence/cold-selected-a.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
