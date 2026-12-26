@@ -4396,7 +4396,7 @@ impl RuntimeFileIdentity {
 // A user-saved list may outlive both Desktop and the JSONL's generation.
 // Reuse the watcher's native file identifiers but additionally require birth on Unix,
 // where a deleted file's inode can be reused. Never fall back to length or mtime.
-fn saved_work_file_stamp(file: &fs::File, metadata: &fs::Metadata) -> Option<String> {
+pub(crate) fn saved_work_file_stamp(file: &fs::File, metadata: &fs::Metadata) -> Option<String> {
     let identity = RuntimeFileIdentity::from_file(file, metadata);
     #[cfg(unix)]
     {

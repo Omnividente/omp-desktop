@@ -355,3 +355,8 @@ Use the magnifier in the Oh My Pi terminal, or **Ctrl+Shift+F** when it has focu
 ### Saved side questions
 
 In the saved transcript, open **Side questions (/btw)** to read the questions, answers and follow-ups that Oh My Pi saved separately from the main dialogue. Desktop never starts or resumes OMP, sends a request, or opens nested agents’ histories for this view. The window shows saved text and saved status, not a live inference indicator. Long text and omitted entries are marked; a missing or blocked archive is not an empty saved history. Attachments, on-disk display title sidecars, and internal errors are not displayed.
+
+
+### Saved subagents
+
+In the ordinary saved OMP transcript, open **Saved subagents** to list up to 16 verified direct task histories in the selected session's native artifact folder. The explicit list checks at most 256 directory entries and 32 candidate headers; hidden workspaces, redirected files, invalid or changed identities, advisors, nested or compressed histories, imported copies, and other-client histories are not opened. Select an agent to read the recent saved user and assistant text in file order. It reads at most the last 1 MiB, showing up to 40 messages, 32 KiB per message and 256 KiB combined. Missing, skipped, incomplete and shortened records are distinguished from an empty result. If the parent or selected file changed, return to the list and refresh. This is a local saved copy, not a live roster, current branch, or task completion indicator. Internal context, thinking, tool arguments/results, errors and attachments are not projected into or displayed by this view. Links in the text are inert. No OMP session is resumed, no provider is contacted, and nothing is written or sent to the terminal.

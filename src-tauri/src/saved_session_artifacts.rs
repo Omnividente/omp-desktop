@@ -91,6 +91,15 @@ fn with_header<T>(
     session: &mut std::fs::File,
     read: impl FnOnce(Header<'_>) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
+    let line = read_header_line(session)?;
+    let header: Header<'_> = serde_json::from_slice(&line).map_err(|_| unavailable())?;
+    if header.kind != "session" {
+        return Err(unavailable());
+    }
+    read(header)
+}
+
+pub(crate) fn read_header_line(session: &mut std::fs::File) -> std::io::Result<Vec<u8>> {
     use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
     session.seek(SeekFrom::Start(0))?;
     let mut reader = BufReader::new(session.take(MAX_HEADER_BYTES));
@@ -124,17 +133,46 @@ fn with_header<T>(
     if !line.ends_with(b"\n") {
         return Err(unavailable());
     }
-    let header: Header<'_> = serde_json::from_slice(&line).map_err(|_| unavailable())?;
-    if header.kind != "session" {
-        return Err(unavailable());
-    }
-    read(header)
+    Ok(line)
 }
 
 pub(crate) fn with_saved_artifacts<T>(
     root: &Path,
     request: &SavedArtifactSessionRequest,
     read: impl FnOnce(&crate::project_prompts::Directory) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    with_saved_artifacts_session(root, request, |artifacts, _session| read(artifacts))
+}
+
+pub(crate) fn with_saved_artifacts_session<T>(
+    root: &Path,
+    request: &SavedArtifactSessionRequest,
+    read: impl FnOnce(&crate::project_prompts::Directory, &mut std::fs::File) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    with_saved_artifacts_access(root, request, false, |artifact, session| {
+        read(artifact.ok_or_else(unavailable)?, session)
+    })
+}
+
+pub(crate) fn with_optional_saved_artifacts_session<T>(
+    root: &Path,
+    request: &SavedArtifactSessionRequest,
+    read: impl FnOnce(
+        Option<&crate::project_prompts::Directory>,
+        &mut std::fs::File,
+    ) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    with_saved_artifacts_access(root, request, true, read)
+}
+
+fn with_saved_artifacts_access<T>(
+    root: &Path,
+    request: &SavedArtifactSessionRequest,
+    allow_absent: bool,
+    read: impl FnOnce(
+        Option<&crate::project_prompts::Directory>,
+        &mut std::fs::File,
+    ) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     use crate::{project_prompts::Directory, sessions::normalize_windows_verbatim_path};
     use std::path::Component;
@@ -174,8 +212,13 @@ pub(crate) fn with_saved_artifacts<T>(
     let mut session = dir.open_regular_bounded(name, u64::MAX)?;
     let before_session = session.metadata()?;
     exact_header(&mut session, request)?;
-    let artifact = dir.subdir(stem)?;
-    let result = read(&artifact)?;
+    let open_artifact = |dir: &Directory| match dir.subdir(stem) {
+        Ok(artifact) => Ok(Some(artifact)),
+        Err(error) if allow_absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    let artifact = open_artifact(&dir)?;
+    let result = read(artifact.as_ref(), &mut session)?;
     exact_header(&mut session, request)?;
     let after_session = session.metadata()?;
     if before_session.len() != after_session.len()
@@ -192,9 +235,14 @@ pub(crate) fn with_saved_artifacts<T>(
             return Err(unavailable());
         }
         let current_dir = Directory::project(parent)?;
-        let current_artifact = current_dir.subdir(stem)?;
+        let current_artifact = open_artifact(&current_dir)?;
+        let same_artifact = match (&artifact, &current_artifact) {
+            (Some(old), Some(current)) => old.same_directory(current)?,
+            (None, None) => true,
+            _ => false,
+        };
         if !dir.same_directory(&current_dir)?
-            || !artifact.same_directory(&current_artifact)?
+            || !same_artifact
             || !same_file(
                 &after_session,
                 &current_dir
@@ -204,6 +252,10 @@ pub(crate) fn with_saved_artifacts<T>(
         {
             return Err(unavailable());
         }
+    }
+    #[cfg(windows)]
+    if artifact.is_none() && open_artifact(&dir)?.is_some() {
+        return Err(unavailable());
     }
     no_import()?;
     Ok(result)

@@ -7816,6 +7816,57 @@ body:has([aria-modal="true"]) .notification-stack > .update-toast {
   color: var(--muted);
 }
 
+/* An independent read-only child history, never a live agent control. */
+.settings-panel.delegated-history-panel {
+  width: min(42rem, 96vw);
+}
+
+.delegated-history-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.delegated-history-toolbar h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.delegated-history-list > li {
+  padding: 0;
+}
+
+.delegated-history-list .side-question-toggle {
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.delegated-history-list .side-question-toggle > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.delegated-history-detail {
+  overflow: auto;
+}
+
+.delegated-history-message {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+
+.delegated-history-message h4 {
+  margin: 0 0 6px;
+  color: var(--muted);
+}
+
+.delegated-history-message .side-question-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .project-file-journal-heading {
   margin: 0;
 }

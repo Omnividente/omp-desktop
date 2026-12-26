@@ -22,6 +22,7 @@ mod runtime_approval;
 mod saved_branch;
 mod saved_session_artifacts;
 mod secrets;
+mod session_delegated_history;
 mod session_deletion;
 mod session_file_changes;
 mod session_inline_edits;
@@ -2693,6 +2694,98 @@ async fn read_recorded_file_edits(
 }
 
 #[tauri::command]
+async fn list_saved_delegated_agents(
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
+    app: AppHandle,
+) -> Result<Option<session_delegated_history::SavedDelegatedAgents>, AppError> {
+    run_blocking(
+        "чтения сохранённых субагентов",
+        "session_delegated_agents_read_failed",
+        "Сохранённая работа субагентов недоступна",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if check_dialogue_workspace_visible(&snapshot, &request.cwd).is_err() {
+                return Ok(None);
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            let result = sessions::with_session_import_guard(|| {
+                session_delegated_history::list(&root, &request, |cwd| {
+                    check_dialogue_workspace_visible(&snapshot, cwd).is_ok()
+                })
+                .ok()
+            });
+            let Some(latest) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if settings::session_root(&app, &latest)?.as_os_str() != root.as_os_str()
+                || check_dialogue_workspace_visible(&latest, &request.cwd).is_err()
+                || result.as_ref().is_some_and(|result| {
+                    result
+                        .child_workspaces()
+                        .any(|cwd| check_dialogue_workspace_visible(&latest, cwd).is_err())
+                })
+            {
+                return Ok(None);
+            }
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+async fn read_saved_delegated_dialogue(
+    request: saved_session_artifacts::SavedArtifactSessionRequest,
+    agent_id: String,
+    expected_session_id: String,
+    expected_revision: String,
+    app: AppHandle,
+) -> Result<Option<session_delegated_history::SavedDelegatedDialogue>, AppError> {
+    run_blocking(
+        "чтения сохранённого диалога субагента",
+        "session_delegated_dialogue_read_failed",
+        "Сохранённый диалог субагента недоступен",
+        move || {
+            let settings = app.state::<SettingsState>();
+            let Some(snapshot) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if check_dialogue_workspace_visible(&snapshot, &request.cwd).is_err() {
+                return Ok(None);
+            }
+            let root = settings::session_root(&app, &snapshot)?;
+            let result = sessions::with_session_import_guard(|| {
+                session_delegated_history::read(
+                    &root,
+                    &request,
+                    &agent_id,
+                    &expected_session_id,
+                    &expected_revision,
+                    |cwd| check_dialogue_workspace_visible(&snapshot, cwd).is_ok(),
+                )
+                .ok()
+            });
+            let Some(latest) = settings.committed_snapshot() else {
+                return Ok(None);
+            };
+            if settings::session_root(&app, &latest)?.as_os_str() != root.as_os_str()
+                || check_dialogue_workspace_visible(&latest, &request.cwd).is_err()
+                || result.as_ref().is_some_and(|result| {
+                    check_dialogue_workspace_visible(&latest, result.child_workspace()).is_err()
+                })
+            {
+                return Ok(None);
+            }
+            Ok(result)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 async fn read_saved_side_questions(
     request: saved_session_artifacts::SavedArtifactSessionRequest,
     app: AppHandle,
@@ -2958,6 +3051,8 @@ pub fn run() {
             dialogue_export::save_terminal_scroll_trace,
             read_recorded_file_changes,
             read_recorded_file_edits,
+            list_saved_delegated_agents,
+            read_saved_delegated_dialogue,
             read_saved_side_questions,
             read_scoped_session_transcript,
             read_session_answers,

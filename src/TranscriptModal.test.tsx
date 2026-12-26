@@ -10,6 +10,8 @@ import {
   readRecordedFileChanges,
   readRecordedFileEdits,
   readSavedSideQuestions,
+  listSavedDelegatedAgents,
+  readSavedDelegatedDialogue,
   readTranscriptPage,
   openContentLink,
   saveLoadedDialogue,
@@ -31,6 +33,8 @@ vi.mock("./api", () => ({
   readRecordedFileChanges: vi.fn(),
   readRecordedFileEdits: vi.fn(),
   readSavedSideQuestions: vi.fn(),
+  listSavedDelegatedAgents: vi.fn(),
+  readSavedDelegatedDialogue: vi.fn(),
   openContentLink: vi.fn().mockResolvedValue(undefined),
   saveLoadedDialogue: vi.fn().mockResolvedValue(null),
   errorMessage: (error: unknown) => String(error),
@@ -3917,4 +3921,316 @@ it("keeps keyboard selection and restricts search and actions to the requested s
   vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(ordinary)
   await click("Dialogue only")
   expect(container.querySelector(".transcript-panel")?.textContent).toContain("Message 1")
+})
+
+const delegatedReviewer = {
+  agentId: "Reviewer",
+  sessionId: "019c625b-b900-7000-8000-000000000002",
+  createdAt: "2026-02-20T10:20:30.000Z",
+  revision: "a".repeat(64),
+}
+const delegatedScout = { ...delegatedReviewer, agentId: "Scout", revision: "b".repeat(64) }
+const delegatedList = {
+  agents: [delegatedReviewer, delegatedScout],
+  skipped: 1,
+  unchecked: 2,
+  omitted: 3,
+  directoryLimited: true,
+  artifactsAbsent: false,
+}
+const delegatedDialogue = {
+  messages: [
+    { role: "user" as const, text: "  проверь\t世界\n", shortened: false },
+    { role: "assistant" as const, text: "<img src=private>  Review 😀\n", shortened: true },
+  ],
+  earlierBytesOmitted: true,
+  omittedMessages: 4,
+  skippedLongRecords: 1,
+  unreadableRecords: 2,
+  incompleteLastRecord: true,
+}
+
+async function ordinaryDelegatedParent(lang: Lang = "en") {
+  transcript = { ...transcript, session: { ...transcript.session, source: "omp" } }
+  vi.mocked(readSessionTranscript).mockResolvedValue(transcript)
+  await act(async () => root.render(<Harness lang={lang} />))
+  await flushFrames()
+  await click("Open transcript")
+  const trigger = container.querySelector<HTMLButtonElement>(
+    `[aria-label="${t(lang, "delegatedHistoryTitle")}"]`,
+  )!
+  expect(trigger).toBeTruthy()
+  return trigger
+}
+
+it.each(["en", "ru", "zh"] as const)(
+  "lists saved direct agents only on explicit action and displays one selected dialogue (%s)",
+  async (lang) => {
+    const trigger = await ordinaryDelegatedParent(lang)
+    const scroll = container.querySelector<HTMLElement>(".transcript-scroll")!
+    await scrollTo(300)
+    const before = scroll.scrollTop
+    vi.mocked(listSavedDelegatedAgents).mockResolvedValueOnce(delegatedList)
+    vi.mocked(readSavedDelegatedDialogue).mockResolvedValueOnce(delegatedDialogue)
+    expect(listSavedDelegatedAgents).not.toHaveBeenCalled()
+    expect(readSavedDelegatedDialogue).not.toHaveBeenCalled()
+    await act(async () => trigger.click())
+    const panel = container.querySelector<HTMLElement>(".delegated-history-panel")!
+    expect(document.activeElement).toBe(panel)
+    expect(container.querySelector(".transcript-panel")?.closest("[inert]")).not.toBeNull()
+    expect(listSavedDelegatedAgents).toHaveBeenCalledExactlyOnceWith(transcript.session)
+    expect(readSavedDelegatedDialogue).not.toHaveBeenCalled()
+    expect(panel.textContent).toContain(t(lang, "delegatedHistoryDirectoryLimited"))
+    expect(panel.textContent).toContain(t(lang, "delegatedHistorySkipped").replace("{count}", "1"))
+    expect(panel.textContent).toContain(
+      t(lang, "delegatedHistoryUnchecked").replace("{count}", "2"),
+    )
+    expect(panel.textContent).toContain(t(lang, "delegatedHistoryOmitted").replace("{count}", "3"))
+    const reviewer = panel.querySelector<HTMLButtonElement>(
+      `[aria-label="${t(lang, "delegatedHistoryRead").replace("{agent}", "Reviewer")}"]`,
+    )!
+    expect(reviewer).toBeTruthy()
+    await act(async () => {
+      reviewer.focus()
+      const repeat = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      expect(reviewer.dispatchEvent(repeat)).toBe(false)
+      reviewer.click()
+    })
+    expect(readSavedDelegatedDialogue).toHaveBeenCalledExactlyOnceWith(
+      transcript.session,
+      delegatedReviewer,
+    )
+    expect(document.activeElement?.textContent).toBe("Reviewer")
+    const text = panel.querySelectorAll(".delegated-history-message .side-question-text")
+    expect(text[0].textContent).toBe("  проверь\t世界\n")
+    expect(text[1].textContent).toBe("<img src=private>  Review 😀\n")
+    expect(panel.querySelector("img")).toBeNull()
+    expect(panel.textContent).toContain(t(lang, "delegatedHistoryEarlierBytes"))
+    expect(panel.textContent).toContain(
+      t(lang, "delegatedHistoryOmittedMessages").replace("{count}", "4"),
+    )
+    expect(panel.textContent).toContain(t(lang, "delegatedHistoryMessageShortened"))
+    expect(panel.textContent).toContain(t(lang, "delegatedHistoryIncomplete"))
+    const back = panel.querySelector<HTMLButtonElement>(".delegated-history-toolbar button")!
+    await act(async () => {
+      back.focus()
+      back.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    })
+    const restored = panel.querySelector<HTMLButtonElement>(
+      `[aria-label="${t(lang, "delegatedHistoryRead").replace("{agent}", "Reviewer")}"]`,
+    )!
+    expect(document.activeElement).toBe(restored)
+    expect(readSavedDelegatedDialogue).toHaveBeenCalledTimes(1)
+    expect(listSavedDelegatedAgents).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      restored.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    )
+    expect(container.querySelector(".delegated-history-panel")).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(scroll.scrollTop).toBe(before)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(openContentLink).not.toHaveBeenCalled()
+  },
+)
+
+it.each(["en", "ru", "zh"] as const)(
+  "restores the sixteenth subagent's list scroll and visible focus after Back and a resized Escape (%s)",
+  async (lang) => {
+    const trigger = await ordinaryDelegatedParent(lang)
+    const parentScroll = await scrollTo(300)
+    const parentTop = parentScroll.scrollTop
+    const agents = Array.from({ length: 16 }, (_, index) => ({
+      ...delegatedReviewer,
+      agentId: `Agent${index + 1}`,
+      revision: index.toString(16).repeat(64),
+    }))
+    const last = agents[15]
+    vi.mocked(listSavedDelegatedAgents).mockResolvedValueOnce({ ...delegatedList, agents })
+    vi.mocked(readSavedDelegatedDialogue).mockResolvedValue(delegatedDialogue)
+    const listSelector = ".delegated-history-panel [role=region]"
+    const rowSelector = `[aria-label="${t(lang, "delegatedHistoryRead").replace("{agent}", last.agentId)}"]`
+    let listHeight = 260
+    const listTop = 100
+    const rowOffset = 1070
+    const rowHeight = 80
+    const originalGeometry = vi
+      .mocked(HTMLElement.prototype.getBoundingClientRect)
+      .getMockImplementation()!
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.matches(listSelector)) return new DOMRect(0, listTop, 500, listHeight)
+      if (this.matches(rowSelector)) {
+        const scroll = this.closest<HTMLElement>(listSelector)!
+        return new DOMRect(0, listTop + rowOffset - scroll.scrollTop, 500, rowHeight)
+      }
+      return originalGeometry.call(this)
+    })
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.matches(listSelector) ? listHeight : 480
+    })
+    await act(async () => trigger.click())
+    const list = () => container.querySelector<HTMLElement>(listSelector)!
+    const row = () => container.querySelector<HTMLButtonElement>(rowSelector)!
+    const assertVisible = () => {
+      expect(document.activeElement).toBe(row())
+      expect(row().getBoundingClientRect().top).toBeGreaterThanOrEqual(listTop)
+      expect(row().getBoundingClientRect().bottom).toBeLessThanOrEqual(listTop + listHeight)
+      expect(parentScroll.scrollTop).toBe(parentTop)
+    }
+    list().scrollTop = 900
+    await act(async () => {
+      row().focus()
+      row().click()
+    })
+    // jsdom does not clamp the reused scrollport when its content shrinks.
+    container.querySelector<HTMLElement>(".delegated-history-detail")!.scrollTop = 0
+    await click(t(lang, "delegatedHistoryBack"))
+    expect(list().scrollTop).toBe(900)
+    assertVisible()
+    await act(async () => row().click())
+    container.querySelector<HTMLElement>(".delegated-history-detail")!.scrollTop = 0
+    listHeight = 160
+    const heading = container.querySelector<HTMLElement>(".delegated-history-detail h3")!
+    await act(async () =>
+      heading.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    )
+    expect(list().scrollTop).toBe(990)
+    assertVisible()
+    expect(listSavedDelegatedAgents).toHaveBeenCalledTimes(1)
+    expect(readSavedDelegatedDialogue).toHaveBeenCalledTimes(2)
+    expect(readSavedDelegatedDialogue).toHaveBeenNthCalledWith(1, transcript.session, last)
+    expect(readSavedDelegatedDialogue).toHaveBeenNthCalledWith(2, transcript.session, last)
+    await act(async () =>
+      row().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    )
+    expect(document.activeElement).toBe(trigger)
+    expect(parentScroll.scrollTop).toBe(parentTop)
+  },
+)
+
+it("discards a late child result after Back and a different explicit selection", async () => {
+  const trigger = await ordinaryDelegatedParent()
+  let complete!: (value: Awaited<ReturnType<typeof readSavedDelegatedDialogue>>) => void
+  vi.mocked(listSavedDelegatedAgents).mockResolvedValueOnce(delegatedList)
+  vi.mocked(readSavedDelegatedDialogue)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = resolve
+      }),
+    )
+    .mockResolvedValueOnce({
+      ...delegatedDialogue,
+      messages: [{ role: "assistant", text: "SCOUT_ONLY", shortened: false }],
+    })
+  await act(async () => trigger.click())
+  await click("Read saved dialogue of Reviewer")
+  const panel = container.querySelector<HTMLElement>(".delegated-history-panel")!
+  expect(panel.textContent).toContain("Reading saved dialogue")
+  await click("Back to subagents")
+  await click("Read saved dialogue of Scout")
+  expect(panel.textContent).toContain("SCOUT_ONLY")
+  await act(async () =>
+    complete({
+      ...delegatedDialogue,
+      messages: [{ role: "assistant", text: "LATE_REVIEWER", shortened: false }],
+    }),
+  )
+  expect(panel.textContent).not.toContain("LATE_REVIEWER")
+  expect(readSavedDelegatedDialogue).toHaveBeenCalledTimes(2)
+  expect(listSavedDelegatedAgents).toHaveBeenCalledTimes(1)
+})
+
+it("discards late list data when the parent snapshot changes", async () => {
+  const trigger = await ordinaryDelegatedParent()
+  let complete!: (value: Awaited<ReturnType<typeof listSavedDelegatedAgents>>) => void
+  vi.mocked(listSavedDelegatedAgents).mockReturnValueOnce(
+    new Promise((resolve) => {
+      complete = resolve
+    }),
+  )
+  await act(async () => trigger.click())
+  const other = {
+    ...transcript.session,
+    id: "another-fixture",
+    filePath: `${session.filePath}.other`,
+    title: "Another fixture",
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({ ...transcript, session: other })
+  await click("Open other transcript")
+  expect(container.querySelector(".delegated-history-panel")).toBeNull()
+  await act(async () => complete(delegatedList))
+  expect(container.querySelector(".delegated-history-panel")).toBeNull()
+  expect(container.querySelector("#transcript-title")?.textContent).toBe("Another fixture")
+  expect(readSavedDelegatedDialogue).not.toHaveBeenCalled()
+})
+
+it("discards a late child result after the same parent path is replaced by another identity", async () => {
+  const trigger = await ordinaryDelegatedParent()
+  let complete!: (value: Awaited<ReturnType<typeof readSavedDelegatedDialogue>>) => void
+  vi.mocked(listSavedDelegatedAgents).mockResolvedValueOnce(delegatedList)
+  vi.mocked(readSavedDelegatedDialogue).mockReturnValueOnce(
+    new Promise((resolve) => {
+      complete = resolve
+    }),
+  )
+  await act(async () => trigger.click())
+  await click("Read saved dialogue of Reviewer")
+  const other = {
+    ...transcript.session,
+    id: "different-session-same-path",
+    title: "Replacement parent",
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({ ...transcript, session: other })
+  await click("Open other transcript")
+  expect(container.querySelector(".delegated-history-panel")).toBeNull()
+  await act(async () =>
+    complete({
+      ...delegatedDialogue,
+      messages: [{ role: "assistant", text: "STALE_CHILD_CANARY", shortened: false }],
+    }),
+  )
+  expect(container.textContent).not.toContain("STALE_CHILD_CANARY")
+  expect(container.querySelector("#transcript-title")?.textContent).toBe("Replacement parent")
+  expect(readSavedDelegatedDialogue).toHaveBeenCalledTimes(1)
+})
+
+it("distinguishes an absent artifact directory, an unavailable list, and a changed child without automatic rereads", async () => {
+  const trigger = await ordinaryDelegatedParent()
+  vi.mocked(listSavedDelegatedAgents)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({
+      agents: [],
+      skipped: 0,
+      unchecked: 0,
+      omitted: 0,
+      directoryLimited: false,
+      artifactsAbsent: true,
+    })
+    .mockResolvedValueOnce(delegatedList)
+  vi.mocked(readSavedDelegatedDialogue).mockResolvedValueOnce(null)
+  await act(async () => trigger.click())
+  const panel = container.querySelector<HTMLElement>(".delegated-history-panel")!
+  expect(panel.textContent).toContain("could not be verified or read")
+  await click("Refresh list")
+  expect(panel.textContent).toContain("There is no saved artifacts folder")
+  await click("Refresh list")
+  await click("Read saved dialogue of Reviewer")
+  expect(panel.textContent).toContain("The dialogue changed or is unavailable")
+  expect(readSavedDelegatedDialogue).toHaveBeenCalledTimes(1)
+  expect(listSavedDelegatedAgents).toHaveBeenCalledTimes(3)
+  await click("Back to subagents")
+  expect(listSavedDelegatedAgents).toHaveBeenCalledTimes(3)
+})
+
+it("does not offer delegated history for a non-OMP transcript", () => {
+  expect(container.querySelector('[aria-label="Saved subagents"]')).toBeNull()
+  expect(listSavedDelegatedAgents).not.toHaveBeenCalled()
 })
