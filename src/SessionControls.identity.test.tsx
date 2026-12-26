@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import * as effortApi from "./api"
 import { SessionControls } from "./SessionControls"
+import { t, thinkingLevelLabel } from "./i18n"
 import { applyRuntimeEventToTab } from "./runtimeEvents"
 import { applySessionSelection } from "./sessionModelSelection"
 import type { OmpModelInfo, PtyRuntimeEvent, TerminalTab } from "./types"
@@ -194,6 +195,63 @@ describe("running-session catalog identity", () => {
         await act(async () => choose("auto", thinking()))
         await act(async () => choose("persistent", thinking()))
         expect(effortApi.setSessionEffort).toHaveBeenCalledTimes(1)
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+    it.each(["en", "ru", "zh"] as const)(
+      "paints only the confirmed configured caption without replacing native input (%s)",
+      async (lang) => {
+        props.lang = lang
+        const base = { ...snap, effectiveLevel: "xhigh", supportedLevels: ["off", "xhigh"] }
+        const read = vi.mocked(effortApi.getSessionEffortState)
+        const set = vi.mocked(effortApi.setSessionEffort)
+        const expectCaption = (label: string, disabled: boolean) => {
+          const caption = container.querySelector<HTMLElement>(".session-live-effort-value")!
+          expect(caption.textContent).toBe(label)
+          expect(caption.getAttribute("aria-hidden")).toBe("true")
+          expect(caption.hasAttribute("tabindex")).toBe(false)
+          expect(thinking().nextElementSibling).toBe(caption)
+          expect(thinking().parentElement?.getAttribute("data-disabled")).toBe(String(disabled))
+          expect(thinking().selectedOptions[0].textContent).toBe(label)
+        }
+        read.mockResolvedValue(base)
+        await draw()
+        const control = thinking()
+        expectCaption(t(lang, "liveEffortChoose"), false)
+        const reply = pending<effortApi.SessionEffortState>()
+        set.mockReturnValueOnce(reply.promise)
+        await act(async () => control.focus())
+        choose("xhigh", control)
+        expectCaption(t(lang, "liveEffortChoose"), true)
+        expect(control.getAttribute("aria-disabled")).toBe("true")
+        expect(control.disabled).toBe(false)
+        expect(document.activeElement).toBe(control)
+        await act(async () => reply.resolve({ ...base, configuredLevel: "xhigh" }))
+        expectCaption(thinkingLevelLabel(lang, "xhigh"), false)
+        expect(thinking()).toBe(control)
+        expect(document.activeElement).toBe(control)
+        set.mockResolvedValueOnce({ ...base, configuredLevel: "off", effectiveLevel: "off" })
+        await act(async () => choose("off", control))
+        expectCaption(thinkingLevelLabel(lang, "off"), false)
+        expect(thinking()).toBe(control)
+        expect(document.activeElement).toBe(control)
+        read.mockResolvedValue({ ...base, configuredLevel: "auto" })
+        await tick(2500)
+        expectCaption(thinkingLevelLabel(lang, "auto"), false)
+        expect(control.selectedOptions[0].disabled).toBe(true)
+        await act(async () => choose("auto", control))
+        expect(set).toHaveBeenCalledTimes(2)
+        read.mockResolvedValue({ ...base, supportedLevels: [], canSet: false })
+        await tick(2500)
+        expectCaption(t(lang, "thinkingUnavailable"), true)
+        expect(control.disabled).toBe(true)
+        read.mockResolvedValue(null)
+        await tick(2500)
+        expectCaption(t(lang, "thinkingUnconfirmed"), true)
+        expect(thinking().disabled).toBe(true)
+        await draw({ ...current, effortBridge: undefined })
+        expect(container.querySelector(".session-live-effort-value")).toBeNull()
+        expect(set).toHaveBeenCalledTimes(2)
         expect(props.onSwitch).not.toHaveBeenCalled()
       },
     )

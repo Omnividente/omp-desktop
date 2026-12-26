@@ -428,6 +428,18 @@ export function SessionControls({
                 )
   const liveDescription =
     (effort.view?.rejected ? t(lang, "liveEffortRejected") + " " : "") + liveHint
+  const liveEffortDisabled =
+    effortBusy || pendingModelChange || !live?.canSet || !live.supportedLevels.length
+  const liveEffortLabel = live?.configuredLevel
+    ? thinkingLevelLabel(lang, live.configuredLevel)
+    : t(
+        lang,
+        live?.supportedLevels.length
+          ? "liveEffortChoose"
+          : live
+            ? "thinkingUnavailable"
+            : "thinkingUnconfirmed",
+      )
 
   return (
     <>
@@ -566,59 +578,63 @@ export function SessionControls({
         </div>
         {bridge ? (
           <>
-            <select
-              key={live ? effortIdentity(live) : "unbound"}
-              aria-describedby={liveHintId}
-              aria-label={t(lang, "sessionThinking")}
-              className="session-thinking-select"
-              aria-disabled={settingEffort || undefined}
-              disabled={
-                effortBusy || pendingModelChange || !live?.canSet || !live.supportedLevels.length
-              }
-              onChange={handleThinkingChange}
-              onKeyDown={(event) => {
-                // A native disabled select loses focus during an async receipt.
-                // Keep this exact select focused if the user left it there, but
-                // suppress activation while pending (and held-key repeat after an
-                // acknowledgement). Tab navigation stays native.
-                if (event.key !== "Tab" && (settingEffort || event.repeat)) {
-                  event.preventDefault()
-                  event.stopPropagation()
-                }
-              }}
-              onPointerDown={(event) => {
-                if (settingEffort) event.preventDefault()
-              }}
-              onMouseDown={(event) => {
-                // Some native WebViews open selects on mousedown.
-                if (settingEffort) event.preventDefault()
-              }}
-              title={liveDescription}
-              value={live?.configuredLevel ?? ""}
+            <div
+              className="session-live-effort-control"
+              data-disabled={liveEffortDisabled || settingEffort}
             >
-              {!live?.configuredLevel && (
-                <option disabled value="">
-                  {t(
-                    lang,
-                    live?.supportedLevels.length
-                      ? "liveEffortChoose"
-                      : live
-                        ? "thinkingUnavailable"
-                        : "thinkingUnconfirmed",
-                  )}
-                </option>
-              )}
-              {live?.configuredLevel && !live.supportedLevels.includes(live.configuredLevel) && (
-                <option disabled value={live.configuredLevel}>
-                  {thinkingLevelLabel(lang, live.configuredLevel)}
-                </option>
-              )}
-              {live?.supportedLevels.map((level) => (
-                <option key={level} value={level}>
-                  {thinkingLevelLabel(lang, level)}
-                </option>
-              ))}
-            </select>
+              <select
+                key={live ? effortIdentity(live) : "unbound"}
+                aria-describedby={liveHintId}
+                aria-label={t(lang, "sessionThinking")}
+                className="session-thinking-select"
+                aria-disabled={settingEffort || undefined}
+                disabled={liveEffortDisabled}
+                onChange={handleThinkingChange}
+                onKeyDown={(event) => {
+                  // A native disabled select loses focus during an async receipt.
+                  // Keep this exact select focused if the user left it there, but
+                  // suppress activation while pending (and held-key repeat after an
+                  // acknowledgement). Tab navigation stays native.
+                  if (event.key !== "Tab" && (settingEffort || event.repeat)) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                  }
+                }}
+                onPointerDown={(event) => {
+                  if (settingEffort) event.preventDefault()
+                }}
+                onMouseDown={(event) => {
+                  // Some native WebViews open selects on mousedown.
+                  if (settingEffort) event.preventDefault()
+                }}
+                title={liveDescription}
+                value={live?.configuredLevel ?? ""}
+              >
+                {!live?.configuredLevel && (
+                  <option disabled value="">
+                    {liveEffortLabel}
+                  </option>
+                )}
+                {live?.configuredLevel && !live.supportedLevels.includes(live.configuredLevel) && (
+                  <option disabled value={live.configuredLevel}>
+                    {liveEffortLabel}
+                  </option>
+                )}
+                {live?.supportedLevels.map((level) => (
+                  <option key={level} value={level}>
+                    {thinkingLevelLabel(lang, level)}
+                  </option>
+                ))}
+              </select>
+              {/* WebKitGTK can retain a previous native collapsed select caption
+                  even after the controlled value and selected option agree.
+                  Paint the same confirmed label independently; the native
+                  select still owns all focus, accessibility and popup input. */}
+              <span aria-hidden="true" className="session-live-effort-value">
+                <span>{liveEffortLabel}</span>
+                <Icon name="chevron" size={13} />
+              </span>
+            </div>
             <span className="session-live-effort-hint" id={liveHintId} role="status">
               {liveDescription}
             </span>
