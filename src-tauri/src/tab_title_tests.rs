@@ -139,7 +139,7 @@ fn same_stamp_replacement_before_or_after_settings_save_never_inherits_a_tab_tit
             );
             c
         };
-        let mut c = before_save.then(&replace);
+        let mut c = before_save.then(replace);
         let bytes = serde_json::to_vec(&settings).unwrap();
         let disk = files.0.join("settings.json");
         fs::write(&disk, bytes).unwrap();
