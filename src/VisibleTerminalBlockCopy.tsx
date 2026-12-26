@@ -101,6 +101,36 @@ export function VisibleTerminalBlockCopy({
     setCopied(false)
   }, [terminal, focusFallback, canHandOff])
 
+  const validatedCandidate = useCallback(() => {
+    const candidate = current.current
+    const bounds = host.current?.querySelector(".xterm-screen")?.getBoundingClientRect()
+    const sameGeometry =
+      candidate &&
+      terminal &&
+      bounds &&
+      Math.abs(candidate.left - (bounds.right - BUTTON_WIDTH - 4)) < 0.5 &&
+      Math.abs(
+        candidate.top -
+          (bounds.top +
+            ((candidate.fence.start - candidate.fence.viewport) * bounds.height) / terminal.rows),
+      ) < 0.5 &&
+      Math.abs(candidate.height - bounds.height / terminal.rows) < 0.5
+    if (
+      !enabled ||
+      !candidate ||
+      !terminal ||
+      !sameGeometry ||
+      !settledRef.current?.() ||
+      sourceStore?.get() !== candidate.source ||
+      document.querySelector('[aria-modal="true"], .terminal-tab-picker') ||
+      !sameVisibleFence(candidate.fence, visibleFenceAt(terminal, candidate.fence.start)) ||
+      !candidate.source.matches(candidate.fence)
+    ) {
+      return null
+    }
+    return candidate
+  }, [enabled, terminal, host, settledRef, sourceStore])
+
   useLayoutEffect(() => {
     // An inactive/changed terminal must not retain an actionable hit, even
     // while React's effect cleanup or a clipboard response is pending.
@@ -249,6 +279,58 @@ export function VisibleTerminalBlockCopy({
     const release = () => {
       pressed = false
     }
+    const controls = focusFallback.current
+    const reverseTab = (event: KeyboardEvent) => {
+      // WebKitGTK 2.52.6 reports the physical reverse Tab (ISO_Left_Tab)
+      // as Unidentified rather than Tab. Only bridge that anomaly from
+      // the adjacent first output control; let normal traversal stand.
+      const mark = controls?.firstElementChild
+      if (
+        !controls ||
+        !(mark instanceof HTMLButtonElement) ||
+        event.target !== mark ||
+        document.activeElement !== mark ||
+        !event.isTrusted ||
+        !event.cancelable ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        !event.shiftKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey ||
+        event.key !== "Unidentified" ||
+        event.code !== "Tab"
+      )
+        return
+      const origin = button.current
+      if (
+        !origin?.isConnected ||
+        origin.disabled ||
+        origin.closest("[inert], [hidden]") ||
+        !canHandOff({ origin, fallback: controls, terminal })
+      )
+        return
+      const candidate = validatedCandidate()
+      if (!candidate || current.current !== candidate || button.current !== origin) return
+      const bounds = origin.getBoundingClientRect()
+      if (
+        Math.abs(bounds.left - candidate.left) >= 0.5 ||
+        Math.abs(bounds.top - candidate.top) >= 0.5 ||
+        Math.abs(bounds.width - BUTTON_WIDTH) >= 0.5 ||
+        Math.abs(bounds.height - candidate.height) >= 0.5 ||
+        !origin.contains(
+          document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2),
+        )
+      )
+        return
+      origin.focus({ preventScroll: true })
+      if (document.activeElement !== origin) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    controls?.addEventListener("keydown", reverseTab)
     const subscription = sourceStore.subscribe(hide)
     const listeners = [
       terminal.onWriteParsed(hide),
@@ -299,6 +381,7 @@ export function VisibleTerminalBlockCopy({
       subscription()
       for (const listener of listeners) listener.dispose()
       observer.disconnect()
+      controls?.removeEventListener("keydown", reverseTab)
       container.removeEventListener("pointermove", move)
       container.removeEventListener("pointerleave", leave)
       container.removeEventListener("pointerdown", press)
@@ -309,34 +392,23 @@ export function VisibleTerminalBlockCopy({
       window.removeEventListener("blur", leaveWindow)
       window.removeEventListener("scroll", hide, true)
     }
-  }, [enabled, terminal, host, sourceStore, invalidateRef, settledRef, focusFallback, invalidate])
+  }, [
+    enabled,
+    terminal,
+    host,
+    sourceStore,
+    invalidateRef,
+    settledRef,
+    focusFallback,
+    invalidate,
+    canHandOff,
+    validatedCandidate,
+  ])
 
   const copy = async () => {
-    const candidate = current.current
     if (pending.current) return
-    const bounds = host.current?.querySelector(".xterm-screen")?.getBoundingClientRect()
-    const sameGeometry =
-      candidate &&
-      terminal &&
-      bounds &&
-      Math.abs(candidate.left - (bounds.right - BUTTON_WIDTH - 4)) < 0.5 &&
-      Math.abs(
-        candidate.top -
-          (bounds.top +
-            ((candidate.fence.start - candidate.fence.viewport) * bounds.height) / terminal.rows),
-      ) < 0.5 &&
-      Math.abs(candidate.height - bounds.height / terminal.rows) < 0.5
-    if (
-      !enabled ||
-      !candidate ||
-      !terminal ||
-      !sameGeometry ||
-      !settledRef.current?.() ||
-      sourceStore?.get() !== candidate.source ||
-      document.querySelector('[aria-modal="true"], .terminal-tab-picker') ||
-      !sameVisibleFence(candidate.fence, visibleFenceAt(terminal, candidate.fence.start)) ||
-      !candidate.source.matches(candidate.fence)
-    ) {
+    const candidate = validatedCandidate()
+    if (!candidate) {
       invalidateRef.current?.()
       return
     }

@@ -18,6 +18,11 @@ const source = "```txt\nbody\n```"
 let terminal: Terminal
 let container: HTMLDivElement
 let root: Root
+let reverseKeydown: EventListener | null
+let settledReady: boolean
+let terminalInput: string[]
+let hitTestDescriptor: PropertyDescriptor | undefined
+const elementAt = vi.fn<(x: number, y: number) => Element | null>()
 
 function Publisher({ value, version }: { value: string; version: number }) {
   const store = useTerminalBlockSource()
@@ -35,7 +40,7 @@ function Harness({ value, active, version }: { value: string; active: boolean; v
   const host = useRef<HTMLDivElement>(null)
   const fallback = useRef<HTMLDivElement>(null)
   const invalidator = useRef<(() => void) | null>(null)
-  const settled = useRef(() => true)
+  const settled = useRef(() => settledReady)
   useLayoutEffect(() => {
     terminal.open(host.current!)
   }, [])
@@ -59,6 +64,9 @@ function Harness({ value, active, version }: { value: string; active: boolean; v
           <button type="button" id="intentional-target">
             Toolbar
           </button>
+          <button type="button" id="later-target">
+            Next
+          </button>
         </div>
       </div>
     </TerminalBlockCopyScope>
@@ -67,6 +75,31 @@ function Harness({ value, active, version }: { value: string; active: boolean; v
 
 beforeEach(async () => {
   vi.clearAllMocks()
+  reverseKeydown = null
+  settledReady = true
+  terminalInput = []
+  const addListener = EventTarget.prototype.addEventListener
+  vi.spyOn(EventTarget.prototype, "addEventListener").mockImplementation(function (
+    this: EventTarget,
+    type,
+    listener,
+    options,
+  ) {
+    if (
+      this instanceof HTMLElement &&
+      this.id === "fallback-group" &&
+      type === "keydown" &&
+      typeof listener === "function"
+    )
+      reverseKeydown = listener
+    addListener.call(this, type, listener, options)
+  })
+  hitTestDescriptor = Object.getOwnPropertyDescriptor(document, "elementFromPoint")
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: elementAt,
+  })
+  elementAt.mockImplementation(() => container.querySelector(".terminal-visible-block-copy"))
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -92,9 +125,17 @@ beforeEach(async () => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {
+    if (this.classList.contains("terminal-visible-block-copy"))
+      return new DOMRect(
+        parseFloat(this.style.left),
+        parseFloat(this.style.top),
+        parseFloat(this.style.width),
+        parseFloat(this.style.height),
+      )
     return this.id === "fallback-group" ? new DOMRect(700, 0, 90, 30) : new DOMRect(0, 0, 800, 560)
   })
   terminal = new Terminal({ cols: 70, rows: 18 })
+  terminal.onData((data) => terminalInput.push(data))
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)
@@ -131,6 +172,8 @@ afterEach(() => {
   terminal.dispose()
   container.remove()
   document.querySelectorAll("[data-synthetic-modal]").forEach((node) => node.remove())
+  if (hitTestDescriptor) Object.defineProperty(document, "elementFromPoint", hitTestDescriptor)
+  else Reflect.deleteProperty(document, "elementFromPoint")
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -217,5 +260,146 @@ it("keeps a negative result cached while continuously hovering the same row", as
     await new Promise((resolve) => setTimeout(resolve, 270))
   })
   expect(visits).toHaveBeenCalledTimes(terminal.rows)
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+// DOM KeyboardEvent.isTrusted cannot be set in jsdom. Exercise the exact
+// registered native listener with a controlled event-shaped input; native
+// trusted delivery and the engine-specific mapping are covered separately.
+function reverseInput(overrides: Partial<KeyboardEvent> = {}) {
+  const preventDefault = vi.fn()
+  const stopPropagation = vi.fn()
+  const event = {
+    key: "Unidentified",
+    code: "Tab",
+    shiftKey: true,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    repeat: false,
+    isComposing: false,
+    keyCode: 9,
+    isTrusted: true,
+    cancelable: true,
+    defaultPrevented: false,
+    target: container.querySelector("#intentional-target"),
+    preventDefault,
+    stopPropagation,
+    ...overrides,
+  } as unknown as KeyboardEvent
+  act(() => reverseKeydown?.call(container.querySelector("#fallback-group"), event))
+  return { preventDefault, stopPropagation }
+}
+
+async function hoverFromMark(target = "#intentional-target") {
+  const mark = container.querySelector<HTMLButtonElement>(target)!
+  act(() => mark.focus())
+  await act(async () => {
+    moveToRow(4)
+    await new Promise((resolve) => setTimeout(resolve, 270))
+  })
+  const copy = container.querySelector<HTMLButtonElement>(".terminal-visible-block-copy")
+  expect(copy).not.toBeNull()
+  expect(document.activeElement).toBe(mark)
+  return { mark, copy: copy! }
+}
+
+it("bridges only the trusted reverse-Tab anomaly to the current visible Copy without activation", async () => {
+  const { copy } = await hoverFromMark()
+  const viewport = terminal.buffer.active.viewportY
+  const visit = vi.spyOn(terminal.buffer.active, "getLine")
+  const focus = vi.spyOn(copy, "focus")
+  const handled = reverseInput()
+  expect(document.activeElement).toBe(copy)
+  expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+  expect(handled.preventDefault).toHaveBeenCalledOnce()
+  expect(handled.stopPropagation).toHaveBeenCalledOnce()
+  expect(terminal.buffer.active.viewportY).toBe(viewport)
+  expect(visit).toHaveBeenCalledTimes(terminal.rows)
+  expect(terminalInput).toEqual([])
+  expect(writeText).not.toHaveBeenCalled()
+  // The repeated physical key now targets Copy, and a focus operation
+  // never becomes a clipboard action.
+  const repeated = reverseInput({ target: copy, repeat: true })
+  expect(repeated.preventDefault).not.toHaveBeenCalled()
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("leaves ordinary traversal, other keys/modifiers, repeats, composition and untrusted events alone", async () => {
+  const { mark } = await hoverFromMark()
+  const visit = vi.spyOn(terminal.buffer.active, "getLine")
+  const cases: Partial<KeyboardEvent>[] = [
+    { key: "Tab" },
+    { key: "Enter" },
+    { code: "KeyA" },
+    { shiftKey: false },
+    { ctrlKey: true },
+    { altKey: true },
+    { metaKey: true },
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { isTrusted: false },
+    { cancelable: false },
+    { defaultPrevented: true },
+    { target: container.querySelector("#fallback-group") },
+  ]
+  for (const event of cases) {
+    const handled = reverseInput(event)
+    expect(handled.preventDefault).not.toHaveBeenCalled()
+    expect(handled.stopPropagation).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(mark)
+  }
+  expect(visit).not.toHaveBeenCalled()
+  expect(terminalInput).toEqual([])
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("does not bridge a reverse key from another output control", async () => {
+  const { mark } = await hoverFromMark("#later-target")
+  const handled = reverseInput({ target: mark })
+  expect(handled.preventDefault).not.toHaveBeenCalled()
+  expect(handled.stopPropagation).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(mark)
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it.each([
+  "source-replaced",
+  "unsettled",
+  "stale-cells",
+  "stale-geometry",
+  "obscured",
+  "modal",
+  "window-unfocused",
+  "focus-failed",
+  "hidden",
+  "inactive",
+] as const)("does not intercept the reverse key with %s", async (kind) => {
+  const { mark, copy } = await hoverFromMark()
+  if (kind === "source-replaced" || kind === "inactive")
+    await act(async () =>
+      root.render(<Harness value="new source" version={1} active={kind !== "inactive"} />),
+    )
+  else if (kind === "unsettled") settledReady = false
+  else if (kind === "stale-cells") {
+    const buffer = terminal.buffer.active
+    const getLine = buffer.getLine.bind(buffer)
+    vi.spyOn(buffer, "getLine").mockImplementation((row) => (row === 4 ? undefined : getLine(row)))
+  } else if (kind === "stale-geometry") copy.style.left = "10px"
+  else if (kind === "obscured") elementAt.mockReturnValue(document.body)
+  else if (kind === "modal") {
+    const dialog = document.createElement("div")
+    dialog.setAttribute("aria-modal", "true")
+    dialog.dataset.syntheticModal = ""
+    document.body.append(dialog)
+  } else if (kind === "window-unfocused") vi.spyOn(document, "hasFocus").mockReturnValue(false)
+  else if (kind === "focus-failed") vi.spyOn(copy, "focus").mockImplementation(() => undefined)
+  else if (kind === "hidden") copy.hidden = true
+  const handled = reverseInput()
+  expect(handled.preventDefault).not.toHaveBeenCalled()
+  expect(handled.stopPropagation).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(mark)
+  expect(terminalInput).toEqual([])
   expect(writeText).not.toHaveBeenCalled()
 })
