@@ -900,3 +900,249 @@ it("shows a known reply limit in the saved answer bar and clears it on a normal 
   expect(container.querySelector(".saved-answer-outcome")).toBeNull()
   expect(container.textContent).toContain("Normal answer")
 })
+
+function quickCopy() {
+  const result = container.querySelector<HTMLButtonElement>(".completed-answer-copy-code")
+  expect(result).not.toBeNull()
+  return result!
+}
+
+function copyPopup() {
+  return document.querySelector<HTMLElement>(".completed-answer-copy-menu")
+}
+
+function keydown(target: HTMLElement, key: string, repeat = false, shiftKey = false) {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    repeat,
+    shiftKey,
+    bubbles: true,
+    cancelable: true,
+  })
+  act(() => target.dispatchEvent(event))
+  return event.defaultPrevented
+}
+
+it.each(["en", "ru", "zh"] as const)(
+  "copies a single literal block from the collapsed saved answer without revealing or rereading it (%s)",
+  async (lang) => {
+    const body = "  Привет 世界 é 😀\t\n\n" + "long".repeat(150) + "\n  \n"
+    const source = "Before\n\n````ts\n" + body + "````\n\nAfter"
+    const parser = vi.spyOn(marked, "lexer")
+    const clipboard = pendingClipboard()
+    vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, source))
+    vi.mocked(writeText).mockReturnValueOnce(clipboard.promise)
+    try {
+      await render(tab, true, lang)
+      const input = container.querySelector("input")!
+      input.focus()
+      const answerBody = container.querySelector<HTMLElement>(".completed-answer-body")!
+      expect(answerBody.hidden).toBe(true)
+      expect(parser).not.toHaveBeenCalled()
+      expect(writeText).not.toHaveBeenCalled()
+      await act(async () => quickCopy().click())
+      expect(parser).toHaveBeenCalledTimes(1)
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(body)
+      expect(quickCopy().getAttribute("aria-disabled")).toBe("true")
+      expect(quickCopy().title).not.toBe(t(lang, "clipboardCopied"))
+      await act(async () => quickCopy().click())
+      expect(writeText).toHaveBeenCalledTimes(1)
+      await act(async () => clipboard.resolve())
+      expect(quickCopy().getAttribute("aria-disabled")).toBe("false")
+      expect(quickCopy().title).toBe(t(lang, "clipboardCopied"))
+      expect(answerBody.hidden).toBe(true)
+      expect(answerBody.querySelectorAll("*")).toHaveLength(0)
+      expect(document.activeElement).toBe(input)
+      expect(input.value).toBe("Unsent draft")
+      expect(readSessionAnswers).toHaveBeenCalledTimes(1)
+      expect(openContentLink).not.toHaveBeenCalled()
+    } finally {
+      parser.mockRestore()
+    }
+  },
+)
+
+it("lazily chooses the exact second block and retains the collapsed reader and focus", async () => {
+  const first = "first\n"
+  const second = "\tsecond 世界\n\n  final  \n"
+  vi.mocked(readSessionAnswers).mockResolvedValue(
+    transcript(tab.sessionPath!, "```js\n" + first + "```\n\n~~~text\n" + second + "~~~"),
+  )
+  vi.mocked(writeText).mockResolvedValue(undefined)
+  await render()
+  const input = container.querySelector("input")!
+  input.focus()
+  await act(async () => quickCopy().click())
+  expect(writeText).not.toHaveBeenCalled()
+  const popup = copyPopup()!
+  const choices = popup.querySelectorAll<HTMLButtonElement>("button")
+  expect(choices).toHaveLength(2)
+  expect(choices[0].textContent).toContain("1. js")
+  expect(choices[1].textContent).toContain("2. text")
+  expect(document.activeElement).toBe(choices[0])
+  expect(keydown(choices[0], "Enter", true)).toBe(true)
+  expect(keydown(choices[0], "ArrowDown")).toBe(true)
+  expect(document.activeElement).toBe(choices[1])
+  expect(writeText).not.toHaveBeenCalled()
+  await act(async () => choices[1].click())
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(second)
+  expect(copyPopup()).toBeNull()
+  expect(document.activeElement).toBe(quickCopy())
+  expect(keydown(quickCopy(), "Enter", true)).toBe(true)
+  expect(input.value).toBe("Unsent draft")
+  expect(container.querySelector<HTMLElement>(".completed-answer-body")!.hidden).toBe(true)
+})
+
+it("chooses a distant block through bounded pages without parse on navigation or automatic writes", async () => {
+  const source = Array.from({ length: 26 }, (_, index) => "```txt\nblock " + index + "\n```").join(
+    "\n\n",
+  )
+  const lexer = vi.spyOn(marked, "lexer")
+  vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, source))
+  vi.mocked(writeText).mockResolvedValue(undefined)
+  try {
+    await render()
+    await act(async () => quickCopy().click())
+    expect(copyPopup()!.querySelectorAll(".completed-answer-copy-choice")).toHaveLength(12)
+    const next = () =>
+      Array.from(copyPopup()!.querySelectorAll<HTMLButtonElement>("nav button")).at(-1)!
+    await act(async () => next().click())
+    await act(async () => next().click())
+    expect(copyPopup()!.querySelectorAll(".completed-answer-copy-choice")).toHaveLength(2)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(lexer).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      copyPopup()!.querySelectorAll<HTMLButtonElement>(":scope > button")[1].click(),
+    )
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("block 25\n")
+  } finally {
+    lexer.mockRestore()
+  }
+})
+
+it.each(["Inline `code` only\n\n<script>fake</script>", "```txt\n\n\t \n```"])(
+  "does not copy empty or unsupported text: %s",
+  async (source) => {
+    vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, source))
+    await render()
+    await act(async () => quickCopy().click())
+    expect(copyPopup()?.textContent).toContain(t("en", "completedAnswerCopyCodeEmpty"))
+    expect(writeText).not.toHaveBeenCalled()
+    expect(keydown(document.activeElement as HTMLElement, "Escape")).toBe(true)
+    expect(copyPopup()).toBeNull()
+    expect(document.activeElement).toBe(quickCopy())
+  },
+)
+
+it("fails closed if Markdown formatting fails", async () => {
+  vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, "```ts\nhello\n```"))
+  const lexer = vi.spyOn(marked, "lexer").mockImplementation(() => {
+    throw new Error("synthetic parser failure")
+  })
+  try {
+    await render()
+    await act(async () => quickCopy().click())
+    expect(copyPopup()?.textContent).toContain(t("en", "completedAnswerCopyCodeUnavailable"))
+    expect(writeText).not.toHaveBeenCalled()
+  } finally {
+    lexer.mockRestore()
+  }
+})
+
+it("uses the explicitly selected older saved reply even while OMP is busy", async () => {
+  vi.mocked(readSessionAnswers).mockResolvedValue(
+    transcript(tab.sessionPath!, "```txt\nold\n```", "```txt\nnew\n```"),
+  )
+  vi.mocked(writeText).mockResolvedValue(undefined)
+  await render()
+  await act(async () => button("Previous answer").click())
+  await act(async () => button("Collapse answer").click())
+  await render({ ...tab, activity: "thinking" })
+  await act(async () => quickCopy().click())
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("old\n")
+  expect(readSessionAnswers).toHaveBeenCalledTimes(1)
+})
+
+it.each(["refresh", "tab", "answer", "collapse"] as const)(
+  "rejects a stale popup choice after %s",
+  async (kind) => {
+    const source = (prefix: string) => "```ts\n" + prefix + "1\n```\n\n```txt\n" + prefix + "2\n```"
+    vi.mocked(readSessionAnswers).mockResolvedValue(
+      transcript(tab.sessionPath!, source("old"), source("latest")),
+    )
+    await render()
+    await act(async () => quickCopy().click())
+    const stale = copyPopup()!.querySelector<HTMLButtonElement>("button")!
+    if (kind === "refresh") {
+      // A replacement may reuse the same ids while the saved source changes.
+      vi.mocked(readSessionAnswers).mockResolvedValue(
+        transcript(tab.sessionPath!, source("old"), source("replacement")),
+      )
+      await render({ ...tab, completedResponseVersion: 1 })
+    } else if (kind === "tab") await render(tab, false)
+    else if (kind === "answer") await act(async () => button("Previous answer").click())
+    else await act(async () => button("Show answer").click())
+    expect(copyPopup()).toBeNull()
+    await act(async () => stale.click())
+    expect(writeText).not.toHaveBeenCalled()
+  },
+)
+
+it("reports clipboard rejection only for the current identity and allows retry", async () => {
+  vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, "```ts\nhello\n```"))
+  vi.mocked(writeText)
+    .mockRejectedValueOnce(new Error("synthetic failure"))
+    .mockResolvedValueOnce(undefined)
+  await render()
+  await act(async () => quickCopy().click())
+  expect(onError).toHaveBeenCalledExactlyOnceWith("Error: synthetic failure")
+  expect(quickCopy().title).not.toBe(t("en", "clipboardCopied"))
+  await act(async () => quickCopy().click())
+  expect(writeText).toHaveBeenCalledTimes(2)
+  expect(quickCopy().title).toBe(t("en", "clipboardCopied"))
+})
+
+it("does not race an already-dispatched copy or publish stale feedback into the next reply", async () => {
+  vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, "```ts\nold\n```"))
+  const old = pendingClipboard()
+  vi.mocked(writeText).mockReturnValueOnce(old.promise).mockResolvedValueOnce(undefined)
+  await render()
+  await act(async () => quickCopy().click())
+  vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, "```py\nnew\n```"))
+  await render({ ...tab, completedResponseVersion: 1 })
+  await act(async () => quickCopy().click())
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("old\n")
+  expect(copyPopup()?.textContent).toContain(t("en", "copying"))
+  await act(async () => old.reject(new Error("stale failure")))
+  expect(onError).not.toHaveBeenCalled()
+  expect(quickCopy().title).not.toBe(t("en", "clipboardCopied"))
+  expect(keydown(document.activeElement as HTMLElement, "Escape")).toBe(true)
+  await act(async () => quickCopy().click())
+  expect(writeText).toHaveBeenLastCalledWith("new\n")
+})
+
+it("dismisses a choice when focus leaves without writing and reuses explicitly parsed Markdown", async () => {
+  const source = "```ts\nfirst\n```\n\n```py\nsecond\n```"
+  const parser = vi.spyOn(marked, "lexer")
+  vi.mocked(readSessionAnswers).mockResolvedValue(transcript(tab.sessionPath!, source))
+  try {
+    await render()
+    await act(async () => button("Show answer").click())
+    await act(async () => button("Collapse answer").click())
+    expect(parser).toHaveBeenCalledTimes(1)
+    await act(async () => quickCopy().click())
+    expect(parser).toHaveBeenCalledTimes(1)
+    const choice = copyPopup()!.querySelectorAll<HTMLButtonElement>("button")[1]
+    await act(async () => choice.focus())
+    expect(keydown(choice, "Tab")).toBe(true)
+    expect(copyPopup()).toBeNull()
+    expect(document.activeElement).toBe(quickCopy())
+    expect(writeText).not.toHaveBeenCalled()
+    await act(async () => quickCopy().click())
+    await act(async () => container.querySelector("input")!.focus())
+    expect(copyPopup()).toBeNull()
+    expect(writeText).not.toHaveBeenCalled()
+  } finally {
+    parser.mockRestore()
+  }
+})

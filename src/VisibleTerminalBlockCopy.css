@@ -1,0 +1,31 @@
+.terminal-visible-block-copy {
+  position: fixed;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  box-sizing: border-box;
+  color: var(--text);
+  background: var(--panel-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.terminal-visible-block-copy:hover,
+.terminal-visible-block-copy:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.terminal-visible-block-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* A programmatically reached non-action group is a real keyboard focus stop. */
+.terminal-output-mark:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
