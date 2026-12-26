@@ -2,6 +2,7 @@ import type { SVGProps } from "react"
 
 export type IconName =
   | "alert"
+  | "agents"
   | "arrow"
   | "at"
   | "check"
@@ -39,6 +40,7 @@ interface IconProps extends SVGProps<SVGSVGElement> {
 }
 
 const paths: Record<Exclude<IconName, "logo">, string[]> = {
+  agents: ["M9 3h6v5H9z", "M3 16h6v5H3z", "M15 16h6v5h-6z", "M12 8v4H6v4", "M12 12h6v4"],
   alert: [
     "M12 9v4",
     "M12 17h.01",

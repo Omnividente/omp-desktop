@@ -522,6 +522,51 @@ export interface SavedSideTurn {
   textShortened: boolean
 }
 
+export interface SavedDelegatedAgent {
+  agentId: string
+  sessionId: string
+  createdAt: string
+  revision: string
+}
+
+export interface SavedDelegatedAgents {
+  agents: SavedDelegatedAgent[]
+  skipped: number
+  unchecked: number
+  omitted: number
+  directoryLimited: boolean
+  artifactsAbsent: boolean
+}
+
+export interface SavedDelegatedDialogue {
+  messages: { role: "user" | "assistant"; text: string; shortened: boolean }[]
+  earlierBytesOmitted: boolean
+  omittedMessages: number
+  skippedLongRecords: number
+  unreadableRecords: number
+  incompleteLastRecord: boolean
+}
+
+export function listSavedDelegatedAgents(
+  session: SessionSummary,
+): Promise<SavedDelegatedAgents | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("list_saved_delegated_agents", { request: { path, id, cwd, createdAt } })
+}
+
+export function readSavedDelegatedDialogue(
+  session: SessionSummary,
+  agent: SavedDelegatedAgent,
+): Promise<SavedDelegatedDialogue | null> {
+  const { filePath: path, id, cwd, createdAt } = session
+  return invoke("read_saved_delegated_dialogue", {
+    request: { path, id, cwd, createdAt },
+    agentId: agent.agentId,
+    expectedSessionId: agent.sessionId,
+    expectedRevision: agent.revision,
+  })
+}
+
 export interface SavedSideQuestions {
   topics: {
     id: string

@@ -49,6 +49,7 @@ import { TranscriptAnswerTimings } from "./TranscriptAnswerTimings"
 import { projectDraftMessageText } from "./projectPromptDraft"
 import { RecordedFileChangesDialog } from "./RecordedFileChangesDialog"
 import { SavedSideQuestionsDialog } from "./SavedSideQuestionsDialog"
+import { SavedDelegatedHistoryDialog } from "./SavedDelegatedHistoryDialog"
 
 interface TranscriptModalProps {
   lang: Lang
@@ -251,7 +252,7 @@ export function TranscriptModal({
   const [wrapCode, setWrapCode] = useState(false)
   const wrappingCode = wrapCode && !sourceMode
   const [savedPanelRequest, setSavedPanelRequest] = useState<{
-    kind: "files" | "sideQuestions"
+    kind: "files" | "sideQuestions" | "delegatedHistory"
     transcript: SessionTranscript
     selected: SessionSummary
   } | null>(null)
@@ -263,6 +264,7 @@ export function TranscriptModal({
     !suspended
   const fileChangesTrigger = useRef<HTMLButtonElement>(null)
   const sideQuestionsTrigger = useRef<HTMLButtonElement>(null)
+  const delegatedHistoryTrigger = useRef<HTMLButtonElement>(null)
   const restoreSavedPanelTrigger = useRef<typeof savedPanelRequest>(null)
   const closeSavedPanel = () => {
     restoreSavedPanelTrigger.current = savedPanelRequest
@@ -277,7 +279,12 @@ export function TranscriptModal({
     if (!savedPanelRequest && restore) {
       restoreSavedPanelTrigger.current = null
       if (restore.transcript === transcript && restore.selected === transcriptSession) {
-        const trigger = restore.kind === "files" ? fileChangesTrigger : sideQuestionsTrigger
+        const trigger =
+          restore.kind === "files"
+            ? fileChangesTrigger
+            : restore.kind === "sideQuestions"
+              ? sideQuestionsTrigger
+              : delegatedHistoryTrigger
         trigger.current?.focus({ preventScroll: true })
       }
     }
@@ -1145,6 +1152,27 @@ export function TranscriptModal({
                 type="button"
               >
                 <Icon name="reply" />
+              </button>
+            )}
+            {!branchView && transcript?.session.source === "omp" && (
+              <button
+                aria-label={t(lang, "delegatedHistoryTitle")}
+                className="icon-button"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && event.repeat) event.preventDefault()
+                }}
+                onClick={() =>
+                  setSavedPanelRequest({
+                    kind: "delegatedHistory",
+                    transcript,
+                    selected: transcriptSession,
+                  })
+                }
+                ref={delegatedHistoryTrigger}
+                title={t(lang, "delegatedHistoryTitle")}
+                type="button"
+              >
+                <Icon name="agents" />
               </button>
             )}
             {!branchView && !bookmarkReader && onReread && (
@@ -2116,8 +2144,14 @@ export function TranscriptModal({
             onClose={closeSavedPanel}
             session={savedPanelRequest.transcript.session}
           />
-        ) : (
+        ) : savedPanelRequest.kind === "sideQuestions" ? (
           <SavedSideQuestionsDialog
+            lang={lang}
+            onClose={closeSavedPanel}
+            session={savedPanelRequest.transcript.session}
+          />
+        ) : (
+          <SavedDelegatedHistoryDialog
             lang={lang}
             onClose={closeSavedPanel}
             session={savedPanelRequest.transcript.session}

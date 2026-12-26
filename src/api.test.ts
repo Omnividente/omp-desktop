@@ -18,7 +18,10 @@ import {
   sessionLeaseConflictDetails,
   subscribeSettingsUnavailable,
   switchInputRecoveryDetails,
+  listSavedDelegatedAgents,
+  readSavedDelegatedDialogue,
 } from "./api"
+import type { SessionSummary } from "./types"
 
 afterEach(() => {
   invokeMock.mockReset()
@@ -378,4 +381,57 @@ it("localizes folder reconnect errors without exposing backend details", () => {
   expect(errorMessage({ ...error, code: "workspace_reconnect_failed" }, "en")).toBe(
     "Could not change the project folder",
   )
+})
+
+it("binds an explicit saved subagent read to its exact parent and listed child revision", async () => {
+  const session: SessionSummary = {
+    id: "parent-id",
+    cwd: "/project  世界",
+    createdAt: "2026-02-20T10:20:30.000Z",
+    filePath: "/sessions/exact  path.jsonl",
+    title: "Parent",
+    pinnedTitle: null,
+    projectKey: "project",
+    updatedAt: 0,
+    parentSessionPath: null,
+    model: null,
+    thinkingLevel: null,
+    configuredThinkingLevel: null,
+    source: "omp",
+    hasMessages: true,
+    primaryProviderPinned: false,
+  }
+  const agent = {
+    agentId: "Review-A",
+    sessionId: "child-id",
+    revision: "a".repeat(64),
+    createdAt: session.createdAt,
+  }
+  invokeMock.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+  const request = {
+    id: session.id,
+    cwd: session.cwd,
+    path: session.filePath,
+    createdAt: session.createdAt,
+  }
+  await expect(listSavedDelegatedAgents(session)).resolves.toBeNull()
+  expect(invokeMock).toHaveBeenNthCalledWith(
+    1,
+    "list_saved_delegated_agents",
+    { request },
+    undefined,
+  )
+  await expect(readSavedDelegatedDialogue(session, agent)).resolves.toBeNull()
+  expect(invokeMock).toHaveBeenNthCalledWith(
+    2,
+    "read_saved_delegated_dialogue",
+    {
+      request,
+      agentId: agent.agentId,
+      expectedSessionId: agent.sessionId,
+      expectedRevision: agent.revision,
+    },
+    undefined,
+  )
+  expect(invokeMock).toHaveBeenCalledTimes(2)
 })
