@@ -1,0 +1,103 @@
+# Private, one-shot stock X11 pointer diagnostic. No Desktop build.
+name: One-shot stock GTK workset pointer diagnostic
+on:
+  push:
+    branches: [dot/proof-named-worksets-x11-diagnostic-once]
+    paths: ['.github/workflows/native-workset-x11-diagnostic-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: stock-workset-x11-diagnostic-once
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-named-worksets-x11-diagnostic-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'ffb248f08cbca1f33e8ae181366bd24bae796665' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SOURCE_SHA: 'ffb248f08cbca1f33e8ae181366bd24bae796665'
+      SOURCE_TREE: '6dccabdefbe4902268b4fdf27d7dc45eebe5ca4f'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONOPTIMIZE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact parent and diagnostic-only files
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Linux
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/workset-x11-diagnostic/run-pointer-diagnostic.py' $'A\t.github/scripts/workset-x11-diagnostic/stock-pointer-app.py' $'A\t.github/scripts/workset-x11-diagnostic/validate-pointer-diagnostic.py' $'A\t.github/scripts/workset-x11-diagnostic/x11-owner.py' $'A\t.github/workflows/native-workset-x11-diagnostic-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          14edcea6345d1d3ef20d5792e592698b0c99b3c89348ded681a823304b00bd06  .github/scripts/workset-x11-diagnostic/run-pointer-diagnostic.py
+          8bb87efba4bf4ae8994d501433817f2ebec1a7c8059dc84c890aa09777ac44e6  .github/scripts/workset-x11-diagnostic/stock-pointer-app.py
+          b615944a393ebebe9dd51d52cd59815fd90c8496f57319261ee20e5e8316389c  .github/scripts/workset-x11-diagnostic/validate-pointer-diagnostic.py
+          97dc04b0cfd45726c6fb12ad8a65e2e5e1d700a975487d5f03301e970c5e6931  .github/scripts/workset-x11-diagnostic/x11-owner.py
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/626/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          umask 077
+          mkdir "$RUNNER_TEMP/workset-x11-evidence"
+          printf '{"diagnosticOnly":true,"productTest":false,"status":"setup-pending","source":"%s","tree":"%s","witness":"%s","run":"%s"}' "$SOURCE_SHA" "$SOURCE_TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/workset-x11-evidence/setup.json"
+      - name: Install same stock WebKitGTK and exact xdotool (no Desktop build)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0=2.52.6-0ubuntu0.24.04.2 libgtk-3-0t64 libxres1 xvfb xauth xdotool=1:3.20160805.1-5build1 x11-utils dbus-x11 openbox
+          test "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" = 2.52.6-0ubuntu0.24.04.2
+          test "$(dpkg-query -W -f='${Version}' xdotool)" = 1:3.20160805.1-5build1
+          test "$(python3 .github/scripts/workset-x11-diagnostic/stock-pointer-app.py --version)" = 2.52.6
+          printf '{"diagnosticOnly":true,"productTest":false,"status":"setup-exact","webkit":"2.52.6-0ubuntu0.24.04.2","xdotool":"1:3.20160805.1-5build1","source":"%s","tree":"%s","witness":"%s","run":"%s"}' "$SOURCE_SHA" "$SOURCE_TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/workset-x11-evidence/setup.json"
+      - name: Observe actual stock and synthetic Xlib ownership
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+          home="$(mktemp -d "$RUNNER_TEMP/workset-x11-probe.XXXXXX")"
+          mkdir "$home/cache" "$home/config" "$home/data" "$home/runtime"
+          env -i PATH=/usr/bin:/bin HOME="$home" XDG_CACHE_HOME="$home/cache" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_RUNTIME_DIR="$home/runtime" LANG=C.UTF-8 LC_ALL=C GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONOPTIMIZE=0 RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" SOURCE_SHA="$SOURCE_SHA" SOURCE_TREE="$SOURCE_TREE" \
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            ready=false
+            for i in {1..50}; do
+              if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq "window id # 0x[0-9a-f]+"; then ready=true; break; fi
+              kill -0 "$manager"
+              sleep .1
+            done
+            test "$ready" = true
+            python3 .github/scripts/workset-x11-diagnostic/run-pointer-diagnostic.py
+          '
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Verify actual diagnostic evidence, not product acceptance
+        shell: bash
+        timeout-minutes: 1
+        run: python3 .github/scripts/workset-x11-diagnostic/validate-pointer-diagnostic.py
+      - name: Retain structured isolated diagnostic evidence only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: workset-x11-pointer-diagnostic-1
+          path: |
+            ${{ runner.temp }}/workset-x11-evidence/setup.json
+            ${{ runner.temp }}/workset-x11-evidence/pointer-diagnostic.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
