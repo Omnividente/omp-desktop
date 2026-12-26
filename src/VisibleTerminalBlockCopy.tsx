@@ -211,6 +211,10 @@ export function VisibleTerminalBlockCopy({
         hide()
         return
       }
+      // A checked row belongs to one continuous hover, not a cache across
+      // excursions. Returning before another row's dwell completes must
+      // replace its timer rather than inherit the earlier checked row.
+      if (hoveredRow !== row) checkedRow = null
       hoveredRow = row
       const known = current.current
       if (known && row >= known.fence.start && row <= known.fence.end) return

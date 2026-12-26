@@ -170,3 +170,52 @@ it.each(["intentional-focus", "modal", "inactive"] as const)(
     expect(writeText).not.toHaveBeenCalled()
   },
 )
+
+function moveToRow(row: number, x = 40) {
+  const screen = container.querySelector(".xterm-screen")!
+  const move = new MouseEvent("pointermove", {
+    bubbles: true,
+    clientX: x,
+    clientY: ((row + 0.5) * 560) / 18,
+    buttons: 0,
+  })
+  Object.defineProperty(move, "pointerType", { value: "mouse" })
+  screen.dispatchEvent(move)
+}
+
+it("restarts the dwell when returning to the same checked row before the outside timer completes", async () => {
+  const visits = vi.spyOn(terminal.buffer.active, "getLine")
+  await act(async () => {
+    moveToRow(0)
+    moveToRow(4)
+    await new Promise((resolve) => setTimeout(resolve, 270))
+  })
+  expect(container.querySelector(".terminal-visible-block-copy")).not.toBeNull()
+  // The abandoned outside row is not projected, and there is no repeated
+  // scan on movement within the reidentified block.
+  expect(visits).toHaveBeenCalledTimes(terminal.rows)
+  await act(async () => {
+    moveToRow(4, 45)
+    moveToRow(4, 49)
+    await new Promise((resolve) => setTimeout(resolve, 270))
+  })
+  expect(visits).toHaveBeenCalledTimes(terminal.rows)
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it("keeps a negative result cached while continuously hovering the same row", async () => {
+  const visits = vi.spyOn(terminal.buffer.active, "getLine")
+  await act(async () => {
+    moveToRow(0)
+    await new Promise((resolve) => setTimeout(resolve, 270))
+  })
+  expect(container.querySelector(".terminal-visible-block-copy")).toBeNull()
+  expect(visits).toHaveBeenCalledTimes(terminal.rows)
+  await act(async () => {
+    moveToRow(0, 45)
+    moveToRow(0, 49)
+    await new Promise((resolve) => setTimeout(resolve, 270))
+  })
+  expect(visits).toHaveBeenCalledTimes(terminal.rows)
+  expect(writeText).not.toHaveBeenCalled()
+})
