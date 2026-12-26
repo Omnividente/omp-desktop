@@ -57,5 +57,11 @@
     "kind": "opt-in-prerelease",
     "releaseId": 494933415,
     "reason": "Keep v0.11.10 as an immutable preview. The next candidate includes the subsequent session, project and history fixes and qualifies directly from Stable v0.11.9."
+  },
+  {
+    "tag": "v0.11.12",
+    "kind": "opt-in-prerelease",
+    "releaseId": 498466802,
+    "reason": "Keep v0.11.12 as an immutable preview. The v0.11.13 candidate adds whole-block copying for long Markdown blocks and qualifies directly from Stable v0.11.11."
   }
 ]
