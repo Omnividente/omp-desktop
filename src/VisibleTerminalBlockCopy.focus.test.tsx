@@ -403,3 +403,62 @@ it.each([
   expect(terminalInput).toEqual([])
   expect(writeText).not.toHaveBeenCalled()
 })
+
+const longCopyBody =
+  Array.from({ length: 36 }, (_, i) => `  row ${i}: Привет 世界 / ${i * i}`).join("\n") + "\n"
+const longCopySource = `\`\`\`text\n${longCopyBody}\`\`\``
+async function hoverLongBlock(boundary: "opening" | "closing") {
+  await act(async () => root.render(<Harness value={longCopySource} version={1} active />))
+  await act(
+    async () =>
+      new Promise<void>((resolve) =>
+        terminal.write("\x1bc" + longCopySource.replaceAll("\n", "\r\n"), resolve),
+      ),
+  )
+  await act(async () => {
+    if (boundary === "opening") terminal.scrollToTop()
+    else terminal.scrollToBottom()
+    moveToRow(4)
+    await new Promise((resolve) => setTimeout(resolve, 270))
+  })
+  const copy = container.querySelector<HTMLButtonElement>(".terminal-visible-block-copy")!
+  expect(copy?.getAttribute("aria-label")).toBe("Copy whole block from answer")
+  expect(writeText).not.toHaveBeenCalled()
+  return copy
+}
+
+it.each(["opening", "closing"] as const)(
+  "copies the whole saved block on explicit activation of a visible %s fragment",
+  async (boundary) => {
+    const copy = await hoverLongBlock(boundary)
+    const viewport = terminal.buffer.active.viewportY
+    if (boundary === "opening") {
+      // The opening is now beneath the top-right controls; the button must use
+      // a verified blank body row rather than cover the toolbar or the text.
+      expect(copy.getBoundingClientRect().top).toBeGreaterThanOrEqual(30)
+    }
+    await act(async () => copy.click())
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(longCopyBody)
+    expect(terminal.buffer.active.viewportY).toBe(viewport)
+    expect(terminalInput).toEqual([])
+  },
+)
+
+it("invalidates an exposed partial-source copy on a new source snapshot or terminal redraw", async () => {
+  let copy = await hoverLongBlock("opening")
+  act(() => copy.focus())
+  await act(async () => root.render(<Harness value={longCopySource} version={2} active />))
+  expect(container.querySelector(".terminal-visible-block-copy")).toBeNull()
+  expect(document.activeElement).toBe(container.querySelector("#fallback-group"))
+  await act(async () => {
+    moveToRow(4)
+    await new Promise((resolve) => setTimeout(resolve, 270))
+  })
+  copy = container.querySelector<HTMLButtonElement>(".terminal-visible-block-copy")!
+  expect(copy).not.toBeNull()
+  await act(async () => new Promise<void>((resolve) => terminal.write("\r\nnew output", resolve)))
+  expect(container.querySelector(".terminal-visible-block-copy")).toBeNull()
+  await act(async () => copy.click())
+  expect(writeText).not.toHaveBeenCalled()
+  expect(terminalInput).toEqual([])
+})
