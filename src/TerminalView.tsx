@@ -3,6 +3,7 @@ import { guardTerminalSelection, trackTerminalReadingDrag } from "./terminalSele
 import { terminalTrace, type ScrollSample } from "./terminalTrace"
 import { TerminalTraceButton } from "./TerminalTraceButton"
 import { terminalMotion } from "./terminalMotion"
+import { VisibleTerminalBlockCopy } from "./VisibleTerminalBlockCopy"
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event"
 import type { UnlistenFn } from "@tauri-apps/api/event"
@@ -107,7 +108,7 @@ function canFocusTerminal(explicitlyRequested = false): boolean {
     !document.activeElement?.closest(".terminal-buffer-find") &&
     (explicitlyRequested ||
       !document.activeElement?.closest(
-        ".terminal-meta, .terminal-previous-tab, .terminal-output-mark, .terminal-tab-picker-trigger",
+        ".terminal-meta, .terminal-previous-tab, .terminal-output-mark, .terminal-tab-picker-trigger, .terminal-visible-block-copy",
       ))
   )
 }
@@ -158,6 +159,10 @@ export function TerminalView({
   const [linkMenu, setLinkMenu] = useState<{ uri: string; left: number; top: number } | null>(null)
   const selectAllArmedRef = useRef(false)
   const terminalRef = useRef<Terminal | null>(null)
+  const [visibleTerminal, setVisibleTerminal] = useState<Terminal | null>(null)
+  const invalidateVisibleCopy = useRef<(() => void) | null>(null)
+  const visibleCopySettled = useRef<(() => boolean) | null>(null)
+  const terminalOutputControls = useRef<HTMLDivElement>(null)
   const fitRef = useRef<(() => void) | null>(null)
   const cancelReadingRecoveryRef = useRef<(() => void) | null>(null)
   const jumpToBottomRef = useRef<((focus: boolean) => void) | null>(null)
@@ -362,6 +367,7 @@ export function TerminalView({
     }
     markDomFallback()
     terminalRef.current = terminal
+    setVisibleTerminal(terminal)
     let searchAddon: SearchAddon | null = null
     let findCacheDirty = false
     let searchSelection: ReturnType<Terminal["getSelectionPosition"]>
@@ -1007,7 +1013,9 @@ export function TerminalView({
       }
       syncScrollPosition()
     }
+    const invalidateBlockCopy = () => invalidateVisibleCopy.current?.()
     const writeOutput = (output: string | Uint8Array, onParsed?: () => void) => {
+      invalidateBlockCopy()
       trace.record(
         "writes",
         followingOutput,
@@ -1040,6 +1048,8 @@ export function TerminalView({
     )
     let deferredOutput: PtyOutputEvent[] = []
     let outputReady = false
+    visibleCopySettled.current = () =>
+      !disposed && outputReady && pendingWrites === 0 && !outputBatcher.hasBufferedOutput()
     registerOutputReader?.(tab.id, (needle, locale) =>
       !disposed && outputReady && pendingWrites === 0 && !outputBatcher.hasBufferedOutput()
         ? findTerminalOutputRow(terminal.buffer.active, terminal.cols, needle, locale)
@@ -1067,6 +1077,7 @@ export function TerminalView({
         reportOutputGap(decision.expectedSeq, decision.receivedSeq)
       }
       if (!decision.accept || !event.data) return
+      invalidateBlockCopy()
       const bytes = decodeBase64(event.data)
       const immediate =
         replies > 0 &&
@@ -1357,6 +1368,8 @@ export function TerminalView({
       outputMarkActions.current = null
       discardOutputMark()
       stopListening()
+      invalidateBlockCopy()
+      visibleCopySettled.current = null
       terminalRef.current = null
       disposeMotion()
       terminal.dispose()
@@ -1436,11 +1449,46 @@ export function TerminalView({
       }}
     >
       <div className="terminal-host" ref={containerRef} />
+      <VisibleTerminalBlockCopy
+        terminal={visibleTerminal}
+        host={containerRef}
+        enabled={
+          active &&
+          !monitoring &&
+          tab.kind === "agent" &&
+          tab.status === "running" &&
+          tab.activity === "idle" &&
+          !tab.switching &&
+          !findOpen &&
+          !selectionReply &&
+          !linkPreview &&
+          !linkMenu
+        }
+        lang={language}
+        onError={onError}
+        invalidateRef={invalidateVisibleCopy}
+        settledRef={visibleCopySettled}
+        focusFallback={terminalOutputControls}
+        focusAllowed={
+          active &&
+          !monitoring &&
+          tab.kind === "agent" &&
+          tab.status === "running" &&
+          !tab.switching
+        }
+      />
       <span className="sr-only" id={focusEscapeHelpId}>
         {t(language, "terminalFocusEscapeHelp")}
       </span>
       {active && (
-        <div className="terminal-output-mark" onMouseDown={(event) => event.stopPropagation()}>
+        <div
+          className="terminal-output-mark"
+          ref={terminalOutputControls}
+          role="group"
+          aria-label={t(language, "terminalOutputControls")}
+          tabIndex={-1}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
           <button
             aria-label={t(language, "terminalMarkVisibleTop")}
             aria-disabled={!outputMarkReady || outputMarkState === "fullscreen"}

@@ -13,6 +13,8 @@ import { SavedAnswerOutcome } from "./SavedAnswerOutcome"
 import { errorMessage, openContentLink, readSessionAnswers } from "./api"
 import { ContentActionMenu } from "./ContentActionMenu"
 import { CopyButton } from "./CopyButton"
+import { CollapsedAnswerCopy } from "./CollapsedAnswerCopy"
+import { savedBlockSource, useTerminalBlockSource } from "./TerminalBlockCopyScope"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import { MarkdownContent, markdownContent } from "./MarkdownContent"
@@ -31,6 +33,8 @@ interface CompletedAnswersProps {
 
 interface AnswersState {
   transcript: SessionTranscript
+  readGeneration: number
+  readVersion: number
   selectedId: string | undefined
   collapsed: boolean
   contentRequested: boolean
@@ -69,6 +73,8 @@ export function CompletedAnswers({
           const newAnswer = latestId !== current?.transcript.entries.at(-1)?.id
           return {
             transcript,
+            readGeneration: (current?.readGeneration ?? 0) + 1,
+            readVersion: version,
             selectedId:
               !newAnswer && transcript.entries.some((entry) => entry.id === current?.selectedId)
                 ? current?.selectedId
@@ -96,6 +102,27 @@ export function CompletedAnswers({
     () => (answers?.contentRequested ? markdownContent(source) : null),
     [source, answers?.contentRequested],
   )
+  const blockSource = useTerminalBlockSource()
+  useLayoutEffect(() => {
+    if (!blockSource || !active || busy || error || !entry || answers?.readVersion !== version)
+      return
+    const snapshot = savedBlockSource(source, content)
+    blockSource.set(snapshot)
+    return () => {
+      if (blockSource.get() === snapshot) blockSource.set(null)
+    }
+  }, [
+    blockSource,
+    active,
+    busy,
+    error,
+    entry,
+    source,
+    content,
+    version,
+    answers?.readVersion,
+    answers?.readGeneration,
+  ])
   const collapsed = answers?.collapsed ?? true
   const canFill = active && expandFill && !busy
   const inFullPane = canFill && !collapsed && answers?.fullPaneRequested === true
@@ -254,6 +281,15 @@ export function CompletedAnswers({
                 </button>
               )}
             </nav>
+            {active && collapsed && !error && (
+              <CollapsedAnswerCopy
+                key={JSON.stringify([sessionPath, entry.id, answers?.readGeneration, lang])}
+                source={source}
+                content={content}
+                lang={lang}
+                onError={onError}
+              />
+            )}
             {!collapsed && content && (
               <>
                 <CopyButton
