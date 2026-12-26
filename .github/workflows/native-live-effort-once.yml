@@ -1,0 +1,132 @@
+# PRIVATE TEMPLATE – never activate until final source and independent witness review.
+name: One-shot official OMP live effort
+on:
+  push:
+    branches: [dot/proof-live-effort-native-h5-once]
+    paths: ['.github/workflows/native-live-effort-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-live-effort-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-live-effort-native-h5-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '6f5220c8e13e5cbf0059417c350d8bb72bb5079b' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      SOURCE_SHA: '6f5220c8e13e5cbf0059417c350d8bb72bb5079b'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact reviewed parent and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = a3df1366c82421c611a12472688a9bb536875365
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/effort-cpr-trace.mjs' $'A\t.github/scripts/native-smoke/effort-host.mjs' $'A\t.github/scripts/native-smoke/effort-native.mjs' $'A\t.github/scripts/native-smoke/effort-observer.ts' $'A\t.github/scripts/native-smoke/effort-receipt.mjs' $'A\t.github/scripts/native-smoke/known-folder-probe.cs' $'A\t.github/workflows/native-live-effort-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          d92f82c7367ac0a8b9348788c906109b5e51b9bedfbad55df9b2a520bdffb77d  .github/scripts/native-smoke/effort-cpr-trace.mjs
+          ec0451507e60d819ffaf43358ee539e44bd6aec135ece30b911a4998bfa5de28  .github/scripts/native-smoke/effort-host.mjs
+          d74303b0c0f14adfa56e3b07940c3377ce115281ffb47ef2903ce71865dba47b  .github/scripts/native-smoke/effort-native.mjs
+          e0c635c965415e49bb074ade800cd19c14cebe9186a7c84176af523e5b5fe4fa  .github/scripts/native-smoke/effort-observer.ts
+          84b4ed2e4346ac7afc960b811771094aa3e89b67996c7b527f59931acb168588  .github/scripts/native-smoke/effort-receipt.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/known-folder-probe.cs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/620/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = a3df1366c82421c611a12472688a9bb536875365
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Fetch digest-pinned official standalone OMP 19.8.14
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          case "$RUNNER_OS" in
+            Linux) name=omp-linux-x64; dest=omp; sha=91383cac9bee60ff5c4c8434a4121766828c4b1e2639c5ef4e0a85637c6a725a; size=388647440 ;;
+            Windows) name=omp-windows-x64.exe; dest=omp.exe; sha=39960c219654fc6f524d97d54120c58e21710af6ce16b7c6066ef4edb5fa8872; size=388811008 ;;
+            *) exit 1 ;;
+          esac
+          test ! -e "$dest"
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 "https://github.com/can1357/oh-my-pi/releases/download/v19.8.14/$name" -o "$dest"
+          printf '%s  %s\n' "$sha" "$dest" | sha256sum -c -
+          test "$(wc -c < "$dest" | tr -d '[:space:]')" = "$size"
+          chmod +x "$dest"
+      - name: Exercise actual Desktop and official offline OMP
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/effort-native.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/effort-native.mjs
+            '
+          fi
+      - name: Validate exact native results and artifact set
+        shell: bash
+        timeout-minutes: 1
+        run: node .github/scripts/native-smoke/effort-receipt.mjs
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: live-effort-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/effort-result.json
+            ${{ runner.temp }}/native-evidence/fresh.png
+            ${{ runner.temp }}/native-evidence/resumed.png
+            ${{ runner.temp }}/native-evidence/handoff.png
+            ${{ runner.temp }}/native-evidence/unsupported.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
