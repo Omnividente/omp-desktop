@@ -13,12 +13,14 @@ import * as nativeWindow from "@tauri-apps/api/window"
 import { installClientUpdate } from "./clientUpdater"
 import { t } from "./i18n"
 import { clearSavedWorkTabs, readSavedWorkTabs, saveWorkTabs } from "./savedWorkTabs"
+import { mutateNamedWorkSets, NAMED_WORK_SETS_KEY } from "./namedWorkSets"
 import type { useProjectFolderDrop } from "./useProjectFolderDrop"
 import type {
   BootstrapPayload,
   DesktopUpdateStatus,
   ResourceHealthSnapshot,
   SessionTranscript,
+  SessionSummary,
   SettingsSavePayload,
   ImportBatchPayload,
   ImportSessionRequest,
@@ -4480,9 +4482,13 @@ describe("App lifecycle serialization", () => {
 
     beforeEach(() => {
       clearSavedWorkTabs()
+      localStorage.removeItem(NAMED_WORK_SETS_KEY)
       vi.mocked(api.captureSavedWorkTabStamps).mockResolvedValue([alphaStamp, betaStamp])
     })
-    afterEach(() => clearSavedWorkTabs())
+    afterEach(() => {
+      clearSavedWorkTabs()
+      localStorage.removeItem(NAMED_WORK_SETS_KEY)
+    })
 
     it("saves exact history links across projects and opens only the row picked after remount", async () => {
       const projects = workspacePayload("Alpha", "Beta")
@@ -4557,6 +4563,67 @@ describe("App lifecycle serialization", () => {
         { id: beta.id, cwd: beta.cwd, createdAt: beta.createdAt, fileStamp: betaStamp },
       )
       expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+    })
+
+    it("selects a named work set after restart and resumes only its exact saved generation", async () => {
+      const projects = workspacePayload("Alpha", "Beta")
+      for (const session of projects.sessions) session.id = "same-id"
+      const [alpha, beta] = projects.sessions
+      vi.mocked(api.bootstrap).mockResolvedValue(projects)
+      const identity = (session: SessionSummary, fileStamp: string) => {
+        const { id, filePath, cwd, createdAt } = session
+        return { id, filePath, cwd, createdAt, fileStamp }
+      }
+      expect(saveWorkTabs([identity(alpha, alphaStamp)])).toBe("saved")
+      const legacy = localStorage.getItem("omp-desktop:saved-work-tabs-v2")
+      expect(
+        mutateNamedWorkSets(null, {
+          kind: "create",
+          name: "Alpha work",
+          tabs: [identity(alpha, alphaStamp)],
+        }).status,
+      ).toBe("saved")
+      expect(
+        mutateNamedWorkSets(localStorage.getItem(NAMED_WORK_SETS_KEY), {
+          kind: "create",
+          name: "Beta work",
+          tabs: [identity(beta, betaStamp)],
+        }).status,
+      ).toBe("saved")
+      const snapshot = localStorage.getItem(NAMED_WORK_SETS_KEY)
+      await act(async () => root.render(<App />))
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(rows()).toHaveLength(1)
+      expect(rows()[0].textContent).toContain(alpha.cwd)
+      const select = element<HTMLSelectElement>(`${panel} .named-work-sets-select`)
+      await act(async () => {
+        select.value = "2"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(rows()).toHaveLength(1)
+      expect(rows()[0].textContent).toContain(beta.cwd)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({
+        ...started,
+        terminalId: "returned-beta-set",
+        cwd: beta.cwd,
+      })
+      await act(async () => rows()[0].click())
+      expect(api.startTerminal).toHaveBeenCalledExactlyOnceWith(
+        beta.cwd,
+        beta.filePath,
+        120,
+        36,
+        null,
+        false,
+        null,
+        undefined,
+        { id: beta.id, cwd: beta.cwd, createdAt: beta.createdAt, fileStamp: betaStamp },
+      )
+      expect(invokeMock.mock.calls.some(([command]) => command === "write_terminal")).toBe(false)
+      expect(api.captureSavedWorkTabStamps).not.toHaveBeenCalled()
+      expect(localStorage.getItem("omp-desktop:saved-work-tabs-v2")).toBe(legacy)
+      expect(localStorage.getItem(NAMED_WORK_SETS_KEY)).toBe(snapshot)
     })
 
     it.each(["ordinary", "title whitespace", "folder whitespace", "path whitespace"] as const)(
