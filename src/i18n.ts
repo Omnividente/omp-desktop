@@ -666,6 +666,7 @@ export const UI_TEXT = {
     launching: "Запускаем…",
     editFixedTitle: "Изменить фиксированное название",
     pinSessionTitle: "Зафиксировать текущее название",
+    tabTitlePinUnavailable: "Не удалось подтвердить, какой файл истории привязан к этой вкладке",
     unpinSessionTitle: "Вернуть автоматическое название",
     deleteSession: "Удалить сессию",
     deleteSessionConfirm:
@@ -2250,6 +2251,7 @@ export const UI_TEXT = {
     launching: "Launching…",
     editFixedTitle: "Edit fixed title",
     pinSessionTitle: "Pin current title",
+    tabTitlePinUnavailable: "Could not verify which history file belongs to this tab",
     unpinSessionTitle: "Restore automatic title",
     deleteSession: "Delete session",
     deleteSessionConfirm:
@@ -3823,6 +3825,7 @@ export const UI_TEXT = {
     launching: "正在启动…",
     editFixedTitle: "编辑固定标题",
     pinSessionTitle: "固定当前标题",
+    tabTitlePinUnavailable: "无法确认此标签页对应的历史文件",
     unpinSessionTitle: "恢复自动标题",
     deleteSession: "删除会话",
     deleteSessionConfirm: "删除会话“{title}”？其 JSONL 文件及相关产物将被永久删除。",

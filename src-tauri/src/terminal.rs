@@ -759,6 +759,10 @@ impl PreparedSessionDeletion<'_> {
         &self.key
     }
 
+    pub(crate) fn canonical_path(&self) -> &Path {
+        Path::new(&self.canonical)
+    }
+
     pub(crate) fn commit(self) -> Result<crate::session_deletion::DeleteOutcome, String> {
         crate::sessions::delete_session(&self.canonical, &self.root, &self._lease)
     }
@@ -1336,6 +1340,8 @@ struct PtyExitSignal {
 #[serde(rename_all = "camelCase")]
 struct PtySessionEvent {
     terminal_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_identity: Option<SessionTitleSource>,
     tool_approval_scope: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     selector_binding: Option<&'static str>,
@@ -1346,9 +1352,52 @@ struct PtySessionEvent {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PtySessionTitleEvent {
-    terminal_id: String,
-    title: String,
+struct PtySessionTitleEvent<'a> {
+    terminal_id: &'a str,
+    session_path: &'a str,
+    scope: u64,
+    title: &'a str,
+    source_identity: Option<SessionTitleSource>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionTitleSource {
+    file_path: String,
+    #[serde(flatten)]
+    identity: crate::models::SessionTranscriptIdentity,
+}
+
+// Lazily sample at most 16 KiB, from the very descriptor providing this
+// batch, only if a title is emitted. Never obtain a header by reopening a path.
+struct RuntimeTitleInput<'a> {
+    file: &'a mut fs::File,
+    header: std::cell::OnceCell<Option<crate::models::SessionTranscriptIdentity>>,
+}
+
+impl<'a> RuntimeTitleInput<'a> {
+    fn new(file: &'a mut fs::File) -> Self {
+        Self {
+            file,
+            header: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn source(&mut self, path: &str, root: Option<&Path>) -> Option<SessionTitleSource> {
+        let root = root?;
+        let identity = self
+            .header
+            .get_or_init(|| crate::saved_session_artifacts::read_title_identity(self.file).ok())
+            .as_ref()?;
+        if identity.id.is_empty() || identity.cwd.is_empty() || identity.created_at.is_empty() {
+            return None;
+        }
+        let file_path = crate::sessions::watcher_title_catalog_path(self.file, path, root)?;
+        Some(SessionTitleSource {
+            file_path,
+            identity: identity.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -3572,13 +3621,22 @@ fn discover_session(
     })
 }
 
-fn apply_known_session_title_pin(app: &AppHandle, session: &mut crate::models::SessionSummary) {
+fn apply_known_session_title_pin(
+    app: &AppHandle,
+    session: &mut crate::models::SessionSummary,
+) -> Result<(), String> {
     let settings_state = app.state::<SettingsState>();
     let Ok(settings) = settings_snapshot(app, &settings_state) else {
-        return;
+        return Ok(());
     };
-    apply_session_title_pin(session, &settings.session_title_pins);
+    if settings.session_tab_title_pins.is_empty() {
+        apply_session_title_pin(session, &settings, None)?;
+    } else {
+        let root = crate::settings::session_root(app, &settings)?;
+        crate::sessions::apply_runtime_title_pin(session, &settings, &root)?;
+    }
     apply_session_primary_provider_pin(session, &settings.primary_provider_pins);
+    Ok(())
 }
 
 fn apply_handoff_session_titles(
@@ -3592,12 +3650,17 @@ fn apply_handoff_session_titles(
     with_settings_transaction(app, &settings_state, |transaction| {
         let _session_file_guard = lock_session_files(&terminals);
         let root = crate::settings::session_root(app, transaction.candidate())?;
-        let previous_path = validated_session_file(previous_path, &root)?;
+        let previous_literal = previous_path;
+        let previous_path = validated_session_file(previous_literal, &root)?;
         let active_path = validated_session_file(active_path, &root)?;
         if path_key(previous_path.to_string_lossy().as_ref())
             == path_key(active_path.to_string_lossy().as_ref())
         {
-            apply_session_title_pin(active_session, &transaction.candidate().session_title_pins);
+            crate::sessions::apply_runtime_title_pin(
+                active_session,
+                transaction.candidate(),
+                &root,
+            )?;
             apply_session_primary_provider_pin(
                 active_session,
                 &transaction.candidate().primary_provider_pins,
@@ -3607,9 +3670,21 @@ fn apply_handoff_session_titles(
 
         let mut previous_session = parse_session(&previous_path)?
             .ok_or_else(|| format!("В файле нет session header: {}", previous_path.display()))?;
-        apply_session_title_pin(
+        crate::sessions::preserve_transcript_root_alias(
             &mut previous_session,
-            &transaction.candidate().session_title_pins,
+            previous_literal,
+            &root,
+            &previous_path,
+        );
+        let previous_title_path = crate::sessions::apply_runtime_title_pin(
+            &mut previous_session,
+            transaction.candidate(),
+            &root,
+        )?;
+        let active_title_path = crate::sessions::runtime_title_catalog_path(
+            active_session,
+            transaction.candidate(),
+            &root,
         );
         let archive_label = match transaction.candidate().language.as_str() {
             "en" => "archive",
@@ -3621,11 +3696,22 @@ fn apply_handoff_session_titles(
         {
             let candidate = transaction.candidate_mut();
             apply_handoff_title_pins(
-                &previous_path_string,
-                &active_path_string,
+                (
+                    &previous_title_path,
+                    &previous_session.id,
+                    &previous_session.cwd,
+                    &previous_session.created_at,
+                ),
+                (
+                    &active_title_path,
+                    &active_session.id,
+                    &active_session.cwd,
+                    &active_session.created_at,
+                ),
                 &previous_session.title,
-                &mut candidate.session_title_pins,
+                candidate,
                 archive_label,
+                &root,
             )?;
             transfer_session_primary_provider_pin(
                 &previous_path_string,
@@ -3634,9 +3720,11 @@ fn apply_handoff_session_titles(
             );
         }
         let next = transaction.candidate().clone();
+        let mut projected = active_session.clone();
+        crate::sessions::apply_runtime_title_pin(&mut projected, &next, &root)?;
+        apply_session_primary_provider_pin(&mut projected, &next.primary_provider_pins);
         crate::settings::save_settings(app, &next)?;
-        apply_session_title_pin(active_session, &next.session_title_pins);
-        apply_session_primary_provider_pin(active_session, &next.primary_provider_pins);
+        *active_session = projected;
         Ok(())
     })
 }
@@ -3910,16 +3998,27 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
         if let Err(error) =
             apply_handoff_session_titles(app, previous_path, &resume_path, &mut session)
         {
-            apply_known_session_title_pin(app, &mut session);
+            if apply_known_session_title_pin(app, &mut session).is_err() {
+                return false;
+            }
             emit_runtime_error(
                 app,
                 terminal_id,
                 format!("Не удалось сохранить названия handoff-сессий: {error}"),
             );
         }
-    } else {
-        apply_known_session_title_pin(app, &mut session);
+    } else if apply_known_session_title_pin(app, &mut session).is_err() {
+        return false;
     }
+    let title_identity = app
+        .state::<SettingsState>()
+        .committed_snapshot()
+        .and_then(|settings| crate::settings::session_root(app, &settings).ok())
+        .and_then(|root| crate::sessions::discovered_title_alias(&session, &resume_path, &root))
+        .map(|(file_path, identity)| SessionTitleSource {
+            file_path,
+            identity,
+        });
     if let Some(scope) = publish_discovered_session(
         &state,
         terminal_id,
@@ -3931,6 +4030,7 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
             let _ = app.emit(
                 "pty-session",
                 PtySessionEvent {
+                    title_identity,
                     terminal_id: terminal_id.to_owned(),
                     runtime_snapshot_end: session.runtime_snapshot_end,
                     selector_binding: binding,
@@ -4242,6 +4342,7 @@ struct RuntimeRecovery {
 }
 
 impl RuntimeWatchCursor {
+    #[cfg(test)]
     fn at_end(path: &Path, approvals: Option<&mut RuntimeApprovals>) -> Self {
         let Ok(file) = fs::File::open(path) else {
             return Self::default();
@@ -4726,7 +4827,7 @@ fn read_runtime_tail<F>(
     on_line: &mut F,
 ) -> bool
 where
-    F: FnMut(&[u8], u64),
+    F: FnMut(&[u8], u64, &mut RuntimeTitleInput<'_>),
 {
     if length <= cursor.offset {
         return true;
@@ -4768,6 +4869,7 @@ where
             ..
         } = cursor;
         let end = cursor.offset;
+        let mut source = RuntimeTitleInput::new(file);
         feed_runtime_lines(data, line, line_overflow, |runtime_line, remaining| {
             if process_runtime_line(
                 checkpoint,
@@ -4775,11 +4877,14 @@ where
                 recovery_filter,
                 runtime_line,
                 live_approvals.as_deref_mut(),
-                &mut |line| on_line(line, end - remaining as u64),
+                &mut |line| on_line(line, end - remaining as u64, &mut source),
             ) {
                 *checkpoint_from_tail = true;
             }
         });
+        if source.header.get().is_some() && file.seek(SeekFrom::Start(end)).is_err() {
+            return false;
+        }
     }
 
     if !cursor.line_overflow
@@ -4789,15 +4894,19 @@ where
         let mut completed = Vec::with_capacity(cursor.line.capacity());
         std::mem::swap(&mut completed, &mut cursor.line);
         let live_approvals = approvals.filter(|_| cursor.offset > cursor.approval_replayed_through);
+        let mut source = RuntimeTitleInput::new(file);
         if process_runtime_line(
             &mut cursor.checkpoint,
             &mut cursor.watermark,
             recovery_filter,
             &completed,
             live_approvals,
-            &mut |line| on_line(line, cursor.offset),
+            &mut |line| on_line(line, cursor.offset, &mut source),
         ) {
             cursor.checkpoint_from_tail = true;
+        }
+        if source.header.get().is_some() && file.seek(SeekFrom::Start(cursor.offset)).is_err() {
+            return false;
         }
         completed.clear();
         cursor.line = completed;
@@ -4815,7 +4924,7 @@ fn poll_runtime_file<F, R>(
     F: FnMut(&[u8]),
     R: FnMut(),
 {
-    poll_runtime_file_with_approvals(path, cursor, None, on_reset, |line, _| on_line(line));
+    poll_runtime_file_with_approvals(path, cursor, None, on_reset, |line, _, _| on_line(line));
 }
 
 fn poll_runtime_file_with_approvals<F, R>(
@@ -4826,7 +4935,7 @@ fn poll_runtime_file_with_approvals<F, R>(
     mut on_line: F,
 ) -> bool
 where
-    F: FnMut(&[u8], u64),
+    F: FnMut(&[u8], u64, &mut RuntimeTitleInput<'_>),
     R: FnMut(),
 {
     let Ok(mut file) = fs::File::open(path) else {
@@ -4996,6 +5105,49 @@ fn emit_runtime_error(app: &AppHandle, terminal_id: &str, message: String) {
     );
 }
 
+fn current_session_title<'a>(
+    process: &TerminalProcess,
+    terminal_id: &'a str,
+    path: &'a str,
+    output: &SharedTerminalOutput,
+    scope: u64,
+    title: &'a str,
+    source_identity: Option<SessionTitleSource>,
+) -> Option<PtySessionTitleEvent<'a>> {
+    (!process.exited
+        && !process.exit_pending
+        && !process.selection_invalidated
+        && Arc::ptr_eq(&process.output, output)
+        && process.resume_path.as_deref() == Some(path)
+        && process.tool_approval_scope == scope)
+        .then_some(PtySessionTitleEvent {
+            terminal_id,
+            session_path: path,
+            scope,
+            title,
+            source_identity,
+        })
+}
+
+fn emit_session_title(
+    app: &AppHandle,
+    terminal_id: &str,
+    path: &str,
+    output: &SharedTerminalOutput,
+    scope: u64,
+    title: &str,
+    source: Option<SessionTitleSource>,
+) {
+    let state = app.state::<TerminalState>();
+    let processes = lock_processes(&state);
+    // Keep publication inside the same guard as binding changes and exit.
+    if let Some(event) = processes.get(terminal_id).and_then(|process| {
+        current_session_title(process, terminal_id, path, output, scope, title, source)
+    }) {
+        let _ = app.emit("pty-session-title", event);
+    }
+}
+
 fn emit_tool_approval_status(
     app: &AppHandle,
     terminal_id: &str,
@@ -5073,6 +5225,11 @@ fn spawn_runtime_watcher(
                 process.launched_at
             };
             let path = PathBuf::from(&session_path);
+            let title_root = app
+                .state::<SettingsState>()
+                .committed_snapshot()
+                .and_then(|settings| crate::settings::session_root(&app, &settings).ok());
+            let mut initial_title_file = None;
             let mut approvals = RuntimeApprovals::new(launched_at);
             let mut cursor =
                 if fresh_binding {
@@ -5082,6 +5239,7 @@ fn spawn_runtime_watcher(
                     let cursor = fs::File::open(&path)
                         .ok()
                         .and_then(|file| {
+                            initial_title_file = file.try_clone().ok();
                             RuntimeWatchCursor::baseline(
                                 file,
                                 Some(&mut approvals),
@@ -5110,10 +5268,17 @@ fn spawn_runtime_watcher(
                     }
                     cursor
                 } else if let Some(baseline) = resume_baseline {
+                    initial_title_file = baseline.0.try_clone().ok();
                     RuntimeWatchCursor::read_baseline(baseline, Some(&mut approvals), None)
                         .unwrap_or_default()
                 } else {
-                    RuntimeWatchCursor::at_end(&path, Some(&mut approvals))
+                    fs::File::open(&path)
+                        .ok()
+                        .and_then(|file| {
+                            initial_title_file = file.try_clone().ok();
+                            RuntimeWatchCursor::baseline(file, Some(&mut approvals), None)
+                        })
+                        .unwrap_or_default()
                 };
             if !cursor.initialized {
                 approvals.invalidate();
@@ -5131,15 +5296,20 @@ fn spawn_runtime_watcher(
             let mut fallback_title_seen = initial_title.is_some() && !generated_title_seen;
             let mut emitted_title = initial_title;
             if let Some(title) = emitted_title.as_ref() {
-                let _ = app.emit(
-                    "pty-session-title",
-                    PtySessionTitleEvent {
-                        terminal_id: terminal_id.clone(),
-                        title: title.clone(),
-                    },
+                emit_session_title(
+                    &app,
+                    &terminal_id,
+                    &session_path,
+                    &output,
+                    scope,
+                    title.as_str(),
+                    initial_title_file.as_mut().and_then(|file| {
+                        RuntimeTitleInput::new(file).source(&session_path, title_root.as_deref())
+                    }),
                 );
             }
 
+            drop(initial_title_file);
             // Offsets are comparable only until the watcher detects a rewrite.
             let generation = std::cell::Cell::new(0_u64);
             loop {
@@ -5166,19 +5336,21 @@ fn spawn_runtime_watcher(
                     &mut cursor,
                     Some(&mut approvals),
                     || generation.set(generation.get().saturating_add(1)),
-                    |runtime_line, through| {
+                    |runtime_line, through, input| {
                         if let Some(title) = session_title_for_emit(
                             &mut generated_title_seen,
                             &mut fallback_title_seen,
                             runtime_line,
                         ) {
                             if emitted_title.as_deref() != Some(title.as_str()) {
-                                let _ = app.emit(
-                                    "pty-session-title",
-                                    PtySessionTitleEvent {
-                                        terminal_id: terminal_id.clone(),
-                                        title: title.clone(),
-                                    },
+                                emit_session_title(
+                                    &app,
+                                    &terminal_id,
+                                    &session_path,
+                                    &output,
+                                    scope,
+                                    title.as_str(),
+                                    input.source(&session_path, title_root.as_deref()),
                                 );
                             }
                             emitted_title = Some(title);
@@ -6732,6 +6904,96 @@ fn strip_ansi_bytes(input: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn tab_title_source_uses_the_open_journal_even_after_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let root =
+            crate::sessions::normalize_windows_verbatim_path(dir.path().canonicalize().unwrap());
+        let path = root.join("session.jsonl");
+        let name = path.to_str().unwrap();
+        let write = |created: &str| {
+            let header =
+                serde_json::json!({"type":"session","id":"same","cwd":root,"timestamp":created});
+            fs::write(&path, format!("{header}\n")).unwrap();
+        };
+        write("A");
+        let mut old = fs::File::open(&path).unwrap();
+        assert_eq!(
+            super::RuntimeTitleInput::new(&mut old)
+                .source(name, Some(&root))
+                .unwrap()
+                .identity
+                .created_at,
+            "A"
+        );
+        let mut cursor = RuntimeWatchCursor::at_end(&path, None);
+        fs::rename(&path, root.join("old.jsonl")).unwrap();
+        write("C");
+        assert!(super::RuntimeTitleInput::new(&mut old)
+            .source(name, Some(&root))
+            .is_none());
+        let mut titles = Vec::new();
+        let mut poll = |cursor: &mut RuntimeWatchCursor| {
+            assert!(super::poll_runtime_file_with_approvals(
+                &path,
+                cursor,
+                None,
+                || {},
+                |line, _, input| {
+                    if let Some(title) = session_title_from_line(line) {
+                        let source = input.source(name, Some(&root)).unwrap();
+                        titles.push((title, source.identity.created_at, source.file_path));
+                    }
+                }
+            ));
+        };
+        poll(&mut cursor);
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{{\"type\":\"title_change\",\"title\":\"first\"}}").unwrap();
+        writeln!(
+            file,
+            "{{\"type\":\"custom\",\"padding\":\"{}\"}}",
+            "x".repeat(9000)
+        )
+        .unwrap();
+        write!(file, "{{\"type\":\"title_change\",\"title\":\"last\"}}").unwrap(); // complete JSON, no final newline.
+        poll(&mut cursor);
+        assert_eq!(
+            titles,
+            vec![
+                ("first".into(), "C".into(), name.into()),
+                ("last".into(), "C".into(), name.into())
+            ]
+        );
+    }
+
+    #[test]
+    fn tab_title_event_is_bound_to_the_literal_watcher_and_live_generation() {
+        let mut process = terminal_process(Some("literal/A".into()), None);
+        let output = process.output.clone();
+        let other_output = terminal_process(None, None).output;
+        process.tool_approval_scope = 10;
+        let probe = |p: &TerminalProcess, path, out, scope| {
+            super::current_session_title(p, "terminal-1", path, out, scope, "title", None)
+                .map(|event| serde_json::to_value(event).unwrap())
+        };
+        assert_eq!(
+            probe(&process, "literal/A", &output, 10),
+            Some(serde_json::json!({
+                "terminalId":"terminal-1", "sessionPath":"literal/A", "scope":10, "title":"title","sourceIdentity":null
+            }))
+        );
+        assert!(probe(&process, "literal/a", &output, 10).is_none());
+        assert!(probe(&process, "literal/A", &other_output, 10).is_none());
+        process.selection_invalidated = true;
+        assert!(probe(&process, "literal/A", &output, 10).is_none());
+        process.selection_invalidated = false;
+        process.tool_approval_scope = 12; // A → B → A, identical path but a different watcher.
+        assert!(probe(&process, "literal/A", &output, 10).is_none());
+        process.exit_pending = true;
+        assert!(probe(&process, "literal/A", &output, 12).is_none());
+    }
+
+    #[test]
     fn import_update_refuses_live_local_and_independent_owners_then_succeeds_after_close() {
         use crate::models::{ImportItemStatus, ImportMode, ImportSessionRequest};
         let nonce = SystemTime::now()
@@ -7272,6 +7534,7 @@ mod tests {
             *session_lease,
             |scope| {
                 events.push(PtySessionEvent {
+                    title_identity: None,
                     terminal_id: "terminal-1".to_owned(),
                     tool_approval_scope: scope,
                     selector_binding: None,
@@ -7459,6 +7722,7 @@ mod tests {
                     assert!(error.starts_with("[session_lease_active]"));
                 }
                 events.push(PtySessionEvent {
+                    title_identity: None,
                     terminal_id: "terminal-1".to_owned(),
                     tool_approval_scope: scope,
                     selector_binding: None,
@@ -7730,7 +7994,13 @@ mod tests {
         let mut tracker = super::RuntimeApprovals::new(launch);
         let mut cursor = RuntimeWatchCursor::default();
         let poll = |cursor: &mut RuntimeWatchCursor, tracker: &mut super::RuntimeApprovals| {
-            super::poll_runtime_file_with_approvals(&path, cursor, Some(tracker), || {}, |_, _| {})
+            super::poll_runtime_file_with_approvals(
+                &path,
+                cursor,
+                Some(tracker),
+                || {},
+                |_, _, _| {},
+            )
         };
         assert!(!poll(&mut cursor, &mut tracker));
         let activation = r#"{"type":"custom","customType":"session_activation","timestamp":"2026-11-30T16:06:42.335Z"}
@@ -10457,7 +10727,7 @@ mod tests {
             &mut cursor,
             filter.as_ref(),
             None,
-            &mut |line, _| {
+            &mut |line, _, _| {
                 let value = serde_json::from_slice::<serde_json::Value>(line)
                     .expect("recovered line should stay valid JSON");
                 ids.push(

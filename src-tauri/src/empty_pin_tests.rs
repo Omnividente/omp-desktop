@@ -32,7 +32,7 @@ fn fixture(count: usize) -> (Fixture, Vec<SessionSummary>) {
 }
 
 fn apply_pins(session: &mut SessionSummary, settings: &AppSettings) {
-    apply_session_title_pin(session, &settings.session_title_pins);
+    apply_session_title_pin(session, settings, None).unwrap();
     apply_session_primary_provider_pin(session, &settings.primary_provider_pins);
 }
 
@@ -118,7 +118,15 @@ fn nonempty_pins_still_resolve_again_after_file_removal() {
     assert_ne!(canonical, lexical);
     let titles = BTreeMap::from([(canonical.clone(), "Pinned".to_owned())]);
     let providers = BTreeSet::from([canonical]);
-    apply_session_title_pin(&mut session, &titles);
+    apply_session_title_pin(
+        &mut session,
+        &AppSettings {
+            session_title_pins: titles,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
     fs::remove_file(&session.file_path).unwrap();
     apply_session_primary_provider_pin(&mut session, &providers);
     assert_eq!(session.pinned_title.as_deref(), Some("Pinned"));
@@ -194,7 +202,7 @@ fn bootstrap_resolves_title_and_provider_separately_after_delete() {
     settings.primary_provider_pins.insert(canonical);
     let mut key = bootstrap_pin_key();
     let mut calls = 0;
-    apply_bootstrap_pins(&mut sessions, &settings, |path| {
+    apply_bootstrap_pins(&mut sessions, &settings, Path::new(""), |path| {
         calls += 1;
         let result = key(path);
         if calls == 1 {
@@ -206,7 +214,7 @@ fn bootstrap_resolves_title_and_provider_separately_after_delete() {
     assert_eq!(sessions[0].pinned_title.as_deref(), Some("Pinned"));
     assert!(!sessions[0].primary_provider_pinned);
     settings.primary_provider_pins.insert(lexical);
-    apply_bootstrap_pins(&mut sessions, &settings, bootstrap_pin_key());
+    apply_bootstrap_pins(&mut sessions, &settings, Path::new(""), bootstrap_pin_key());
     assert!(sessions[0].primary_provider_pinned);
     assert_eq!(sessions[0].pinned_title, None);
 }
@@ -243,7 +251,12 @@ mod linux_bootstrap {
             || panic!("unexpected status read"),
             |_| panic!("unexpected probe"),
         );
-        apply_bootstrap_pins(&mut sessions, &AppSettings::default(), &mut key);
+        apply_bootstrap_pins(
+            &mut sessions,
+            &AppSettings::default(),
+            Path::new(""),
+            &mut key,
+        );
         assert!(sessions[0].pinned_title.is_none());
         assert!(!sessions[0].primary_provider_pinned);
         for path in [
@@ -288,12 +301,12 @@ mod linux_bootstrap {
                 true
             },
         );
-        apply_bootstrap_pins(&mut sessions, &settings, &mut key);
+        apply_bootstrap_pins(&mut sessions, &settings, Path::new(""), &mut key);
         assert_eq!((checks.get(), probes.get()), (1, 2));
         assert_eq!(sessions[0].title, "Pinned");
         assert!(sessions[0].primary_provider_pinned);
         settings.session_title_pins.clear();
-        apply_bootstrap_pins(&mut sessions, &settings, &mut key);
+        apply_bootstrap_pins(&mut sessions, &settings, Path::new(""), &mut key);
         assert_eq!((checks.get(), probes.get()), (1, 3));
         assert_eq!(sessions[0].pinned_title, None);
         assert!(sessions[0].primary_provider_pinned);
@@ -325,7 +338,7 @@ mod linux_bootstrap {
         settings.primary_provider_pins.insert(canonical.clone());
         let mut key = bootstrap_pin_key();
         let mut first = true;
-        apply_bootstrap_pins(&mut sessions, &settings, |path| {
+        apply_bootstrap_pins(&mut sessions, &settings, Path::new(""), |path| {
             let result = key(path);
             if first {
                 first = false;
@@ -338,7 +351,7 @@ mod linux_bootstrap {
         assert!(sessions[0].primary_provider_pinned);
 
         settings.primary_provider_pins = BTreeSet::from([lexical.clone()]);
-        apply_bootstrap_pins(&mut sessions, &settings, bootstrap_pin_key());
+        apply_bootstrap_pins(&mut sessions, &settings, Path::new(""), bootstrap_pin_key());
         assert_eq!(sessions[0].title, "Target");
         assert!(sessions[0].primary_provider_pinned);
 
@@ -357,7 +370,7 @@ mod linux_bootstrap {
             assert_eq!(attempts.get(), usize::from(allowed));
         }
         fs::rename(target, root.join("unreachable")).unwrap();
-        apply_bootstrap_pins(&mut sessions, &settings, bootstrap_pin_key());
+        apply_bootstrap_pins(&mut sessions, &settings, Path::new(""), bootstrap_pin_key());
         assert_eq!(sessions[0].title, "Original");
         assert!(sessions[0].primary_provider_pinned);
     }

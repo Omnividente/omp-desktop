@@ -64,6 +64,33 @@ pub(crate) fn exact_header(
     session: &mut std::fs::File,
     request: &SavedArtifactSessionRequest,
 ) -> std::io::Result<()> {
+    with_header(session, |header| {
+        if header.id != request.id
+            || header.cwd != request.cwd
+            || header.timestamp != request.created_at
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn read_title_identity(
+    session: &mut std::fs::File,
+) -> std::io::Result<crate::models::SessionTranscriptIdentity> {
+    with_header(session, |header| {
+        Ok(crate::models::SessionTranscriptIdentity {
+            id: header.id.into_owned(),
+            cwd: header.cwd.into_owned(),
+            created_at: header.timestamp.into_owned(),
+        })
+    })
+}
+
+fn with_header<T>(
+    session: &mut std::fs::File,
+    read: impl FnOnce(Header<'_>) -> std::io::Result<T>,
+) -> std::io::Result<T> {
     use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
     session.seek(SeekFrom::Start(0))?;
     let mut reader = BufReader::new(session.take(MAX_HEADER_BYTES));
@@ -98,14 +125,10 @@ pub(crate) fn exact_header(
         return Err(unavailable());
     }
     let header: Header<'_> = serde_json::from_slice(&line).map_err(|_| unavailable())?;
-    if header.kind != "session"
-        || header.id != request.id
-        || header.cwd != request.cwd
-        || header.timestamp != request.created_at
-    {
+    if header.kind != "session" {
         return Err(unavailable());
     }
-    Ok(())
+    read(header)
 }
 
 pub(crate) fn with_saved_artifacts<T>(

@@ -719,6 +719,53 @@ describe("successful tab cleanup eligibility", () => {
 })
 
 describe("refreshTabLabels", () => {
+  it.each(["windows", "linux"])("keeps the bound tab's own label and pin (%s)", (platform) => {
+    const a = { ...session, title: "Confirmed", pinnedTitle: "Confirmed" }
+    const b = {
+      ...a,
+      filePath: a.filePath + ".backup.jsonl",
+      title: "Other pin",
+      pinnedTitle: "Other pin",
+    }
+    const tab = terminalTab({
+      sessionId: a.id,
+      sessionPath: a.filePath,
+      cwd: a.cwd,
+      savedSessionIdentity: a,
+      label: a.title,
+      pinnedTitle: a.pinnedTitle,
+      workingLabel: "local",
+      status: "exited",
+    })
+    for (const rows of [
+      [b],
+      [b, { ...a, createdAt: "replaced" }],
+      [{ ...a, id: "another" }],
+      [b, a, { ...a }],
+    ]) {
+      expect(refreshTabLabels([tab], rows, platform)[0]).toBe(tab)
+    }
+    const updated = { ...a, title: "Current", pinnedTitle: null }
+    for (const rows of [
+      [b, updated],
+      [updated, b],
+    ]) {
+      expect(refreshTabLabels([tab], rows, platform)[0]).toEqual({
+        ...tab,
+        label: "Current",
+        pinnedTitle: null,
+      })
+      for (const changed of [
+        { sessionId: "another" },
+        { sessionPath: b.filePath },
+        { cwd: "/different" },
+      ]) {
+        const inconsistent = { ...tab, ...changed }
+        expect(refreshTabLabels([inconsistent], rows, platform)[0]).toBe(inconsistent)
+      }
+    }
+  })
+
   it.each(["windows", "linux"])(
     "preserves the first match by either key, other tabs and runtime fields (%s)",
     (platform) => {

@@ -83,11 +83,15 @@ struct CachedSessionSummary {
 impl CachedSessionSummary {
     fn for_path(&self, path: &Path, names_stamp: u64) -> ParsedSessionSummary {
         let mut parsed = self.parsed.as_ref().clone();
+        // PathBuf equality can collapse different literal spellings. Never return
+        // another spelling from the cache as the identity of this catalog row.
+        if path.to_str() != Some(parsed.summary.file_path.as_str()) {
+            parsed.summary.file_path = path.to_string_lossy().into_owned();
+        }
         if self.thread_names_stamp != names_stamp {
             // Index changes used to reparse the file, including resolving cwd aliases.
             // Keep that identity refresh outside the cache lock without reading JSONL.
             parsed.summary.project_key = path_key(&parsed.summary.cwd);
-            parsed.summary.file_path = path.to_string_lossy().into_owned();
             let refreshed = Arc::new(parsed.clone());
             let mut cache = session_summary_cache()
                 .lock()
@@ -248,7 +252,12 @@ fn build_bootstrap_with_history_mode(
         sessions.retain(|session| path_key(&session.file_path) != excluded);
         warnings.retain(|warning| path_key(&warning.path) != excluded);
     }
-    apply_bootstrap_pins(&mut sessions, settings, bootstrap_pin_key());
+    warnings.extend(apply_bootstrap_pins(
+        &mut sessions,
+        settings,
+        Path::new(&runtime.session_root),
+        bootstrap_pin_key(),
+    ));
     sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
     let workspaces = build_workspaces(&sessions, settings);
 
@@ -263,15 +272,26 @@ fn build_bootstrap_with_history_mode(
 }
 
 fn apply_bootstrap_pins(
-    sessions: &mut [SessionSummary],
+    sessions: &mut Vec<SessionSummary>,
     settings: &AppSettings,
+    root: &Path,
     mut key: impl FnMut(&str) -> String,
-) {
-    for session in sessions {
-        // The path can be replaced between these two lookups. Never share a key.
-        apply_session_title_pin_with(session, &settings.session_title_pins, &mut key);
+) -> Vec<SessionScanWarning> {
+    let mut warnings = Vec::new();
+    sessions.retain_mut(|session| {
+        if let Err(message) = apply_session_title_pin_with(session, settings, Some(root), &mut key)
+        {
+            warnings.push(SessionScanWarning {
+                path: session.file_path.clone(),
+                message,
+            });
+            return false;
+        }
+        // Never reuse a filesystem key across separate title and provider lookups.
         apply_session_primary_provider_pin_with(session, &settings.primary_provider_pins, &mut key);
-    }
+        true
+    });
+    warnings
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
@@ -366,29 +386,236 @@ pub fn canonical_project_path(path: &str) -> Result<PathBuf, String> {
         })
 }
 
+pub(crate) fn title_key(row: &SessionSummary) -> crate::tab_title_pins::Key<'_> {
+    (&row.file_path, &row.id, &row.cwd, &row.created_at)
+}
+
 pub(crate) fn apply_session_title_pin(
     session: &mut SessionSummary,
-    pins: &BTreeMap<String, String>,
-) {
-    apply_session_title_pin_with(session, pins, path_key);
+    settings: &AppSettings,
+    root: Option<&Path>,
+) -> Result<(), String> {
+    apply_session_title_pin_with(session, settings, root, path_key)
 }
 
 fn apply_session_title_pin_with(
     session: &mut SessionSummary,
-    pins: &BTreeMap<String, String>,
+    settings: &AppSettings,
+    root: Option<&Path>,
     key: impl FnOnce(&str) -> String,
-) {
-    if pins.is_empty() {
-        session.pinned_title = None;
-        return;
-    }
-    session.pinned_title = pins
-        .get(&key(&session.file_path))
-        .or_else(|| pins.get(&lexical_path_key(&session.file_path)))
-        .cloned();
+) -> Result<(), String> {
+    // A cached summary can survive a same-size, same-mtime replacement. Only
+    // scoped matches need a bounded header read; ordinary legacy pins are unchanged.
+    let scoped = settings.session_tab_title_pins.get(title_key(session));
+    session.pinned_title = match scoped {
+        Some(title) => {
+            if !root.is_some_and(|root| confirm_title_key(title_key(session), root)) {
+                // A matched but contradicted identity must not be handed to the
+                // UI as an ordinary unpinned row. Evict only this known stale
+                // parse; the next normal scan will read its replacement.
+                evict_title_summary(session);
+                return Err("Не удалось подтвердить текущий файл истории".into());
+            }
+            title.clone()
+        }
+        None => {
+            let pins = &settings.session_title_pins;
+            if pins.is_empty() {
+                None
+            } else {
+                pins.get(&key(&session.file_path))
+                    .or_else(|| pins.get(&lexical_path_key(&session.file_path)))
+                    .cloned()
+            }
+        }
+    };
     if let Some(title) = session.pinned_title.as_ref() {
         session.title.clone_from(title);
     }
+    Ok(())
+}
+
+fn evict_title_summary(row: &SessionSummary) {
+    let mut cache = session_summary_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let path = Path::new(&row.file_path);
+    if cache.get(path).is_some_and(|entry| {
+        let cached = &entry.parsed.summary;
+        cached.id == row.id && cached.cwd == row.cwd && cached.created_at == row.created_at
+    }) {
+        cache.remove(path);
+    }
+}
+
+// The only alternative spelling allowed is substitution of the configured root
+// itself. A link inside that root or an arbitrary alternate path is not a match.
+fn title_catalog_spelling(requested: &str, validated: &Path, root: &Path) -> Option<String> {
+    if !matches_transcript_path(requested, root, validated) {
+        return None;
+    }
+    let canonical_root = normalize_windows_verbatim_path(root.canonicalize().ok()?);
+    root.join(validated.strip_prefix(canonical_root).ok()?)
+        .to_str()
+        .map(str::to_owned)
+}
+
+pub(crate) fn watcher_title_catalog_path(
+    file: &fs::File,
+    requested: &str,
+    root: &Path,
+) -> Option<String> {
+    let path = validated_session_file(requested, root).ok()?;
+    if !file.metadata().ok()?.is_file() || opened_session_snapshot_path(file).ok()? != path {
+        return None;
+    }
+    title_catalog_spelling(requested, &path, root)
+}
+
+pub(crate) fn discovered_title_alias(
+    row: &SessionSummary,
+    watcher_path: &str,
+    root: &Path,
+) -> Option<(String, SessionTranscriptIdentity)> {
+    // The ordinary path needs no alias evidence or header read. A raw path
+    // owned by a different event is never used to bind this row by ID alone.
+    if row.file_path != watcher_path || Path::new(watcher_path).starts_with(root) {
+        return None;
+    }
+    let path = validated_session_file(watcher_path, root).ok()?;
+    let literal = title_catalog_spelling(watcher_path, &path, root)?;
+    if literal == watcher_path {
+        return None;
+    }
+    let canonical_root = normalize_windows_verbatim_path(root.canonicalize().ok()?);
+    let mut file = open_regular_session_snapshot(&path, &canonical_root).ok()?;
+    let identity = crate::saved_session_artifacts::read_title_identity(&mut file).ok()?;
+    (identity.id == row.id
+        && identity.cwd == row.cwd
+        && identity.created_at == row.created_at
+        && !identity.id.is_empty()
+        && !identity.cwd.is_empty()
+        && !identity.created_at.is_empty()
+        && watcher_title_catalog_path(&file, watcher_path, root).as_ref() == Some(&literal))
+    .then_some((literal, identity))
+}
+
+pub(crate) fn runtime_title_catalog_path(
+    row: &SessionSummary,
+    settings: &AppSettings,
+    root: &Path,
+) -> String {
+    if !settings.session_tab_title_pins.is_empty() {
+        if let Some(path) = validated_session_file(&row.file_path, root)
+            .ok()
+            .and_then(|path| title_catalog_spelling(&row.file_path, &path, root))
+        {
+            return path;
+        }
+    }
+    row.file_path.clone()
+}
+
+pub(crate) fn apply_runtime_title_pin(
+    row: &mut SessionSummary,
+    settings: &AppSettings,
+    root: &Path,
+) -> Result<String, String> {
+    // Restore the PTY's original path after projecting. Other runtime events and
+    // command validation still use the exact spelling owned by that process.
+    let path = runtime_title_catalog_path(row, settings, root);
+    let original = std::mem::replace(&mut row.file_path, path);
+    let result = apply_session_title_pin(row, settings, Some(root));
+    let path = std::mem::replace(&mut row.file_path, original);
+    if result.is_err() && row.file_path != path {
+        evict_title_summary(row);
+    }
+    result.map(|()| path)
+}
+
+fn read_title_identity(
+    requested: &str,
+    path: &Path,
+    session_root: &Path,
+) -> Option<SessionTranscriptIdentity> {
+    let root = normalize_windows_verbatim_path(session_root.canonicalize().ok()?);
+    if !matches_transcript_path(requested, session_root, path) {
+        return None;
+    }
+    let mut file = open_regular_session_snapshot(path, &root).ok()?;
+    crate::saved_session_artifacts::read_title_identity(&mut file).ok()
+}
+
+fn confirm_title_key(key: crate::tab_title_pins::Key<'_>, root: &Path) -> bool {
+    validated_session_file(key.0, root)
+        .ok()
+        .and_then(|path| read_title_identity(key.0, &path, root))
+        .is_some_and(|identity| {
+            identity.id == key.1 && identity.cwd == key.2 && identity.created_at == key.3
+        })
+}
+
+// Build a transaction candidate before the bootstrap/uncached verification;
+// errors never publish this candidate.
+pub(crate) fn stage_title_pin(
+    settings: &mut AppSettings,
+    path: &str,
+    validated: &Path,
+    root: &Path,
+    expected: Option<&SessionTranscriptIdentity>,
+    title: Option<String>,
+) -> Result<(), String> {
+    let key = path_key(&validated.to_string_lossy());
+    if let Some(identity) = expected {
+        let has_legacy = settings.session_title_pins.contains_key(&key)
+            || settings
+                .session_title_pins
+                .contains_key(&lexical_path_key(path));
+        return settings.session_tab_title_pins.set(
+            (path, &identity.id, &identity.cwd, &identity.created_at),
+            title,
+            has_legacy,
+        );
+    }
+    // A catalog action intentionally retains its path-wide semantics. A live
+    // row may carry the physical path while a scoped title uses the configured
+    // root's literal spelling. Supersede that identity, never a different
+    // history's overlay or a spelling reached via an arbitrary alias.
+    let scoped = &mut settings.session_tab_title_pins;
+    let catalog_path = title_catalog_spelling(path, validated, root);
+    if scoped.has_path(path)
+        || catalog_path
+            .as_deref()
+            .is_some_and(|literal| scoped.has_path(literal))
+    {
+        let identity = read_title_identity(path, validated, root)
+            .filter(|_| title_catalog_spelling(path, validated, root) == catalog_path)
+            .ok_or_else(|| "Не удалось подтвердить текущий файл истории".to_owned())?;
+        for literal in std::iter::once(path).chain(catalog_path.as_deref()) {
+            scoped.remove((literal, &identity.id, &identity.cwd, &identity.created_at));
+        }
+    }
+    remove_session_title_pin(&key, &mut settings.session_title_pins);
+    if let Some(title) = title {
+        settings.session_title_pins.insert(key, title);
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_deleted_title_overlays(
+    settings: &mut AppSettings,
+    requested: &str,
+    validated: &Path,
+    root: &Path,
+) -> bool {
+    let removed = settings.session_tab_title_pins.remove_path(requested);
+    // Just the exact requested spelling and its proved catalog root
+    // substitution, not any other spelling resolving to the file.
+    let catalog_removed =
+        title_catalog_spelling(requested, validated, root).is_some_and(|literal| {
+            literal != requested && settings.session_tab_title_pins.remove_path(&literal)
+        });
+    removed || catalog_removed
 }
 
 pub(crate) fn apply_session_primary_provider_pin(
@@ -409,6 +636,47 @@ fn apply_session_primary_provider_pin_with(
     }
     session.primary_provider_pinned = pins.contains(&key(&session.file_path))
         || pins.contains(&lexical_path_key(&session.file_path));
+}
+
+/// Check the exact catalog row and the currently opened header, not just the
+/// cached summary. Called inside the settings transaction after discovery,
+/// immediately before its candidate is saved. The journal itself is not edited.
+pub(crate) fn verify_tab_title_target<'a>(
+    requested: &str,
+    original: &Path,
+    session_root: &Path,
+    expected: &SessionTranscriptIdentity,
+    rows: &'a [SessionSummary],
+) -> Result<&'a SessionSummary, String> {
+    let unavailable = || "Не удалось подтвердить файл истории вкладки".to_owned();
+    let key = lexical_path_key(requested);
+    let mut candidates = rows
+        .iter()
+        .filter(|row| lexical_path_key(&row.file_path) == key);
+    let row = candidates.next().ok_or_else(unavailable)?;
+    if candidates.next().is_some()
+        || row.file_path != requested
+        || row.id != expected.id
+        || row.cwd != expected.cwd
+        || row.created_at != expected.created_at
+        || expected.id.is_empty()
+        || expected.cwd.is_empty()
+        || expected.created_at.is_empty()
+    {
+        return Err(unavailable());
+    }
+    let path = validated_session_file(requested, session_root)?;
+    if path == original
+        && read_title_identity(requested, &path, session_root).is_some_and(|identity| {
+            identity.id == expected.id
+                && identity.cwd == expected.cwd
+                && identity.created_at == expected.created_at
+        })
+    {
+        Ok(row)
+    } else {
+        Err(unavailable())
+    }
 }
 
 pub(crate) fn remove_session_title_pin(path: &str, pins: &mut BTreeMap<String, String>) -> bool {
@@ -2569,7 +2837,7 @@ fn transcript_page_message(value: &Value, row_offset: usize) -> Option<Transcrip
 
 // Keep the scanner's spelling of an aliased root across ordinary and scoped
 // reads, without accepting aliases inside the root or changing the file we open.
-fn preserve_transcript_root_alias(
+pub(crate) fn preserve_transcript_root_alias(
     session: &mut SessionSummary,
     requested: &str,
     session_root: &Path,
@@ -6325,15 +6593,14 @@ fn title_with_suffix(base: &str, suffix: &str) -> String {
     format!("{base}{suffix}")
 }
 
-pub(crate) fn handoff_session_titles(
+fn handoff_session_titles<'a>(
     current_title: &str,
-    title_pins: &BTreeMap<String, String>,
+    title_pins: impl Iterator<Item = &'a String>,
     archive_label: &str,
 ) -> Result<(String, String), String> {
     let active_title = normalize_pinned_title(strip_generated_handoff_suffix(current_title))?;
     let archive_label = clean_title(archive_label)?;
     let occupied = title_pins
-        .values()
         .map(|title| title.trim().to_lowercase())
         .collect::<HashSet<_>>();
 
@@ -6352,18 +6619,39 @@ pub(crate) fn handoff_session_titles(
 }
 
 pub(crate) fn apply_handoff_title_pins(
-    previous_path: &str,
-    active_path: &str,
+    previous: crate::tab_title_pins::Key<'_>,
+    active: crate::tab_title_pins::Key<'_>,
     current_title: &str,
-    title_pins: &mut BTreeMap<String, String>,
+    settings: &mut AppSettings,
     archive_label: &str,
+    root: &Path,
 ) -> Result<(String, String), String> {
-    let (active_title, archive_title) =
-        handoff_session_titles(current_title, title_pins, archive_label)?;
-    remove_session_title_pin(previous_path, title_pins);
-    remove_session_title_pin(active_path, title_pins);
-    title_pins.insert(path_key(previous_path), archive_title.clone());
-    title_pins.insert(path_key(active_path), active_title.clone());
+    let (active_title, archive_title) = handoff_session_titles(
+        current_title,
+        settings
+            .session_title_pins
+            .values()
+            .chain(settings.session_tab_title_pins.titles()),
+        archive_label,
+    )?;
+    if settings.session_tab_title_pins.get(previous).is_some()
+        || settings.session_tab_title_pins.get(active).is_some()
+    {
+        // Never leak a scoped title into a legacy path-wide handoff assignment.
+        if !confirm_title_key(previous, root) || !confirm_title_key(active, root) {
+            return Err("Не удалось подтвердить историю handoff-сессии".into());
+        }
+        let mut next = settings.session_tab_title_pins.clone();
+        next.set(previous, Some(archive_title.clone()), false)?;
+        next.set(active, Some(active_title.clone()), false)?;
+        settings.session_tab_title_pins = next;
+    } else {
+        let pins = &mut settings.session_title_pins;
+        remove_session_title_pin(previous.0, pins);
+        remove_session_title_pin(active.0, pins);
+        pins.insert(path_key(previous.0), archive_title.clone());
+        pins.insert(path_key(active.0), active_title.clone());
+    }
     Ok((active_title, archive_title))
 }
 
@@ -6617,6 +6905,53 @@ mod tests {
                 names.replace(self.0.take());
             });
         }
+    }
+
+    #[test]
+    fn tab_title_pin_verifies_unique_catalog_entry_and_uncached_current_header() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.jsonl");
+        let body = |id: &str, timestamp: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({"type":"session","id":id,"cwd":root.path(),"timestamp":timestamp})
+            )
+        };
+        let original = body("fixture", "2026-07-22T00:00:00Z");
+        fs::write(&path, &original).unwrap();
+        let row = parse_session_with_names(&path, &HashMap::new())
+            .unwrap()
+            .unwrap();
+        let expected = super::SessionTranscriptIdentity {
+            id: row.id.clone(),
+            cwd: row.cwd.clone(),
+            created_at: row.created_at.clone(),
+        };
+        let target = super::validated_session_file(&row.file_path, root.path()).unwrap();
+        let verify = |rows: &[SessionSummary]| {
+            super::verify_tab_title_target(&row.file_path, &target, root.path(), &expected, rows)
+                .map(|_| ())
+        };
+        let one = std::slice::from_ref(&row);
+        assert!(verify(one).is_ok());
+        assert!(verify(&[]).is_err());
+        assert!(verify(&[row.clone(), row.clone()]).is_err());
+        let mut b = row.clone();
+        b.file_path = root.path().join("b.jsonl").to_string_lossy().into_owned();
+        assert!(verify(&[b.clone(), row.clone()]).is_ok());
+        assert!(verify(&[row.clone(), b.clone()]).is_ok());
+        assert!(verify(&[b]).is_err());
+        for changed in [
+            body("changed", &expected.created_at),
+            body("fixture", "2026-07-23T00:00:00Z"),
+        ] {
+            fs::write(&path, changed).unwrap();
+            assert!(verify(one).is_err());
+        }
+        fs::write(&path, format!("{original}not a transcript row\n")).unwrap();
+        assert!(verify(one).is_ok());
+        fs::remove_file(&path).unwrap();
+        assert!(verify(one).is_err());
     }
 
     struct ProjectDialogueFixture(std::path::PathBuf);
@@ -8091,7 +8426,15 @@ mod tests {
             "Fixed project name".to_owned(),
         )]);
 
-        apply_session_title_pin(&mut session, &pins);
+        apply_session_title_pin(
+            &mut session,
+            &crate::models::AppSettings {
+                session_title_pins: pins,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
 
         assert_eq!(session.title, "Fixed project name");
         assert_eq!(session.pinned_title.as_deref(), Some("Fixed project name"));
@@ -8153,19 +8496,21 @@ mod tests {
     fn handoff_titles_keep_active_name_and_number_archives() {
         let mut pins = BTreeMap::new();
         let (active, archive) =
-            handoff_session_titles("Release investigation", &pins, "архив").unwrap();
+            handoff_session_titles("Release investigation", pins.values(), "архив").unwrap();
         assert_eq!(active, "Release investigation");
         assert_eq!(archive, "Release investigation · архив");
 
         pins.insert("first".to_owned(), archive);
         let (active, archive) =
-            handoff_session_titles("Release investigation · handoff", &pins, "архив").unwrap();
+            handoff_session_titles("Release investigation · handoff", pins.values(), "архив")
+                .unwrap();
         assert_eq!(active, "Release investigation");
         assert_eq!(archive, "Release investigation · архив 2");
 
         pins.insert("second".to_owned(), archive);
         let (active, archive) =
-            handoff_session_titles("Release investigation · архив 2", &pins, "архив").unwrap();
+            handoff_session_titles("Release investigation · архив 2", pins.values(), "архив")
+                .unwrap();
         assert_eq!(active, "Release investigation");
         assert_eq!(archive, "Release investigation · архив 3");
     }
@@ -8174,13 +8519,13 @@ mod tests {
     fn chinese_archive_marker_is_stripped_from_generated_title() {
         let mut pins = BTreeMap::new();
         let (active, archive) =
-            handoff_session_titles("Release investigation", &pins, "归档").unwrap();
+            handoff_session_titles("Release investigation", pins.values(), "归档").unwrap();
         assert_eq!(active, "Release investigation");
         assert_eq!(archive, "Release investigation · 归档");
 
         pins.insert("first".to_owned(), archive);
         let (active, archive) =
-            handoff_session_titles("Release investigation · 归档", &pins, "归档").unwrap();
+            handoff_session_titles("Release investigation · 归档", pins.values(), "归档").unwrap();
         assert_eq!(active, "Release investigation");
         assert_eq!(archive, "Release investigation · 归档 2");
     }
@@ -8190,44 +8535,82 @@ mod tests {
         let first = "D:/Sessions/first.jsonl";
         let second = "D:/Sessions/second.jsonl";
         let third = "D:/Sessions/third.jsonl";
-        let mut pins = BTreeMap::from([(
-            r"D:\Sessions\first.jsonl".to_owned(),
-            "Release investigation".to_owned(),
-        )]);
-        apply_handoff_title_pins(first, second, "Release investigation", &mut pins, "архив")
-            .unwrap();
+        let mut settings = AppSettings {
+            session_title_pins: BTreeMap::from([(
+                r"D:\Sessions\first.jsonl".to_owned(),
+                "Release investigation".to_owned(),
+            )]),
+            ..Default::default()
+        };
+        let key = |n: usize| ([first, second, third][n], "", "", "");
+        apply_handoff_title_pins(
+            key(0),
+            key(1),
+            "Release investigation",
+            &mut settings,
+            "архив",
+            Path::new(""),
+        )
+        .unwrap();
         assert_eq!(
-            pins.get(&path_key(first)).map(String::as_str),
+            settings
+                .session_title_pins
+                .get(&path_key(first))
+                .map(String::as_str),
             Some("Release investigation · архив")
         );
         assert_eq!(
-            pins.get(&path_key(second)).map(String::as_str),
+            settings
+                .session_title_pins
+                .get(&path_key(second))
+                .map(String::as_str),
             Some("Release investigation")
         );
 
-        assert_eq!(pins.len(), 2);
-        let active_title = pins.get(&path_key(second)).cloned().unwrap();
-        apply_handoff_title_pins(second, third, &active_title, &mut pins, "архив").unwrap();
+        assert_eq!(settings.session_title_pins.len(), 2);
+        let active_title = settings
+            .session_title_pins
+            .get(&path_key(second))
+            .cloned()
+            .unwrap();
+        apply_handoff_title_pins(
+            key(1),
+            key(2),
+            &active_title,
+            &mut settings,
+            "архив",
+            Path::new(""),
+        )
+        .unwrap();
         assert_eq!(
-            pins.get(&path_key(first)).map(String::as_str),
+            settings
+                .session_title_pins
+                .get(&path_key(first))
+                .map(String::as_str),
             Some("Release investigation · архив")
         );
         assert_eq!(
-            pins.get(&path_key(second)).map(String::as_str),
+            settings
+                .session_title_pins
+                .get(&path_key(second))
+                .map(String::as_str),
             Some("Release investigation · архив 2")
         );
         assert_eq!(
-            pins.get(&path_key(third)).map(String::as_str),
+            settings
+                .session_title_pins
+                .get(&path_key(third))
+                .map(String::as_str),
             Some("Release investigation")
         );
-        assert_eq!(pins.len(), 3);
+        assert_eq!(settings.session_title_pins.len(), 3);
     }
 
     #[test]
     fn handoff_archive_title_preserves_suffix_within_limit() {
         let long_title = "Очень длинное название ".repeat(10);
         let (active, archive) =
-            handoff_session_titles(&long_title, &BTreeMap::new(), "архив").unwrap();
+            handoff_session_titles(&long_title, std::iter::empty(), "архив").unwrap();
 
         assert!(active.chars().count() <= super::SESSION_TITLE_MAX_CHARS);
         assert!(archive.chars().count() <= super::SESSION_TITLE_MAX_CHARS);
@@ -13226,6 +13609,10 @@ mod tests {
         fs::remove_dir_all(root).expect("fixture should be removable");
     }
 }
+
+#[cfg(test)]
+#[path = "tab_title_tests.rs"]
+mod tab_title_tests;
 
 #[cfg(test)]
 #[path = "empty_pin_tests.rs"]

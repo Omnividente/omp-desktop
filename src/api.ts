@@ -14,6 +14,7 @@ import type {
   ProjectDialogueSearch,
   PtyExitEvent,
   SessionSummary,
+  SavedSessionIdentity,
   SavedAnswerPreview,
   SavedAnswerPreviewBatch,
   SessionTranscript,
@@ -393,8 +394,16 @@ export function closeSavedTerminal(terminalId: string): Promise<SavedTerminalClo
   return invoke("close_saved_terminal", { terminalId })
 }
 
-export function setSessionTitlePin(path: string, title: string | null): Promise<BootstrapPayload> {
-  return invokeBootstrap("set_session_title_pin", { path, title })
+export function setSessionTitlePin(
+  path: string,
+  title: string | null,
+  expectedIdentity?: Omit<SavedSessionIdentity, "filePath">,
+): Promise<BootstrapPayload> {
+  return invokeBootstrap("set_session_title_pin", {
+    path,
+    title,
+    ...(expectedIdentity && { expectedIdentity }),
+  })
 }
 
 export function deleteSession(path: string, forceSessionLease = false): Promise<BootstrapPayload> {
