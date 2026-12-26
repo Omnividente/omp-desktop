@@ -161,6 +161,7 @@ export function TerminalView({
   const terminalRef = useRef<Terminal | null>(null)
   const [visibleTerminal, setVisibleTerminal] = useState<Terminal | null>(null)
   const invalidateVisibleCopy = useRef<(() => void) | null>(null)
+  const visibleCopyLinkLeave = useRef<((event: MouseEvent) => void) | null>(null)
   const visibleCopySettled = useRef<(() => boolean) | null>(null)
   const terminalOutputControls = useRef<HTMLDivElement>(null)
   const fitRef = useRef<(() => void) | null>(null)
@@ -277,11 +278,15 @@ export function TerminalView({
     const isLinuxRuntime = platform === "linux"
     const motion = terminalMotion(platform)
     let hoveredLink: string | null = null
-    const leaveLink = () => {
+    const leaveLink = (event?: MouseEvent) => {
+      if (hoveredLink && event) visibleCopyLinkLeave.current?.(event)
+      else invalidateVisibleCopy.current?.()
       hoveredLink = null
       setLinkPreview(null)
     }
     const hoverLink = (_event: MouseEvent, uri: string) => {
+      // A new link must cancel any unconsumed exit from the previous one.
+      invalidateVisibleCopy.current?.()
       hoveredLink = uri
       setLinkPreview(uri)
     }
@@ -1461,9 +1466,10 @@ export function TerminalView({
           !tab.switching &&
           !findOpen &&
           !selectionReply &&
-          !linkPreview &&
           !linkMenu
         }
+        linkPreviewActive={!!linkPreview}
+        linkLeaveRef={visibleCopyLinkLeave}
         lang={language}
         onError={onError}
         invalidateRef={invalidateVisibleCopy}

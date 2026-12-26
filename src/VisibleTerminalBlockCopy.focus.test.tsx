@@ -19,6 +19,8 @@ let terminal: Terminal
 let container: HTMLDivElement
 let root: Root
 let reverseKeydown: EventListener | null
+let nativeMove: EventListener | null
+let controlledLinkLeave: { current: ((event: MouseEvent) => void) | null } | null
 let settledReady: boolean
 let terminalInput: string[]
 let hitTestDescriptor: PropertyDescriptor | undefined
@@ -36,23 +38,37 @@ function Publisher({ value, version }: { value: string; version: number }) {
   return null
 }
 
-function Harness({ value, active, version }: { value: string; active: boolean; version: number }) {
+function Harness({
+  value,
+  active,
+  version,
+  preview = false,
+}: {
+  value: string
+  active: boolean
+  version: number
+  preview?: boolean
+}) {
   const host = useRef<HTMLDivElement>(null)
   const fallback = useRef<HTMLDivElement>(null)
   const invalidator = useRef<(() => void) | null>(null)
+  const linkLeave = useRef<((event: MouseEvent) => void) | null>(null)
   const settled = useRef(() => settledReady)
   useLayoutEffect(() => {
     terminal.open(host.current!)
+    controlledLinkLeave = linkLeave
   }, [])
   return (
     <TerminalBlockCopyScope>
       <Publisher value={value} version={version} />
       <div>
-        <div ref={host} />
+        <div ref={host} id="copy-host" />
         <VisibleTerminalBlockCopy
           terminal={terminal}
           host={host}
           enabled={active}
+          linkPreviewActive={preview}
+          linkLeaveRef={linkLeave}
           lang="en"
           onError={() => undefined}
           invalidateRef={invalidator}
@@ -76,6 +92,8 @@ function Harness({ value, active, version }: { value: string; active: boolean; v
 beforeEach(async () => {
   vi.clearAllMocks()
   reverseKeydown = null
+  nativeMove = null
+  controlledLinkLeave = null
   settledReady = true
   terminalInput = []
   const addListener = EventTarget.prototype.addEventListener
@@ -92,6 +110,13 @@ beforeEach(async () => {
       typeof listener === "function"
     )
       reverseKeydown = listener
+    if (
+      this instanceof HTMLElement &&
+      this.id === "copy-host" &&
+      type === "pointermove" &&
+      typeof listener === "function"
+    )
+      nativeMove = listener
     addListener.call(this, type, listener, options)
   })
   hitTestDescriptor = Object.getOwnPropertyDescriptor(document, "elementFromPoint")
@@ -459,6 +484,170 @@ it("invalidates an exposed partial-source copy on a new source snapshot or termi
   await act(async () => new Promise<void>((resolve) => terminal.write("\r\nnew output", resolve)))
   expect(container.querySelector(".terminal-visible-block-copy")).toBeNull()
   await act(async () => copy.click())
+  expect(writeText).not.toHaveBeenCalled()
+  expect(terminalInput).toEqual([])
+})
+
+// jsdom cannot originate trusted pointer events. Call the exact registered
+// native listener and xterm leave callback with controlled event-shaped inputs;
+// physical pointer leave/rearm is covered by the real Chromium route separately.
+async function openLinkPreview() {
+  await act(async () => root.render(<Harness value={source} version={0} active preview />))
+  const screen = container.querySelector(".xterm-screen")!
+  elementAt.mockReturnValue(screen)
+  expect(container.querySelector(".terminal-visible-block-copy")).toBeNull()
+  return screen
+}
+
+const previewPoint = { clientX: 40, clientY: (4.5 * 560) / 18 }
+function previewMove(screen: Element, overrides: Partial<PointerEvent> = {}) {
+  const event = {
+    ...previewPoint,
+    target: screen,
+    pointerType: "mouse",
+    buttons: 0,
+    isTrusted: true,
+    timeStamp: 100,
+    ...overrides,
+  } as unknown as PointerEvent
+  act(() => nativeMove?.call(container.querySelector("#copy-host"), event))
+}
+function linkLeft(screen: Element, overrides: Partial<MouseEvent> = {}) {
+  const event = {
+    ...previewPoint,
+    target: screen,
+    type: "mousemove",
+    buttons: 0,
+    isTrusted: true,
+    timeStamp: 101,
+    eventPhase: Event.BUBBLING_PHASE,
+    ...overrides,
+  } as unknown as MouseEvent
+  act(() => controlledLinkLeave?.current?.(event))
+}
+async function closeLinkPreview(version = 0, delay = true) {
+  await act(async () => root.render(<Harness value={source} version={version} active />))
+  if (delay) await act(async () => new Promise((resolve) => setTimeout(resolve, 270)))
+}
+
+it("rearms once after a genuinely dispatching link leave and quiet mouse move, without scanning while preview is visible", async () => {
+  const screen = await openLinkPreview()
+  const focus = document.activeElement
+  const viewport = terminal.buffer.active.viewportY
+  const visits = vi.spyOn(terminal.buffer.active, "getLine")
+  previewMove(screen)
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 270)))
+  expect(visits).not.toHaveBeenCalled()
+  expect(container.querySelector(".terminal-visible-block-copy")).toBeNull()
+  // The actual leave consumes a fresh physical motion, not the previous dwell.
+  previewMove(screen)
+  linkLeft(screen)
+  expect(visits).not.toHaveBeenCalled()
+  await closeLinkPreview()
+  const copy = container.querySelector<HTMLButtonElement>(".terminal-visible-block-copy")!
+  expect(copy).not.toBeNull()
+  expect(visits).toHaveBeenCalledTimes(terminal.rows)
+  expect(document.activeElement).toBe(focus)
+  expect(terminal.buffer.active.viewportY).toBe(viewport)
+  expect(writeText).not.toHaveBeenCalled()
+  await act(async () => copy.click())
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("body\n")
+  expect(terminalInput).toEqual([])
+})
+
+it.each([
+  "no-motion",
+  "untrusted-pointer",
+  "touch-pointer",
+  "cached-leave",
+  "untrusted-leave",
+  "wrong-position",
+  "old-motion",
+  "wrong-target",
+  "programmatic-close",
+] as const)("does not rearm on a %s instead of a current mouse leave", async (kind) => {
+  const screen = await openLinkPreview()
+  if (kind !== "no-motion")
+    previewMove(
+      screen,
+      kind === "untrusted-pointer"
+        ? { isTrusted: false }
+        : kind === "touch-pointer"
+          ? { pointerType: "touch" }
+          : {},
+    )
+  if (kind !== "programmatic-close")
+    linkLeft(
+      screen,
+      kind === "cached-leave"
+        ? { eventPhase: Event.NONE }
+        : kind === "untrusted-leave"
+          ? { isTrusted: false }
+          : kind === "wrong-position"
+            ? { clientX: 41 }
+            : kind === "old-motion"
+              ? { timeStamp: 200 }
+              : kind === "wrong-target"
+                ? { target: document.body }
+                : {},
+    )
+  await closeLinkPreview()
+  expect(container.querySelector(".terminal-visible-block-copy")).toBeNull()
+  expect(writeText).not.toHaveBeenCalled()
+  expect(terminalInput).toEqual([])
+})
+
+it.each([
+  "source-refresh",
+  "hard-disable",
+  "redraw",
+  "resize",
+  "modal",
+  "focus-moved",
+  "pointer-leave",
+  "expired",
+  "source-after-clear",
+  "cached-leave-after-valid",
+] as const)("discards a pending preview handoff after %s", async (kind) => {
+  const screen = await openLinkPreview()
+  previewMove(screen)
+  linkLeft(screen)
+  let version = 0
+  if (kind === "source-refresh") {
+    version = 1
+    await act(async () => root.render(<Harness value={source} version={version} active preview />))
+  } else if (kind === "hard-disable") {
+    await act(async () =>
+      root.render(<Harness value={source} version={0} active={false} preview />),
+    )
+  } else if (kind === "redraw") {
+    await act(async () => new Promise<void>((resolve) => terminal.write("\r\nredraw", resolve)))
+  } else if (kind === "resize") {
+    await act(async () => terminal.resize(71, 18))
+  } else if (kind === "modal") {
+    const dialog = document.createElement("div")
+    dialog.setAttribute("aria-modal", "true")
+    dialog.dataset.syntheticModal = ""
+    document.body.append(dialog)
+  } else if (kind === "focus-moved") {
+    act(() => container.querySelector<HTMLButtonElement>("#later-target")!.focus())
+  } else if (kind === "pointer-leave") {
+    await act(async () =>
+      container
+        .querySelector("#copy-host")!
+        .dispatchEvent(new MouseEvent("pointerleave", { relatedTarget: document.body })),
+    )
+  } else if (kind === "expired") {
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 240)))
+  } else if (kind === "cached-leave-after-valid") {
+    linkLeft(screen, { eventPhase: Event.NONE })
+  }
+  if (kind === "source-after-clear") {
+    await closeLinkPreview(0, false)
+    await act(async () => root.render(<Harness value={source} version={1} active />))
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 270)))
+  } else await closeLinkPreview(version)
+  expect(container.querySelector(".terminal-visible-block-copy")).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
   expect(terminalInput).toEqual([])
 })
