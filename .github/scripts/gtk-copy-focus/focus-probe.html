@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'"><title>Probe</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101312;color:#d9dedb;font:14px sans-serif}
+#pane{position:relative;width:100vw;height:100vh;padding:14px}
+#screen{position:absolute;inset:30px 20px 20px;border:1px solid #506449;background:#101312;padding:48px 80px}
+#prior{position:absolute;top:15px;left:40px;width:180px}
+#group{position:absolute;top:8px;right:14px;display:flex;gap:2px;padding:2px;background:#131815;border:1px solid #303a33}
+#mark,#next{width:65px;height:30px}
+#copy{position:fixed;left:740px;top:145px;width:30px;height:20px;z-index:4;padding:0;background:#242a25;color:#d9dedb;border:1px solid #506449}
+#copy:focus-visible,#mark:focus-visible,#prior:focus-visible{outline:2px solid #a8de77;outline-offset:-2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+</style></head>
+<body><main id="pane">
+<div id="screen"><input id="prior" aria-label="Previous input" value="Previous input"><p>Move here to reveal Copy.</p></div>
+<span id="anchor" class="sr-only">Keyboard focus help</span>
+<div id="group" role="group" tabindex="-1" aria-label="Output controls">
+<button id="mark" type="button">Mark</button><button id="next" type="button">Next</button>
+</div></main>
+<script>
+const variant="__VARIANT__"
+const group=document.querySelector("#group"),screen=document.querySelector("#screen"),anchor=document.querySelector("#anchor")
+if(variant.includes("group-plain"))group.removeAttribute("tabindex")
+const trace=[];let serial=0,timer=null,hoverTrusted=null
+let armTarget=null,armedAt=null,hoverAt=null,insertAt=null
+const starting=variant.startsWith("forward")?"prior":"mark"
+function name(e){return e?.id||e?.tagName||null}
+function geometry(node){
+ if(!node)return null
+ const r=node.getBoundingClientRect()
+ return {x:r.x,y:r.y,w:r.width,h:r.height,tabIndex:node.tabIndex,tabAttr:node.getAttribute("tabindex"),connected:node.isConnected,hit:node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}
+}
+function send(milestone){
+ document.title="TRACE "+JSON.stringify({serial:++serial,milestone,variant,focus:document.hasFocus(),active:name(document.activeElement),uri:location.href,dpr:devicePixelRatio,hoverTrusted,armTarget,armedAt,hoverAt,insertAt,
+  copy:geometry(document.querySelector("#copy")),mark:geometry(document.querySelector("#mark")),prior:geometry(document.querySelector("#prior")),group:geometry(group),screen:geometry(screen),events:trace.slice(-40)})
+}
+for(const type of ["focusin","focusout","keydown","keyup","scroll","pointerdown","click"]){
+ document.addEventListener(type,ev=>{
+  trace.push({type,target:name(ev.target),related:name(ev.relatedTarget),trusted:ev.isTrusted,key:ev.key,code:ev.code,shift:ev.shiftKey,alt:ev.altKey,ctrl:ev.ctrlKey,meta:ev.metaKey,repeat:ev.repeat,time:performance.now()})
+  if(type==="keydown"||type==="keyup")setTimeout(()=>{trace.push({type:type+"-settled",key:ev.key,prevented:ev.defaultPrevented,active:name(document.activeElement),time:performance.now()});send(type+"-settled")},60)
+  else if(type==="click"){
+   // Dynamic controls must not exist before the starting control receives
+   // its trusted click; earlier pointer movement cannot prime the dwell.
+   if(!variant.includes("static")&&ev.isTrusted&&name(ev.target)===starting&&armedAt===null){
+    armTarget=starting;armedAt=performance.now()
+   }
+   setTimeout(()=>send("click-settled"),30)
+  }
+ },true)
+}
+function showCopy(){
+ if(document.querySelector("#copy"))return
+ const b=document.createElement("button")
+ b.id="copy";b.type="button";b.setAttribute("aria-label","Copy visible block");b.textContent="C"
+ if(variant.includes("explicit"))b.setAttribute("tabindex","0")
+ anchor.before(b)
+ insertAt=performance.now()
+ send("copy-inserted")
+}
+if(variant.includes("static"))showCopy()
+else screen.addEventListener("pointermove",e=>{
+ if(armedAt===null||!e.isTrusted||e.target.id==="prior"||document.querySelector("#copy"))return
+ hoverTrusted=true;hoverAt=performance.now();clearTimeout(timer);timer=setTimeout(showCopy,220)
+})
+window.addEventListener("load",()=>setTimeout(()=>send("ready"),100))
+</script></body></html>
