@@ -700,7 +700,12 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let temp = tempfile::tempdir().unwrap();
+            // The Windows runner may expose TEMP through a case or short-name
+            // alias. The production artifact reader intentionally refuses these.
+            // Create this positive fixture under the actual long-name directory.
+            let temp_root =
+                normalize_windows_verbatim_path(std::env::temp_dir().canonicalize().unwrap());
+            let temp = tempfile::tempdir_in(temp_root).unwrap();
             let cwd = temp.path().join("project");
             fs::create_dir(&cwd).unwrap();
             let parent = temp
@@ -1030,6 +1035,31 @@ mod tests {
             visible
         )
         .is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_case_alias_for_saved_parent_without_relaxing_native_file_identity() {
+        let f = Fixture::new();
+        f.child("Reviewer.jsonl", CHILD_ID, b"");
+        let actual_name = f.temp.path().file_name().unwrap().to_str().unwrap();
+        let alias_root = f
+            .temp
+            .path()
+            .with_file_name(actual_name.to_ascii_uppercase());
+        assert_ne!(alias_root.as_os_str(), f.temp.path().as_os_str());
+        let alias_request = SavedArtifactSessionRequest {
+            path: alias_root
+                .join(f.parent.file_name().unwrap())
+                .to_str()
+                .unwrap()
+                .to_owned(),
+            id: f.request.id.clone(),
+            cwd: f.request.cwd.clone(),
+            created_at: f.request.created_at.clone(),
+        };
+        assert!(list(&alias_root, &alias_request, |_| true).is_err());
+        assert_eq!(f.list().agents.len(), 1);
     }
 
     #[cfg(unix)]
