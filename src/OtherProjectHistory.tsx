@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from "react"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import {
-  listOtherProjectHistory,
+  isOtherProjectHistoryFuzzyQuery,
+  OtherProjectHistorySearchRunner,
   OTHER_PROJECT_HISTORY_QUERY_LIMIT,
 } from "./otherProjectHistoryModel"
 import type { SessionSummary, WorkspaceSummary } from "./types"
@@ -26,16 +27,42 @@ export function OtherProjectHistory({
   onRead,
 }: OtherProjectHistoryProps) {
   const [query, setQuery] = useState("")
+  const [expanded, setExpanded] = useState(false)
   const search = useRef<HTMLInputElement>(null)
-  const { rows, more } = useMemo(
-    () => listOtherProjectHistory(sessions, workspaces, projectKey, query, lang, platform),
-    [sessions, workspaces, projectKey, query, lang, platform],
+  const activeFuzzy = expanded && isOtherProjectHistoryFuzzyQuery(query, platform)
+  const runner = useMemo(
+    () => new OtherProjectHistorySearchRunner(sessions, workspaces, projectKey, lang, platform),
+    [sessions, workspaces, projectKey, lang, platform],
   )
+  const result = useMemo(
+    () => runner.lookup(sessions, workspaces, projectKey, query, lang, platform, activeFuzzy),
+    [runner, sessions, workspaces, projectKey, query, lang, platform, activeFuzzy],
+  )
+  // Only a committed view owns the retained index and result. A speculative
+  // active render while closed searches uncached, and never replaces the
+  // committed result. Closing or changing scope retires the expensive data.
+  useLayoutEffect(() => () => runner.clear(), [runner])
+  useLayoutEffect(() => {
+    runner.rememberCommitted(
+      sessions,
+      workspaces,
+      projectKey,
+      query,
+      lang,
+      platform,
+      activeFuzzy,
+      result,
+    )
+  }, [runner, sessions, workspaces, projectKey, query, lang, platform, activeFuzzy, result])
+  const { rows, more } = result
   const tooLong = query.length > OTHER_PROJECT_HISTORY_QUERY_LIMIT
   const isSearching = tooLong || query.trim().length > 0
   if (!rows.length && !isSearching) return null
   return (
-    <details className="recent-card other-project-history">
+    <details
+      className="recent-card other-project-history"
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
       <summary>{t(lang, "otherProjectHistory")}</summary>
       <p>{t(lang, "otherProjectHistoryHelp")}</p>
       <div className="search-box other-project-title-search">
