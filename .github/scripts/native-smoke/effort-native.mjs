@@ -1,0 +1,435 @@
+// Prepared template. Bind reviewed exact product SHA/tree and fresh one-shot ref before publication.
+import assert from "node:assert/strict"
+import {createHash} from "node:crypto"
+import {execFileSync} from "node:child_process"
+import {createReadStream} from "node:fs"
+import {mkdir,mkdtemp,lstat,readFile,readdir,realpath,rename,stat,writeFile} from "node:fs/promises"
+import {createServer} from "node:http"
+import {once} from "node:events"
+import {basename,dirname,join,relative,isAbsolute,sep} from "node:path"
+import {setTimeout as delay} from "node:timers/promises"
+import {launch,ps,until,windows} from "./effort-host.mjs"
+const H="274fdcd137aa1e19ae8b9d4489ebef925cf09737",T="16156fd24c99b9cb1970fead3a2fbec74051b76b",BR="refs/heads/dot/proof-live-effort-native-once"
+const env=process.env, checked=(b,code)=>{if(!b)throw Error(code)}, git=(d,...a)=>execFileSync("git",["-C",d,...a],{encoding:"utf8"}).trim()
+checked(env.GITHUB_ACTIONS==="true"&&env.RUNNER_ENVIRONMENT==="github-hosted"&&env.RUNNER_ARCH==="X64"&&env.GITHUB_REPOSITORY==="Omnividente/omp-desktop"&&env.GITHUB_EVENT_NAME==="push"&&env.GITHUB_REF===BR&&env.GITHUB_RUN_ATTEMPT==="1"&&/^[a-f0-9]{40}$/.test(H)&&/^[a-f0-9]{40}$/.test(T),"hosted-only")
+checked(git(".","rev-parse","HEAD")===env.GITHUB_SHA&&git(".","show","-s","--format=%P","HEAD")===H&&git("product","rev-parse","HEAD")===H&&git("product","rev-parse","HEAD^{tree}")===T&&!git("product","status","--porcelain","--untracked-files=no"),"revision")
+const root=await mkdtemp(join(await realpath(env.RUNNER_TEMP),"effort-native-")),p=n=>join(root,n),out=join(env.RUNNER_TEMP,"native-evidence")
+const exe=await realpath(join("product","src-tauri","target","debug",windows?"omp-desktop.exe":"omp-desktop")),cli=await realpath(join(env.RUNNER_TEMP,windows?"omp.exe":"omp"))
+const digest=async f=>{const h=createHash("sha256");for await(const b of createReadStream(f))h.update(b);return h.digest("hex")}
+const runtimeSha=windows?"39960c219654fc6f524d97d54120c58e21710af6ce16b7c6066ef4edb5fa8872":"91383cac9bee60ff5c4c8434a4121766828c4b1e2639c5ef4e0a85637c6a725a"
+checked(await digest(cli)===runtimeSha&&(await stat(cli)).size===(windows?388811008:388647440),"official-binary")
+const result={source:H,tree:T,witness:env.GITHUB_SHA,run:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT,os:env.RUNNER_OS,desktop:await digest(exe),runtimeVersion:"19.8.14",runtimeSha,releaseId:495641735,status:"running",stages:[],actions:[],screenshots:[]}
+const witnessStarted=Date.now()
+let host,phase="fixture",providerConnections=0,providerRequests=0,appEnv,configFile,modelsFile,settingsFile,settingsExpected,ordinaryHome
+const server=createServer((req,res)=>{providerRequests++;res.writeHead(503,{"Content-Type":"text/plain"});res.end("Offline witness: forbidden provider request")})
+server.on("connection",()=>providerConnections++)
+server.listen(0,"127.0.0.1");await once(server,"listening");server.unref()
+const port=server.address().port
+const write=(f,v)=>writeFile(f,v,{flag:"wx",mode:0o600})
+const checkpoint=async()=>{const dest=join(out,"effort-result.json"),tmp=dest+".new";await writeFile(tmp,JSON.stringify(result,null,2));await rename(tmp,dest)}
+async function mark(n){phase=n;if(settingsExpected)await assertSettings(n);result.stages.push(n);await checkpoint()}
+const absent=async q=>{try{await lstat(q)}catch(x){if(x.code==="ENOENT")return;throw x}throw Error("nonempty-profile")}
+for(const n of ["workspace","daemon","home","tmp","config","data","cache","codex","control"])await mkdir(p(n),{mode:0o700})
+const keyList=windows?["SystemRoot","WINDIR","COMSPEC","SYSTEMDRIVE","ProgramFiles","ProgramFiles(x86)","ProgramW6432","PATHEXT","NUMBER_OF_PROCESSORS","PROCESSOR_ARCHITECTURE","USERNAME","USERPROFILE","APPDATA","LOCALAPPDATA","HOMEDRIVE","HOMEPATH"]:["DISPLAY","XAUTHORITY","DBUS_SESSION_BUS_ADDRESS","USER","LOGNAME"]
+appEnv={...Object.fromEntries(keyList.filter(k=>env[k]).map(k=>[k,env[k]])),PATH:windows?env.SystemRoot+"\\System32;"+env.SystemRoot:"/usr/bin:/bin",HOME:p("home"),TEMP:p("tmp"),TMP:p("tmp"),TMPDIR:p("tmp"),OMP_EXECUTABLE:cli,PI_CODING_AGENT_DIR:p("home/.omp/agent"),CODEX_HOME:p("codex"),HTTP_PROXY:"http://127.0.0.1:1",HTTPS_PROXY:"http://127.0.0.1:1",ALL_PROXY:"http://127.0.0.1:1",NO_PROXY:"127.0.0.1,localhost",OMP_OFFLINE:"1",OMP_SKIP_SETUP:"1",OMP_DAEMON_DIR:p("daemon"),OMP_DAEMON_IDLE_GRACE_MS:"1000",PI_NO_TITLE:"1",OTEL_SDK_DISABLED:"true",AWS_EC2_METADATA_DISABLED:"true",GIT_CONFIG_NOSYSTEM:"1",GIT_TERMINAL_PROMPT:"0",NO_UPDATE_NOTIFIER:"1"}
+let config=p("config")
+if(windows){
+ const f=JSON.parse(ps("if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -le 0) {throw 'not interactive'}; [pscustomobject]@{Roaming=[Environment]::GetFolderPath('ApplicationData'); Home=[Environment]::GetFolderPath('UserProfile'); Local=[Environment]::GetFolderPath('LocalApplicationData')}|ConvertTo-Json -Compress"))
+ checked(f.Home===env.USERPROFILE&&f.Local===env.LOCALAPPDATA&&f.Roaming===env.APPDATA,"known-folders")
+ for(const x of [join(f.Local,"com.ompdesk.desktop"),join(f.Home,".omp"),join(f.Home,".codex")])await absent(x)
+ ordinaryHome=f.Home;config=f.Roaming
+ const home=p("home"),match=home.match(/^([A-Za-z]:)(\\.*)$/);checked(match,"windows-fixture-home");Object.assign(appEnv,{USERPROFILE:home,HOME:home,HOMEDRIVE:match[1],HOMEPATH:match[2]})
+}else {ordinaryHome=env.HOME;checked(!!ordinaryHome,"host-home");await absent(join(ordinaryHome,".omp"));await absent(join(ordinaryHome,".codex"));Object.assign(appEnv,{XDG_CONFIG_HOME:config,XDG_DATA_HOME:p("data"),XDG_CACHE_HOME:p("cache"),XDG_RUNTIME_DIR:p("tmp"),GDK_BACKEND:"x11",GDK_SCALE:"1",GDK_DPI_SCALE:"1",LANG:"C.UTF-8",LIBGL_ALWAYS_SOFTWARE:"1",WEBKIT_DISABLE_DMABUF_RENDERER:"1"})}
+const workspace=await realpath(p("workspace")),agent=p("home/.omp/agent"),sessions=join(agent,"sessions"),control=p("control"),appDir=join(config,"com.ompdesk.desktop")
+await mkdir(appDir,{mode:0o700});await mkdir(sessions,{recursive:true,mode:0o700});await mkdir(join(agent,"extensions"),{mode:0o700});await mkdir(join(agent,"terminal-sessions"),{mode:0o700})
+const first="fixture-local/gpt-5.3-codex",second="fixture-local/fixture-second",plain="fixture-local/fixture-plain"
+const line=x=>JSON.stringify(x)+"\n"
+const fields=[["gpt-5.3-codex",true,"xhigh"],["fixture-second",true,"high"],["fixture-plain",false,null]]
+const yaml=["providers:","  fixture-local:","    type: vllm","    api: openai-completions","    baseUrl: http://127.0.0.1:"+port+"/v1","    apiKey: synthetic-only-not-a-credential","    models:"]
+for(const [id,reasoning,level] of fields){yaml.push("      - id: "+id,"        name: "+id,"        reasoning: "+reasoning,"        input: [text]","        contextWindow: 1000000","        maxTokens: 4096","        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}");if(reasoning)yaml.push("        thinking:","          mode: effort","          efforts: [low, medium, high, xhigh]","          defaultLevel: "+level)}
+modelsFile=join(agent,"models.yml");configFile=join(agent,"config.yml");settingsFile=join(appDir,"settings.json")
+await write(modelsFile,yaml.join("\n")+"\n")
+await write(configFile,line({enabledModels:[first,second,plain],modelRoles:{default:first},defaultThinkingLevel:"xhigh",models:{offline:true},startup:{checkUpdate:false,quiet:true},update:{auto:false},marketplace:{autoUpdate:"off"},compaction:{enabled:false},autoResume:false,statusLine:{compactThinkingLevel:false}}))
+
+async function seedHistory(index,title,model,level,configured){
+ const id="019b2467-5e00-7000-8000-00000000054"+index,timestamp="2026-12-15T19:0"+index+":00.000Z",entries=[],header={type:"session",version:3,id,timestamp,cwd:workspace,title,titleSource:"user"}
+ const add=(type,data)=>entries.push({type,id:(entries.length+1).toString(16).padStart(8,"0"),parentId:entries.at(-1)?.id??null,timestamp,...data})
+ add("model_change",{model,role:"default"});if(level!==null)add("thinking_level_change",{thinkingLevel:level,configured})
+ const msg=(role,text)=>({role,timestamp:Date.parse(timestamp),content:[{type:"text",text}]})
+ add("message",{message:msg("user","saved synthetic question "+index)})
+ const [provider,modelId]=model.split("/")
+ add("message",{message:{...msg("assistant","saved synthetic answer "+index),provider,model:modelId,api:"openai-completions",stopReason:"stop",usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}}})
+ const slot={type:"title",v:1,title,source:"user",updatedAt:timestamp,pad:""};slot.pad=" ".repeat(256-Buffer.byteLength(line(slot)))
+ const path=join(sessions,timestamp.replace(/[:.]/g,"-")+"_"+id+".jsonl")
+ await write(path,line(slot)+line(header)+entries.map(line).join(""))
+ return {id,title,model,level,configured,path,realPath:await realpath(path),seed:[slot,header,...entries],messages:entries.filter(e=>e.type==="message"),expected:[]}
+}
+const A=await seedHistory(1,"Effort resume A",first,"xhigh","auto"),B=await seedHistory(2,"Effort sibling B",second,"low","low"),C=await seedHistory(3,"Unsupported effort C",plain,null,null)
+const keyPath=s=>windows?s.replaceAll("\\","/").toLowerCase():s
+const sessionRootCanonical=await realpath(sessions)
+const seededSettings={ompExecutable:cli,sessionRoot:sessions,lastWorkspace:workspace,recentWorkspaces:[workspace],favoriteWorkspaces:[],workspaceNames:{},workspaceGroups:{},hiddenWorkspaces:[],sessionTitlePins:{[keyPath(C.realPath)]:C.title},primaryProviderPins:[],proxyProviders:[],railMode:"expanded",desktopTheme:"dark",desktopUpdatePrereleases:false,completedAnswersExpandFill:true,language:"en",appFontFamily:'Inter, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif',appFontSize:16,terminalFontFamily:'"Cascadia Code", "Cascadia Mono", "JetBrains Mono", "Fira Code", Consolas, monospace',terminalFontSize:17,providerEnvKeys:[]}
+const noncanonicalC=sessions+"/../sessions/"+basename(C.path);checked(await realpath(noncanonicalC)===C.realPath&&noncanonicalC!==keyPath(C.realPath),"seed-title-normalization")
+await write(settingsFile,line({...seededSettings,providerEnv:{},sessionTitlePins:{[noncanonicalC]:C.title}}))
+const ordered=v=>Array.isArray(v)?v.map(ordered):v!==null&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered(v[k])])):v
+const settingsHash=v=>createHash("sha256").update(JSON.stringify(ordered(v))).digest("hex")
+const readSettings=async()=>JSON.parse(await readFile(settingsFile,"utf8"))
+async function establishSettings(){const v=await readSettings();assert.deepEqual(v,seededSettings);settingsExpected=v;result.settingsBaseline=settingsHash(v);result.settingsChecks=[];await assertSettings("startup-normalized")}
+async function assertSettings(stage){const v=await readSettings();assert.deepEqual(v,settingsExpected);result.settingsChecks.push({stage,digest:settingsHash(v)});return v}
+async function expectedHandoff(){
+ const old=settingsExpected,next={...old,sessionTitlePins:{...old.sessionTitlePins,[keyPath(A.realPath)]:A.title+" · archive",[keyPath(B.realPath)]:A.title}}
+ await until("handoff-settings",async()=>{const v=await readSettings();if(JSON.stringify(ordered(v))===JSON.stringify(ordered(old)))return false;assert.deepEqual(v,next);return true},15000)
+ settingsExpected=next;result.settingsHandoff=settingsHash(next);await assertSettings("handoff-exact-title-pair")
+}
+const freshDraft="syntheticunsubmittedfreshdraft",resumeDraft="syntheticunsubmittedresumedraft"
+const fixture={workspace,home:p("home"),sessions,control,A:{id:A.id,path:A.path,realPath:A.realPath},B:{id:B.id,path:B.path,realPath:B.realPath},freshDraft,resumeDraft}
+const observerSource=await readFile(new URL("./effort-observer.ts",import.meta.url),"utf8")
+checked(observerSource.split("__NATIVE_EFFORT_FIXTURE__").length===2,"observer-template")
+const observerFile=join(agent,"extensions/effort-observer.ts")
+await write(observerFile,observerSource.replace("__NATIVE_EFFORT_FIXTURE__",JSON.stringify(fixture)))
+const configBefore=await readFile(configFile),modelsBefore=await readFile(modelsFile),observerBefore=await readFile(observerFile)
+const initialFiles=await Promise.all([A,B,C].map(x=>readFile(x.path)))
+const versionText=execFileSync(cli,["--version"],{cwd:workspace,env:appEnv,encoding:"utf8",timeout:10000}).trim()
+checked(/^(?:oh-my-pi\s+|omp\s+)?19\.8\.14$/i.test(versionText),"runtime-version")
+const q=s=>"document.querySelector("+JSON.stringify(s)+")",count=s=>"document.querySelectorAll("+JSON.stringify(s)+").length",visible=s=>q(s)+"?.getClientRects().length>0",wait=(n,e)=>until(n,()=>host.evaluate(e))
+const thinking=".terminal-meta .session-thinking-select",model=".terminal-meta .session-model-select",xterm=".terminal-pane.is-active .xterm-screen",textarea=".terminal-pane.is-active .xterm-helper-textarea"
+const one=s=>count(s)+"===1 && "+visible(s)
+const focus=s=>"document.hasFocus() && document.activeElement==="+q(s)
+async function click(s){await wait("action-ready",one(s)+" && !"+q(s)+".disabled");await host.click(s)}
+async function snapshot(name){await wait("owned-frame","document.querySelector('.app-shell')!==null && location.hostname==="+(windows?'"tauri.localhost"':'"localhost"'));const b=await host.screenshot();checked(b.length>1024&&b.subarray(0,8).toString("hex")==="89504e470d0a1a0a","screenshot");await write(join(out,name+".png"),b);result.screenshots.push(name+".png")}
+// Only actual owned history files and narrowly named official empty artifact/launch
+// directories may exist. Never descend into an unknown name or any link/reparse point.
+async function safeSessionNode(path){
+ const st=await lstat(path);checked(!st.isSymbolicLink()&&(st.isDirectory()||(st.isFile()&&st.nlink===1)),"session-tree-link-or-type")
+ if(windows){
+  const encoded=Buffer.from(path,"utf8").toString("base64")
+  const verdict=ps("$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"')); if(([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) -ne 0){'link'}else{'plain'}")
+  checked(verdict==="plain","session-tree-reparse")
+ }
+ checked(keyPath(await realpath(path))===keyPath(path),"session-tree-canonical")
+ return st
+}
+async function checkSessionTree(freshPath=null){
+ // The owned mkdtemp root and each ancestor must still be ordinary directories.
+ for(const path of [root,join(root,"home"),join(root,"home",".omp"),agent,sessions])checked((await safeSessionNode(path)).isDirectory(),"session-root-directory")
+ checked(keyPath(await realpath(sessions))===keyPath(sessionRootCanonical),"session-root-changed")
+ const expected=new Map([["A",A],["B",B],["C",C]].map(([label,h])=>[keyPath(h.path),{label,canonical:h.realPath}]))
+ const allowedDirectories=new Set()
+ if(freshPath!==null){
+  checked(fixturePath(freshPath)&&freshPath.endsWith(".jsonl"),"session-tree-fresh-path")
+  const parent=dirname(freshPath),r=relative(sessions,parent)
+  // Desktop passes precisely the one immediate cwd-derived --session-dir child.
+  checked(r!==""&&!r.includes(sep)&&r!==".."&&!isAbsolute(r),"session-tree-fresh-dir")
+  allowedDirectories.add(keyPath(parent))
+  // OMP session-manager.ts artifactsDirectoryFor() removes exactly the .jsonl suffix.
+  // Empty such dirs may be created by normal runtime bookkeeping; no sidecar file
+  // is needed here (drafts cleared; no inference/tool calls). Any file is rejected.
+  for(const path of [A.path,B.path,C.path,freshPath])allowedDirectories.add(keyPath(path.slice(0,-6)))
+ }
+ const found=[],dirs=[]
+ async function walk(path){
+  const names=(await readdir(path)).sort();checked(names.length<=8,"session-tree-bound")
+  for(const name of names){
+   const file=join(path,name),key=keyPath(file),known=expected.get(key),isAllowedDir=allowedDirectories.has(key)
+   checked(!!known||isAllowedDir,"unexpected-session-tree-entry")
+   const st=await safeSessionNode(file)
+   if(known){
+    checked(st.isFile()&&keyPath(await realpath(file))===keyPath(known.canonical),"session-tree-journal")
+    found.push(known.label)
+   }else{
+    checked(st.isDirectory(),"session-tree-sidecar-type");dirs.push(key);await walk(file)
+   }
+  }
+ }
+ await walk(sessions);assert.deepEqual(found.sort(),["A","B","C"]);if(freshPath!==null){checked(dirs.includes(keyPath(dirname(freshPath))),"session-tree-launch-dir-missing");await absent(freshPath)}
+ return {journals:found,ordinaryEntries:true,allowedEmptyOrLaunchDirectories:dirs.length}
+}
+function fixturePath(s){const r=relative(sessions,s);return r!==""&&r!==".."&&!r.startsWith(".."+sep)&&!isAbsolute(r)}
+async function completeRows(prefix,strict=false){
+ return until("observer-complete-read",async()=>{
+  const all=[]
+  for(const n of (await readdir(control)).filter(n=>new RegExp("^"+prefix+"-[1-9]\\d*\\.jsonl$").test(n))){
+   const f=join(control,n),st=await lstat(f);checked(st.isFile()&&st.size<1024*1024,"observer-size")
+   const text=await readFile(f,"utf8")
+   if(!text.endsWith("\n")){if(strict)throw Error("observer-truncated");return false}
+   for(const line of text.slice(0,-1).split("\n")){
+    checked(line.length>0&&line.length<32768,"observer-row-size");const row=JSON.parse(line)
+    checked(row.pid===Number(n.slice(prefix.length+1,-6))&&Number.isSafeInteger(row.pid)&&row.pid>0,"observer-pid");all.push(row)
+   }
+  }
+  return all
+ },10000)
+}
+async function logs(strict=false){
+ const rows=await completeRows("observer",strict),last=new Map()
+ for(const a of rows){const key=a.pid+":"+a.instance;checked(a.seq===(last.get(key)??0)+1&&a.seq<200,"observer-sequence");last.set(key,a.seq);checked(a.error===null&&a.submitted===0&&a.beforeTurns===0&&a.turns===0&&a.tools===0&&a.responses===0&&a.homeMatch===true,"observer-denied")
+  checked(typeof a.id==="string"&&typeof a.model==="string"&&typeof a.path==="string"&&fixturePath(a.path)&&Array.isArray(a.effort)&&Array.isArray(a.activation)&&Array.isArray(a.declared)&&/^[a-f0-9]{64}$/.test(a.headerDigest)&&/^[a-f0-9]{64}$/.test(a.otherDigest),"observer-shape")}
+ checked(providerConnections===0&&providerRequests===0,"provider-call");return rows
+}
+const allowedDelivered=new Map()
+async function events(strict=false){
+ const rows=await completeRows("events",strict),last=new Map()
+ for(const a of rows){const key=a.pid+":"+a.instance;checked(a.seq===(last.get(key)??0)+1&&a.seq<1024&&typeof a.id==="string"&&a.id.length>0,"event-sequence");last.set(key,a.seq)
+  checked(["key-paste","handoff-request","handoff-complete","shutdown-request","shutdown"].includes(a.kind),"forbidden-runtime-event")}
+ checked(providerConnections===0&&providerRequests===0,"provider-call")
+ return rows
+}
+function inputCounts(rows){const counts=new Map();for(const e of rows)if(e.kind==="key-paste")counts.set(e.pid,(counts.get(e.pid)??0)+1);return counts}
+async function assertDelivered(strict=false){const rows=await events(strict),counts=inputCounts(rows);for(const pid of new Set([...allowedDelivered.keys(),...counts.keys()]))checked((counts.get(pid)??0)===(allowedDelivered.get(pid)??0),"unrequested-key-paste");return counts}
+async function intentional(s,kind,action,proof,max=1){
+ const before=await assertDelivered();await action();const state=await proof();await delay(200)
+ const rows=await events(),after=inputCounts(rows),delta=(after.get(s.pid)??0)-(before.get(s.pid)??0)
+ checked(delta>=1&&delta<=max,"intentional-input-count")
+ for(const pid of new Set([...before.keys(),...after.keys()]))if(pid!==s.pid)checked((after.get(pid)??0)===(before.get(pid)??0),"foreign-key-paste")
+ allowedDelivered.set(s.pid,after.get(s.pid));(result.intentionalInput??=[]).push({pid:s.pid,kind,delta});return state
+}
+async function activeObserver(predicate){
+ return until("observer-state",async()=>{
+  const rows=await logs(),latest=new Map(rows.map(r=>[r.pid,r]))
+  const matched=[...latest.values()].filter(predicate)
+  checked(matched.length<=1,"ambiguous-observer");return matched[0]??false
+ },35000)
+}
+const selectState=()=>host.evaluate("(()=>{const t="+q(thinking)+",m="+q(model)+";return t&&m?{model:m.value,effort:t.value,effortText:t.selectedOptions[0]?.textContent?.trim(),disabled:t.disabled,busy:t.getAttribute('aria-disabled')==='true',options:Array.from(t.options).filter(o=>!o.disabled).map(o=>o.value),hint:document.querySelector('.session-live-effort-hint')?.textContent}:null})()")
+const LEVEL_ORDER=["off","minimal","low","medium","high","xhigh","max","persistent"]
+const LABEL={off:"Off",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"Extra high",max:"Maximum",persistent:"Sustained reasoning",auto:"Automatic"}
+function expectedOptions(s){if(!s.reasoning)return [];checked(s.declared.every(x=>LEVEL_ORDER.includes(x))&&new Set(s.declared).size===s.declared.length,"model-capabilities");const levels=LEVEL_ORDER.filter(x=>x!=="off"&&s.declared.includes(x));if(!s.requiresEffort||s.suppressWhenOff)levels.unshift("off");return levels}
+function displayMatches(v,s,configured){
+ const choices=expectedOptions(s);
+ if(!v||v.model!==s.model||v.busy||JSON.stringify(v.options)!==JSON.stringify(choices))return false
+ if(choices.length===0)return v.disabled&&v.effort===""&&v.effortText==="Not supported"&&v.hint?.trim()==="Not supported"
+ if(v.disabled||!LABEL[s.effective]||v.hint?.trim()!=="Effective: "+LABEL[s.effective]+". Auto: /effort in the terminal.")return false
+ if(configured!==undefined&&!configured.includes(v.effort))return false
+ return v.effort===""?v.effortText==="Choose a fixed level":LABEL[v.effort]!==undefined&&v.effortText===LABEL[v.effort]
+}
+async function uiFor(s,configured){return until("live-control",async()=>{const v=await selectState();return displayMatches(v,s,configured)?v:false},35000)}
+async function installChanges(){await host.evaluate("(()=>{let tracked=null;const a={changes:[],busy:[],arm(el){observer.takeRecords();tracked=el;a.changes=[];a.busy=[]}};window.__effortWitness=a;document.addEventListener('change',e=>{if(e.target===tracked&&e.target instanceof HTMLSelectElement)a.changes.push({value:e.target.value,trusted:e.isTrusted})},true);const observer=new MutationObserver(records=>{for(const r of records){if(r.type==='attributes'&&r.target===tracked&&r.attributeName==='aria-disabled')a.busy.push({old:r.oldValue,now:r.target.getAttribute('aria-disabled')})}});observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['aria-disabled'],attributeOldValue:true});return true})()")}
+async function changes(){return host.evaluate("JSON.parse(JSON.stringify(window.__effortWitness))")}
+async function focusSelect(){await assertDelivered();await click(thinking);await wait("select-pointer-focus",focus(thinking));await host.key("Escape");await wait("select-keyboard-focus",focus(thinking));await delay(160);await assertDelivered()}
+async function focusTerminal(){await assertDelivered();await click(xterm);await wait("terminal-focus",focus(textarea));await delay(160);await assertDelivered()}
+async function draftFor(s,draft,text){await focusTerminal();const old=s.deliveredInputCount;const now=await intentional(s,draft+"-draft",()=>host.text(text),()=>activeObserver(v=>same(v,s)&&v.draft===draft),text.length+8);checked(now.deliveredInputCount>old&&now.path===s.path,"draft-input-calibration");return now}
+const same=(a,b)=>a.pid===b.pid&&a.instance===b.instance&&a.id===b.id&&a.path===b.path&&a.model===b.model
+async function stableState(s,draft){
+ let a=await activeObserver(v=>same(v,s)&&v.draft===draft)
+ await delay(240);let b=await activeObserver(v=>same(v,s)&&v.draft===draft);checked(a.deliveredInputCount===b.deliveredInputCount,"unexpected-key-paste");return b
+}
+async function checkProfile(){assert.deepEqual(await readFile(configFile),configBefore);assert.deepEqual(await readFile(modelsFile),modelsBefore);assert.deepEqual(await readFile(observerFile),observerBefore);if(settingsExpected)await assertSettings(phase);checked(providerConnections===0&&providerRequests===0,"provider-call")}
+const fixedSet=new Set(["off","minimal","low","medium","high","xhigh","max","persistent"])
+async function change(s,draft,key,target,expect,label){
+ await assertDelivered();await wait("focused-selection",focus(thinking));const base=await stableState(s,draft),beforeUi=await uiFor(base);await host.evaluate('window.__effortWitness.arm('+q(thinking)+')');const trace=await changes()
+ checked(beforeUi.options.includes(target)&&fixedSet.has(target)&&beforeUi.effort!==target,"explicit-choice")
+ const settingsBefore=await readFile(settingsFile),lineage=await attestRuntime(base)
+ await host.key(key)
+ await until("absolute-receipt",async()=>{const v=await selectState();return v&&v.model===base.model&&v.effort===target&&!v.disabled&&!v.busy},35000)
+ const received=await activeObserver(v=>same(v,base)&&v.effective===target&&v.draft===draft)
+ await delay(250);const after=await stableState(received,draft);await uiFor(after,[target])
+ assert.deepEqual(await attestRuntime(after),lineage);await assertDelivered();checked(after.deliveredInputCount===base.deliveredInputCount&&after.messageCount===base.messageCount&&after.fileExists===base.fileExists&&after.headerDigest===base.headerDigest&&after.otherDigest===base.otherDigest,"delivered-input-or-session-mutation")
+ assert.deepEqual(after.effort.slice(0,base.effort.length),base.effort)
+ const added=after.effort.slice(base.effort.length);checked(added.length===expect&&added.every(e=>e.level===target&&e.configured===target),"effort-journal");const history=[A,B,C].find(x=>x.id===after.id);if(history&&expect===1)history.expected.push({kind:"effort",level:target});if(history)await jsonl(history,after)
+ const delta=await changes();assert.deepEqual(delta.changes.slice(trace.changes.length),[{value:target,trusted:true}])
+ checked(delta.busy.slice(trace.busy.length).some(x=>x.old==="true"),"pending-aria")
+ assert.deepEqual(await readFile(settingsFile),settingsBefore);await checkProfile()
+ checked(await host.evaluate(focus(thinking)),"keyboard-focus-lost")
+ result.actions.push({label,model:base.model,target,from:base.effective,effortEvents:added.length,deliveredInputDelta:after.deliveredInputCount-base.deliveredInputCount,draft:after.draft,pending:true,trusted:true,truthfulDisplay:true,sameIdentity:true,sameProcessLineage:true,fileExists:after.fileExists})
+ return after
+}
+function endpoints(ui){const choices=ui.options;checked(choices.length>=2&&choices.every(x=>fixedSet.has(x))&&new Set(choices).size===choices.length,"live-options");return {low:choices[0],high:choices.at(-1)}}
+const keys=(v)=>Object.keys(v).sort()
+function iso(value){return typeof value==="string"&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value}
+function fromRun(value){return iso(value)&&Date.parse(value)>=witnessStarted-1000&&Date.parse(value)<=Date.now()+1000}
+function validateTail(history,rows){
+ assert.deepEqual(rows.slice(0,history.seed.length),history.seed);
+ const extra=rows.slice(history.seed.length);checked(extra.length===history.expected.length,"unexpected-journal-tail")
+ const seen=new Set(history.seed.filter(x=>x.id&&x.type!=="session").map(x=>x.id));let parent=history.seed.at(-1).id
+ for(let i=0;i<extra.length;i++){
+  const row=extra[i],spec=history.expected[i],base=["type","id","parentId","timestamp","runtime"];
+  checked(typeof row.id==="string"&&/^[0-9a-f]{8}$/.test(row.id)&&!seen.has(row.id)&&row.parentId===parent&&fromRun(row.timestamp),"journal-lineage");
+  assert.deepEqual(row.runtime,{version:"19.8.14"});seen.add(row.id);parent=row.id
+  if(spec.kind==="activation"){assert.deepEqual(keys(row),[...base,"customType"].sort());checked(row.type==="custom"&&row.customType==="session_activation","activation-record")}
+  else if(spec.kind==="effort"){assert.deepEqual(keys(row),[...base,"thinkingLevel","configured"].sort());checked(row.type==="thinking_level_change"&&row.thinkingLevel===spec.level&&row.configured===spec.level,"effort-record")}
+  else if(spec.kind==="exit"){assert.deepEqual(keys(row),[...base,"customType","data"].sort());checked(row.type==="custom"&&row.customType==="session_exit","exit-record");assert.deepEqual(keys(row.data),["kind","reason","recordedAt"].sort());checked(row.data.kind==="normal"&&["dispose","manual"].includes(row.data.reason)&&fromRun(row.data.recordedAt),"exit-normal")}
+  else throw Error("unplanned-journal-record")
+ }
+ return extra
+}
+async function jsonl(history,s,strict=false){
+ checked(s.id===history.id&&await realpath(s.path)===history.realPath&&s.fileExists,"journal-identity")
+ return until("journal-readback",async()=>{
+  const text=await readFile(history.path,"utf8");if(!text.endsWith("\n")){if(strict)throw Error("journal-truncated");return false}
+  const rows=text.slice(0,-1).split("\n").map(x=>JSON.parse(x));assert.deepEqual(rows.slice(0,history.seed.length),history.seed)
+  if(rows.length<history.seed.length+history.expected.length&&!strict)return false
+  const extra=validateTail(history,rows),efforts=rows.filter(e=>e.type==="thinking_level_change").map(e=>({id:e.id,level:e.thinkingLevel??null,configured:e.configured??null})),activation=extra.filter(e=>e.customType==="session_activation").map(e=>e.id)
+  assert.deepEqual(efforts,s.effort);assert.deepEqual(activation,s.activation);return {activation,tail:extra.length,exit:extra.filter(e=>e.customType==="session_exit").length}
+ },10000)
+}
+async function resume(history){
+ const s='.session-item:has(.session-select[aria-label="'+history.title+'"])'
+ await click(s+" .session-select");await click(s+' .session-play[title="Resume session"]')
+ history.expected.push({kind:"activation"});const a=await activeObserver(v=>v.id===history.id&&v.model===history.model&&v.fileExists&&v.activation.length===1);await jsonl(history,a);await attestRuntime(a);await assertDelivered();return a
+}
+async function attestRuntime(s){
+ const pid=s.pid;checked(Number.isSafeInteger(pid)&&pid>0&&pid!==host.pid,"runtime-pid")
+ if(windows){
+  const ce=Buffer.from(cli,"utf8").toString("base64"),de=Buffer.from(exe,"utf8").toString("base64");
+  const script=`$cli=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${ce}')); $desktop=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${de}'));
+Add-Type -Name WitnessJob -Namespace Smoke -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint a, bool i, uint p);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] public static extern bool IsProcessInJob(IntPtr p, IntPtr j, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] out bool r);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+'@
+$rows=@(); $seen=@{}; $n=${pid}; $owner=${host.pid};
+for($i=0;$i -lt 12;$i++){
+ if($seen.ContainsKey($n) -or $n -le 0){throw 'ancestry'}; $seen[$n]=1
+ $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$n)
+ if(!$p -or !$p.ExecutablePath -or !$p.CreationDate){throw 'process'}
+ if($n -eq $owner){if($p.ExecutablePath -ine $desktop){throw 'owner executable'}; $job=$null}
+ else{
+  if($p.ExecutablePath -ine $cli){throw 'runtime executable'}
+  $h=[Smoke.WitnessJob]::OpenProcess(0x1000,$false,[uint32]$n); if(!$h){throw 'process handle'}
+  try{$inJob=$false;if(![Smoke.WitnessJob]::IsProcessInJob($h,[IntPtr]::Zero,[ref]$inJob) -or !$inJob){throw 'job absent'};$job=$true}finally{[void][Smoke.WitnessJob]::CloseHandle($h)}
+ }
+ $rows+= [pscustomobject]@{pid=[int]$n;parent=[int]$p.ParentProcessId;start=[string]$p.CreationDate.ToUniversalTime().Ticks;job=$job}
+ if($n -eq $owner){ConvertTo-Json -Compress -InputObject @($rows); return}
+ $n=[int]$p.ParentProcessId
+}
+throw 'ancestry depth'`
+  const rows=JSON.parse(ps(script));checked(Array.isArray(rows)&&rows.length>=2&&rows[0].pid===pid&&rows.at(-1).pid===host.pid&&rows.slice(0,-1).every(r=>r.job===true),"runtime-ancestry");return rows
+ }
+ let current=pid,rows=[],seen=new Set()
+ for(let n=0;n<12;n++){
+  checked(!seen.has(current)&&current>0,"runtime-ancestry");seen.add(current)
+  const target=await realpath("/proc/"+current+"/exe"),data=await readFile("/proc/"+current+"/stat","utf8");
+  const stop=data.lastIndexOf(") ");checked(stop>=0,"process-stat");const fields=data.slice(stop+2).trim().split(/\s+/),parent=Number(fields[1]),start=fields[19];
+  checked(/^\d+$/.test(start)&&Number.isSafeInteger(parent)&&parent>0,"process-stat")
+  checked(target===(current===host.pid?exe:cli),"runtime-executable");rows.push({pid:current,parent,start,job:null})
+  if(current===host.pid)return rows
+  current=parent
+ }
+ throw Error("runtime-ancestry")
+}
+async function ownedOfficialProcesses(){
+ if(windows){
+  const encoded=Buffer.from(cli,"utf8").toString("base64");
+  const count=ps("$path=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"')); @(Get-CimInstance Win32_Process -Filter \"Name = 'omp.exe'\" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $path }).Count");
+  checked(/^\d+$/.test(count),"process-probe");return Number(count)
+ }
+ let n=0;for(const ent of await readdir("/proc"))if(/^\d+$/.test(ent)){try{if(await realpath("/proc/"+ent+"/exe")===cli)n++}catch(e){if(!["ENOENT","EACCES","EPERM"].includes(e.code))throw e}}
+ return n
+}
+async function checkStopped(pids){
+ for(const pid of pids){
+  await until("runtime-shutdown",async()=>{
+   if(windows)return ps("if (Get-Process -Id "+pid+" -ErrorAction SilentlyContinue) {'running'} else {'stopped'}")==="stopped"
+   try{await realpath("/proc/"+pid+"/exe");return false}catch(e){if(e.code==="ENOENT")return true;throw e}
+  },15000)
+ }
+ await until("owned-cli-cleanup",async()=>await ownedOfficialProcesses()===0,15000)
+}
+async function waitReserved(s){checked(typeof s.path==="string"&&fixturePath(s.path)&&s.id.length>0&&s.path.includes(s.id)&&!s.fileExists,"fresh-reserved-path");await absent(s.path);return s}
+async function sameFinal(s,draft){const v=await activeObserver(x=>same(x,s)&&x.draft===draft&&x.effective===s.effective);assert.deepEqual(v.effort,s.effort);assert.deepEqual(v.activation,s.activation);checked(v.headerDigest===s.headerDigest&&v.otherDigest===s.otherDigest&&v.messageCount===s.messageCount,"final-state-mutated");await attestRuntime(v);return v}
+function finalState(label,s){return {label,pid:s.pid,id:s.id,model:s.model,effective:s.effective,reasoning:s.reasoning,homeMatch:s.homeMatch,draft:s.draft,fileExists:s.fileExists,activations:s.activation.length,effortEntries:s.effort.length}}
+async function rememberTab(label,s){
+ // Bind the actual active React header element to the verified official runtime
+ // identity at the point where its model/effort was independently checked.
+ const entry={label,id:s.id,pid:s.pid}
+ checked(await host.evaluate("(()=>{const t=document.querySelectorAll('.terminal-tab.is-active');if(t.length!==1)return false;const el=t[0],label=el.querySelector('.terminal-tab-label')?.textContent;if(!label||el.classList.contains('is-exited'))return false;const a=window.__nativeWitnessTabs??(window.__nativeWitnessTabs=[]);if(a.some(x=>x.el===el))return false;a.push({el,text:label,..."+JSON.stringify(entry)+"});return true})()"),"remember-live-tab")
+}
+function validateExitedTabs(observed,states){
+ checked(Array.isArray(observed)&&observed.length===3&&states.length===3,"three-exited-tabs")
+ for(let i=0;i<states.length;i++){
+  const t=observed[i],s=states[i]
+  checked(t&&t.sameNode&&t.exited&&t.success&&t.controlsUnavailable===true&&t.id===s.id&&t.pid===s.pid,"exact-successful-tab")
+ }
+}
+function verifyObserverInstances(observations,events,states){
+ const byPid=new Map(states.map(s=>[s.pid,s.instance]))
+ checked(states.length===3&&byPid.size===3&&new Set(byPid.values()).size===3&&[...byPid.values()].every(x=>typeof x==="string"&&x.length>0),"observer-instance-owners")
+ for(const rows of [observations,events]){
+  const seen=new Set()
+  for(const row of rows){checked(byPid.has(row.pid)&&byPid.get(row.pid)===row.instance,"foreign-observer-instance");seen.add(row.pid)}
+  checked(seen.size===byPid.size,"missing-observer-instance")
+ }
+ return byPid.size
+}
+async function checkExitedTabs(states){
+ const read=()=>host.evaluate("(()=>{const a=window.__nativeWitnessTabs,tabs=[...document.querySelectorAll('.terminal-tab')];if(!Array.isArray(a)||a.length!==3||tabs.length!==3)return false;return tabs.map((el,i)=>{const entry=a[i],button=el.querySelector('button:first-of-type'),text=el.querySelector('.terminal-tab-label')?.textContent;return {id:entry.id,pid:entry.pid,sameNode:entry.el===el&&entry.text===text,exited:el.classList.contains('is-exited'),success:button?.getAttribute('aria-label')===text+' — Process completed successfully',controlsUnavailable:el.classList.contains('is-active')&&!document.querySelector('.terminal-meta .session-thinking-select,.terminal-meta .session-model-select,.terminal-meta .session-live-effort-hint')}})})()")
+ await until("three-successful-tabs",async()=>{const v=await read();return Array.isArray(v)&&v.length===3&&v.every(x=>x.sameNode&&x.exited&&x.success)&&v},20000)
+ const receipts=[]
+ for(let i=0;i<states.length;i++){
+  const selector=".terminal-tab:nth-child("+(i+1)+") > button:first-of-type"
+  await click(selector);await wait("exited-tab-focused",q(".terminal-tab:nth-child("+(i+1)+")")+".classList.contains('is-active')")
+  await wait("exited-controls-unavailable",count(thinking)+"===0 && "+count(model)+"===0 && "+count(".terminal-meta .session-live-effort-hint")+"===0")
+  const v=await read();checked(Array.isArray(v)&&v.length===3&&v.every(t=>t.sameNode&&t.exited&&t.success),"exited-tab-retention");receipts.push(v[i])
+ }
+ validateExitedTabs(receipts,states)
+ result.desktopExitedTabs=receipts.map((t,i)=>({label:["F","B","C"][i],id:t.id,pid:t.pid,success:t.success,controlsUnavailable:t.controlsUnavailable}))
+ return receipts.length
+}
+async function shutdownAll(states){
+ for(const s of states){checked(s.draft==="empty","shutdown-draft");await write(join(control,"shutdown-"+s.pid+".json"),JSON.stringify({pid:s.pid,id:s.id,action:"stop"}))}
+ await until("official-shutdown-receipts",async()=>{
+  const rows=await logs(),latest=new Map(rows.map(r=>[r.pid,r]))
+  return states.every(s=>{const a=latest.get(s.pid);return a&&same(a,s)&&a.shutdown==="complete"&&a.draft==="empty"&&a.effective===s.effective})
+ },30000)
+ for(const s of states)await absent(join(control,"shutdown-"+s.pid+".json"))
+ await checkStopped(states.map(s=>s.pid));result.desktopSuccessfulExitCount=await checkExitedTabs(states)
+ await host.stop();host=null;await checkStopped(states.map(s=>s.pid))
+ const expectedFiles=states.flatMap(s=>["observer-"+s.pid+".jsonl","events-"+s.pid+".jsonl"]).sort();assert.deepEqual((await readdir(control)).sort(),expectedFiles);
+ const delivered=await events(true);await assertDelivered(true);const observations=await logs(true);result.observerInstances=verifyObserverInstances(observations,delivered,states);const latest=new Map(observations.map(r=>[r.pid,r]))
+ assert.equal(latest.size,states.length)
+ for(const s of states){const requests=delivered.filter(a=>a.pid===s.pid&&a.id===s.id&&a.kind==="shutdown-request"),done=delivered.filter(a=>a.pid===s.pid&&a.id===s.id&&a.kind==="shutdown");checked(requests.length===1&&done.length===1&&requests[0].instance===done[0].instance&&done[0].seq>requests[0].seq,"shutdown-ledger")}
+ checked(delivered.filter(a=>a.kind==="shutdown-request").length===states.length&&delivered.filter(a=>a.kind==="shutdown").length===states.length,"extra-shutdown")
+ for(const s of states){const f=latest.get(s.pid);checked(f&&f.deliveredInputCount===delivered.filter(a=>a.pid===f.pid&&a.instance===f.instance&&a.kind==="key-paste").length,"observer-event-count");checked(f&&same(f,s)&&f.shutdown==="complete"&&f.effective===s.effective&&f.draft==="empty"&&f.messageCount===s.messageCount&&f.headerDigest===s.headerDigest,"final-observer-state");assert.deepEqual(f.effort,s.effort);assert.deepEqual(f.activation,s.activation)}
+ return {delivered,latest}
+}
+try{
+ await mark("launch");result.sessionTreeInitial=await checkSessionTree();host=await launch(root,appEnv,exe);result.engine=host.engine;result.engineVersion=host.version;await host.resize(1400,880);await wait("workspace-ready",one(".runtime-pill.is-ready")+" && "+one(".new-session-button"));await establishSettings();await installChanges()
+ await mark("fresh");await click(".new-session-button");let F=await activeObserver(v=>![A.id,B.id,C.id].includes(v.id)&&v.model===first&&!v.fileExists);await waitReserved(F);const freshLineage=await attestRuntime(F);await assertDelivered()
+ await wait("single-fresh-tab",count(".terminal-tab")+'===1 && '+count(".terminal-tab.is-active")+'===1')
+ await host.evaluate("window.__nativeFreshLabel=document.querySelector('.terminal-tab.is-active .terminal-tab-label').textContent")
+ let ui=await uiFor(F,[""]),range=endpoints(ui)
+ checked(ui.effort===""&&F.effective===range.high&&!F.fileExists,"fresh-initial-unconfirmed")
+ F=await draftFor(F,"fresh",freshDraft);await focusSelect()
+ await mark("fresh-fixed-noop");F=await change(F,"fresh","End",range.high,0,"fresh-fixed-noop")
+ await mark("fresh-two-writes");F=await change(F,"fresh","Home",range.low,1,"fresh-first");F=await change(F,"fresh","End",range.high,1,"fresh-second");await waitReserved(F);assert.deepEqual(await attestRuntime(F),freshLineage);await rememberTab("F",F);await snapshot("fresh")
+ const freshPid=F.pid
+ await mark("resume-A");let R=await resume(A);const resumeLineage=await attestRuntime(R);checked(R.pid!==freshPid,"distinct-resume");ui=await uiFor(R,["","auto"]);range=endpoints(ui)
+ checked((ui.effort===""||ui.effort==="auto")&&R.effective===range.high&&R.effort.at(-1)?.configured==="auto","resume-auto-effective")
+ R=await draftFor(R,"resume",resumeDraft);await focusSelect()
+ await mark("resume-auto-fixed");R=await change(R,"resume","End",range.high,1,"resume-auto-fixed");await jsonl(A,R)
+ await mark("resume-two-writes");R=await change(R,"resume","Home",range.low,1,"resume-first");R=await change(R,"resume","End",range.high,1,"resume-second");await jsonl(A,R);await snapshot("resumed")
+ const fileA=await readFile(A.path);assert.deepEqual(await readFile(B.path),initialFiles[1]);assert.deepEqual(await readFile(C.path),initialFiles[2])
+ const inactiveFresh=await sameFinal(F,"fresh");checked(inactiveFresh.deliveredInputCount===F.deliveredInputCount,"foreign-tab-effect")
+ await mark("handoff");await focusTerminal();const before=await intentional(R,"clear-A",()=>host.key("Control+U"),()=>activeObserver(v=>same(v,R)&&v.draft==="empty"));checked(before.deliveredInputCount>R.deliveredInputCount&&before.effective===R.effective&&before.headerDigest===R.headerDigest&&before.otherDigest===R.otherDigest,"intentional-clear")
+ assert.deepEqual(before.effort,R.effort);assert.deepEqual(await attestRuntime(before),resumeLineage)
+ B.expected.push({kind:"activation"})
+ await write(join(control,"handoff-once.json"),JSON.stringify({pid:R.pid,from:A.id,to:B.id}))
+ let S=await intentional(before,"handoff-A-B",()=>host.key("Control+Shift+F9"),()=>activeObserver(v=>v.pid===R.pid&&v.id===B.id&&v.model===B.model&&v.effective===B.level&&v.activation.length===1&&v.handoff==="complete"&&v.draft==="empty"))
+ assert.deepEqual(await attestRuntime(S),resumeLineage);await absent(join(control,"handoff-once.json"))
+ const actual=await jsonl(B,S);checked(actual.activation.length===1&&actual.activation[0]===S.activation[0],"real-post-restore-activation")
+ await expectedHandoff();assert.deepEqual(await readFile(A.path),fileA);await jsonl(A,before)
+ ui=await uiFor(S,["","low"]);range=endpoints(ui);checked(S.effective!==range.high,"distinct-handoff-target");await focusSelect()
+ await mark("handoff-new-effort");S=await change(S,"empty","End",range.high,1,"handoff-effect");await jsonl(B,S);assert.deepEqual(await readFile(A.path),fileA);await rememberTab("B",S);await snapshot("handoff")
+ await mark("nonreasoning");const N=await resume(C);const plainLineage=await attestRuntime(N);checked(N.pid!==R.pid&&N.pid!==F.pid&&!N.reasoning,"nonreasoning-model")
+ const disabled=await uiFor(N,[""]);checked(disabled.options.length===0,"unsupported-effort-available");assert.deepEqual(await readFile(A.path),fileA);await jsonl(C,N);await rememberTab("C",N);await snapshot("unsupported")
+ await mark("final");await checkProfile();await assertDelivered();await sameFinal(F,"fresh");await sameFinal(S,"empty");await sameFinal(N,"empty");await jsonl(A,before,true);await jsonl(B,S,true);await jsonl(C,N,true)
+ await wait("fresh-tab-exact",count(".terminal-tab")+'===3 && document.querySelector(".terminal-tab:first-child .terminal-tab-label")?.textContent===window.__nativeFreshLabel');await click(".terminal-tab:first-child > button:first-of-type");await uiFor(F,[F.effective]);await focusTerminal()
+ const cleanedF=await intentional(F,"clear-F-after-proof",()=>host.key("Control+U"),()=>activeObserver(v=>same(v,F)&&v.draft==="empty"));checked(cleanedF.effective===F.effective&&cleanedF.headerDigest===F.headerDigest&&cleanedF.otherDigest===F.otherDigest,"fresh-cleanup-effect");assert.deepEqual(cleanedF.effort,F.effort);await waitReserved(cleanedF);assert.deepEqual(await attestRuntime(cleanedF),freshLineage)
+ await mark("shutdown");B.expected.push({kind:"exit"});C.expected.push({kind:"exit"})
+ const states=[cleanedF,S,N],pids=states.map(x=>x.pid);assert.equal(new Set(pids).size,3)
+ assert.deepEqual(await attestRuntime(S),resumeLineage);assert.deepEqual(await attestRuntime(N),plainLineage)
+ const done=await shutdownAll(states);const Fend=done.latest.get(F.pid),Bend=done.latest.get(S.pid),Cend=done.latest.get(N.pid)
+ result.sessionTreeFinal=await checkSessionTree(Fend.path);await waitReserved(Fend);checked(Fend.otherDigest===cleanedF.otherDigest&&Fend.headerDigest===cleanedF.headerDigest,"fresh-shutdown-metadata");assert.deepEqual(await readFile(A.path),fileA)
+ const endA=await jsonl(A,before,true),endB=await jsonl(B,Bend,true),endC=await jsonl(C,Cend,true)
+ checked(endA.exit===0&&endB.exit===1&&endC.exit===1&&endB.activation[0]===actual.activation[0],"final-exit-and-activation")
+ const handoffEvents=done.delivered.filter(e=>e.kind==="handoff-request"||e.kind==="handoff-complete");assert.equal(handoffEvents.length,2);checked(handoffEvents[0].kind==="handoff-request"&&handoffEvents[0].pid===R.pid&&handoffEvents[0].id===A.id&&handoffEvents[1].kind==="handoff-complete"&&handoffEvents[1].pid===R.pid&&handoffEvents[1].id===B.id,"handoff-event-ledger")
+ await absent(join(ordinaryHome,".omp"));await absent(join(ordinaryHome,".codex"))
+ await checkProfile();result.settingsFinal=settingsHash(await readSettings());assert.equal(result.settingsFinal,result.settingsHandoff)
+ await new Promise(resolve=>server.close(resolve));checked(providerConnections===0&&providerRequests===0,"provider-call")
+ result.runtimePids=pids;result.runtimeProvenance={executableAncestry:true,stablePids:true,windowsJobMembership:windows?true:null};result.handoff={samePid:S.pid===R.pid,oldFile:A.id,newFile:B.id,activation:actual.activation.length,activationId:actual.activation[0],complete:S.handoff==="complete",exactTitlePair:true}
+ result.finalStates=[finalState("fresh-cleanup",Fend),finalState("A-before-explicit-switch",before),finalState("B-normal-exit",Bend),finalState("C-normal-exit",Cend)]
+ result.finalJournalTails={A:endA.tail,B:endB.tail,C:endC.tail};result.observerShutdowns=done.delivered.filter(e=>e.kind==="shutdown").length
+ result.providerConnections=providerConnections;result.providerRequests=providerRequests;result.submitted=done.delivered.filter(e=>e.kind==="submitted").length;result.beforeTurns=done.delivered.filter(e=>e.kind==="before-agent").length;result.turns=done.delivered.filter(e=>e.kind==="agent").length;result.tools=done.delivered.filter(e=>e.kind==="tool").length;result.providerResponses=done.delivered.filter(e=>e.kind==="provider").length
+ result.deliveredInputFinal=[...inputCounts(done.delivered)].map(([pid,count])=>({pid,count}));result.inputObservation="official-decoded-key-paste-hook";result.preservedConfig=true;result.ordinaryHomeAbsent=true;result.completeLogs=true
+ result.status="passed";await mark("complete")
+}catch(e){result.status="failed";result.failure=phase;result.code=/^[a-z-]+$/.test(e?.message)?e.message:e?.name==="AssertionError"?"assertion":"native-operation";result.providerConnections=providerConnections;result.providerRequests=providerRequests;process.exitCode=1;console.error("Native live effort stopped:",phase,result.code);await checkpoint()}
+finally{try{await host?.stop()}catch{result.status="failed";result.cleanup="failed";process.exitCode=1;await checkpoint()}if(server.listening){server.closeAllConnections();server.close()}}
