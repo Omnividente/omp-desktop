@@ -1,0 +1,93 @@
+name: One-shot official OMP late CPR causal diagnostic V3
+on:
+  push:
+    branches: [dot/proof-live-effort-cpr-causal-v3-once]
+    paths: ['.github/workflows/live-effort-cpr-causal-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: live-effort-cpr-causal-once
+  cancel-in-progress: false
+jobs:
+  cpr-causal:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-live-effort-cpr-causal-v3-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '5b963a984170f121a95684aff09e6544f63ebd3f' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact H4 parent and diagnostic-only files
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Linux
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git --no-replace-objects cat-file -p HEAD | sed -n '/^$/q;s/^parent //p')" = 5b963a984170f121a95684aff09e6544f63ebd3f
+          test "$(git rev-parse '5b963a984170f121a95684aff09e6544f63ebd3f^{tree}')" = 006dea845b578fcd6acf2d0865edf3e8edf535c6
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/effort-cpr-diagnostic.py' $'A\t.github/scripts/native-smoke/effort-cpr-xterm.cjs' $'A\t.github/workflows/live-effort-cpr-causal-once.yml')"
+          test "$(git diff --no-renames --name-status 5b963a984170f121a95684aff09e6544f63ebd3f HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          26ec597a1ddd10ef9dd1747a42fada41897bda71b684d32a886ca8762fc83922  .github/scripts/native-smoke/effort-cpr-diagnostic.py
+          a64e568d8c914913f5a88b3b9a497c90f15114515441a61695c26a3e364cc228  .github/scripts/native-smoke/effort-cpr-xterm.cjs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/620/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = 5b963a984170f121a95684aff09e6544f63ebd3f
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Fetch exact official CLI and locked xterm tarball only
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          test ! -e omp && test ! -e xterm-6.0.0.tgz && test ! -e omp-cpr-xterm
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 'https://github.com/can1357/oh-my-pi/releases/download/v19.8.14/omp-linux-x64' -o omp
+          test "$(stat -c %s omp)" = 388647440
+          printf '%s  %s\n' 91383cac9bee60ff5c4c8434a4121766828c4b1e2639c5ef4e0a85637c6a725a omp | sha256sum --strict -c -
+          chmod 700 omp
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 45 'https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz' -o xterm-6.0.0.tgz
+          python3 - <<'PY'
+          import base64,hashlib,json,pathlib,tarfile
+          root=pathlib.Path.cwd()
+          lock=json.loads((pathlib.Path(__import__('os').environ['GITHUB_WORKSPACE'])/'package-lock.json').read_text())
+          p=lock['packages']['node_modules/@xterm/xterm']
+          expected='TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg=='
+          assert p['version']=='6.0.0' and p['resolved']=='https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz' and p['integrity']=='sha512-'+expected
+          b=(root/'xterm-6.0.0.tgz').read_bytes()
+          assert len(b)<10_000_000 and base64.b64encode(hashlib.sha512(b).digest()).decode()==expected
+          dest=root/'omp-cpr-xterm';dest.mkdir(mode=0o700)
+          with tarfile.open(root/'xterm-6.0.0.tgz','r:gz') as archive:
+              members=archive.getmembers()
+              assert len(members)<2000 and sum(m.size for m in members)<30_000_000
+              assert all((m.isfile() or m.isdir()) and m.name.startswith('package/') and '..' not in pathlib.PurePosixPath(m.name).parts for m in members)
+              archive.extractall(dest,filter='data')
+          assert (dest/'package/lib/xterm.js').is_file() and json.loads((dest/'package/package.json').read_text())['version']=='6.0.0'
+          PY
+      - name: Actual direct PTY prompt and delayed real CPR (no Desktop build)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 .github/scripts/native-smoke/effort-cpr-diagnostic.py
+      - name: Retain bounded causal receipt only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: effort-cpr-causal-v3-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/effort-cpr-causal/cpr-result.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
