@@ -12,6 +12,8 @@ import "./VisibleTerminalBlockCopy.css"
 interface Hit {
   source: SavedBlockSource
   fence: VisibleFence
+  copyBody: string
+  anchorRow: number
   left: number
   top: number
   height: number
@@ -101,20 +103,44 @@ export function VisibleTerminalBlockCopy({
     setCopied(false)
   }, [terminal, focusFallback, canHandOff])
 
+  const geometryFor = useCallback(
+    (fence: VisibleFence, anchorRow: number) => {
+      const container = host.current
+      const bounds = container?.querySelector(".xterm-screen")?.getBoundingClientRect()
+      const anchor = fence.anchors.find((item) => item.row === anchorRow)
+      if (!bounds || !anchor || bounds.width <= 0 || bounds.height <= 0) return null
+      const height = bounds.height / fence.rows
+      const left = bounds.right - BUTTON_WIDTH - 4
+      const top = bounds.top + ((anchorRow - fence.viewport) * bounds.height) / fence.rows
+      // Only occupy blank cells of a verified visible row. Prefer the actual fence
+      // but fall back to a safe body row if the terminal toolbar covers it.
+      if (height < 14 || left < bounds.left + (anchor.columns * bounds.width) / fence.cols + 4)
+        return null
+      const controls = container?.parentElement
+        ?.querySelector(".terminal-output-mark")
+        ?.getBoundingClientRect()
+      if (
+        controls &&
+        left < controls.right &&
+        left + BUTTON_WIDTH > controls.left &&
+        top < controls.bottom &&
+        top + height > controls.top
+      )
+        return null
+      return { left, top, height }
+    },
+    [host],
+  )
+
   const validatedCandidate = useCallback(() => {
     const candidate = current.current
-    const bounds = host.current?.querySelector(".xterm-screen")?.getBoundingClientRect()
+    const position = candidate && geometryFor(candidate.fence, candidate.anchorRow)
     const sameGeometry =
       candidate &&
-      terminal &&
-      bounds &&
-      Math.abs(candidate.left - (bounds.right - BUTTON_WIDTH - 4)) < 0.5 &&
-      Math.abs(
-        candidate.top -
-          (bounds.top +
-            ((candidate.fence.start - candidate.fence.viewport) * bounds.height) / terminal.rows),
-      ) < 0.5 &&
-      Math.abs(candidate.height - bounds.height / terminal.rows) < 0.5
+      position &&
+      Math.abs(candidate.left - position.left) < 0.5 &&
+      Math.abs(candidate.top - position.top) < 0.5 &&
+      Math.abs(candidate.height - position.height) < 0.5
     if (
       !enabled ||
       !candidate ||
@@ -124,12 +150,12 @@ export function VisibleTerminalBlockCopy({
       sourceStore?.get() !== candidate.source ||
       document.querySelector('[aria-modal="true"], .terminal-tab-picker') ||
       !sameVisibleFence(candidate.fence, visibleFenceAt(terminal, candidate.fence.start)) ||
-      !candidate.source.matches(candidate.fence)
+      candidate.source.bodyFor(candidate.fence) !== candidate.copyBody
     ) {
       return null
     }
     return candidate
-  }, [enabled, terminal, host, settledRef, sourceStore])
+  }, [enabled, terminal, geometryFor, settledRef, sourceStore])
 
   useLayoutEffect(() => {
     // An inactive/changed terminal must not retain an actionable hit, even
@@ -201,31 +227,22 @@ export function VisibleTerminalBlockCopy({
         return
       const source = sourceStore.get()
       const fence = source && visibleFenceAt(terminal, row)
-      if (!source || !fence || !source.matches(fence)) return
-      const bounds = screen()?.getBoundingClientRect()
-      if (!bounds || bounds.width <= 0 || bounds.height <= 0) return
-      const height = bounds.height / terminal.rows
-      const left = bounds.right - BUTTON_WIDTH - 4
-      // Only occupy blank space on the opening row. Never cover its label or
-      // the adjacent row, and never overlap the top-right terminal controls.
-      const top = bounds.top + (fence.start - fence.viewport) * height
-      if (
-        height < 14 ||
-        left < bounds.left + ((fence.language.length + 3) * bounds.width) / terminal.cols + 4
-      )
-        return
-      const controls = container.parentElement
-        ?.querySelector(".terminal-output-mark")
-        ?.getBoundingClientRect()
-      if (
-        controls &&
-        left < controls.right &&
-        left + BUTTON_WIDTH > controls.left &&
-        top < controls.bottom &&
-        top + height > controls.top
-      )
-        return
-      const identified = { source, fence, left, top, height }
+      if (!source || !fence) return
+      const copyBody = source.bodyFor(fence)
+      if (copyBody === null) return
+      const preferred = fence.boundary === "closing" ? fence.end : fence.start
+      const near = [...fence.anchors].sort((a, b) => Math.abs(a.row - row) - Math.abs(b.row - row))
+      let anchorRow = preferred
+      let position = geometryFor(fence, anchorRow)
+      if (!position) {
+        for (const anchor of near) {
+          anchorRow = anchor.row
+          position = geometryFor(fence, anchorRow)
+          if (position) break
+        }
+      }
+      if (!position) return
+      const identified = { source, fence, copyBody, anchorRow, ...position }
       focusHandoff.current = null
       current.current = identified
       setHit(identified)
@@ -403,6 +420,7 @@ export function VisibleTerminalBlockCopy({
     invalidate,
     canHandOff,
     validatedCandidate,
+    geometryFor,
   ])
 
   const copy = async () => {
@@ -416,7 +434,7 @@ export function VisibleTerminalBlockCopy({
     if (!release) return
     pending.current = true
     try {
-      await writeText(candidate.fence.body)
+      await writeText(candidate.copyBody)
       if (current.current !== candidate) return
       setCopied(true)
       clearTimeout(reset.current)
@@ -429,14 +447,18 @@ export function VisibleTerminalBlockCopy({
     }
   }
   if (!hit) return null
+  const label = t(
+    lang,
+    hit.fence.boundary === "complete" ? "terminalCopyVisibleBlock" : "terminalCopyWholeSavedBlock",
+  )
   return (
     <button
       ref={button}
       type="button"
       className="terminal-visible-block-copy"
       style={{ left: hit.left, top: hit.top, width: BUTTON_WIDTH, height: hit.height }}
-      aria-label={t(lang, "terminalCopyVisibleBlock")}
-      title={copied ? t(lang, "clipboardCopied") : t(lang, "terminalCopyVisibleBlock")}
+      aria-label={label}
+      title={copied ? t(lang, "clipboardCopied") : label}
       onMouseDown={(event) => {
         event.preventDefault()
         event.stopPropagation()

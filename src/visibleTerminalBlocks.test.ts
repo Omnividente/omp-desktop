@@ -93,7 +93,7 @@ it.each([
     expect(hit && savedBlockSource(source, null).matches(hit)).toBeFalsy()
   },
 )
-it("refuses xterm soft wraps and blocks with one delimiter outside the visible viewport", async () => {
+it("refuses an ambiguous exact-width wrap and offscreen blocks without a visible delimiter", async () => {
   const source = "```txt\n" + "long".repeat(25) + "\n```"
   const terminal = await screen(source, 25, 16)
   expect(visibleFenceAt(terminal, 2)).toBeNull()
@@ -210,4 +210,199 @@ it("fails closed when the live renderer theme is unavailable", async () => {
   terminals.push(terminal)
   await new Promise<void>((resolve) => terminal.write("```txt\r\nbody\r\n```", resolve))
   expect(visibleFenceAt(terminal, 1)).toBeNull()
+})
+
+const longRows = Array.from(
+  { length: 34 },
+  (_, index) =>
+    `  section ${String(index + 1).padStart(2, "0")}: Привет 世界 / exact ${index * index + 17}`,
+)
+const longBody = `${longRows.join("\n")}\n`
+const longSource = `\`\`\`text\n${longBody}\`\`\``
+
+it("binds a visible opening and a visible closing to the whole exact saved source, not a terminal scrape", async () => {
+  const terminal = await screen(longSource, 70, 18)
+  const source = savedBlockSource(longSource, null)
+  terminal.scrollToTop()
+  const prefix = visibleFenceAt(terminal, 4)!
+  expect(prefix).toMatchObject({ boundary: "opening", language: "text", start: 0 })
+  expect(prefix.body).toBe(`${longRows.slice(0, 16).join("\n")}\n`)
+  expect(source.bodyFor(prefix)).toBe(longBody)
+  expect(visibleFenceAt(terminal, 17)).toBeNull() // no proof of the final visible logical row's end
+  terminal.scrollToLine(9)
+  expect(visibleFenceAt(terminal, 13)).toBeNull() // no literal delimiter on screen
+  terminal.scrollToBottom()
+  const suffix = visibleFenceAt(terminal, terminal.buffer.active.viewportY + 2)!
+  expect(suffix.boundary).toBe("closing")
+  expect(suffix.language).toBeNull()
+  expect(longBody.endsWith(suffix.body)).toBe(true)
+  expect(suffix.body.length).toBeLessThan(longBody.length)
+  expect(source.bodyFor(suffix)).toBe(longBody)
+  expect(sameVisibleFence(prefix, suffix)).toBe(false)
+})
+
+it("reassembles actual full-cell soft wraps in the visible prefix and refuses manual wraps", async () => {
+  const url = `  URL: https://example.invalid/${"literal-path-".repeat(15)}tail`
+  const body = `${[...longRows.slice(0, 2), url, ...longRows.slice(2)].join("\n")}\n`
+  const markdown = `\`\`\`text\n${body}\`\`\``
+  const terminal = await screen(markdown, 70, 18)
+  terminal.scrollToTop()
+  expect(terminal.buffer.active.getLine(4)?.isWrapped).toBe(true)
+  const prefix = visibleFenceAt(terminal, 5)!
+  expect(prefix.boundary).toBe("opening")
+  expect(prefix.body).toContain(`${url}\n`)
+  expect(savedBlockSource(markdown, null).bodyFor(prefix)).toBe(body)
+  const manual = await screen(
+    markdown.replace(url, `${url.slice(0, 65)}\n${url.slice(65)}`),
+    70,
+    18,
+  )
+  manual.scrollToTop()
+  const hit = visibleFenceAt(manual, 5)
+  expect(hit && savedBlockSource(markdown, null).bodyFor(hit)).toBeFalsy()
+})
+
+it("can match a complete visible block containing an exact soft-wrapped logical line", async () => {
+  const body = `line ${"x".repeat(122)} Привет 世界\nlast\n`
+  const markdown = `\`\`\`text\n${body}\`\`\``
+  const terminal = await screen(markdown, 70, 18)
+  const hit = visibleFenceAt(terminal, 2)!
+  expect(hit.boundary).toBe("complete")
+  expect(hit.body).toBe(body)
+  expect(savedBlockSource(markdown, null).bodyFor(hit)).toBe(body)
+})
+
+it.each([
+  ["same source repeated", longSource + "\n\n" + longSource],
+  [
+    "another source block with same prefix and different unseen suffix",
+    longSource + `\n\n\`\`\`text\n${longRows.slice(0, 20).join("\n")}\nother tail\n\`\`\``,
+  ],
+  ["matching fragment only inside another block", `\`\`\`text\nother line\n${longBody}\`\`\``],
+  ["unclosed source fence", longSource.slice(0, -3)],
+  ["another language", longSource.replace("```text", "```js")],
+  ["concealed source format", longSource.replace("section 33", "section\u200b33")],
+  ["unseen trailing spaces", longSource.replace("exact 1041", "exact 1041  ")],
+  ["repeat inside one source block", `\`\`\`text\n${longBody}${longBody}\`\`\``],
+  ["nonliteral source fence", longSource.replace(/^```text/, "~~~~text").replace(/```$/, "~~~~")],
+  ["wrong visible prefix", longSource.replace("section 05", "changed 05")],
+])(
+  "does not infer an ambiguous or incomplete whole source from a visible prefix: %s",
+  async (_label, markdown) => {
+    const terminal = await screen(longSource, 70, 18)
+    terminal.scrollToTop()
+    const prefix = visibleFenceAt(terminal, 4)!
+    expect(prefix.boundary).toBe("opening")
+    expect(savedBlockSource(markdown, null).bodyFor(prefix)).toBeNull()
+  },
+)
+
+it("does not infer a unique suffix when another language or internal block repeats it", async () => {
+  const terminal = await screen(longSource, 70, 18)
+  const suffix = visibleFenceAt(terminal, terminal.buffer.active.viewportY + 2)!
+  expect(suffix.boundary).toBe("closing")
+  const other = `\n\n\`\`\`js\nother\n${suffix.body}\`\`\``
+  expect(savedBlockSource(longSource + other, null).bodyFor(suffix)).toBeNull()
+})
+
+it.each([
+  ["concealed visible body", longSource.replace("section 05", "\x1b[8msection 05\x1b[28m")],
+  ["concealed visible fence", longSource.replace("```text", "\x1b[8m```text\x1b[28m")],
+  [
+    "zero contrast visible body",
+    longSource.replace("section 05", "\x1b[38;2;1;2;3;48;2;1;2;3msection 05\x1b[0m"),
+  ],
+  ["visible unsafe trailing spaces", longSource.replace("exact 33\n", "exact 33  \n")],
+  [
+    "visible wide glyph gap at wrap boundary",
+    `\`\`\`text\n${"a".repeat(69)}世界\n${longBody}\`\`\``,
+  ],
+])("rejects unsafe projected cells of a partial block: %s", async (_label, output) => {
+  const terminal = await screen(output, 70, 18)
+  terminal.scrollToTop()
+  expect(visibleFenceAt(terminal, 4)).toBeNull()
+})
+
+it("does not copy from an opening that is incomplete at the live buffer end or a one-row fragment", async () => {
+  const terminal = await screen(`\`\`\`text\n${longRows.slice(0, 9).join("\n")}`, 70, 18)
+  expect(visibleFenceAt(terminal, 4)).toBeNull()
+  const tiny = await screen(longSource, 70, 3)
+  tiny.scrollToTop()
+  expect(visibleFenceAt(tiny, 1)).toBeNull()
+})
+
+it("uses a complete visible suffix after a safely clipped soft-wrapped first row", async () => {
+  const url = `  URL: https://example.invalid/${"literal-path-".repeat(15)}tail`
+  const body = `${[...longRows.slice(0, 8), url, ...longRows.slice(8, 15)].join("\n")}\n`
+  const markdown = `\`\`\`text\n${body}\`\`\``
+  const terminal = await screen(
+    markdown + "\n" + Array.from({ length: 20 }, (_, i) => `later ${i}`).join("\n"),
+    70,
+    18,
+  )
+  terminal.scrollToLine(10)
+  const viewport = terminal.buffer.active.viewportY
+  expect(terminal.buffer.active.getLine(viewport)?.isWrapped).toBe(true)
+  const suffix = visibleFenceAt(terminal, viewport + 5)!
+  expect(suffix.boundary).toBe("closing")
+  expect(suffix.start).toBeGreaterThan(viewport)
+  expect(visibleFenceAt(terminal, viewport)).toBeNull()
+  expect(savedBlockSource(markdown, null).bodyFor(suffix)).toBe(body)
+})
+
+it("rejects contradictory visible characters in the final clipped opening row", async () => {
+  const terminal = await screen(longSource, 70, 18)
+  terminal.scrollToTop()
+  const clean = visibleFenceAt(terminal, 4)!
+  expect(clean.clippedEnd).toEqual({ text: longRows[16], atEdge: false })
+  const changed = await screen(longSource.replace("section 17", "changed 17"), 70, 18)
+  changed.scrollToTop()
+  const contradictory = visibleFenceAt(changed, 4)!
+  expect(contradictory.body).toBe(clean.body)
+  expect(contradictory.clippedEnd?.text).toContain("changed 17")
+  expect(sameVisibleFence(clean, contradictory)).toBe(false)
+  expect(savedBlockSource(longSource, null).bodyFor(contradictory)).toBeNull()
+})
+
+it("matches visible edge characters of an opening whose last logical row continues offscreen", async () => {
+  const url = `  URL: https://example.invalid/${"literal-path-".repeat(15)}tail`
+  const body = `${[...longRows.slice(0, 16), url, ...longRows.slice(16)].join("\n")}\n`
+  const markdown = `\`\`\`text\n${body}\`\`\``
+  const terminal = await screen(markdown, 70, 18)
+  terminal.scrollToTop()
+  const clean = visibleFenceAt(terminal, 4)!
+  expect(clean.clippedEnd).toEqual({ text: url.slice(0, 70), atEdge: true })
+  expect(savedBlockSource(markdown, null).bodyFor(clean)).toBe(body)
+  const changed = await screen(
+    markdown.replace(url, url.slice(0, 64) + "CHANGE" + url.slice(70)),
+    70,
+    18,
+  )
+  changed.scrollToTop()
+  const contradictory = visibleFenceAt(changed, 4)!
+  expect(contradictory.body).toBe(clean.body)
+  expect(sameVisibleFence(clean, contradictory)).toBe(false)
+  expect(savedBlockSource(markdown, null).bodyFor(contradictory)).toBeNull()
+})
+
+it("rejects contradictory visible continuation characters in a clipped closing fragment", async () => {
+  const url = `  URL: https://example.invalid/${"literal-path-".repeat(15)}tail`
+  const body = `${[...longRows.slice(0, 8), url, ...longRows.slice(8, 15)].join("\n")}\n`
+  const markdown = `\`\`\`text\n${body}\`\`\``
+  const later = "\n" + Array.from({ length: 20 }, (_, i) => `later ${i}`).join("\n")
+  const terminal = await screen(markdown + later, 70, 18)
+  terminal.scrollToLine(10)
+  const clean = visibleFenceAt(terminal, terminal.buffer.active.viewportY + 5)!
+  expect(clean.clippedStart).toBe(url.slice(70))
+  const changed = await screen(
+    markdown.replace(url, url.slice(0, 75) + "XXXXX" + url.slice(80)) + later,
+    70,
+    18,
+  )
+  changed.scrollToLine(10)
+  const contradictory = visibleFenceAt(changed, changed.buffer.active.viewportY + 5)!
+  expect(contradictory.body).toBe(clean.body)
+  expect(contradictory.clippedStart).toContain("XXXXX")
+  expect(sameVisibleFence(clean, contradictory)).toBe(false)
+  expect(savedBlockSource(markdown, null).bodyFor(contradictory)).toBeNull()
 })

@@ -55,6 +55,8 @@ interface CodeNode {
   kind: "code"
   language: string
   body: TextNode
+  /** A complete, literal triple-backtick source fence, for exact terminal matching. */
+  literalFence: boolean
 }
 type MarkdownNode = TextNode | ElementNode | CodeNode
 
@@ -77,10 +79,10 @@ function decodeEntities(text: string): string {
   })
 }
 
-function codeBody(token: Tokens.Code): string {
-  if (token.codeBlockStyle === "indented") return token.text
+function codeBody(token: Tokens.Code, language: string): { value: string; literalFence: boolean } {
+  if (token.codeBlockStyle === "indented") return { value: token.text, literalFence: false }
   const opening = /^( {0,3})(`{3,}|~{3,})[^\n]*\n/.exec(token.raw)
-  if (!opening) return token.text
+  if (!opening) return { value: token.text, literalFence: false }
   const body = token.raw.slice(opening[0].length)
   // Match Marked's LF line boundaries and ASCII space/tab suffix, retaining the body's last LF.
   const closing = new RegExp(
@@ -88,13 +90,23 @@ function codeBody(token: Tokens.Code): string {
   ).exec(body)
   const literal = closing ? body.slice(0, closing.index + closing[1].length) : body
   const indent = opening[1].length
+  // Reuse the already located delimiters; no additional body scan or Markdown
+  // parse is needed to tell whether this is an exact complete literal fence.
+  const literalFence =
+    !!closing &&
+    /^[a-zA-Z0-9_+#.-]{1,32}$/.test(language) &&
+    opening[0] === "```" + language + "\n" &&
+    closing[0] === closing[1] + "```" &&
+    literal.endsWith("\n") &&
+    /^\n*$/.test(body.slice(closing.index + closing[0].length))
   // Remove the opening fence's indentation only after LF or at the start of the body.
-  return indent
+  const value = indent
     ? literal.replace(
         /(^|\n)( +)/g,
         (_line, boundary: string, spaces: string) => boundary + spaces.slice(indent),
       )
     : literal
+  return { value, literalFence }
 }
 
 // Marked tests each block against the entire remaining document. In WebKit even
@@ -218,13 +230,17 @@ export function markdownContent(source: string, sourceMode = false): MarkdownDoc
         case "text":
           nodes.push(...inline([token]))
           break
-        case "code":
+        case "code": {
+          const language = decodeEntities(token.lang?.split(/\s+/, 1)[0] ?? "")
+          const { value, literalFence } = codeBody(token, language)
           nodes.push({
             kind: "code",
-            language: decodeEntities(token.lang?.split(/\s+/, 1)[0] ?? ""),
-            body: leaf(codeBody(token)),
+            language,
+            body: leaf(value),
+            literalFence,
           })
           break
+        }
         case "blockquote":
           nodes.push(element("blockquote", blocks(token.tokens)))
           break
