@@ -6970,7 +6970,7 @@ mod tests {
     fn tab_title_event_is_bound_to_the_literal_watcher_and_live_generation() {
         let mut process = terminal_process(Some("literal/A".into()), None);
         let output = process.output.clone();
-        let other_output = terminal_process(None, None).output;
+        let other_output = terminal_process(None, None).output.clone();
         process.tool_approval_scope = 10;
         let probe = |p: &TerminalProcess, path, out, scope| {
             super::current_session_title(p, "terminal-1", path, out, scope, "title", None)
