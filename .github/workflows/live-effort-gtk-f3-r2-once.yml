@@ -1,0 +1,88 @@
+name: One-shot Linux native live effort caption proof R2
+on:
+  push:
+    branches: [dot/proof-live-effort-gtk-f3-r2-once]
+    paths: ['.github/workflows/live-effort-gtk-f3-r2-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: live-effort-gtk-f3-r2-once
+  cancel-in-progress: false
+jobs:
+  gtk-caption:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-live-effort-gtk-f3-r2-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '5cca5f6160aa26d03a8c750e53d467b29487b01e' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact reviewed F3 product parent and diagnostic witness
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Linux
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 5cca5f6160aa26d03a8c750e53d467b29487b01e
+          test "$(git rev-parse '5cca5f6160aa26d03a8c750e53d467b29487b01e^{tree}')" = 05515f057da5f52923d2d0cae09348bf8bd39b74
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/effort-select-paint-fixture.tsx' $'A\t.github/scripts/native-smoke/effort-select-paint.mjs' $'A\t.github/workflows/live-effort-gtk-f3-r2-once.yml')"
+          test "$(git diff --no-renames --name-status 5cca5f6160aa26d03a8c750e53d467b29487b01e HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          e1c213943344b9c1ad05565ad0d7635869c1ee9df38bdb128ec1cfb14fff6cd6  .github/scripts/native-smoke/effort-select-paint-fixture.tsx
+          83c07e2831060ed8a947f08c33c3cac6834e95a919087db4a4494a334d6db434  .github/scripts/native-smoke/effort-select-paint.mjs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/620/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = 5cca5f6160aa26d03a8c750e53d467b29487b01e
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock V6-matched WebKitGTK native diagnostic tools
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0=2.52.6-0ubuntu0.24.04.2 webkit2gtk-driver=2.52.6-0ubuntu0.24.04.2 \
+            xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk python3-pil tesseract-ocr tesseract-ocr-eng
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = '2.52.6-0ubuntu0.24.04.2'
+          test "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" = '2.52.6-0ubuntu0.24.04.2'
+      - name: Install exact frontend dependencies (no Desktop/Rust build)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual native caption and popup with synthetic bridge
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+          xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/effort-select-paint.mjs
+          '
+      - name: Retain structured proof and native isolated control/menu crops only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: effort-select-caption-f3-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/effort-select-paint/paint-result.json
+            ${{ runner.temp }}/effort-select-paint/dark-*.png
+            ${{ runner.temp }}/effort-select-paint/light-*.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
