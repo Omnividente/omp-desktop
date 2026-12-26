@@ -1,0 +1,130 @@
+# Private, one-shot stock engine diagnostic. Never treat as Desktop acceptance.
+name: One-shot stock GTK copy keyboard diagnostic
+on:
+  push:
+    branches: [dot/proof-terminal-copy-gtk-keyboard-r3-once]
+    paths: ['.github/workflows/stock-terminal-copy-gtk-keyboard-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: stock-terminal-copy-gtk-keyboard-once
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-terminal-copy-gtk-keyboard-r3-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'e3c99ba25f8bf8e506f641147bbbdd30b834e23e' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SOURCE_SHA: 'e3c99ba25f8bf8e506f641147bbbdd30b834e23e'
+      SOURCE_TREE: 'c05ef9355966a756a9482a17951fef7da13b518f'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONOPTIMIZE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact reviewed parent and witness-only changes
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Linux
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/gtk-copy-focus/focus-probe.html' $'A\t.github/scripts/gtk-copy-focus/focus-probe.py' $'A\t.github/scripts/gtk-copy-focus/run-focus-probe.py' $'A\t.github/workflows/stock-terminal-copy-gtk-keyboard-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          a21432f277c253afa06e5d0f7cb1a20513a36814dec25a84d95abb425ae29e30  .github/scripts/gtk-copy-focus/focus-probe.py
+          bfe8c289723a7efcc97c721ff8f0796fec66d29ade336d11f0b5f3be989114a0  .github/scripts/gtk-copy-focus/focus-probe.html
+          249ef8d668328338900d3e4a0b87c56d2c2c950787f9a446c7ba0ae02021334c  .github/scripts/gtk-copy-focus/run-focus-probe.py
+          EXPECTED_SHA256
+          test -z "$(git status --porcelain --untracked-files=no)"
+          umask 077
+          mkdir "$RUNNER_TEMP/gtk-copy-focus-evidence"
+          printf '{"diagnosticOnly":true,"productTest":false,"status":"setup-pending","source":"%s","tree":"%s","witness":"%s","run":"%s"}\n' \
+            "$SOURCE_SHA" "$SOURCE_TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/gtk-copy-focus-evidence/setup.json"
+      - name: Install exact stock WebKitGTK and X11 diagnostic tools
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-0=2.52.6-0ubuntu0.24.04.2 libgtk-3-0t64 \
+            xvfb xauth xdotool x11-utils dbus-x11 openbox
+          actual="$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+          test "$actual" = 2.52.6-0ubuntu0.24.04.2
+          test "$(python3 .github/scripts/gtk-copy-focus/focus-probe.py --version)" = 2.52.6
+          python3 .github/scripts/gtk-copy-focus/focus-probe.py --transport-controls
+          printf '{"diagnosticOnly":true,"productTest":false,"status":"setup-exact","webkitPackage":"%s","source":"%s","tree":"%s","witness":"%s","run":"%s"}\n' \
+            "$actual" "$SOURCE_SHA" "$SOURCE_TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/gtk-copy-focus-evidence/setup.json"
+      - name: Observe stock engine with trusted X11 traversal
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+          home="$(mktemp -d "$RUNNER_TEMP/gtk-copy-stock.XXXXXX")"
+          mkdir "$home/cache" "$home/config" "$home/data" "$home/runtime"
+          export HOME="$home" XDG_CACHE_HOME="$home/cache" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_RUNTIME_DIR="$home/runtime"
+          xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            ready=false
+            for i in {1..50}; do
+              if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq "window id # 0x[0-9a-f]+"; then ready=true; break; fi
+              kill -0 "$manager"
+              sleep .1
+            done
+            test "$ready" = true
+            python3 .github/scripts/gtk-copy-focus/run-focus-probe.py
+          '
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Validate diagnostic receipt, not product acceptance
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"gtk-copy-focus-evidence"/"gtk-copy-focus.json"
+          assert p.is_file() and p.stat().st_size <= 500000
+          r=json.loads(p.read_bytes())
+          assert r["source"]==os.environ["SOURCE_SHA"] and r["tree"]==os.environ["SOURCE_TREE"]
+          assert r["witness"]==os.environ["GITHUB_SHA"] and r["run"]==os.environ["GITHUB_RUN_ID"]
+          assert r["diagnosticOnly"] is True and r["productTest"] is False
+          assert r["status"]=="diagnostic-complete" and len(r["variants"])==6
+          assert [v["variant"] for v in r["variants"]]==[
+              "reverse-implicit-dynamic", "reverse-explicit-dynamic",
+              "reverse-implicit-group-plain", "reverse-implicit-static",
+              "forward-implicit-dynamic", "forward-explicit-dynamic",
+          ]
+          assert r["stock"]["webkitPackage"]=="2.52.6-0ubuntu0.24.04.2"
+          for variant in r["variants"]:
+              assert variant["status"]=="observed" and variant["engine"]["engine"]=="2.52.6"
+              assert variant["engine"]["ephemeral"] is True and variant["engine"]["transport"]=="script-message-gbytes"
+              assert type(variant["copyFocusRetained"]) is bool
+              assert variant["startingFocusEstablished"] is True and variant["owner"]["gtkWebKit"] is True
+              assert variant["copyFocusRetained"] == (
+                  variant["domCopyFocusRetained"] and variant["final"]["focus"] is True and variant["windowFocusRetained"]
+              )
+          PY
+      - name: Retain structured stock diagnostic evidence only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stock-gtk-copy-keyboard-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gtk-copy-focus-evidence/setup.json
+            ${{ runner.temp }}/gtk-copy-focus-evidence/gtk-copy-focus.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
