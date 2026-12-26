@@ -1,0 +1,116 @@
+# Disposable native witness: exact parent, four witness-only files, one activation push.
+name: One-shot tab title identity and settings persistence
+on:
+  push:
+    branches: [dot/proof-tab-title-pin-native-once]
+    paths: ['.github/workflows/native-tab-title-pin-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: tab-title-pin-proof-619
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-tab-title-pin-native-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '1979fd43466d26c3e73b8ceeac366a00e6ee67ea' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 52
+    env:
+      SOURCE_SHA: '1979fd43466d26c3e73b8ceeac366a00e6ee67ea'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exactly four witness files and verified current PR source
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = db85c544e2e453fe9c264560526cd3709a77a874
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/tab-title-pin.mjs' $'A\t.github/scripts/native-smoke/tab-title-receipt.mjs' $'A\t.github/scripts/native-smoke/tab-title-receiver.rs' $'A\t.github/workflows/native-tab-title-pin-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          683dbe031298ffe35d25463f718ad44c2afcea042b2efdff3f46961543a4b11f  .github/scripts/native-smoke/host.mjs
+          68cbc36a6da883b334ada380fca3dabf5ad5e34cfc62ae897dc7c58e19af91f0  .github/scripts/native-smoke/tab-title-pin.mjs
+          bf8f17dd724edb2e905e7f4c5adb3e859e1d7e5fc40f621a180a9b03a5d1aa0d  .github/scripts/native-smoke/tab-title-receipt.mjs
+          9d09b27154c8b30aeb7d8f321b468930d53a07bed05a1bb69fb0d50cc11b0e8b  .github/scripts/native-smoke/tab-title-receiver.rs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/619/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = db85c544e2e453fe9c264560526cd3709a77a874
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop and offline receiver
+        timeout-minutes: 32
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check .github/scripts/native-smoke/tab-title-pin.mjs
+          node --check .github/scripts/native-smoke/tab-title-receipt.mjs
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/tab-title-receiver.rs --crate-name receiver --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual Desktop in an isolated native UI
+        id: exercise
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/tab-title-pin.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/tab-title-pin.mjs
+            '
+          fi
+      - name: Validate exact native results and artifact set
+        timeout-minutes: 1
+        shell: bash
+        run: node .github/scripts/native-smoke/tab-title-receipt.mjs
+      - name: Retain structured isolated witness, never profile files
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tab-title-native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/title-pin.json
+            ${{ runner.temp }}/native-evidence/title-pin-pinned.png
+            ${{ runner.temp }}/native-evidence/title-pin-replacement.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
