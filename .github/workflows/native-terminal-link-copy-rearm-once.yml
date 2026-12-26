@@ -1,0 +1,122 @@
+# PRIVATE TEMPLATE – never activate until final source and independent witness review.
+name: One-shot native terminal link preview copy rearm
+on:
+  push:
+    branches: [dot/proof-terminal-copy-link-rearm-once]
+    paths: ['.github/workflows/native-terminal-link-copy-rearm-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-terminal-link-copy-rearm-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-terminal-copy-link-rearm-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'b364fe11d32d42928b0e7d476b7b3932b4734598' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      SOURCE_SHA: 'b364fe11d32d42928b0e7d476b7b3932b4734598'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact reviewed parent and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = 8d3f512ff0a9747372c9cae227b1f13f68865d2f
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/long-copy-host.mjs' $'A\t.github/scripts/native-smoke/long-copy-known-folder-probe.cs' $'A\t.github/scripts/native-smoke/long-copy-native.mjs' $'A\t.github/scripts/native-smoke/long-copy-receipt.mjs' $'A\t.github/scripts/native-smoke/long-copy-receiver.rs' $'A\t.github/workflows/native-terminal-link-copy-rearm-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          5e71c5d8d1786210ebac94bd180b4d316e99db34d6cc6f14dca96df67f966b9d  .github/scripts/native-smoke/long-copy-host.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/long-copy-known-folder-probe.cs
+          aa58475ed66d98482dbd6a88c85dd21cfe293953aba5f7942325a73f542cce49  .github/scripts/native-smoke/long-copy-native.mjs
+          eb7709c172af77f6c34402ed4bb361f23f5e7767424935fb4bfff5b988fa7fee  .github/scripts/native-smoke/long-copy-receiver.rs
+          6a9db280f84bff21f0f2f374eafb4d62e84502939c745951e650899f6fc41575  .github/scripts/native-smoke/long-copy-receipt.mjs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/625/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = 8d3f512ff0a9747372c9cae227b1f13f68865d2f
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool xclip imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          case "$RUNNER_OS" in
+            Windows) receiver="$RUNNER_TEMP/receiver.exe" ;;
+            Linux) receiver="$RUNNER_TEMP/receiver" ;;
+            *) exit 1 ;;
+          esac
+          rustc +stable --edition 2021 -D warnings .github/scripts/native-smoke/long-copy-receiver.rs -o "$receiver"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual Desktop and isolated real PTY receiver
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/long-copy-native.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/long-copy-native.mjs
+            '
+          fi
+      - name: Validate exact native results and artifact set
+        shell: bash
+        timeout-minutes: 1
+        run: node .github/scripts/native-smoke/long-copy-receipt.mjs
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: terminal-link-rearm-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/terminal-link-rearm.json
+            ${{ runner.temp }}/native-evidence/initial-preview.png
+            ${{ runner.temp }}/native-evidence/single-move-offer.png
+            ${{ runner.temp }}/native-evidence/cancel-rehover.png
+            ${{ runner.temp }}/native-evidence/single-move-reoffer.png
+            ${{ runner.temp }}/native-evidence/explicit-copy.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
