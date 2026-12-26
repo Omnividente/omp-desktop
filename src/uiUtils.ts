@@ -1,7 +1,9 @@
+import { sameProjectSessionIdentity } from "./projectSessionShortcutStore"
 import { t, type Lang } from "./i18n"
 import type {
   BootstrapPayload,
   PtyExitEvent,
+  SavedSessionIdentity,
   SessionSummary,
   TerminalStarted,
   TerminalTab,
@@ -189,12 +191,160 @@ export function tabMatchesSession(
   )
 }
 
-// A catalog refresh can contain thousands of sessions. Index only the open tabs,
-// then visit sessions in catalog order: the first match by either identity wins.
+// A title pin needs one exact history. The lifecycle matcher above is
+// intentionally looser and cannot identify the recipient of a persistent write.
+const titleIndexes = new WeakMap<
+  readonly SessionSummary[],
+  { platform: string; paths: ReadonlyMap<string, SessionSummary | null> }
+>()
+export function indexTabTitleSessions(sessions: readonly SessionSummary[], platform: string) {
+  // Accepted payloads and PTY updates replace the catalog array. Share its one
+  // index between label reconciliation and command resolution.
+  const cached = titleIndexes.get(sessions)
+  if (cached?.platform === platform) return cached.paths
+  const paths = new Map<string, SessionSummary | null>()
+  for (const session of sessions) {
+    const key = normalizedPath(session.filePath, platform)
+    paths.set(key, paths.has(key) ? null : session)
+  }
+  titleIndexes.set(sessions, { platform, paths })
+  return paths
+}
+
+export function catalogTitleRow(
+  identity: SavedSessionIdentity,
+  paths: ReadonlyMap<string, SessionSummary | null>,
+  platform: string,
+  rawPath = identity.filePath,
+): SessionSummary | null {
+  const key = normalizedPath(identity.filePath, platform)
+  if (rawPath === identity.filePath) {
+    const row = paths.get(key)
+    return row && sameProjectSessionIdentity(row, identity) ? row : null
+  }
+  // With a native alias proof the live merge can represent this catalog row
+  // under the raw path; a later bootstrap can represent it under the saved
+  // spelling. Two listed rows (or a collision at either path) are ambiguous.
+  const rawKey = normalizedPath(rawPath, platform)
+  if (key !== rawKey && paths.has(key) && paths.has(rawKey)) return null
+  const row = paths.get(paths.has(key) ? key : rawKey)
+  return row &&
+    (sameProjectSessionIdentity(row, identity) ||
+      sameProjectSessionIdentity(row, { ...identity, filePath: rawPath }))
+    ? row
+    : null
+}
+
+export function verifiedTitleAlias(
+  session: SavedSessionIdentity,
+  alias: SavedSessionIdentity | undefined,
+  scope: number | undefined,
+) {
+  return Number.isSafeInteger(scope) &&
+    alias?.filePath &&
+    sameProjectSessionIdentity(session, { ...alias, filePath: session.filePath })
+    ? alias
+    : undefined
+}
+
+// A raw discovery outside the configured root is not a catalog filename. The
+// native proof, not a basename/prefix substitution in the UI, must map it.
+export function rawTitleNeedsAlias(
+  path: string,
+  root: string | null | undefined,
+  platform: string,
+) {
+  if (!root) return false
+  const key = (value: string) =>
+    platform === "windows" ? normalizedPath(value, platform) : value.replace(/\/+$/, "")
+  return !key(path).startsWith(key(root) + "/")
+}
+
+export function tabTitleBinding(
+  saved: SavedSessionIdentity | undefined,
+  alias: SavedSessionIdentity | undefined,
+  scope: number | undefined,
+  cwd: string,
+  unavailable = false,
+): TerminalTab["titleBinding"] {
+  if (unavailable) return null
+  if (
+    !saved ||
+    scope === undefined ||
+    !Number.isSafeInteger(scope) ||
+    (!alias && saved.cwd === cwd)
+  )
+    return undefined
+  return { identity: alias ?? saved, rawPath: saved.filePath, scope, cwd }
+}
+
+// A case/separator alias on Windows can refer to the same physical slot. It
+// can block a title rebind, but never proves the literal history identity.
+export function replacedTabTitleIdentity(
+  prior: SavedSessionIdentity | undefined,
+  next: SessionSummary | null,
+  platform: string,
+): SavedSessionIdentity | undefined {
+  return prior &&
+    next &&
+    (prior.filePath === next.filePath ||
+      (platform === "windows" &&
+        normalizedPath(prior.filePath, platform) === normalizedPath(next.filePath, platform))) &&
+    !sameProjectSessionIdentity(prior, next)
+    ? prior
+    : undefined
+}
+
+export function tabTitleTarget(
+  tab: TerminalTab,
+  paths: ReadonlyMap<string, SessionSummary | null>,
+  platform: string,
+  rejected?: SavedSessionIdentity,
+): SessionSummary | null {
+  // A refresh alone cannot undo a conflicting live binding at the same path.
+  if (tab.retainedTitleIdentity || tab.titleBinding === null || tab.selection?.phase === "changing")
+    return null
+  const saved = tab.savedSessionIdentity
+  const proof = tab.titleBinding
+  if (
+    proof &&
+    (!saved ||
+      proof.scope !== tab.toolApprovalScope ||
+      proof.rawPath !== tab.sessionPath ||
+      proof.cwd !== tab.cwd ||
+      !sameProjectSessionIdentity(saved, { ...proof.identity, filePath: proof.rawPath }))
+  )
+    return null
+  if (
+    !saved?.id ||
+    !saved.cwd ||
+    !saved.createdAt ||
+    !saved.filePath ||
+    tab.kind !== "agent" ||
+    tab.sessionId !== saved.id ||
+    tab.sessionPath !== saved.filePath ||
+    (!proof &&
+      tab.cwd !== saved.cwd &&
+      !(
+        platform === "windows" &&
+        overviewLiteralPath(tab.cwd, platform) !== null &&
+        overviewLiteralPath(saved.cwd, platform) !== null &&
+        normalizedPath(tab.cwd, platform) === normalizedPath(saved.cwd, platform)
+      ))
+  )
+    return null
+  const identity = proof?.identity ?? saved
+  if (rejected && sameProjectSessionIdentity(identity, rejected)) return null
+  const row = catalogTitleRow(identity, paths, platform, proof?.rawPath)
+  return row && identity.filePath !== row.filePath ? { ...row, filePath: identity.filePath } : row
+}
+
+// Unbound tabs retain the legacy first match for display only.
 export function refreshTabLabels(
   tabs: TerminalTab[],
   sessions: SessionSummary[],
   platform: string,
+  rejected?: SavedSessionIdentity,
 ): TerminalTab[] {
   // Keep the accepted refresh observable even when no title changed: window
   // activity retries a failed taskbar update on the next tab-list update.
@@ -209,7 +359,15 @@ export function refreshTabLabels(
     else map.set(key, [index])
     pending.add(index)
   }
+  let titlePaths: ReturnType<typeof indexTabTitleSessions> | undefined
   tabs.forEach((tab, index) => {
+    if (tab.savedSessionIdentity || tab.retainedTitleIdentity) {
+      titlePaths ??= indexTabTitleSessions(sessions, platform)
+      const row = tabTitleTarget(tab, titlePaths, platform, rejected)
+      if (row && (tab.label !== row.title || tab.pinnedTitle !== row.pinnedTitle))
+        result[index] = { ...tab, label: row.title, pinnedTitle: row.pinnedTitle }
+      return
+    }
     if (tab.sessionPath) add(byPath, normalizedPath(tab.sessionPath, platform), index)
     if (tab.sessionId !== null) {
       const byCwd = byId.get(tab.sessionId) ?? new Map<string, number[]>()

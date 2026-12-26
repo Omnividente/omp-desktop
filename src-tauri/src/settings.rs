@@ -742,6 +742,9 @@ fn recover_settings_fields(original: &[u8]) -> AppSettings {
             .take(MAX_RECOVERED_SETTINGS_ITEMS)
             .collect();
     }
+    if let Some(pins) = recover_top_level_json_field(&text, "sessionTabTitlePins") {
+        recovered.session_tab_title_pins = pins;
+    }
     if let Some(values) =
         recover_top_level_json_field::<BTreeSet<String>>(&text, "primaryProviderPins")
     {
@@ -1348,6 +1351,34 @@ mod tests {
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn damaged_settings_recover_tab_overlay_without_canonicalizing_its_keys() {
+        let raw = br#"{"language":"zh","sessionTabTitlePins":[{"path":"literal/../P","id":" I ","cwd":"C","createdAt":"t","title":null}],"sessionTitlePins":{"legacy":"keep"},"broken":"#;
+        let settings = super::recover_settings_fields(raw);
+        assert_eq!(settings.language, "zh");
+        assert_eq!(
+            settings
+                .session_tab_title_pins
+                .get(("literal/../P", " I ", "C", "t")),
+            Some(&None)
+        );
+        assert_eq!(
+            settings
+                .session_title_pins
+                .get("legacy")
+                .map(String::as_str),
+            Some("keep")
+        );
+        let bytes = super::persisted_settings_bytes(&settings).unwrap();
+        let reopened: crate::models::AppSettings = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            reopened
+                .session_tab_title_pins
+                .get(("literal/../P", " I ", "C", "t")),
+            Some(&None)
+        );
+    }
 
     #[test]
     fn project_launch_presets_recovery_keeps_valid_entries_from_other_projects() {

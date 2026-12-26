@@ -296,6 +296,11 @@ pub struct AppSettings {
     pub hidden_workspaces: Vec<String>,
     #[serde(default)]
     pub session_title_pins: BTreeMap<String, String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::tab_title_pins::TabTitlePins::is_empty"
+    )]
+    pub session_tab_title_pins: crate::tab_title_pins::TabTitlePins,
     #[serde(default)]
     pub primary_provider_pins: BTreeSet<String>,
     #[serde(default)]
@@ -342,6 +347,7 @@ impl Default for AppSettings {
             workspace_groups: BTreeMap::new(),
             hidden_workspaces: Vec::new(),
             session_title_pins: BTreeMap::new(),
+            session_tab_title_pins: Default::default(),
             primary_provider_pins: BTreeSet::new(),
             proxy_providers: BTreeSet::new(),
             rail_mode: RailMode::default(),
@@ -624,7 +630,7 @@ pub struct SessionSummary {
     pub saved_schedule: Option<SavedScheduleSummary>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTranscriptIdentity {
     pub id: String,

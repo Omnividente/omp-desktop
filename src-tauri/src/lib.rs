@@ -31,6 +31,7 @@ mod session_side_questions;
 mod sessions;
 mod settings;
 mod startup_workspace;
+mod tab_title_pins;
 mod terminal;
 mod update;
 #[cfg(feature = "updater-e2e")]
@@ -2347,6 +2348,7 @@ async fn start_with_defaults(app: AppHandle) -> Result<BootstrapPayload, AppErro
 async fn set_session_title_pin(
     path: String,
     title: Option<String>,
+    expected_identity: Option<SessionTranscriptIdentity>,
     app: AppHandle,
 ) -> Result<BootstrapPayload, AppError> {
     run_blocking(
@@ -2358,18 +2360,33 @@ async fn set_session_title_pin(
             with_settings_transaction(&app, &state, |transaction| {
                 let root = settings::session_root(&app, transaction.candidate())?;
                 let validated = sessions::validated_session_file(&path, &root)?;
-                let key = path_key(&validated.to_string_lossy());
                 let normalized_title = title
                     .as_deref()
                     .map(sessions::normalize_pinned_title)
                     .transpose()?;
                 let snapshot = transaction.candidate_mut();
-                sessions::remove_session_title_pin(&key, &mut snapshot.session_title_pins);
-                if let Some(title) = normalized_title {
-                    snapshot.session_title_pins.insert(key, title);
-                }
+                sessions::stage_title_pin(
+                    snapshot,
+                    &path,
+                    &validated,
+                    &root,
+                    expected_identity.as_ref(),
+                    normalized_title.clone(),
+                )?;
                 let next = snapshot.clone();
                 let bootstrap = build_bootstrap(&app, &next)?;
+                if let Some(expected) = &expected_identity {
+                    let row = sessions::verify_tab_title_target(
+                        &path,
+                        &validated,
+                        &root,
+                        expected,
+                        &bootstrap.sessions,
+                    )?;
+                    if row.pinned_title != normalized_title {
+                        return Err("Не удалось подтвердить название файла истории вкладки".into());
+                    }
+                }
                 save_settings(&app, &next)?;
                 Ok(bootstrap)
             })
@@ -2410,7 +2427,13 @@ async fn delete_session(
                     &session_key,
                     &mut snapshot.primary_provider_pins,
                 );
-                let settings_changed = title_pin_removed || provider_pin_removed;
+                let scoped_removed = sessions::remove_deleted_title_overlays(
+                    snapshot,
+                    &path,
+                    deletion.canonical_path(),
+                    &root,
+                );
+                let settings_changed = title_pin_removed || provider_pin_removed || scoped_removed;
                 let next = snapshot.clone();
                 let mut bootstrap =
                     sessions::build_bootstrap_excluding(&app, &next, Some(&session_key))?;
@@ -2544,10 +2567,7 @@ async fn read_session_transcript(
             } else {
                 sessions::read_session_transcript(&path, &root)?
             };
-            sessions::apply_session_title_pin(
-                &mut transcript.session,
-                &snapshot.session_title_pins,
-            );
+            sessions::apply_session_title_pin(&mut transcript.session, &snapshot, Some(&root))?;
             sessions::apply_session_primary_provider_pin(
                 &mut transcript.session,
                 &snapshot.primary_provider_pins,
@@ -2719,10 +2739,7 @@ async fn read_scoped_session_transcript(
             let root = settings::session_root(&app, &snapshot)?;
             let mut result = sessions::read_scoped_session_transcript(&expected, view, &root)?;
             if let Some(transcript) = result.as_mut() {
-                sessions::apply_session_title_pin(
-                    &mut transcript.session,
-                    &snapshot.session_title_pins,
-                );
+                sessions::apply_session_title_pin(&mut transcript.session, &snapshot, Some(&root))?;
                 sessions::apply_session_primary_provider_pin(
                     &mut transcript.session,
                     &snapshot.primary_provider_pins,
@@ -2746,10 +2763,7 @@ async fn read_session_answers(path: String, app: AppHandle) -> Result<SessionTra
             let snapshot = settings_snapshot(&app, &settings)?;
             let root = settings::session_root(&app, &snapshot)?;
             let mut transcript = sessions::read_session_answers(&path, &root)?;
-            sessions::apply_session_title_pin(
-                &mut transcript.session,
-                &snapshot.session_title_pins,
-            );
+            sessions::apply_session_title_pin(&mut transcript.session, &snapshot, Some(&root))?;
             sessions::apply_session_primary_provider_pin(
                 &mut transcript.session,
                 &snapshot.primary_provider_pins,

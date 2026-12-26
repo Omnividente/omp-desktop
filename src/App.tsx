@@ -59,6 +59,7 @@ import {
   switchInputRecoveryDetails,
   writeTerminal,
 } from "./api"
+import { sameProjectSessionIdentity } from "./projectSessionShortcutStore"
 import { SavedWorkTabsPanel } from "./SavedWorkTabsPanel"
 import { savedWorkTabAction } from "./savedWorkTabs"
 import {
@@ -197,6 +198,13 @@ import {
   replaceTerminalAfterRestart,
   reorderTerminalTabs,
   refreshTabLabels,
+  indexTabTitleSessions,
+  catalogTitleRow,
+  replacedTabTitleIdentity,
+  tabTitleBinding,
+  rawTitleNeedsAlias,
+  verifiedTitleAlias,
+  tabTitleTarget,
   tabMatchesSession,
 } from "./uiUtils"
 import { useClientUpdater } from "./useClientUpdater"
@@ -423,6 +431,11 @@ function visibleDialogueSession(
 
 function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null)
+  // An automatic discovery refresh overlays just one live row onto the real
+  // catalog. Keep a negative catalog result for that row, not for the PTY.
+  const rejectedTitleRow = useRef<SavedSessionIdentity | undefined>(undefined)
+  const titlePayloadRef = useRef(payload)
+  titlePayloadRef.current = payload
   const mountedRef = useRef(false)
   const payloadRevisionRef = useRef(0)
   const refreshRequestRef = useRef(0)
@@ -534,6 +547,8 @@ function App() {
     new Map<
       string,
       SessionSummary & {
+        titleIdentity?: SavedSessionIdentity
+        titleUnavailable?: boolean
         runtimeSnapshotEnd?: number
         selectorScope?: number
         selectorBinding?: PtySessionEvent["selectorBinding"]
@@ -1136,9 +1151,11 @@ function App() {
   }, [])
 
   const applyPayload = useCallback(
-    (next: BootstrapPayload, preferredWorkspace?: string) => {
+    (next: BootstrapPayload, preferredWorkspace?: string, rejected?: SavedSessionIdentity) => {
       ++payloadRevisionRef.current
       acceptRuntimeIdentity(next.runtime)
+      rejectedTitleRow.current = rejected
+      titlePayloadRef.current = next
       setPayload(next)
       // Ordinary mutations may omit this add-only field; they cannot dismiss the launch intent.
       if (next.startupWorkspaceWarning) acceptStartupWorkspaceWarning(next.startupWorkspaceWarning)
@@ -1148,7 +1165,9 @@ function App() {
       setSettingsRecoveryBusy(settingsRecoveryActionRef.current.active !== null)
       setSettingsRecoveryActionError(null)
       setSettingsRecoveryRefreshError(null)
-      setTabs((current) => refreshTabLabels(current, next.sessions, next.runtime.platform))
+      setTabs((current) =>
+        refreshTabLabels(current, next.sessions, next.runtime.platform, rejected),
+      )
       setStartupError(null)
       const warning = next.settings.settingsWarning
       const warningKey = warning ? `${warning.code}:${warning.details ?? ""}` : null
@@ -1692,8 +1711,19 @@ function App() {
         toolApprovalScope <= priorBinding.selectorScope
       )
         return
+      const titleIdentity = verifiedTitleAlias(session, event.titleIdentity, toolApprovalScope)
+      const titleUnavailable =
+        !titleIdentity &&
+        (event.titleIdentity !== undefined ||
+          rawTitleNeedsAlias(
+            session.filePath,
+            titlePayloadRef.current?.runtime.sessionRoot,
+            runtimePlatformRef.current,
+          ))
       discoveredSessionsRef.current.set(event.terminalId, {
         ...session,
+        titleIdentity,
+        titleUnavailable,
         runtimeSnapshotEnd,
         selectorScope: toolApprovalScope,
         selectorBinding,
@@ -1839,11 +1869,38 @@ function App() {
             !keepVerifiedSwitch &&
             savedEffortKnown &&
             (!sameSession || tab.currentThinkingReset === undefined)
+          const retainedIdentity =
+            tab.savedSessionIdentity?.id === session.id &&
+            tab.savedSessionIdentity.filePath === session.filePath
+              ? tab.savedSessionIdentity
+              : undefined
+          const priorTitle =
+            tab.retainedTitleIdentity ?? tab.titleBinding?.identity ?? tab.savedSessionIdentity
+          const replacedTitleIdentity =
+            replacedTabTitleIdentity(
+              priorTitle,
+              titleIdentity ? { ...session, ...titleIdentity } : session,
+              runtimePlatformRef.current,
+            ) ??
+            (priorTitle &&
+            !sameProjectSessionIdentity(priorTitle, titleIdentity ?? session) &&
+            replacedTabTitleIdentity(tab.savedSessionIdentity, session, runtimePlatformRef.current)
+              ? priorTitle
+              : undefined)
+
           return settleProjectPresetRequest({
             ...tab,
             firstVerifiedSwitch: keepVerifiedSwitch ? verified : undefined,
-            label: session.title,
-            pinnedTitle: session.pinnedTitle,
+            retainedTitleIdentity: replacedTitleIdentity,
+            titleBinding: tabTitleBinding(
+              savedSessionIdentity(session),
+              titleIdentity,
+              toolApprovalScope,
+              tab.cwd,
+              titleUnavailable,
+            ),
+            label: replacedTitleIdentity ? tab.label : session.title,
+            pinnedTitle: replacedTitleIdentity ? tab.pinnedTitle : session.pinnedTitle,
             sessionId: session.id,
             sessionPath: session.filePath,
             ...(toolApprovalScope !== undefined
@@ -1853,11 +1910,7 @@ function App() {
                     tab.toolApprovalPendingScope === toolApprovalScope ? toolApprovalScope : null,
                 }
               : {}),
-            savedSessionIdentity:
-              tab.savedSessionIdentity?.id === session.id &&
-              tab.savedSessionIdentity.filePath === session.filePath
-                ? tab.savedSessionIdentity
-                : savedSessionIdentity(session),
+            savedSessionIdentity: retainedIdentity ?? savedSessionIdentity(session),
             currentModel:
               !reset &&
               !restored &&
@@ -1897,8 +1950,18 @@ function App() {
             rechecked && rechecked !== acceptedRuntimeRecheck
               ? { ...next, runtime: rechecked }
               : next
+          const live = latest ?? session
+          const identity = latest?.titleIdentity ?? live
+          const verified = catalogTitleRow(
+            identity,
+            indexTabTitleSessions(current.sessions, current.runtime.platform),
+            current.runtime.platform,
+            live.filePath,
+          )
           applyPayload(
-            mergeSessionIntoPayload(current, latest ?? session, current.runtime.platform),
+            mergeSessionIntoPayload(current, live, current.runtime.platform),
+            undefined,
+            verified?.filePath === identity.filePath ? undefined : identity,
           )
           if (
             sessionSelectionRequest !== null &&
@@ -1923,13 +1986,101 @@ function App() {
         const title = event.title.trim()
         const terminal = tabsRef.current.find((tab) => tab.id === event.terminalId)
         const discovered = discoveredSessionsRef.current.get(event.terminalId)
-        if (!title || terminal?.pinnedTitle != null) return
+        const binding =
+          discovered?.titleIdentity ??
+          discovered ??
+          terminal?.titleBinding?.identity ??
+          terminal?.savedSessionIdentity
+        const source = savedSessionIdentity(event.sourceIdentity)
+        // A retired watcher can finish after the PTY has rebound to another
+        // history. A terminal id (or a title alone) is not a source.
+        if (
+          endedRuntimeTerminalIdsRef.current.includes(event.terminalId) ||
+          discovered?.changing ||
+          discovered?.titleUnavailable ||
+          !Number.isSafeInteger(event.scope) ||
+          !binding ||
+          !source ||
+          (rejectedTitleRow.current &&
+            sameProjectSessionIdentity(rejectedTitleRow.current, source)) ||
+          !sameProjectSessionIdentity(binding, source) ||
+          event.scope !== (discovered?.selectorScope ?? terminal?.toolApprovalScope) ||
+          !event.sessionPath ||
+          // Discovery supplies a literal live path. Direct resume has only the
+          // catalog spelling, which can use a symlink root; in that case the
+          // header + catalog path proven by native on the opened file is authoritative.
+          (discovered && event.sessionPath !== discovered.filePath)
+        )
+          return
+        // Provider restart returns a new scope. An old alias mapping is not
+        // reusable until this scope actually reports the same opened source.
+        let confirmed = terminal
+        const previous = terminal?.titleBinding
+        if (
+          terminal &&
+          previous &&
+          previous.scope !== event.scope &&
+          terminal.toolApprovalScope === event.scope &&
+          previous.rawPath === terminal.sessionPath &&
+          previous.cwd === terminal.cwd &&
+          sameProjectSessionIdentity(previous.identity, source)
+        ) {
+          const renewed = { ...previous, scope: event.scope }
+          confirmed = { ...terminal, titleBinding: renewed }
+          setTabs((items) =>
+            items.map((item) =>
+              item.id === terminal.id &&
+              item.titleBinding === previous &&
+              item.toolApprovalScope === event.scope
+                ? { ...item, titleBinding: renewed }
+                : item,
+            ),
+          )
+        }
+        const bound =
+          terminal?.retainedTitleIdentity ??
+          terminal?.titleBinding?.identity ??
+          terminal?.savedSessionIdentity
+        const titleSnapshot = titlePayloadRef.current
+        // The new binding can publish a title before React commits the handoff.
+        // Never treat a different header at the same path as such a handoff.
+        const newHandoff =
+          bound &&
+          discovered?.selectorBinding === "handoff" &&
+          !sameProjectSessionIdentity(bound, source) &&
+          !replacedTabTitleIdentity(
+            bound,
+            { ...discovered, ...source },
+            runtimePlatformRef.current,
+          ) &&
+          !replacedTabTitleIdentity(
+            terminal?.savedSessionIdentity,
+            discovered,
+            runtimePlatformRef.current,
+          )
+        if (
+          !title ||
+          discovered?.pinnedTitle != null ||
+          (!newHandoff && terminal?.pinnedTitle != null)
+        )
+          return
+        if (
+          bound &&
+          !newHandoff &&
+          (!confirmed ||
+            !titleSnapshot ||
+            !sameProjectSessionIdentity(bound, source) ||
+            !tabTitleTarget(
+              confirmed,
+              indexTabTitleSessions(titleSnapshot.sessions, titleSnapshot.runtime.platform),
+              titleSnapshot.runtime.platform,
+            ))
+        )
+          return
         // A discovered session may publish its generated title before its tab commits.
         if (
           !terminal &&
           (!discovered ||
-            discovered.pinnedTitle !== null ||
-            endedRuntimeTerminalIdsRef.current.includes(event.terminalId) ||
             ![...pendingLaunchDiscoveriesRef.current.values()].some(
               (pending) =>
                 pending.freshSession &&
@@ -1941,7 +2092,14 @@ function App() {
 
         setTabs((current) =>
           current.map((tab) =>
-            tab.id === event.terminalId && tab.pinnedTitle === null
+            tab.id === event.terminalId &&
+            tab.pinnedTitle === null &&
+            !tab.retainedTitleIdentity &&
+            tab.savedSessionIdentity &&
+            sameProjectSessionIdentity(
+              source,
+              tab.titleBinding?.identity ?? tab.savedSessionIdentity,
+            )
               ? { ...tab, label: title }
               : tab,
           ),
@@ -1951,23 +2109,19 @@ function App() {
         }
         setPayload((current) => {
           if (!current) return current
-          let changed = false
-          const sessions = current.sessions.map((session) => {
-            if (
-              session.pinnedTitle !== null ||
-              !(terminal
-                ? tabMatchesSession(terminal, session, current.runtime.platform)
-                : discovered &&
-                  normalizedPath(session.filePath, current.runtime.platform) ===
-                    normalizedPath(discovered.filePath, current.runtime.platform)) ||
-              session.title === title
-            ) {
-              return session
-            }
-            changed = true
-            return { ...session, title }
-          })
-          return changed ? { ...current, sessions } : current
+          const row = catalogTitleRow(
+            source,
+            indexTabTitleSessions(current.sessions, current.runtime.platform),
+            current.runtime.platform,
+            discovered?.titleIdentity ? discovered.filePath : undefined,
+          )
+          if (!row || row.pinnedTitle !== null || row.title === title) return current
+          return {
+            ...current,
+            sessions: current.sessions.map((session) =>
+              session === row ? { ...row, title } : session,
+            ),
+          }
         })
       },
     ).catch((error) => {
@@ -3121,6 +3275,14 @@ function App() {
         // The watcher can rebind a resumed PTY before startTerminal returns.
         const runtimeSession =
           binding === "handoff" ? discoveredSession : (session ?? discoveredSession)
+        const retainedTitleIdentity = replacedTabTitleIdentity(
+          savedSessionIdentity(session ?? null),
+          binding === "handoff" && discoveredSession
+            ? { ...discoveredSession, ...discoveredSession.titleIdentity }
+            : null,
+          payload.runtime.platform,
+        )
+        const titleSession = retainedTitleIdentity ? session : runtimeSession
         const requestedResume =
           resumeOverride &&
           (started.scopedSelection || resumeEffort !== null) &&
@@ -3153,20 +3315,34 @@ function App() {
           (startupModel || scoped ? null : ompConfig?.defaultThinkingLevel) ??
           null
         const initialThinking = selectorSession?.thinkingLevel ?? initialConfiguredThinking
+        const approval = readStartedApproval(started)
+        const startupSaved = savedSessionIdentity(runtimeSession)
         const startupTab: TerminalTab = {
           id: started.terminalId,
-          ...readStartedApproval(started),
+          ...approval,
+          titleBinding: tabTitleBinding(
+            startupSaved,
+            startupSaved &&
+              discoveredSession &&
+              sameProjectSessionIdentity(startupSaved, discoveredSession)
+              ? discoveredSession.titleIdentity
+              : undefined,
+            approval.toolApprovalScope,
+            started.cwd,
+            discoveredSession?.titleUnavailable,
+          ),
           label:
-            runtimeSession?.title ??
+            titleSession?.title ??
             `${lang === "en" ? "New" : lang === "zh" ? "新建" : "Новая"} · ${
               selectedWorkspace?.name ?? "OMP"
             }`,
-          pinnedTitle: runtimeSession?.pinnedTitle ?? null,
+          pinnedTitle: titleSession?.pinnedTitle ?? null,
+          retainedTitleIdentity,
           cwd: started.cwd,
           processId: started.processId,
           sessionId: runtimeSession?.id ?? null,
           sessionPath: runtimeSession?.filePath ?? null,
-          savedSessionIdentity: savedSessionIdentity(runtimeSession),
+          savedSessionIdentity: startupSaved,
           preserveFocusOnAttach:
             resumeIdentity !== undefined &&
             document.activeElement !== reopenFocusOrigin &&
@@ -4424,25 +4600,23 @@ function App() {
     async (session: SessionSummary, title: string | null) => {
       try {
         const next = await setSessionTitlePin(session.filePath, title)
-        const path = normalizedPath(session.filePath, next.runtime.platform)
-        const saved = next.sessions.find(
-          (candidate) =>
-            candidate.id === session.id &&
-            normalizedPath(candidate.filePath, next.runtime.platform) === path,
-        )
-        if (saved) {
-          for (const [terminalId, discovered] of discoveredSessionsRef.current) {
-            if (
-              discovered.id === saved.id &&
-              normalizedPath(discovered.filePath, next.runtime.platform) === path
-            ) {
-              discoveredSessionsRef.current.set(terminalId, {
-                ...discovered,
-                title: saved.title,
-                pinnedTitle: saved.pinnedTitle,
-              })
-            }
-          }
+        const paths = indexTabTitleSessions(next.sessions, next.runtime.platform)
+        for (const [terminalId, discovered] of discoveredSessionsRef.current) {
+          const identity = discovered.titleIdentity ?? discovered
+          if (
+            !sameProjectSessionIdentity(session, discovered) &&
+            !sameProjectSessionIdentity(session, identity)
+          )
+            continue
+          // The row command keeps its raw-path contract; its snapshot carries
+          // the literal catalog row, including a confirmed unpin after aliasing.
+          const saved = catalogTitleRow(identity, paths, next.runtime.platform)
+          if (saved)
+            discoveredSessionsRef.current.set(terminalId, {
+              ...discovered,
+              title: saved.title,
+              pinnedTitle: saved.pinnedTitle,
+            })
         }
         applyPayload(next)
         return true
@@ -4508,15 +4682,105 @@ function App() {
     )
   }, [])
 
+  const titlePinPlatform = payload?.runtime.platform ?? ""
+  const titlePinRows = payload?.sessions
+  const titlePinPaths = useMemo(
+    () => indexTabTitleSessions(titlePinRows ?? [], titlePinPlatform),
+    [titlePinRows, titlePinPlatform],
+  )
+  const tabTitlePinTarget = useCallback(
+    (tab: TerminalTab) =>
+      tabTitleTarget(tab, titlePinPaths, titlePinPlatform, rejectedTitleRow.current),
+    [titlePinPaths, titlePinPlatform],
+  )
+  const titlePinRevision = payloadRevisionRef.current
+  const tabPinsInFlight = useRef(new Set<string>())
   const toggleTabTitlePin = useCallback(
-    (tab: TerminalTab) => {
-      if (!payload) return
-      const session = payload.sessions.find((candidate) =>
-        tabMatchesSession(tab, candidate, payload.runtime.platform),
+    async (tab: TerminalTab) => {
+      const current = tabsRef.current.find((item) => item.id === tab.id)
+      if (
+        !current ||
+        current.switching ||
+        current.primaryProviderPinPending ||
+        titlePinRevision !== payloadRevisionRef.current ||
+        tabPinsInFlight.current.has(tab.id)
       )
-      if (session) toggleSessionTitlePin(session)
+        return
+      const session = tabTitlePinTarget(tab)
+      const announced = discoveredSessionsRef.current.get(tab.id)
+      const currentTarget = tabTitlePinTarget(current)
+      if (
+        !session ||
+        !currentTarget ||
+        !sameProjectSessionIdentity(currentTarget, session) ||
+        announced?.changing ||
+        announced?.titleUnavailable ||
+        (announced && !sameProjectSessionIdentity(announced.titleIdentity ?? announced, session))
+      )
+        return
+      tabPinsInFlight.current.add(tab.id)
+      try {
+        const { id, cwd, createdAt } = session
+        const receipt = await setSessionTitlePin(
+          session.filePath,
+          session.pinnedTitle ? null : session.title,
+          { id, cwd, createdAt },
+        )
+        const resolve = (snapshot: BootstrapPayload, rawPath?: string) =>
+          catalogTitleRow(
+            session,
+            indexTabTitleSessions(snapshot.sessions, snapshot.runtime.platform),
+            snapshot.runtime.platform,
+            rawPath,
+          )
+        // The command acknowledges this title, not a rollback of the whole
+        // catalog. A newer refresh of the same row may still need the receipt.
+        const saved = resolve(receipt)
+        const latest = titlePayloadRef.current
+        const discovered = discoveredSessionsRef.current.get(tab.id)
+        if (
+          !mountedRef.current ||
+          (rejectedTitleRow.current &&
+            sameProjectSessionIdentity(rejectedTitleRow.current, session)) ||
+          !saved ||
+          !latest ||
+          !resolve(latest, tab.titleBinding?.rawPath) ||
+          discovered?.changing ||
+          discovered?.titleUnavailable ||
+          (discovered &&
+            !sameProjectSessionIdentity(discovered.titleIdentity ?? discovered, session))
+        )
+          return
+        const titleFields = { title: saved.title, pinnedTitle: saved.pinnedTitle }
+        for (const [terminalId, item] of discoveredSessionsRef.current)
+          if (sameProjectSessionIdentity(item.titleIdentity ?? item, session))
+            discoveredSessionsRef.current.set(terminalId, { ...item, ...titleFields })
+        ++payloadRevisionRef.current
+        setPayload((snapshot) => {
+          const row = snapshot && resolve(snapshot, tab.titleBinding?.rawPath)
+          if (!row || !snapshot) return snapshot
+          return {
+            ...snapshot,
+            sessions: snapshot.sessions.map((item) =>
+              item === row ? { ...item, ...titleFields } : item,
+            ),
+          }
+        })
+        const paths = indexTabTitleSessions(latest.sessions, latest.runtime.platform)
+        setTabs((items) =>
+          items.map((item) => {
+            const row = tabTitleTarget(item, paths, latest.runtime.platform)
+            if (!row || !sameProjectSessionIdentity(row, session)) return item
+            return { ...item, label: saved.title, pinnedTitle: saved.pinnedTitle }
+          }),
+        )
+      } catch (error) {
+        if (mountedRef.current) showError(errorMessage(error, lang))
+      } finally {
+        tabPinsInFlight.current.delete(tab.id)
+      }
     },
-    [payload, toggleSessionTitlePin],
+    [titlePinRevision, tabTitlePinTarget, lang, showError],
   )
 
   const handleRenameKeyDown = useCallback(
@@ -5564,6 +5828,7 @@ function App() {
           onTogglePrimaryProviderPin={(terminalId, pinned) =>
             void togglePrimaryProviderPin(terminalId, pinned)
           }
+          tabTitlePinTarget={tabTitlePinTarget}
           onToggleTitlePin={toggleTabTitlePin}
           onSetTabTextSize={setTabTextSize}
           onSetTabWorkingLabel={setTabWorkingLabel}

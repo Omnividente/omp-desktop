@@ -678,6 +678,7 @@ export type PtySelectionEvent = { terminalId: string; scope: number } & (
 export interface PtySessionEvent {
   terminalId: string
   toolApprovalScope?: number
+  titleIdentity?: SavedSessionIdentity
   selectorBinding?: "fresh" | "restored" | "handoff"
   runtimeSnapshotEnd?: number
   session: SessionSummary
@@ -685,6 +686,9 @@ export interface PtySessionEvent {
 
 export interface PtySessionTitleEvent {
   terminalId: string
+  scope: number
+  sessionPath: string
+  sourceIdentity: SavedSessionIdentity | null
   title: string
 }
 
@@ -752,6 +756,15 @@ export interface TerminalTab {
   sessionId: string | null
   sessionPath: string | null
   savedSessionIdentity?: SavedSessionIdentity
+  /** Native launch/binding proof for title projection only. Other features keep the raw identity. */
+  titleBinding?: {
+    identity: SavedSessionIdentity
+    rawPath: string
+    cwd: string
+    scope: number
+  } | null
+  /** Pin-only anchor if the live watcher reports a different header at the same path. */
+  retainedTitleIdentity?: SavedSessionIdentity
   status: TerminalStatus
   activity: TerminalActivity
   exitCode: number | null

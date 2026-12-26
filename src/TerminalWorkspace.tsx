@@ -28,6 +28,7 @@ import type {
   TerminalTab,
   WorkspaceSummary,
 } from "./types"
+import { closedSessionKey } from "./closedSavedTab"
 import { WorkspaceHome } from "./WorkspaceHome"
 import type { OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
 import type { ProjectPromptTemplateDraft } from "./projectPromptDraft"
@@ -100,6 +101,7 @@ interface TerminalWorkspaceProps {
   onSendSwitchRecovery: (terminalId: string) => void
   onSwitch: (terminalId: string, model: string, thinking: string | null) => void
   onTogglePrimaryProviderPin: (terminalId: string, pinned: boolean) => void
+  tabTitlePinTarget?: (tab: TerminalTab) => SessionSummary | null
   onToggleTitlePin: (tab: TerminalTab) => void
   onSetTabTextSize?: (tabId: string, size: number | undefined) => void
 }
@@ -232,6 +234,7 @@ export function TerminalWorkspace({
   onSwitch,
   onTogglePrimaryProviderPin,
   onToggleTitlePin,
+  tabTitlePinTarget,
   onSetTabTextSize,
 }: TerminalWorkspaceProps) {
   const [reorderAnnouncement, setReorderAnnouncement] = useState("")
@@ -624,6 +627,7 @@ export function TerminalWorkspace({
               }}
             >
               {tabs.map((tab, index) => {
+                const titleTarget = tab.sessionPath ? tabTitlePinTarget?.(tab) : null
                 const exited = tab.status === "exited"
                 const runtimeStatus = exited
                   ? "normal"
@@ -733,11 +737,19 @@ export function TerminalWorkspace({
                       <button
                         aria-pressed={tab.pinnedTitle !== null}
                         className={`tab-pin${tab.pinnedTitle ? " is-pinned" : ""}`}
-                        disabled={tab.switching || tab.primaryProviderPinPending}
+                        key={titleTarget ? closedSessionKey(titleTarget) : "unavailable"}
+                        disabled={!titleTarget || tab.switching || tab.primaryProviderPinPending}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && event.repeat) event.preventDefault()
+                        }}
                         onClick={() => onToggleTitlePin(tab)}
                         title={t(
                           language,
-                          tab.pinnedTitle ? "unpinSessionTitle" : "pinSessionTitle",
+                          !titleTarget
+                            ? "tabTitlePinUnavailable"
+                            : tab.pinnedTitle
+                              ? "unpinSessionTitle"
+                              : "pinSessionTitle",
                         )}
                         type="button"
                       >

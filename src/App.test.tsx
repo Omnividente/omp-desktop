@@ -25,6 +25,7 @@ import type {
   OmpConfigSnapshot,
   SingleInstanceEvent,
   PtySessionEvent,
+  PtySessionTitleEvent,
   PtySelectionEvent,
   PtyRuntimeEvent,
   PtyExitEvent,
@@ -137,6 +138,11 @@ vi.mock("./TerminalView", () => ({
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
+
+function titleSource(session: PtySessionEvent["session"], scope = 1) {
+  const { id, cwd, createdAt, filePath: sessionPath } = session
+  return { scope, sessionPath, sourceIdentity: { id, cwd, createdAt, filePath: sessionPath } }
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -969,17 +975,20 @@ describe("App lifecycle serialization", () => {
         .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
       const receiveTitle = vi
         .mocked(listen)
-        .mock.calls.find(([name]) => name === "pty-session-title")![1] as EventCallback<{
-        terminalId: string
-        title: string
-      }>
+        .mock.calls.find(
+          ([name]) => name === "pty-session-title",
+        )![1] as EventCallback<PtySessionTitleEvent>
       const title = "Generated while start is pending"
       vi.mocked(api.bootstrap).mockReturnValueOnce(refresh.promise)
       await act(async () =>
         receiveSession({
           event: "pty-session",
           id: 1,
-          payload: { terminalId: started.terminalId, session: projects.sessions[0] },
+          payload: {
+            terminalId: started.terminalId,
+            toolApprovalScope: 1,
+            session: projects.sessions[0],
+          },
         }),
       )
       expect(container.querySelector(".terminal-tab")).toBeNull()
@@ -993,13 +1002,16 @@ describe("App lifecycle serialization", () => {
             event: "pty-session-title",
             id: 2,
             payload: {
+              ...titleSource(projects.sessions[0]),
               terminalId: mode === "unknown-terminal" ? "another-terminal" : started.terminalId,
               title,
             },
           }),
         )
       if (beforeAck) await sendTitle()
-      await act(async () => launch.resolve({ ...started, cwd: "C:/fixture/Alpha" }))
+      await act(async () =>
+        launch.resolve({ ...started, toolApprovalScope: 1, cwd: "C:/fixture/Alpha" }),
+      )
       if (!beforeAck) await sendTitle()
       await act(async () => refresh.resolve(projects))
 
@@ -1187,28 +1199,37 @@ describe("App lifecycle serialization", () => {
       .mock.calls.find(([name]) => name === "pty-session")![1] as EventCallback<PtySessionEvent>
     const receiveTitle = vi
       .mocked(listen)
-      .mock.calls.find(([name]) => name === "pty-session-title")![1] as EventCallback<{
-      terminalId: string
-      title: string
-    }>
+      .mock.calls.find(
+        ([name]) => name === "pty-session-title",
+      )![1] as EventCallback<PtySessionTitleEvent>
     vi.mocked(api.bootstrap).mockReturnValueOnce(refresh.promise)
     await act(async () => {
       receiveSession({
         event: "pty-session",
         id: 1,
-        payload: { terminalId: started.terminalId, session: projects.sessions[0] },
+        payload: {
+          terminalId: started.terminalId,
+          toolApprovalScope: 1,
+          session: projects.sessions[0],
+        },
       })
       send({ kind: "modelChange", model: "provider/live", activity: "thinking" })
       for (let i = 0; i < 130; i++) send({ activity: "idle" })
       receiveTitle({
         event: "pty-session-title",
         id: 2,
-        payload: { terminalId: started.terminalId, title: "Live title before acknowledgement" },
+        payload: {
+          ...titleSource(projects.sessions[0]),
+          terminalId: started.terminalId,
+          title: "Live title before acknowledgement",
+        },
       })
     })
     expect(container.querySelector(".terminal-tab")).toBeNull()
     expect(search.value).toBe("Beta")
-    await act(async () => launch.resolve({ ...started, cwd: "C:/fixture/Alpha" }))
+    await act(async () =>
+      launch.resolve({ ...started, toolApprovalScope: 1, cwd: "C:/fixture/Alpha" }),
+    )
     await act(async () => scheduler.flush())
     await act(async () => refresh.resolve(projects))
     const pane = element(`[data-terminal-id="${started.terminalId}"]`)
@@ -5577,16 +5598,16 @@ describe("App lifecycle serialization", () => {
           id: 1,
           payload: {
             terminalId: started.terminalId,
+            toolApprovalScope: 1,
             session: projects.sessions[0],
           },
         }),
       )
       const receiveTitle = vi
         .mocked(listen)
-        .mock.calls.find(([event]) => event === "pty-session-title")![1] as EventCallback<{
-        terminalId: string
-        title: string
-      }>
+        .mock.calls.find(
+          ([event]) => event === "pty-session-title",
+        )![1] as EventCallback<PtySessionTitleEvent>
       const titles =
         snapshot === "no-title"
           ? []
@@ -5598,7 +5619,11 @@ describe("App lifecycle serialization", () => {
           receiveTitle({
             event: "pty-session-title",
             id: 2,
-            payload: { terminalId: started.terminalId, title },
+            payload: {
+              ...titleSource(projects.sessions[0]),
+              terminalId: started.terminalId,
+              title,
+            },
           }),
         )
       }
@@ -5628,7 +5653,11 @@ describe("App lifecycle serialization", () => {
   it("preserves a manual title saved while discovery refresh is pending", async () => {
     const projects = workspacePayload("Alpha")
     vi.mocked(api.bootstrap).mockResolvedValue(projects)
-    vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: "C:/fixture/Alpha" })
+    vi.mocked(api.startTerminal).mockResolvedValueOnce({
+      ...started,
+      toolApprovalScope: 1,
+      cwd: "C:/fixture/Alpha",
+    })
     await act(async () => root.render(<App />))
     await act(async () => element(".workspace-new").click())
     const refresh = deferred<BootstrapPayload>()
@@ -5640,7 +5669,11 @@ describe("App lifecycle serialization", () => {
       receive({
         event: "pty-session",
         id: 1,
-        payload: { terminalId: started.terminalId, session: projects.sessions[0] },
+        payload: {
+          terminalId: started.terminalId,
+          toolApprovalScope: 1,
+          session: projects.sessions[0],
+        },
       }),
     )
     invokeMock.mockResolvedValue({
@@ -5676,21 +5709,681 @@ describe("App lifecycle serialization", () => {
     ).not.toBeNull()
     const receiveTitle = vi
       .mocked(listen)
-      .mock.calls.find(([event]) => event === "pty-session-title")![1] as EventCallback<{
-      terminalId: string
-      title: string
-    }>
+      .mock.calls.find(
+        ([event]) => event === "pty-session-title",
+      )![1] as EventCallback<PtySessionTitleEvent>
     await act(async () =>
       receiveTitle({
         event: "pty-session-title",
         id: 2,
-        payload: { terminalId: started.terminalId, title: "Later generated title" },
+        payload: {
+          ...titleSource(projects.sessions[0]),
+          terminalId: started.terminalId,
+          title: "Later generated title",
+        },
       }),
     )
     expect(element(".terminal-tab-label").textContent).toBe("Manual synthetic title")
     expect(
       container.querySelector(`.session-select[aria-label="Manual synthetic title"]`),
     ).not.toBeNull()
+  })
+
+  it.each(["absent", "replaced", "alias-replaced", "duplicated", "late-receipt"] as const)(
+    "trusts the native catalog before overlaying the live row (%s)",
+    async (mode) => {
+      const initial = workspacePayload("Alpha"),
+        a = initial.sessions[0]
+      const b = {
+        ...a,
+        filePath: "C:/fixture/sessions/B.jsonl",
+        id: "new-id-B",
+        title: "Sibling title",
+        pinnedTitle: null,
+      }
+      const raw = mode === "alias-replaced" ? { ...b, filePath: "C:/physical-root/B.jsonl" } : b
+      const rows = (sessions: typeof initial.sessions) => ({ ...initial, sessions })
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({
+        ...started,
+        cwd: a.cwd,
+        toolApprovalScope: 1,
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".workspace-resume").click())
+      const pin = () => element<HTMLButtonElement>(".tab-pin"),
+        heading = () => element(".terminal-tab-label").textContent
+      const discover = deferred<BootstrapPayload>(),
+        write = deferred<BootstrapPayload>()
+      vi.mocked(api.bootstrap).mockReturnValueOnce(discover.promise)
+      const receive = <T,>(name: string) =>
+        vi.mocked(listen).mock.calls.find(([ev]) => ev === name)![1] as EventCallback<T>
+      await act(async () =>
+        receive<PtySessionEvent>("pty-session")({
+          event: "pty-session",
+          id: 1,
+          payload: {
+            terminalId: started.terminalId,
+            session: raw,
+            toolApprovalScope: 2,
+            selectorBinding: "handoff",
+            ...(raw !== b && { titleIdentity: titleSource(b).sourceIdentity }),
+          },
+        }),
+      )
+      if (mode === "late-receipt") {
+        invokeMock.mockReturnValueOnce(write.promise)
+        await act(async () => pin().click())
+      }
+      await act(async () =>
+        discover.resolve(
+          rows(
+            mode === "absent" || mode === "late-receipt"
+              ? []
+              : mode === "duplicated"
+                ? [b, { ...b }]
+                : [{ ...b, createdAt: "changed-date" }],
+          ),
+        ),
+      )
+      expect(pin().disabled).toBe(true)
+      await act(async () => pin().click())
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "set_session_title_pin")).toHaveLength(
+        mode === "late-receipt" ? 1 : 0,
+      )
+      await act(async () =>
+        receive<PtySessionTitleEvent>("pty-session-title")({
+          event: "pty-session-title",
+          id: 2,
+          payload: {
+            ...titleSource(b, 2),
+            terminalId: started.terminalId,
+            title: "Late title",
+            sessionPath: raw.filePath,
+          },
+        }),
+      )
+      if (mode === "late-receipt")
+        await act(async () =>
+          write.resolve(rows([{ ...b, pinnedTitle: "Late pin", title: "Late pin" }])),
+        )
+      expect(heading()).toBe(b.title)
+      expect(pin().getAttribute("aria-pressed")).toBe("false")
+      vi.mocked(api.bootstrap).mockResolvedValue(rows([b]))
+      await act(async () =>
+        element('button[title="' + t(initial.settings.language, "refresh") + '"]').click(),
+      )
+      expect(pin().disabled).toBe(false)
+    },
+  )
+
+  it.each([
+    "linux-canonical-cwd",
+    "fresh-root",
+    "history-unpin",
+    "handoff-root",
+    "early-root",
+    "unproved",
+    "wrong-header",
+    "conflict",
+    "ambiguous",
+  ] as const)("pins the catalog spelling proven by the native binding (%s)", async (mode) => {
+    const initial = workspacePayload("Alpha")
+    initial.runtime = { ...initial.runtime, platform: "linux", sessionRoot: "/alias/sessions" }
+    initial.workspaces[0] = { ...initial.workspaces[0], path: "/project-link" }
+    const a = (initial.sessions[0] = {
+      ...initial.sessions[0],
+      filePath: "/alias/sessions/A.jsonl",
+      cwd: "/project-link",
+    })
+    const b = {
+      ...a,
+      filePath: "/alias/sessions/B.jsonl",
+      id: "new-id-B",
+      title: "Sibling title",
+      pinnedTitle: null,
+    }
+    const raw = { ...b, filePath: "/real/sessions/B.jsonl" }
+    const rows = (sessions: typeof initial.sessions) => ({ ...initial, sessions })
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    const start = {
+        ...started,
+        cwd: mode === "linux-canonical-cwd" ? "/real-project" : a.cwd,
+        toolApprovalScope: 99,
+      },
+      launch = deferred<TerminalStarted>()
+    if (mode === "early-root") vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
+    else vi.mocked(api.startTerminal).mockResolvedValueOnce(start)
+    await act(async () => root.render(<App />))
+    await act(async () =>
+      element(mode === "fresh-root" ? ".workspace-new" : ".workspace-resume").click(),
+    )
+    const pin = () => element<HTMLButtonElement>(".tab-pin"),
+      heading = () => element(".terminal-tab-label").textContent
+    const receive = <T,>(name: string) =>
+      vi.mocked(listen).mock.calls.find(([ev]) => ev === name)![1] as EventCallback<T>
+    if (mode === "linux-canonical-cwd") {
+      expect(pin().disabled).toBe(false)
+      invokeMock.mockResolvedValueOnce(rows([{ ...a, pinnedTitle: a.title }]))
+      await act(async () => pin().click())
+      expect(invokeMock.mock.calls.find(([cmd]) => cmd === "set_session_title_pin")?.[1]).toEqual({
+        path: a.filePath,
+        title: a.title,
+        expectedIdentity: { id: a.id, cwd: a.cwd, createdAt: a.createdAt },
+      })
+      return
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue(rows([b]))
+    const proof =
+      mode === "unproved"
+        ? {}
+        : {
+            titleIdentity: titleSource(mode === "wrong-header" ? { ...b, createdAt: "changed" } : b)
+              .sourceIdentity,
+          }
+    await act(async () =>
+      receive<PtySessionEvent>("pty-session")({
+        event: "pty-session",
+        id: 1,
+        payload: {
+          terminalId: started.terminalId,
+          session: raw,
+          toolApprovalScope: 100,
+          selectorBinding: mode === "fresh-root" ? "fresh" : "handoff",
+          ...proof,
+        },
+      }),
+    )
+    if (mode === "early-root") await act(async () => launch.resolve(start))
+    if (mode === "conflict" || mode === "ambiguous") {
+      vi.mocked(api.bootstrap).mockResolvedValue(
+        rows(mode === "conflict" ? [{ ...b, createdAt: "changed" }] : [raw, b]),
+      )
+      await act(async () =>
+        element('button[title="' + t(initial.settings.language, "refresh") + '"]').click(),
+      )
+      expect(heading()).toBe(b.title)
+      expect(pin().disabled).toBe(true)
+      return
+    }
+    const emit = async (catalog: typeof b) =>
+      await act(async () =>
+        receive<PtySessionTitleEvent>("pty-session-title")({
+          event: "pty-session-title",
+          id: 2,
+          payload: {
+            terminalId: started.terminalId,
+            title: "Verified title",
+            scope: 100,
+            sessionPath: raw.filePath,
+            sourceIdentity: titleSource(catalog).sourceIdentity,
+          },
+        }),
+      )
+    await emit(mode === "wrong-header" ? { ...b, createdAt: "changed" } : b)
+    if (mode === "unproved" || mode === "wrong-header") {
+      expect(pin().disabled).toBe(true)
+      await act(async () => pin().click())
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "set_session_title_pin")).toBe(false)
+      expect(heading()).toBe(b.title)
+      return
+    }
+    expect(heading()).toBe("Verified title")
+    expect(pin().disabled).toBe(false)
+    invokeMock.mockResolvedValueOnce(
+      rows([{ ...b, title: "Verified title", pinnedTitle: "Verified title" }]),
+    )
+    await act(async () => pin().click())
+    expect(invokeMock.mock.calls.find(([cmd]) => cmd === "set_session_title_pin")?.[1]).toEqual({
+      path: b.filePath,
+      title: "Verified title",
+      expectedIdentity: { id: b.id, cwd: b.cwd, createdAt: b.createdAt },
+    })
+    expect(pin().getAttribute("aria-pressed")).toBe("true")
+    if (mode === "history-unpin") {
+      // The visible raw row stays a legacy row action. Native returned the
+      // confirmed catalog spelling, which must also unpin the live watcher.
+      invokeMock.mockResolvedValueOnce(rows([b]))
+      await act(async () => element(".session-pin").click())
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "set_session_title_pin")[1]?.[1],
+      ).toEqual({ path: raw.filePath, title: null })
+      expect(pin().getAttribute("aria-pressed")).toBe("false")
+      expect(heading()).toBe(b.title)
+      await emit(b)
+      expect(heading()).toBe("Verified title")
+    }
+  })
+
+  it.each([
+    "replace-before-start",
+    "changed-id-before-start",
+    "handoff-before-start",
+    "canonical-windows-cwd",
+    "direct-proven-root",
+    "direct-replaced-root",
+    "windows-alias-replacement",
+    "retired-watcher",
+    "wrong-path",
+    "wrong-scope",
+    "missing-source",
+    "changed-header",
+    "wrong-source-path",
+    "unknown-header",
+    "current-watcher",
+    "title-in-handoff-batch",
+  ] as const)("keeps the title bound through resume and watcher handoff (%s)", async (mode) => {
+    const initial = workspacePayload("Alpha"),
+      a = initial.sessions[0]
+    const b = {
+      ...a,
+      filePath: "C:/fixture/sessions/B.jsonl",
+      id: "new-id-B",
+      title: "Sibling title",
+      pinnedTitle: null,
+    }
+    const c = {
+      ...a,
+      createdAt: "2033-01-02T03:04:05Z",
+      title: "New journal",
+      pinnedTitle: "Replacement pin",
+    }
+    const early = mode.endsWith("before-start")
+    const launch = deferred<TerminalStarted>()
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    const start = {
+      ...started,
+      cwd: mode === "canonical-windows-cwd" ? a.cwd.toLowerCase() : a.cwd,
+      toolApprovalScope: 99,
+    }
+    if (early) vi.mocked(api.startTerminal).mockReturnValueOnce(launch.promise)
+    else vi.mocked(api.startTerminal).mockResolvedValueOnce(start)
+    await act(async () => root.render(<App />))
+    await act(async () => element(".workspace-resume").click())
+    const pin = () => element<HTMLButtonElement>(".tab-pin")
+    const heading = () => element(".terminal-tab-label").textContent
+    if (mode === "direct-proven-root" || mode === "direct-replaced-root") {
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.find(
+          ([ev]) => ev === "pty-session-title",
+        )![1] as EventCallback<PtySessionTitleEvent>
+      await act(async () =>
+        receive({
+          event: "pty-session-title",
+          id: 2,
+          payload: {
+            terminalId: started.terminalId,
+            title: "Verified physical file",
+            ...titleSource(mode === "direct-proven-root" ? a : c, 99),
+            sessionPath: "C:/physical-root/Alpha.jsonl",
+          },
+        }),
+      )
+      expect(heading()).toBe(mode === "direct-proven-root" ? "Verified physical file" : a.title)
+      return
+    }
+    if (mode === "canonical-windows-cwd") {
+      expect(pin().disabled).toBe(false)
+      invokeMock.mockResolvedValueOnce(initial)
+      await act(async () => pin().click())
+      expect(invokeMock.mock.calls[0].slice(0, 2)).toEqual([
+        "set_session_title_pin",
+        {
+          path: a.filePath,
+          title: a.title,
+          expectedIdentity: { id: a.id, cwd: a.cwd, createdAt: a.createdAt },
+        },
+      ])
+      return
+    }
+    const candidate =
+      mode === "replace-before-start"
+        ? c
+        : mode === "changed-id-before-start"
+          ? { ...c, id: "replacement" }
+          : mode === "windows-alias-replacement"
+            ? { ...c, id: "replacement", filePath: a.filePath.toLowerCase() }
+            : b
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...initial, sessions: [candidate] })
+    const handoff = vi
+      .mocked(listen)
+      .mock.calls.find(([ev]) => ev === "pty-session")![1] as EventCallback<PtySessionEvent>
+    await act(async () => {
+      handoff({
+        event: "pty-session",
+        id: 1,
+        payload: {
+          terminalId: started.terminalId,
+          session: candidate,
+          toolApprovalScope: 100,
+          selectorBinding: "handoff",
+        },
+      })
+      if (mode === "title-in-handoff-batch") {
+        const receive = vi
+          .mocked(listen)
+          .mock.calls.find(
+            ([ev]) => ev === "pty-session-title",
+          )![1] as EventCallback<PtySessionTitleEvent>
+        receive({
+          event: "pty-session-title",
+          id: 2,
+          payload: {
+            terminalId: started.terminalId,
+            title: "Immediate title",
+            ...titleSource(b, 100),
+          },
+        })
+      }
+    })
+    if (early) await act(async () => launch.resolve(start))
+    if (candidate !== b) {
+      expect(heading()).toBe(a.title)
+      expect(pin().disabled).toBe(true)
+      expect(pin().getAttribute("aria-pressed")).toBe("false")
+      return
+    }
+    if (mode === "title-in-handoff-batch") {
+      expect(heading()).toBe("Immediate title")
+      expect(pin().disabled).toBe(false)
+      return
+    }
+    expect(heading()).toBe(b.title)
+    expect(pin().disabled).toBe(false)
+    if (mode === "handoff-before-start") return
+    const source =
+      mode === "missing-source"
+        ? {}
+        : {
+            sourceIdentity:
+              mode === "unknown-header"
+                ? null
+                : titleSource(
+                    mode === "changed-header"
+                      ? { ...b, createdAt: a.createdAt + "0" }
+                      : mode === "wrong-source-path"
+                        ? { ...b, filePath: a.filePath }
+                        : b,
+                  ).sourceIdentity,
+            sessionPath:
+              mode === "wrong-path" || mode === "retired-watcher" ? a.filePath : b.filePath,
+            scope: mode === "wrong-scope" || mode === "retired-watcher" ? 99 : 100,
+          }
+    const receive = vi
+      .mocked(listen)
+      .mock.calls.find(([ev]) => ev === "pty-session-title")![1] as EventCallback<
+      Partial<PtySessionTitleEvent>
+    >
+    await act(async () =>
+      receive({
+        event: "pty-session-title",
+        id: 2,
+        payload: { terminalId: started.terminalId, title: "Automatic title", ...source },
+      }),
+    )
+    expect(heading()).toBe(mode === "current-watcher" ? "Automatic title" : b.title)
+  })
+
+  it.each([
+    "invalid-title",
+    "foreign-row",
+    "same-id-pty-old-receipt",
+    "ordinary-write-after-scan",
+  ] as const)("keeps title updates bound across live events and receipts: %s", async (mode) => {
+    const initial = workspacePayload("Alpha"),
+      a = initial.sessions[0]
+    const b = {
+      ...a,
+      filePath: "C:/fixture/sessions/B.jsonl",
+      title: "Sibling title",
+      pinnedTitle: null,
+    }
+    const c = { ...a, createdAt: "2033-01-02T03:04:05Z", title: "New journal", pinnedTitle: null }
+    const rows = (sessions: typeof initial.sessions) => ({ ...initial, sessions })
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    vi.mocked(api.startTerminal).mockResolvedValueOnce({
+      ...started,
+      toolApprovalScope: 1,
+      cwd: a.cwd,
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".workspace-resume").click())
+    const pin = () => element<HTMLButtonElement>(".tab-pin"),
+      heading = () => element(".terminal-tab-label").textContent
+    const refresh = async () =>
+      await act(async () =>
+        element('button[title="' + t(initial.settings.language, "refresh") + '"]').click(),
+      )
+    const receive = <T,>(name: string) =>
+      vi.mocked(listen).mock.calls.find(([ev]) => ev === name)![1] as EventCallback<T>
+    const title = async (text: string) =>
+      await act(async () =>
+        receive<PtySessionTitleEvent>("pty-session-title")({
+          event: "pty-session-title",
+          id: 2,
+          payload: { ...titleSource(a), terminalId: started.terminalId, title: text },
+        }),
+      )
+    if (mode === "invalid-title") {
+      vi.mocked(api.bootstrap).mockResolvedValueOnce(rows([c]))
+      await refresh()
+      expect(pin().disabled).toBe(true)
+      expect(heading()).toBe(a.title)
+      await title("New journal")
+      expect(heading()).toBe(a.title)
+      return
+    }
+    if (mode === "foreign-row") {
+      vi.mocked(api.bootstrap).mockResolvedValueOnce(rows([a, b]))
+      await refresh()
+      await title("Title only for A")
+      expect(
+        [...container.querySelectorAll(".session-select")].map((e) => e.getAttribute("aria-label")),
+      ).toContain("Sibling title")
+      return
+    }
+    const discovery = deferred<BootstrapPayload>(),
+      write = deferred<BootstrapPayload>()
+    vi.mocked(api.bootstrap).mockReturnValueOnce(discovery.promise)
+    if (mode === "ordinary-write-after-scan") await refresh()
+    invokeMock.mockReturnValueOnce(write.promise)
+    await act(async () => pin().click())
+    expect(invokeMock.mock.calls.filter(([name]) => name === "set_session_title_pin")).toHaveLength(
+      1,
+    )
+    if (mode === "same-id-pty-old-receipt") {
+      await act(async () =>
+        receive<PtySessionEvent>("pty-session")({
+          event: "pty-session",
+          id: 1,
+          payload: {
+            terminalId: started.terminalId,
+            session: c,
+            toolApprovalScope: 100,
+            selectorBinding: "handoff",
+          },
+        }),
+      )
+      expect(pin().disabled).toBe(true)
+      await act(async () => write.resolve(rows([{ ...a, pinnedTitle: a.title }])))
+      expect(pin().disabled).toBe(true)
+      await act(async () => discovery.resolve(rows([c])))
+      return
+    }
+    await act(async () => discovery.resolve(rows([a])))
+    await act(async () => write.resolve(rows([{ ...a, pinnedTitle: a.title }])))
+    expect(pin().getAttribute("aria-pressed")).toBe("true")
+  })
+
+  it.each([
+    "first",
+    "last",
+    "unpin",
+    "absent",
+    "new-id",
+    "new-date",
+    "duplicate",
+    "refresh-aba",
+    "pty-replacement",
+    "pty-replacement-id",
+    "late-reply",
+    "fresh",
+    "rejected",
+    "unbound",
+  ] as const)("pins only the terminal tab's captured history: %s", async (mode) => {
+    const initial = workspacePayload("Alpha")
+    const a = initial.sessions[0]
+    if (mode === "unbound") a.createdAt = ""
+    if (mode === "unpin") a.title = a.pinnedTitle = "Own manual title"
+    const b = {
+      ...a,
+      filePath: "C:/fixture/sessions/B.jsonl",
+      title: "Other manual title",
+      pinnedTitle: "Other manual title",
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...started, cwd: a.cwd })
+    await act(async () => root.render(<App />))
+    await act(async () =>
+      element(mode === "fresh" ? ".workspace-new" : ".workspace-resume").click(),
+    )
+    if (mode === "fresh") {
+      expect(container.querySelector(".tab-pin")).toBeNull()
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.find(([event]) => event === "pty-session")![1] as EventCallback<PtySessionEvent>
+      await act(async () =>
+        receive({
+          event: "pty-session",
+          id: 1,
+          payload: { terminalId: started.terminalId, session: a },
+        }),
+      )
+    }
+    const refresh = async (rows: typeof initial.sessions) => {
+      vi.mocked(api.bootstrap).mockResolvedValueOnce({ ...initial, sessions: rows })
+      await act(async () =>
+        element('button[title="' + t(initial.settings.language, "refresh") + '"]').click(),
+      )
+    }
+    const pin = () => element<HTMLButtonElement>(".tab-pin")
+    const heading = () => element(".terminal-tab-label").textContent
+    const writes = () => invokeMock.mock.calls.filter(([name]) => name === "set_session_title_pin")
+    const before = pin()
+    const replacement = {
+      ...b,
+      filePath: a.filePath,
+      ...(["new-id", "pty-replacement-id"].includes(mode)
+        ? { id: "replacement" }
+        : { createdAt: "2030-01-01" }),
+    }
+    if (mode === "unbound") {
+      expect(pin().disabled).toBe(true)
+      await act(async () => pin().click())
+      expect(writes()).toHaveLength(0)
+      return
+    }
+    if (mode === "rejected") {
+      invokeMock.mockRejectedValueOnce(new Error("Fixture write refused"))
+      await act(async () => pin().click())
+      expect(heading()).toBe(a.title)
+      expect(pin().getAttribute("aria-pressed")).toBe("false")
+      expect(container.textContent).toContain("Fixture write refused")
+      expect(writes()).toHaveLength(1)
+      return
+    }
+    if (mode === "pty-replacement" || mode === "pty-replacement-id") {
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.find(([event]) => event === "pty-session")![1] as EventCallback<PtySessionEvent>
+      await act(async () =>
+        receive({
+          event: "pty-session",
+          id: 2,
+          payload: { terminalId: started.terminalId, session: replacement },
+        }),
+      )
+      expect(heading()).toBe(a.title)
+      expect(pin().getAttribute("aria-pressed")).toBe("false")
+      expect(pin().disabled).toBe(true)
+      await act(async () => pin().click())
+      expect(writes()).toHaveLength(0)
+      await refresh([a])
+      expect(pin().disabled).toBe(true)
+      expect(heading()).toBe(a.title)
+      vi.mocked(api.bootstrap).mockResolvedValueOnce({ ...initial, sessions: [b] })
+      await act(async () =>
+        receive({
+          event: "pty-session",
+          id: 3,
+          payload: {
+            terminalId: started.terminalId,
+            session: b,
+            toolApprovalScope: 30,
+            selectorBinding: "handoff",
+          },
+        }),
+      )
+      expect(heading()).toBe(b.title)
+      expect(pin().getAttribute("aria-pressed")).toBe("true")
+      expect(pin().disabled).toBe(false)
+      return
+    }
+    const rows =
+      mode === "absent" || mode === "refresh-aba"
+        ? [b]
+        : mode === "new-id" || mode === "new-date"
+          ? [replacement, b]
+          : mode === "duplicate"
+            ? [a, { ...a }]
+            : mode === "first"
+              ? [a, b]
+              : [b, a]
+    await refresh(rows)
+    const blocked = ["absent", "new-id", "new-date", "duplicate", "refresh-aba"].includes(mode)
+    if (blocked) {
+      expect(heading()).toBe(a.title)
+      expect(pin().getAttribute("aria-pressed")).toBe("false")
+      expect(pin().disabled).toBe(true)
+      await act(async () => pin().click())
+      if (mode === "refresh-aba") {
+        await refresh([b, a])
+        expect(pin().disabled).toBe(false)
+        expect(before.isConnected).toBe(false)
+        await act(async () => before.click())
+      }
+      expect(writes()).toHaveLength(0)
+      return
+    }
+    const title = a.pinnedTitle ? null : a.title
+    const updated = { ...a, title: title ?? "Underlying title", pinnedTitle: title }
+    const reply = deferred<BootstrapPayload>()
+    invokeMock.mockReturnValueOnce(reply.promise)
+    await act(async () => pin().click())
+    if (mode === "late-reply") await refresh([replacement, b])
+    await act(async () => reply.resolve({ ...initial, sessions: [b, updated] }))
+    expect(writes()).toEqual([
+      [
+        "set_session_title_pin",
+        {
+          path: a.filePath,
+          title,
+          expectedIdentity: { id: a.id, cwd: a.cwd, createdAt: a.createdAt },
+        },
+        undefined,
+      ],
+    ])
+    if (mode === "late-reply") {
+      expect(pin().disabled).toBe(true)
+      expect(heading()).toBe(a.title)
+      expect(pin().getAttribute("aria-pressed")).toBe("false")
+    } else {
+      expect(heading()).toBe(updated.title)
+      expect(pin().getAttribute("aria-pressed")).toBe(String(title !== null))
+    }
+    expect(api.startTerminal).toHaveBeenCalledTimes(1)
+    expect(invokeMock.mock.calls.some(([name]) => name === "write_terminal")).toBe(false)
   })
 
   it.each(["unpin", "rejected-pin"] as const)(
