@@ -3340,6 +3340,7 @@ function App() {
           retainedTitleIdentity,
           cwd: started.cwd,
           processId: started.processId,
+          effortBridge: started.effortBridge,
           sessionId: runtimeSession?.id ?? null,
           sessionPath: runtimeSession?.filePath ?? null,
           savedSessionIdentity: startupSaved,
@@ -5747,6 +5748,26 @@ function App() {
           onCloseSuccessfulTabs={closeSuccessfulTabs}
           onError={showError}
           onExit={handleExit}
+          canSetEffortNow={(tab) => {
+            const discovery = discoveredSessionsRef.current.get(tab.id)
+            return (
+              activeTabIdRef.current === tab.id &&
+              !launchingRef.current &&
+              !isInstallingClientUpdate() &&
+              !restartingTerminalIdsRef.current.has(tab.id) &&
+              !discovery?.changing &&
+              (discovery?.selectorScope === undefined ||
+                discovery.selectorScope === tab.toolApprovalScope) &&
+              (discovery?.selectorGeneration === undefined ||
+                discovery.selectorGeneration === (tab.selection?.generation ?? 0)) &&
+              (!discovery ||
+                (discovery.id === tab.sessionId && discovery.filePath === tab.sessionPath)) &&
+              !hasPendingResumeSelector(
+                tab,
+                explicitResumeSelectorsRef.current.get(tab.id)?.observed,
+              )
+            )
+          }}
           onFocusActiveTerminal={focusActiveTerminal}
           onFocusTab={focusTab}
           onFocusTerminal={focusTerminal}

@@ -2989,6 +2989,8 @@ pub fn run() {
             terminal::start_terminal,
             terminal::capture_saved_work_tab_stamps,
             terminal::switch_terminal,
+            terminal::get_session_effort_state,
+            terminal::set_session_effort,
             terminal::send_switch_input_recovery,
             terminal::discard_switch_input_recovery,
             terminal::set_terminal_primary_provider_pin,

@@ -1810,6 +1810,89 @@ describe("App lifecycle serialization", () => {
       await act(async () => root.render(<App />))
       await act(async () => element(".new-session-button").click())
     }
+    it.each(["fresh", "resume"] as const)(
+      "sets fixed effort without a source level through the %s running session",
+      async (mode) => {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true)
+        vi.mocked(api.startTerminal).mockResolvedValue({ ...launch, effortBridge: true })
+        const read: api.SessionEffortState = {
+          terminalId: launch.terminalId,
+          scope: 1,
+          generation: 0,
+          runtimeGeneration: 1,
+          sessionId: mode === "fresh" ? "unmaterialized" : session.id,
+          sessionPath:
+            mode === "fresh"
+              ? "C:/fixture/sessions/future.jsonl"
+              : session.filePath.replaceAll("/", "\\"),
+          boundSessionPath: mode === "fresh" ? null : session.filePath,
+          provider: "provider",
+          modelId: "Actual",
+          effectiveLevel: "high",
+          configuredLevel: null,
+          supportedLevels: ["low", "high"],
+          canSet: true,
+        }
+        const ack = deferred<api.SessionEffortState>()
+        invokeMock.mockImplementation((cmd) =>
+          cmd === "get_session_effort_state"
+            ? Promise.resolve(read)
+            : cmd === "set_session_effort"
+              ? ack.promise
+              : undefined,
+        )
+        if (mode === "fresh") await start()
+        else await mountAndResume()
+        expect(model().value).toBe("provider/Actual")
+        expect(element<HTMLElement>("[data-active=true]").dataset.runtimeModel).toBe("")
+        expect(effort().disabled).toBe(false)
+        expect(effort().value).toBe("")
+        expect([...effort().options].map((o) => o.value)).toEqual(["", "low", "high"])
+        const request = { terminalId: launch.terminalId, expectedScope: 1, expectedGeneration: 0 }
+        expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "get_session_effort_state")).toEqual(
+          [["get_session_effort_state", { request }, undefined]],
+        )
+        const held = effort()
+        await act(async () => held.focus())
+        await choose(held, "high")
+        expect(effort().disabled).toBe(false)
+        expect(effort().getAttribute("aria-disabled")).toBe("true")
+        expect(document.activeElement).toBe(held)
+        expect(effort().value).toBe("")
+        await choose(held, "low")
+        expect(effort().value).toBe("")
+        expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "set_session_effort")).toEqual([
+          [
+            "set_session_effort",
+            {
+              request: {
+                ...request,
+                runtimeGeneration: 1,
+                sessionId: read.sessionId,
+                sessionPath: read.sessionPath,
+                provider: "provider",
+                modelId: "Actual",
+                level: "high",
+              },
+            },
+            undefined,
+          ],
+        ])
+        await act(async () => ack.resolve({ ...read, configuredLevel: "high" }))
+        expect(effort().value).toBe("high")
+        expect(effort().disabled).toBe(false)
+        expect(effort().hasAttribute("aria-disabled")).toBe(false)
+        expect(document.activeElement).toBe(held)
+        expect(element<HTMLElement>("[data-active=true]").dataset.runtimeModel).toBe("")
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+        expect(api.switchTerminal).not.toHaveBeenCalled()
+        expect(
+          invokeMock.mock.calls.some(
+            ([cmd]) => cmd === "write_terminal" || String(cmd).includes("clipboard"),
+          ),
+        ).toBe(false)
+      },
+    )
     it("only displays a provider after model evidence across effort receipts, changes and restart", async () => {
       const other = "other/Actual"
       const fixture = catalog()

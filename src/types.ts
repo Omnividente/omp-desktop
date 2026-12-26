@@ -599,6 +599,7 @@ export interface CodexSessionSummary {
 }
 
 export interface TerminalStarted {
+  effortBridge?: true
   terminalId: string
   scopedSelection?: boolean
   restoringSelection?: boolean
@@ -747,6 +748,7 @@ export type TerminalStatus = "running" | "exited"
 export type TerminalActivity = "idle" | "thinking" | "error"
 
 export interface TerminalTab {
+  effortBridge?: true
   id: string
   label: string
   workingLabel?: string

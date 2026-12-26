@@ -291,6 +291,63 @@ export function captureSavedWorkTabStamps(requests: WorkTabStampRequest[]): Prom
   return invoke("capture_saved_work_tab_stamps", { requests })
 }
 
+export interface SessionEffortRequest {
+  terminalId: string
+  expectedScope: number
+  expectedGeneration: number
+}
+
+export interface SessionEffortState {
+  terminalId: string
+  scope: number
+  generation: number
+  runtimeGeneration: number
+  sessionId: string
+  sessionPath: string | null
+  boundSessionPath: string | null
+  provider: string
+  modelId: string
+  effectiveLevel: string | null
+  configuredLevel: string | null
+  supportedLevels: string[]
+  canSet: boolean
+}
+
+export function getSessionEffortState(
+  request: SessionEffortRequest,
+): Promise<SessionEffortState | null> {
+  return invoke("get_session_effort_state", { request })
+}
+
+export function setSessionEffort(
+  state: SessionEffortState,
+  level: string,
+): Promise<SessionEffortState> {
+  const {
+    terminalId,
+    scope: expectedScope,
+    generation: expectedGeneration,
+    runtimeGeneration,
+    sessionId,
+    sessionPath,
+    provider,
+    modelId,
+  } = state
+  return invoke("set_session_effort", {
+    request: {
+      terminalId,
+      expectedScope,
+      expectedGeneration,
+      runtimeGeneration,
+      sessionId,
+      sessionPath,
+      provider,
+      modelId,
+      level,
+    },
+  })
+}
+
 export function switchTerminal(
   terminalId: string,
   modelSelector: string,

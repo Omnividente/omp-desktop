@@ -1,0 +1,1400 @@
+//! Private per-PTY control channel for the bundled OMP extension.
+//! Never routes through the PTY, a provider, a user extension directory or TCP.
+use portable_pty::CommandBuilder;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const EXTENSION: &[u8] = include_bytes!("../../resources/session-effort.ts");
+const MAX_FRAME: usize = 16 * 1024;
+const WAIT: Duration = Duration::from_millis(650);
+const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
+
+pub(super) fn fixed_level(level: &str) -> bool {
+    matches!(
+        level,
+        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent"
+    )
+}
+pub(super) fn supports_version(version: &str) -> bool {
+    crate::update::parse_version(version)
+        .is_some_and(|v| v.major == 19 && v >= semver::Version::new(19, 8, 14))
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeEffort {
+    pub runtime_generation: u64,
+    pub session_id: String,
+    pub session_path: Option<String>,
+    pub provider: String,
+    pub model_id: String,
+    pub effective_level: Option<String>,
+    pub configured_level: Option<String>,
+    pub supported_levels: Vec<String>,
+    pub can_set: bool,
+}
+impl RuntimeEffort {
+    fn valid(&self) -> bool {
+        (1..=MAX_SAFE_INT).contains(&self.runtime_generation)
+            && valid_text(&self.session_id, 256)
+            && self
+                .session_path
+                .as_ref()
+                .is_none_or(|s| valid_text(s, 8192))
+            && [&self.provider, &self.model_id]
+                .iter()
+                .all(|s| valid_text(s, 1024))
+            && self.effective_level.as_deref().is_none_or(fixed_level)
+            && self.configured_level.as_deref().is_none_or(|s| {
+                s == "auto" || (fixed_level(s) && self.effective_level.as_deref() == Some(s))
+            })
+            && self.supported_levels.len() <= 8
+            && self
+                .supported_levels
+                .iter()
+                .enumerate()
+                .all(|(i, s)| fixed_level(s) && !self.supported_levels[..i].contains(s))
+            && (!self.can_set || !self.supported_levels.is_empty())
+    }
+    pub(super) fn matches(&self, expected: &EffortTarget) -> bool {
+        self.runtime_generation == expected.runtime_generation
+            && self.session_id == expected.session_id
+            && self.session_path == expected.session_path
+            && self.provider == expected.provider
+            && self.model_id == expected.model_id
+    }
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EffortTarget {
+    pub runtime_generation: u64,
+    pub session_id: String,
+    pub session_path: Option<String>,
+    pub provider: String,
+    pub model_id: String,
+    pub level: String,
+}
+impl EffortTarget {
+    fn valid(&self) -> bool {
+        fixed_level(&self.level)
+            && (1..=MAX_SAFE_INT).contains(&self.runtime_generation)
+            && valid_text(&self.session_id, 256)
+            && self
+                .session_path
+                .as_ref()
+                .is_none_or(|s| valid_text(s, 8192))
+            && valid_text(&self.model_id, 1024)
+            && valid_text(&self.provider, 1024)
+    }
+}
+fn valid_text(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+/// Only already verified, host-owned binding and authenticated runtime paths.
+/// No path received from a renderer is resolved, opened or canonicalized.
+pub(super) fn verified_path_matches(bound: Option<&str>, runtime: Option<&str>) -> bool {
+    bound.is_none_or(|b| {
+        runtime.is_some_and(|r| {
+            if b == r {
+                return true;
+            }
+            #[cfg(windows)]
+            {
+                // Pure lexical spelling conversion of the two independently obtained
+                // paths, not filesystem/network alias discovery. Preserve case.
+                fn normalize(s: &str) -> String {
+                    if let Some(t) = s.strip_prefix(r"\\?\UNC\") {
+                        format!(r"\\{t}").replace('\\', "/")
+                    } else {
+                        s.strip_prefix(r"\\?\").unwrap_or(s).replace('\\', "/")
+                    }
+                }
+                normalize(b) == normalize(r)
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        })
+    })
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    id: u64,
+    ok: bool,
+    state: Option<RuntimeEffort>,
+}
+#[derive(Serialize)]
+struct Request<'a> {
+    id: u64,
+    token: &'a str,
+    deadline: u64,
+    op: &'static str,
+    target: Option<&'a EffortTarget>,
+}
+
+struct PrivateFiles {
+    dir: PathBuf,
+}
+impl PrivateFiles {
+    fn create() -> io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("omp-effort-{}", random_hex()));
+        #[cfg(unix)]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
+        let this = Self { dir };
+        crate::sessions::harden_private_directory(&this.dir)?;
+        let file = this.dir.join("session-effort.ts");
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut handle = options.open(&file)?;
+        crate::sessions::harden_private_file(&file)?;
+        handle.write_all(EXTENSION)?;
+        handle.flush()?;
+        Ok(this)
+    }
+}
+impl Drop for PrivateFiles {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.dir.join("session-effort.ts"));
+        #[cfg(unix)]
+        let _ = fs::remove_file(self.dir.join("control"));
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+fn random_hex() -> String {
+    use std::fmt::Write as _;
+    rand::random::<[u8; 16]>()
+        .iter()
+        .fold(String::with_capacity(32), |mut out, n| {
+            let _ = write!(out, "{n:02x}");
+            out
+        })
+}
+
+pub(super) struct EffortBridge {
+    io: Mutex<Option<Channel>>,
+    token: String,
+    mutation: AtomicBool,
+    #[cfg(windows)]
+    peer_authority: Option<platform::PeerAuthority>,
+    // Drop the socket/pipe before deleting its private extension resource.
+    _files: PrivateFiles,
+}
+struct Channel {
+    transport: platform::Transport,
+    seq: u64,
+    deferred_get: Option<u64>,
+    input: Vec<u8>,
+    last: Option<RuntimeEffort>,
+}
+pub(super) struct EffortMutation(std::sync::Arc<EffortBridge>);
+impl Drop for EffortMutation {
+    fn drop(&mut self) {
+        self.0.mutation.store(false, Ordering::Release);
+    }
+}
+impl EffortBridge {
+    pub(super) fn create(command: &mut CommandBuilder) -> io::Result<Self> {
+        let files = PrivateFiles::create()?;
+        let (transport, endpoint) = platform::Transport::create(&files.dir)?;
+        let token = random_hex();
+        let extension = files.dir.join("session-effort.ts");
+        command.arg("--extension");
+        command.arg(extension.as_os_str());
+        command.env("OMP_DESKTOP_EFFORT_ENDPOINT", endpoint);
+        command.env("OMP_DESKTOP_EFFORT_TOKEN", &token);
+        Ok(Self {
+            _files: files,
+            token,
+            mutation: AtomicBool::new(false),
+            #[cfg(windows)]
+            peer_authority: None,
+            io: Mutex::new(Some(Channel {
+                transport,
+                seq: 0,
+                deferred_get: None,
+                input: Vec::new(),
+                last: None,
+            })),
+        })
+    }
+    #[cfg(windows)]
+    pub(super) fn bind_windows_owner(&mut self, pid: u32, job: &super::WindowsJobObject) -> bool {
+        match platform::PeerAuthority::create(pid, job.0) {
+            Ok(authority) => {
+                self.peer_authority = Some(authority);
+                true
+            }
+            Err(_) => {
+                self.peer_authority = None;
+                // Setup precedes Arc publication, so this cannot race a request.
+                if let Ok(channel) = self.io.get_mut() {
+                    *channel = None;
+                }
+                false
+            }
+        }
+    }
+    pub(super) fn mutating(&self) -> bool {
+        self.mutation.load(Ordering::Acquire)
+    }
+    pub(super) fn begin_mutation(self: &std::sync::Arc<Self>) -> Option<EffortMutation> {
+        self.mutation
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| EffortMutation(self.clone()))
+    }
+    pub(super) fn request(
+        &self,
+        pid: u32,
+        target: Option<&EffortTarget>,
+        bound: Option<&str>,
+    ) -> io::Result<Option<RuntimeEffort>> {
+        // A setter may wait for one in-flight GET on its own channel only.
+        // A poll never waits behind another operation.
+        let mut lock = if target.is_some() {
+            self.io.lock().map_err(|_| error())?
+        } else {
+            self.io.try_lock().map_err(|_| error())?
+        };
+        let channel = lock.as_mut().ok_or_else(error)?;
+        if let Some(target) = target {
+            // Untrusted renderer data is compared literally against the last
+            // authenticated state before any write, not resolved in the FS.
+            if !target.valid()
+                || !channel.last.as_ref().is_some_and(|s| {
+                    s.matches(target)
+                        && s.can_set
+                        && s.supported_levels.contains(&target.level)
+                        && verified_path_matches(bound, s.session_path.as_deref())
+                })
+            {
+                return Ok(None);
+            }
+        }
+        let verify = |transport: &mut platform::Transport| {
+            #[cfg(windows)]
+            {
+                transport.connect(pid, self.peer_authority.as_ref())
+            }
+            #[cfg(not(windows))]
+            {
+                transport.connect(pid)
+            }
+        };
+        match verify(&mut channel.transport) {
+            Ok(false) => return Ok(None),
+            Err(_) => {
+                *lock = None;
+                return Err(error());
+            }
+            Ok(true) => {}
+        }
+        // A timed-out read-only request may still have a response in flight.
+        // Drain ONLY that known ID, without sending a new frame or blocking.
+        if let Some(id) = channel.deferred_get {
+            match channel.receive(id, None) {
+                Ok(Some(_)) => channel.deferred_get = None,
+                Ok(None) => return Ok(None),
+                Err(_) => {
+                    *lock = None;
+                    return Err(error());
+                }
+            }
+        }
+        match channel.exchange(&self.token, target, verify) {
+            Ok(Some(reply)) => {
+                let state = reply
+                    .ok
+                    .then_some(reply.state)
+                    .flatten()
+                    .filter(|s| verified_path_matches(bound, s.session_path.as_deref()));
+                channel.last = state.clone();
+                Ok(state)
+            }
+            Ok(None) if target.is_none() => {
+                channel.last = None;
+                channel.deferred_get = Some(channel.seq);
+                Ok(None)
+            }
+            // An ambiguous SET, a framing error, or a partial write never
+            // replays a mutation or permits another request on this connection.
+            _ => {
+                *lock = None;
+                Err(error())
+            }
+        }
+    }
+}
+fn error() -> io::Error {
+    io::Error::other("session effort channel unavailable")
+}
+impl Channel {
+    fn exchange(
+        &mut self,
+        token: &str,
+        target: Option<&EffortTarget>,
+        verify: impl Fn(&mut platform::Transport) -> io::Result<bool>,
+    ) -> io::Result<Option<Reply>> {
+        self.seq = self
+            .seq
+            .checked_add(1)
+            .filter(|n| *n <= MAX_SAFE_INT)
+            .ok_or_else(error)?;
+        let deadline = Instant::now() + WAIT;
+        let expires = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| error())?
+            .as_millis()
+            + WAIT.as_millis();
+        let req = Request {
+            id: self.seq,
+            token,
+            deadline: expires.try_into().map_err(|_| error())?,
+            op: if target.is_some() { "set" } else { "get" },
+            target,
+        };
+        let mut bytes = serde_json::to_vec(&req).map_err(|_| error())?;
+        bytes.push(b'\n');
+        if bytes.len() > MAX_FRAME {
+            return Err(error());
+        }
+        let mut tail = bytes.as_slice();
+        while !tail.is_empty() {
+            if Instant::now() >= deadline || !verify(&mut self.transport)? {
+                return Err(error());
+            }
+            match self.transport.write(tail) {
+                Ok(n) if n > 0 => tail = &tail[n..],
+                Ok(_) => return Err(error()),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(_) => return Err(error()),
+            }
+        }
+        let reply = self.receive(self.seq, Some(deadline))?;
+        if reply.is_some() && !verify(&mut self.transport)? {
+            return Err(error());
+        }
+        Ok(reply)
+    }
+    fn receive(&mut self, id: u64, deadline: Option<Instant>) -> io::Result<Option<Reply>> {
+        let mut chunk = [0; 4096];
+        // At most a frame's worth of nonblocking drain reads per poll.
+        let mut drain_reads = 0;
+        loop {
+            if let Some(pos) = self.input.iter().position(|b| *b == b'\n') {
+                if pos + 1 != self.input.len() {
+                    return Err(error());
+                }
+                let reply: Reply =
+                    serde_json::from_slice(&self.input[..pos]).map_err(|_| error())?;
+                self.input.clear();
+                if reply.id != id
+                    || (reply.ok && !reply.state.as_ref().is_some_and(RuntimeEffort::valid))
+                {
+                    return Err(error());
+                }
+                return Ok(Some(reply));
+            }
+            if deadline.is_none() && drain_reads >= 16 {
+                return Ok(None);
+            }
+            drain_reads += 1;
+            loop {
+                if deadline.is_some_and(|end| Instant::now() >= end) {
+                    return Ok(None);
+                }
+                match self.transport.read(&mut chunk) {
+                    Ok(0) => return Err(error()),
+                    Ok(n) => {
+                        self.input.extend_from_slice(&chunk[..n]);
+                        if self.input.len() > MAX_FRAME {
+                            return Err(error());
+                        }
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        if deadline.is_none() {
+                            return Ok(None);
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => return Err(error()),
+                }
+            }
+        }
+    }
+}
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::*;
+    use std::os::{
+        fd::AsRawFd,
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+    };
+    pub struct Transport {
+        listener: UnixListener,
+        stream: Option<UnixStream>,
+    }
+    impl Transport {
+        pub fn create(dir: &Path) -> io::Result<(Self, String)> {
+            let path = dir.join("control");
+            let listener = UnixListener::bind(&path)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            listener.set_nonblocking(true)?;
+            Ok((
+                Self {
+                    listener,
+                    stream: None,
+                },
+                path.to_str().ok_or_else(error)?.to_owned(),
+            ))
+        }
+        pub fn connect(&mut self, pid: u32) -> io::Result<bool> {
+            if self.stream.is_some() {
+                return Ok(true);
+            }
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+                    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+                    let verified = unsafe {
+                        libc::getsockopt(
+                            stream.as_raw_fd(),
+                            libc::SOL_SOCKET,
+                            libc::SO_PEERCRED,
+                            (&mut cred as *mut libc::ucred).cast(),
+                            &mut len,
+                        )
+                    } == 0
+                        && len as usize == std::mem::size_of::<libc::ucred>()
+                        && u32::try_from(cred.pid).ok() == Some(pid)
+                        && cred.uid == unsafe { libc::geteuid() };
+                    if !verified {
+                        return Err(error());
+                    }
+                    stream.set_nonblocking(true)?;
+                    self.stream = Some(stream);
+                    Ok(true)
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+                Err(e) => Err(e),
+            }
+        }
+    }
+    impl Read for Transport {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            self.stream.as_mut().ok_or_else(error)?.read(b)
+        }
+    }
+    impl Write for Transport {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.stream.as_mut().ok_or_else(error)?.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::{ffi::c_void, ptr};
+    use windows_sys::Win32::{
+        Foundation::{
+            CloseHandle, LocalFree, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING,
+            ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
+        },
+        Security::{
+            Authorization::{
+                SetEntriesInAclW, EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SET_ACCESS,
+                TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
+            },
+            InitializeSecurityDescriptor, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+            ACL, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+        },
+        Storage::FileSystem::{
+            ReadFile, WriteFile, FILE_ALL_ACCESS, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+        },
+        System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_NOWAIT,
+            PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        },
+    };
+
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, FILETIME, WAIT_TIMEOUT},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            },
+            JobObjects::IsProcessInJob,
+            Threading::{
+                GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess,
+                QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
+    };
+    // OMP's documented Windows TUI restart supervisor spawns the actual
+    // interactive runtime as a direct child of the same executable.
+    // The channel is not authorized by ancestry alone: keep a live handle to
+    // the original launched root and a duplicate of its existing Desktop
+    // Job object. Require direct parent + image + process age + membership.
+    pub struct PeerAuthority {
+        root: OwnedHandle,
+        job: OwnedHandle,
+        root_pid: u32,
+        root_image: Vec<u16>,
+        root_created: u64,
+    }
+    const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
+    fn process_handle(pid: u32) -> io::Result<OwnedHandle> {
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE_ACCESS,
+                0,
+                pid,
+            )
+        };
+        if handle.is_null() {
+            return Err(error());
+        }
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle.cast()) })
+    }
+    fn live(handle: &OwnedHandle) -> bool {
+        (unsafe { WaitForSingleObject(handle.as_raw_handle().cast(), 0) }) == WAIT_TIMEOUT
+    }
+    fn in_job(handle: &OwnedHandle, job: &OwnedHandle) -> bool {
+        let mut yes = 0;
+        (unsafe {
+            IsProcessInJob(
+                handle.as_raw_handle().cast(),
+                job.as_raw_handle().cast(),
+                &mut yes,
+            )
+        }) != 0
+            && yes != 0
+    }
+    fn image(handle: &OwnedHandle) -> io::Result<Vec<u16>> {
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        if unsafe {
+            QueryFullProcessImageNameW(handle.as_raw_handle().cast(), 0, buf.as_mut_ptr(), &mut len)
+        } == 0
+            || len == 0
+            || len as usize > buf.len()
+        {
+            return Err(error());
+        }
+        buf.truncate(len as usize);
+        Ok(buf)
+    }
+    fn created(handle: &OwnedHandle) -> io::Result<u64> {
+        let (mut creation, mut exit, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        if unsafe {
+            GetProcessTimes(
+                handle.as_raw_handle().cast(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        } == 0
+        {
+            return Err(error());
+        }
+        Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+    }
+    fn parent_pid(pid: u32) -> Option<u32> {
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if raw == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(raw.cast()) };
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if unsafe { Process32FirstW(snapshot.as_raw_handle().cast(), &mut entry) } == 0 {
+            return None;
+        }
+        loop {
+            if entry.th32ProcessID == pid {
+                return Some(entry.th32ParentProcessID);
+            }
+            if unsafe { Process32NextW(snapshot.as_raw_handle().cast(), &mut entry) } == 0 {
+                return None;
+            }
+        }
+    }
+    impl PeerAuthority {
+        pub fn create(pid: u32, raw_job: HANDLE) -> io::Result<Self> {
+            let root = process_handle(pid)?;
+            let mut duplicate = ptr::null_mut();
+            if unsafe {
+                DuplicateHandle(
+                    GetCurrentProcess(),
+                    raw_job,
+                    GetCurrentProcess(),
+                    &mut duplicate,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            } == 0
+                || duplicate.is_null()
+            {
+                return Err(error());
+            }
+            let job = unsafe { OwnedHandle::from_raw_handle(duplicate.cast()) };
+            if !live(&root)
+                || !in_job(&root, &job)
+                || unsafe { GetProcessId(root.as_raw_handle().cast()) } != pid
+            {
+                return Err(error());
+            }
+            let root_image = image(&root)?;
+            let root_created = created(&root)?;
+            Ok(Self {
+                root,
+                job,
+                root_pid: pid,
+                root_image,
+                root_created,
+            })
+        }
+        pub fn admit(&self, expected: u32, peer: u32) -> Option<AdmittedPeer> {
+            if expected != self.root_pid || !live(&self.root) {
+                return None;
+            }
+            let handle = process_handle(peer).ok()?;
+            if !live(&handle)
+                || !in_job(&handle, &self.job)
+                || unsafe { GetProcessId(handle.as_raw_handle().cast()) } != peer
+                || !image(&handle).is_ok_and(|path| path == self.root_image)
+                || !created(&handle).is_ok_and(|time| time >= self.root_created)
+                || (peer != self.root_pid && parent_pid(peer) != Some(self.root_pid))
+                || !live(&self.root)
+                || !live(&handle)
+            {
+                return None;
+            }
+            Some(AdmittedPeer { handle, pid: peer })
+        }
+        fn still_current(&self, expected: u32, peer: &AdmittedPeer) -> bool {
+            expected == self.root_pid
+                && live(&self.root)
+                && in_job(&self.root, &self.job)
+                && live(&peer.handle)
+                && in_job(&peer.handle, &self.job)
+                && unsafe { GetProcessId(self.root.as_raw_handle().cast()) } == self.root_pid
+                && unsafe { GetProcessId(peer.handle.as_raw_handle().cast()) } == peer.pid
+        }
+        #[cfg(test)]
+        pub fn verifies(&self, expected: u32, peer: u32) -> bool {
+            self.admit(expected, peer).is_some()
+        }
+    }
+    pub struct AdmittedPeer {
+        handle: OwnedHandle,
+        pid: u32,
+    }
+    struct Acl(*mut ACL);
+    impl Drop for Acl {
+        fn drop(&mut self) {
+            unsafe {
+                LocalFree(self.0.cast::<c_void>());
+            }
+        }
+    }
+    pub struct Transport {
+        handle: HANDLE,
+        admitted: Option<AdmittedPeer>,
+    }
+    // Unique non-inheritable HANDLE; all accesses are serialized by EffortBridge::io.
+    unsafe impl Send for Transport {}
+    impl Drop for Transport {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
+    }
+    impl Transport {
+        pub fn create(_dir: &Path) -> io::Result<(Self, String)> {
+            let name = format!(r"\\.\pipe\omp-desktop-effort-{}", random_hex());
+            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            let mut storage = Vec::new();
+            let sid = crate::sessions::current_process_user_sid(&mut storage)?;
+            let entry = EXPLICIT_ACCESS_W {
+                grfAccessPermissions: FILE_ALL_ACCESS,
+                grfAccessMode: SET_ACCESS,
+                grfInheritance: 0,
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: ptr::null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_USER,
+                    ptstrName: sid.cast(),
+                },
+            };
+            let mut acl = ptr::null_mut();
+            if unsafe { SetEntriesInAclW(1, &entry, ptr::null(), &mut acl) } != ERROR_SUCCESS
+                || acl.is_null()
+            {
+                return Err(error());
+            }
+            let acl = Acl(acl);
+            let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+            // SECURITY_DESCRIPTOR_REVISION is 1. Explicit DACL with current user's SID only.
+            let descriptor: *mut c_void = (&mut sd as *mut SECURITY_DESCRIPTOR).cast();
+            if unsafe { InitializeSecurityDescriptor(descriptor, 1) } == 0
+                || unsafe { SetSecurityDescriptorDacl(descriptor, 1, acl.0, 0) } == 0
+                || unsafe {
+                    SetSecurityDescriptorControl(descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)
+                } == 0
+            {
+                return Err(error());
+            }
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let handle = unsafe {
+                CreateNamedPipeW(
+                    wide.as_ptr(),
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    MAX_FRAME as u32,
+                    MAX_FRAME as u32,
+                    0,
+                    &sa,
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(error());
+            }
+            Ok((
+                Self {
+                    handle,
+                    admitted: None,
+                },
+                name,
+            ))
+        }
+        pub fn connect(&mut self, pid: u32, authority: Option<&PeerAuthority>) -> io::Result<bool> {
+            if let Some(admitted) = self.admitted.as_ref() {
+                let mut peer = 0;
+                let bound = unsafe { GetNamedPipeClientProcessId(self.handle, &mut peer) } != 0
+                    && peer == admitted.pid;
+                let valid = match authority {
+                    Some(auth) => auth.still_current(pid, admitted),
+                    #[cfg(test)]
+                    None => pid == admitted.pid && live(&admitted.handle),
+                    #[cfg(not(test))]
+                    None => false,
+                };
+                return if bound && valid {
+                    Ok(true)
+                } else {
+                    Err(error())
+                };
+            }
+            if unsafe { ConnectNamedPipe(self.handle, ptr::null_mut()) } == 0 {
+                match io::Error::last_os_error().raw_os_error().map(|n| n as u32) {
+                    Some(ERROR_PIPE_LISTENING) => return Ok(false),
+                    Some(ERROR_PIPE_CONNECTED) => {}
+                    _ => return Err(error()),
+                }
+            }
+            let mut peer = 0;
+            if unsafe { GetNamedPipeClientProcessId(self.handle, &mut peer) } == 0 || peer == 0 {
+                return Ok(false);
+            }
+            let admitted = match authority {
+                Some(auth) => auth.admit(pid, peer),
+                // Standalone test peers are not launched in Desktop Jobs.
+                // This shortcut is not compiled into the product.
+                #[cfg(test)]
+                None if peer == pid => process_handle(peer)
+                    .ok()
+                    .filter(live)
+                    .map(|handle| AdmittedPeer { handle, pid: peer }),
+                _ => None,
+            }
+            .ok_or_else(error)?;
+            self.admitted = Some(admitted);
+            Ok(true)
+        }
+    }
+    fn io_result(ok: i32, count: u32) -> io::Result<usize> {
+        if ok != 0 && count > 0 {
+            return Ok(count as usize);
+        }
+        if ok != 0 || io::Error::last_os_error().raw_os_error() == Some(ERROR_NO_DATA as i32) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Err(error())
+    }
+    impl Read for Transport {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            let mut n = 0;
+            let ok = unsafe {
+                ReadFile(
+                    self.handle,
+                    b.as_mut_ptr(),
+                    b.len() as u32,
+                    &mut n,
+                    ptr::null_mut(),
+                )
+            };
+            io_result(ok, n)
+        }
+    }
+    impl Write for Transport {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            let mut n = 0;
+            let ok = unsafe {
+                WriteFile(
+                    self.handle,
+                    b.as_ptr(),
+                    b.len() as u32,
+                    &mut n,
+                    ptr::null_mut(),
+                )
+            };
+            io_result(ok, n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+mod platform {
+    use super::*;
+    pub struct Transport;
+    impl Transport {
+        pub fn create(_: &Path) -> io::Result<(Self, String)> {
+            Err(error())
+        }
+        pub fn connect(&mut self, _: u32) -> io::Result<bool> {
+            Err(error())
+        }
+    }
+    impl Read for Transport {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(error())
+        }
+    }
+    impl Write for Transport {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(error())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(error())
+        }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        thread,
+    };
+    trait Duplex: Read + Write + Send {}
+    impl<T: Read + Write + Send> Duplex for T {}
+    fn client(endpoint: &str) -> Box<dyn Duplex> {
+        #[cfg(target_os = "linux")]
+        {
+            Box::new(std::os::unix::net::UnixStream::connect(endpoint).unwrap())
+        }
+        #[cfg(windows)]
+        {
+            Box::new(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(endpoint)
+                    .unwrap(),
+            )
+        }
+    }
+    fn connect_test(transport: &mut platform::Transport, pid: u32) -> io::Result<bool> {
+        #[cfg(windows)]
+        {
+            transport.connect(pid, None)
+        }
+        #[cfg(not(windows))]
+        {
+            transport.connect(pid)
+        }
+    }
+    fn state() -> RuntimeEffort {
+        RuntimeEffort {
+            runtime_generation: 1,
+            session_id: "fixture".into(),
+            session_path: Some("/fixture/session".into()),
+            provider: "fixture".into(),
+            model_id: "model".into(),
+            effective_level: Some("high".into()),
+            configured_level: None,
+            supported_levels: vec!["low".into(), "high".into()],
+            can_set: true,
+        }
+    }
+    #[test]
+    fn exact_capability_and_receipt_shape() {
+        let mut sample = state();
+        assert!(sample.valid());
+        sample.configured_level = Some("auto".into());
+        assert!(sample.valid());
+        sample.configured_level = Some("medium".into());
+        assert!(!sample.valid()); // effective is still high, not a confirmed fixed medium
+        sample.configured_level = None;
+        sample.supported_levels.push("auto".into());
+        assert!(!sample.valid());
+        sample.supported_levels.pop();
+        sample.supported_levels.push("low".into());
+        assert!(!sample.valid());
+        assert!(!fixed_level("auto"));
+        assert!(!fixed_level("ultra"));
+        assert!(!supports_version("19.8.13"));
+        assert!(supports_version("19.8.14"));
+    }
+    #[test]
+    fn private_local_transport_requires_exact_peer() {
+        let private = PrivateFiles::create().unwrap();
+        let (mut transport, endpoint) = platform::Transport::create(&private.dir).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&private.dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(&endpoint).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(!connect_test(&mut transport, std::process::id()).unwrap());
+        let _client = client(&endpoint);
+        assert!(connect_test(&mut transport, std::process::id().wrapping_add(1)).is_err());
+
+        let private = PrivateFiles::create().unwrap();
+        let (mut transport, endpoint) = platform::Transport::create(&private.dir).unwrap();
+        assert!(!connect_test(&mut transport, std::process::id()).unwrap());
+        let _client = client(&endpoint);
+        assert!(connect_test(&mut transport, std::process::id()).unwrap());
+    }
+    #[test]
+    fn bounded_frames_id_match_and_no_replay_after_failure() {
+        let mut command = CommandBuilder::new("synthetic");
+        let bridge = EffortBridge::create(&mut command).unwrap();
+        let endpoint = command
+            .get_env("OMP_DESKTOP_EFFORT_ENDPOINT")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(bridge
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .is_none());
+        let stream = client(&endpoint);
+        let join = thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            let mut incoming = String::new();
+            reader.read_line(&mut incoming).unwrap();
+            let req: serde_json::Value = serde_json::from_str(&incoming).unwrap();
+            assert_eq!(req["op"], "get");
+            let reply = serde_json::json!({"id": req["id"], "ok": true, "state": state()});
+            writeln!(reader.get_mut(), "{reply}").unwrap();
+            reader.get_mut().flush().unwrap();
+            incoming.clear();
+            reader.read_line(&mut incoming).unwrap();
+            let req: serde_json::Value = serde_json::from_str(&incoming).unwrap();
+            // Wrong sequence is neither an acknowledgement nor an invitation
+            // to repeat the operation.
+            let reply = serde_json::json!({"id": req["id"].as_u64().unwrap() + 1, "ok": true, "state": state()});
+            writeln!(reader.get_mut(), "{reply}").unwrap();
+            reader.get_mut().flush().unwrap();
+            incoming.clear();
+            let result = reader.read_line(&mut incoming);
+            assert!(result.is_err() || incoming.is_empty());
+        });
+        assert!(bridge
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .unwrap()
+            .valid());
+        let target = EffortTarget {
+            runtime_generation: 1,
+            session_id: "fixture".into(),
+            session_path: Some("/fixture/session".into()),
+            provider: "fixture".into(),
+            model_id: "model".into(),
+            level: "high".into(),
+        };
+        let mut forged = EffortTarget {
+            runtime_generation: target.runtime_generation,
+            session_id: target.session_id.clone(),
+            session_path: Some(r"\\untrusted.invalid\share\secret".into()),
+            provider: target.provider.clone(),
+            model_id: target.model_id.clone(),
+            level: target.level.clone(),
+        };
+        assert!(bridge
+            .request(std::process::id(), Some(&forged), None)
+            .unwrap()
+            .is_none());
+        forged.session_path = Some("invalid\0path".into());
+        assert!(bridge
+            .request(std::process::id(), Some(&forged), None)
+            .unwrap()
+            .is_none());
+        assert!(bridge
+            .request(std::process::id(), Some(&target), None)
+            .is_err());
+        assert!(bridge
+            .request(std::process::id(), Some(&target), None)
+            .is_err());
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn delayed_get_is_drained_by_id_and_other_channel_stays_ready() {
+        let mut cmd = CommandBuilder::new("synthetic");
+        let bridge = std::sync::Arc::new(EffortBridge::create(&mut cmd).unwrap());
+        let endpoint = cmd
+            .get_env("OMP_DESKTOP_EFFORT_ENDPOINT")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(bridge
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .is_none());
+        let stream = client(&endpoint);
+        let (got_tx, got_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["id"], 1);
+            got_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            writeln!(
+                reader.get_mut(),
+                "{}",
+                serde_json::json!({"id":1,"ok":true,"state":state()})
+            )
+            .unwrap();
+            done_tx.send(()).unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["id"], 2);
+            assert_eq!(req["op"], "get");
+            let mut newer = state();
+            newer.configured_level = Some("high".into());
+            writeln!(
+                reader.get_mut(),
+                "{}",
+                serde_json::json!({"id":2,"ok":true,"state":newer})
+            )
+            .unwrap();
+            let mut rest = [0];
+            let _ = reader.get_mut().read(&mut rest);
+        });
+        let running = bridge.clone();
+        let delayed = thread::spawn(move || running.request(std::process::id(), None, None));
+        got_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Another channel owns an unrelated mutex; it is not blocked by this GET.
+        let mut other_cmd = CommandBuilder::new("synthetic");
+        let other = EffortBridge::create(&mut other_cmd).unwrap();
+        assert!(other
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .is_none());
+        assert!(delayed.join().unwrap().unwrap().is_none());
+        assert!(bridge
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .is_none());
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let newer = bridge
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(newer.configured_level.as_deref(), Some("high"));
+        drop(bridge);
+        peer.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_sibling_and_stale_root_do_not_authorize_peer() {
+        use std::{
+            os::windows::{io::AsRawHandle, process::CommandExt},
+            process::{Child, Command},
+        };
+        struct ChildGuard(Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let spawn = || {
+            ChildGuard(
+                Command::new(&exe)
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "Start-Sleep -Seconds 15",
+                    ])
+                    .creation_flags(0x0800_0000)
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let job = super::super::WindowsJobObject::new().unwrap();
+        let mut root = spawn();
+        let sibling = spawn();
+        job.assign(root.0.as_raw_handle()).unwrap();
+        job.assign(sibling.0.as_raw_handle()).unwrap();
+        let root_pid = root.0.id();
+        let auth = platform::PeerAuthority::create(root_pid, job.0).unwrap();
+        assert!(auth.verifies(root_pid, root_pid));
+        // Same user, same executable, same job, but not a direct descendant.
+        assert!(!auth.verifies(root_pid, sibling.0.id()));
+        assert!(!auth.verifies(root_pid, std::process::id()));
+        root.0.kill().unwrap();
+        root.0.wait().unwrap();
+        assert!(!auth.verifies(root_pid, root_pid));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned only by the owned-process fixture"]
+    fn windows_peer_fixture_child_entry() {
+        let role = std::env::var("OMP_EFFORT_TEST_ROLE").unwrap_or_default();
+        if role.is_empty() {
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os("OMP_EFFORT_TEST_ROOT").unwrap());
+        if role == "root" {
+            let until = Instant::now() + Duration::from_secs(8);
+            while !root.join("job-ready").is_file() {
+                assert!(Instant::now() < until);
+                thread::sleep(Duration::from_millis(10));
+            }
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "terminal::effort_bridge::tests::windows_peer_fixture_child_entry",
+                ])
+                .env("OMP_EFFORT_TEST_ROLE", "peer")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            fs::write(root.join("peer"), child.id().to_string()).unwrap();
+            // The test host's existing Job owns the root and its spawned peer.
+            thread::sleep(Duration::from_secs(12));
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        assert_eq!(role, "peer");
+        let endpoint = std::env::var("OMP_EFFORT_TEST_ENDPOINT").unwrap();
+        let mut reader = BufReader::new(client(&endpoint));
+        let mut count = 0;
+        loop {
+            let mut line = String::new();
+            if !reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                break;
+            }
+            count += 1;
+            fs::write(root.join("frames"), count.to_string()).unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let reply = serde_json::json!({"id":req["id"],"ok":true,"state":state()});
+            if writeln!(reader.get_mut(), "{reply}").is_err() {
+                break;
+            }
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn production_authority_creation_failure_is_closed() {
+        let job = super::super::WindowsJobObject::new().unwrap();
+        let mut command = CommandBuilder::new("fixture");
+        let mut bridge = EffortBridge::create(&mut command).unwrap();
+        // PID 0 is not a user-mode OMP process.
+        assert!(!bridge.bind_windows_owner(0, &job));
+        assert!(bridge.request(std::process::id(), None, None).is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn admitted_peer_or_root_death_never_sends_another_frame() {
+        use std::{
+            os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+            process::{Child, Command, Stdio},
+        };
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT,
+            System::Threading::{
+                OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_TERMINATE,
+            },
+        };
+        struct Stop(Child);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let open = |pid| {
+            let raw = unsafe { OpenProcess(PROCESS_TERMINATE | 0x0010_0000, 0, pid) };
+            assert!(!raw.is_null());
+            unsafe { OwnedHandle::from_raw_handle(raw.cast()) }
+        };
+        for mode in ["root", "peer", "job"] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut command = CommandBuilder::new("fixture");
+            let mut bridge = EffortBridge::create(&mut command).unwrap();
+            let ep = command
+                .get_env("OMP_DESKTOP_EFFORT_ENDPOINT")
+                .unwrap()
+                .to_os_string();
+            let job = super::super::WindowsJobObject::new().unwrap();
+            let mut root = Stop(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        "terminal::effort_bridge::tests::windows_peer_fixture_child_entry",
+                    ])
+                    .env("OMP_EFFORT_TEST_ROLE", "root")
+                    .env("OMP_EFFORT_TEST_ROOT", folder.path())
+                    .env("OMP_EFFORT_TEST_ENDPOINT", ep)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            job.assign(root.0.as_raw_handle()).unwrap();
+            let pid = root.0.id();
+            assert!(bridge.bind_windows_owner(pid, &job));
+            fs::write(folder.path().join("job-ready"), "yes").unwrap();
+            let until = Instant::now() + Duration::from_secs(8);
+            let peer_pid = loop {
+                if let Ok(value) = fs::read_to_string(folder.path().join("peer")) {
+                    if let Ok(pid) = value.parse::<u32>() {
+                        break pid;
+                    }
+                }
+                assert!(Instant::now() < until);
+                thread::sleep(Duration::from_millis(10));
+            };
+            let peer = open(peer_pid);
+            let until = Instant::now() + Duration::from_secs(8);
+            loop {
+                if bridge.request(pid, None, None).unwrap().is_some() {
+                    break;
+                }
+                assert!(Instant::now() < until);
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                fs::read_to_string(folder.path().join("frames")).unwrap(),
+                "1"
+            );
+            if mode == "root" {
+                root.0.kill().unwrap();
+                root.0.wait().unwrap();
+                // A duplicate Job handle deliberately still exists; prove that
+                // the pipe peer itself is alive and cannot receive another frame.
+                assert_eq!(
+                    unsafe { WaitForSingleObject(peer.as_raw_handle().cast(), 0) },
+                    WAIT_TIMEOUT
+                );
+            } else if mode == "peer" {
+                assert_ne!(
+                    unsafe { TerminateProcess(peer.as_raw_handle().cast(), 1) },
+                    0
+                );
+                assert_ne!(
+                    unsafe { WaitForSingleObject(peer.as_raw_handle().cast(), 2000) },
+                    WAIT_TIMEOUT
+                );
+                assert!(root.0.try_wait().unwrap().is_none());
+            } else {
+                // Explicit owned Job teardown must retain old kill-on-close
+                // behavior even while the bridge's duplicate handle exists.
+                job.terminate();
+                root.0.wait().unwrap();
+                assert_ne!(
+                    unsafe { WaitForSingleObject(peer.as_raw_handle().cast(), 2000) },
+                    WAIT_TIMEOUT
+                );
+            }
+            assert!(
+                bridge.request(pid, None, None).is_err(),
+                "{mode} death was not retired"
+            );
+            assert_eq!(
+                fs::read_to_string(folder.path().join("frames")).unwrap(),
+                "1"
+            );
+        }
+    }
+}

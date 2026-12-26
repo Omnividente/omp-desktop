@@ -4597,6 +4597,7 @@ label.project-dialogue-workspace {
 }
 
 .session-controls select:disabled,
+.session-thinking-select[aria-disabled="true"],
 .terminal-tab-text-size:disabled,
 .session-model-search:disabled,
 .session-model-search-toggle:disabled {
@@ -4676,6 +4677,13 @@ label.project-dialogue-workspace {
 .session-thinking-select {
   width: auto;
   max-width: 100%;
+}
+
+.session-live-effort-hint {
+  max-width: 22em;
+  color: var(--chrome-text-soft, #b8c2b4);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
 .session-effort-help {

@@ -1,3 +1,4 @@
+import { useSessionEffort, effortIdentity } from "./useSessionEffort"
 import { projectPresetEvidence } from "./ProjectLaunchPresetDialog"
 import { type ChangeEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { Icon } from "./Icon"
@@ -13,6 +14,8 @@ interface SessionControlsProps {
   ompConfig: OmpConfigSnapshot | null
   lang: Lang
   otherProfile?: string | null
+  effortLaunchBlocked?: boolean
+  canSetEffortNow?: (tab: TerminalTab) => boolean
   runtimeStatus: RuntimeHealthStatus
   installingDesktopUpdate: boolean
   onFocusTerminal?: (tabId: string) => void
@@ -26,6 +29,8 @@ export function SessionControls({
   tab,
   ompConfig,
   otherProfile,
+  effortLaunchBlocked = false,
+  canSetEffortNow,
   lang,
   onDiscardSwitchRecovery,
   onFocusTerminal,
@@ -88,6 +93,34 @@ export function SessionControls({
       if (active === controls) pin.focus({ preventScroll: true })
     }
   })
+  const bridge = tab.effortBridge === true
+  const effortBusy =
+    effortLaunchBlocked ||
+    installingDesktopUpdate ||
+    !!otherProfile ||
+    tab.activity !== "idle" ||
+    runtimeStatus !== "normal" ||
+    tab.switching ||
+    !!tab.switchRecovery ||
+    tab.primaryProviderPinPending ||
+    isWaitingForToolApproval(tab) ||
+    tab.currentModelRole === "fallback" ||
+    tab.selection?.phase === "changing" ||
+    tab.selection?.phase === "temporary"
+  const effort = useSessionEffort(
+    tab,
+    bridge && !effortBusy && !!ompConfig && tab.status === "running" && tab.kind === "agent",
+  )
+  const live = effort.view?.state ?? null
+  const settingEffort = effort.view?.status === "setting"
+  const liveModel = live && `${live.provider}/${live.modelId}`
+  const pendingModelChange = !!(
+    live &&
+    tab.selection?.phase === "requested" &&
+    tab.selection.requested &&
+    tab.selection.requested.selector !== liveModel
+  )
+  const liveHintId = useId()
   if (!ompConfig || tab.status !== "running" || tab.kind !== "agent") return null
   if (otherProfile) {
     return (
@@ -110,6 +143,7 @@ export function SessionControls({
     resumeUnconfirmed,
     awaitingLiveSelection,
   } = sessionControlSelection(tab, ompConfig)
+  const displayModel = liveModel ?? baseModel
   const saved = tab.selection?.saved
   const savedModel =
     saved && (chatModels.find((model) => model.selector === saved.model)?.name ?? saved.model)
@@ -119,14 +153,18 @@ export function SessionControls({
     unconfirmedStartupPersistent ||
     ((requested || tab.selection?.requested) && !tab.currentModel)
   const modelLabel = (name: string) =>
-    modelUnconfirmed ? t(lang, "requestedSessionModel").replace("{model}", () => name) : name
+    !live && modelUnconfirmed
+      ? t(lang, "requestedSessionModel").replace("{model}", () => name)
+      : name
   const modelTitle = t(
     lang,
-    modelUnconfirmed
-      ? "requestedSessionModelHint"
-      : savedModel
-        ? "sessionDetailsModel"
-        : "sessionModel",
+    live
+      ? "sessionModel"
+      : modelUnconfirmed
+        ? "requestedSessionModelHint"
+        : savedModel
+          ? "sessionDetailsModel"
+          : "sessionModel",
   )
   // A grouped native select hides the provider in its closed value. Reveal
   // only an exact stamped model whose display name collides across providers,
@@ -153,6 +191,7 @@ export function SessionControls({
       : undefined
   const sharedName = confirmedModel?.name.normalize("NFC")
   const disambiguatedModel =
+    !live &&
     confirmedModel &&
     chatModels.some(
       (model) =>
@@ -188,6 +227,7 @@ export function SessionControls({
 
   const recoveryPending = tab.switchRecovery !== null
   const modelControlsDisabled =
+    settingEffort ||
     tab.selection?.phase === "changing" ||
     tab.switching ||
     tab.primaryProviderPinPending ||
@@ -204,7 +244,7 @@ export function SessionControls({
 
   const handleModelChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const nextBase = event.target.value
-    if (nextBase === baseModel) return
+    if (nextBase === displayModel) return
     // The select supplies an exact catalog value, never a bare-ID alias.
     const candidates = chatModels.filter((model) => model.selector === nextBase)
     if (candidates.length !== 1 || !candidates[0].available) return
@@ -213,6 +253,10 @@ export function SessionControls({
     // An unsupported opt-in must not turn into a different explicit effort.
     if (
       thinkingUnconfirmed ||
+      (live &&
+        (baseModel !== liveModel ||
+          !live.configuredLevel ||
+          live.configuredLevel !== currentThinking)) ||
       (preferredThinking === "persistent" && !nextOptions.includes("persistent"))
     ) {
       switchSelection(nextModel.selector, null)
@@ -228,6 +272,17 @@ export function SessionControls({
 
   const handleThinkingChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const nextThinking = event.target.value
+    if (bridge) {
+      if (
+        live &&
+        !effortBusy &&
+        !pendingModelChange &&
+        !settingEffort &&
+        (!canSetEffortNow || canSetEffortNow(tab))
+      )
+        effort.set(live, nextThinking)
+      return
+    }
     if (
       thinkingUnconfirmed ||
       nextThinking === currentThinking ||
@@ -250,6 +305,7 @@ export function SessionControls({
   // selectedModel may come from the request or catalog default, not the live terminal.
   const exactCurrentModel = selectedModel?.selector === tab.currentModel ? selectedModel : null
   const offerManualEffort =
+    !bridge &&
     !!onFocusTerminal &&
     thinkingUnconfirmed &&
     !!tab.processId &&
@@ -321,6 +377,7 @@ export function SessionControls({
     requestedPairPending = true
   }
   const startupPending =
+    !live &&
     scopedUnconfirmed &&
     (tab.selection?.phase === "waiting" || tab.selection?.phase === "fresh") &&
     !requested &&
@@ -335,7 +392,7 @@ export function SessionControls({
     runtimeStatus === "normal" &&
     tab.activity !== "error"
   const savedPreview =
-    saved?.model && !tab.currentModel && !startupMessage
+    !live && saved?.model && !tab.currentModel && !startupMessage
       ? `${t(lang, "sessionDetailsModel")}: ${saved.model}${savedLevel ? ` · ${thinkingLevelLabel(lang, savedLevel)}` : ""}`
       : ""
   const statusMessage = tab.primaryProviderPinPending
@@ -346,13 +403,38 @@ export function SessionControls({
         ? t(lang, "fallbackActive")
         : startupPending
           ? t(lang, "freshSelectionPending")
-          : startupMessage || savedPreview
+          : live
+            ? ""
+            : startupMessage || savedPreview
   const showRequestedPair = requestedPairPending && statusMessage === startupMessage
+  const liveHint =
+    effortBusy || pendingModelChange
+      ? t(lang, "liveEffortBusy")
+      : settingEffort
+        ? t(lang, "liveEffortSetting")
+        : !live
+          ? t(
+              lang,
+              effort.view?.status === "unavailable" ? "liveEffortUnavailable" : "liveEffortLoading",
+            )
+          : !live.supportedLevels.length
+            ? t(lang, "thinkingUnavailable")
+            : !live.canSet
+              ? t(lang, "liveEffortBusy")
+              : t(lang, "liveEffortEffective").replace("{level}", () =>
+                  live.effectiveLevel
+                    ? thinkingLevelLabel(lang, live.effectiveLevel)
+                    : t(lang, "thinkingUnconfirmed"),
+                )
+  const liveDescription =
+    (effort.view?.rejected ? t(lang, "liveEffortRejected") + " " : "") + liveHint
 
   return (
     <>
       <div
-        aria-busy={tab.switching || tab.primaryProviderPinPending || recoveryPending}
+        aria-busy={
+          settingEffort || tab.switching || tab.primaryProviderPinPending || recoveryPending
+        }
         aria-describedby={showRequestedPair ? startupRequestId : undefined}
         className="session-controls"
         aria-label={tab.label}
@@ -407,22 +489,31 @@ export function SessionControls({
               disabled={modelControlsDisabled}
               onChange={handleModelChange}
               title={
-                disambiguatedModel ? `${modelTitle}: ${disambiguatedModel.selector}` : modelTitle
+                liveModel
+                  ? `${modelTitle}: ${liveModel}`
+                  : disambiguatedModel
+                    ? `${modelTitle}: ${disambiguatedModel.selector}`
+                    : modelTitle
               }
-              value={baseModel}
+              value={displayModel}
             >
-              {tab.selection && !baseModel && (
+              {tab.selection && !displayModel && (
                 <option disabled value="">
                   {savedModel
                     ? t(lang, "savedSessionModelPreview").replace("{model}", () => savedModel)
                     : t(lang, "awaitingSessionModel")}
                 </option>
               )}
-              {baseModel && (!selectedModel || !matchingModels.includes(selectedModel)) && (
-                <option value={baseModel}>
-                  {modelLabel(selectedModel ? `${selectedModel.name} (${baseModel})` : baseModel)}
-                </option>
+              {liveModel && !matchingModels.some((model) => model.selector === liveModel) && (
+                <option value={liveModel}>{liveModel}</option>
               )}
+              {!live &&
+                baseModel &&
+                (!selectedModel || !matchingModels.includes(selectedModel)) && (
+                  <option value={baseModel}>
+                    {modelLabel(selectedModel ? `${selectedModel.name} (${baseModel})` : baseModel)}
+                  </option>
+                )}
               {matchingModels.length === 0 && normalizedQuery && (
                 <option disabled value="">
                   {t(lang, "noModelsFound")}
@@ -434,7 +525,11 @@ export function SessionControls({
                     const selector = model.selector
                     return (
                       <option disabled={!model.available} key={model.selector} value={selector}>
-                        {selector === baseModel ? modelLabel(model.name) : model.name}
+                        {selector === liveModel
+                          ? liveModel
+                          : selector === baseModel
+                            ? modelLabel(model.name)
+                            : model.name}
                       </option>
                     )
                   })}
@@ -469,54 +564,115 @@ export function SessionControls({
             </>
           )}
         </div>
-        <select
-          aria-describedby={startupPending ? startupPendingId : undefined}
-          aria-label={t(lang, "sessionThinking")}
-          className="session-thinking-select"
-          disabled={
-            tab.switching ||
-            tab.primaryProviderPinPending ||
-            recoveryPending ||
-            thinkingUnconfirmed ||
-            thinkingOptions.length === 0
-          }
-          onChange={handleThinkingChange}
-          title={t(
-            lang,
-            savedLevel
-              ? "recordedModelsConfigured"
-              : scopedUnconfirmed
-                ? "startupThinkingUnconfirmedHint"
-                : offerManualEffort
-                  ? "manualEffortHint"
-                  : thinkingUnconfirmed && thinkingOptions.length > 0
-                    ? "thinkingUnconfirmedHint"
-                    : "sessionThinking",
-          )}
-          value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
-        >
-          {scopedUnconfirmed ? (
-            <option value="">
-              {savedLevel
-                ? thinkingLevelLabel(lang, savedLevel)
-                : requestedLevel
-                  ? t(lang, "requestedSessionThinking").replace("{level}", () =>
-                      thinkingLevelLabel(lang, requestedLevel),
-                    )
-                  : t(lang, "thinkingUnconfirmed")}
-            </option>
-          ) : thinkingOptions.length === 0 ? (
-            <option value="">{t(lang, "thinkingUnavailable")}</option>
-          ) : thinkingUnconfirmed ? (
-            <option value="">{t(lang, "thinkingUnconfirmed")}</option>
-          ) : (
-            thinkingOptions.map((level) => (
-              <option key={level} value={level}>
-                {thinkingLevelLabel(lang, level)}
+        {bridge ? (
+          <>
+            <select
+              key={live ? effortIdentity(live) : "unbound"}
+              aria-describedby={liveHintId}
+              aria-label={t(lang, "sessionThinking")}
+              className="session-thinking-select"
+              aria-disabled={settingEffort || undefined}
+              disabled={
+                effortBusy || pendingModelChange || !live?.canSet || !live.supportedLevels.length
+              }
+              onChange={handleThinkingChange}
+              onKeyDown={(event) => {
+                // A native disabled select loses focus during an async receipt.
+                // Keep this exact select focused if the user left it there, but
+                // suppress activation while pending (and held-key repeat after an
+                // acknowledgement). Tab navigation stays native.
+                if (event.key !== "Tab" && (settingEffort || event.repeat)) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                }
+              }}
+              onPointerDown={(event) => {
+                if (settingEffort) event.preventDefault()
+              }}
+              onMouseDown={(event) => {
+                // Some native WebViews open selects on mousedown.
+                if (settingEffort) event.preventDefault()
+              }}
+              title={liveDescription}
+              value={live?.configuredLevel ?? ""}
+            >
+              {!live?.configuredLevel && (
+                <option disabled value="">
+                  {t(
+                    lang,
+                    live?.supportedLevels.length
+                      ? "liveEffortChoose"
+                      : live
+                        ? "thinkingUnavailable"
+                        : "thinkingUnconfirmed",
+                  )}
+                </option>
+              )}
+              {live?.configuredLevel && !live.supportedLevels.includes(live.configuredLevel) && (
+                <option disabled value={live.configuredLevel}>
+                  {thinkingLevelLabel(lang, live.configuredLevel)}
+                </option>
+              )}
+              {live?.supportedLevels.map((level) => (
+                <option key={level} value={level}>
+                  {thinkingLevelLabel(lang, level)}
+                </option>
+              ))}
+            </select>
+            <span className="session-live-effort-hint" id={liveHintId} role="status">
+              {liveDescription}
+            </span>
+          </>
+        ) : (
+          <select
+            aria-describedby={startupPending ? startupPendingId : undefined}
+            aria-label={t(lang, "sessionThinking")}
+            className="session-thinking-select"
+            disabled={
+              tab.switching ||
+              tab.primaryProviderPinPending ||
+              recoveryPending ||
+              thinkingUnconfirmed ||
+              thinkingOptions.length === 0
+            }
+            onChange={handleThinkingChange}
+            title={t(
+              lang,
+              savedLevel
+                ? "recordedModelsConfigured"
+                : scopedUnconfirmed
+                  ? "startupThinkingUnconfirmedHint"
+                  : offerManualEffort
+                    ? "manualEffortHint"
+                    : thinkingUnconfirmed && thinkingOptions.length > 0
+                      ? "thinkingUnconfirmedHint"
+                      : "sessionThinking",
+            )}
+            value={thinkingUnconfirmed ? "" : (currentThinking ?? "")}
+          >
+            {scopedUnconfirmed ? (
+              <option value="">
+                {savedLevel
+                  ? thinkingLevelLabel(lang, savedLevel)
+                  : requestedLevel
+                    ? t(lang, "requestedSessionThinking").replace("{level}", () =>
+                        thinkingLevelLabel(lang, requestedLevel),
+                      )
+                    : t(lang, "thinkingUnconfirmed")}
               </option>
-            ))
-          )}
-        </select>
+            ) : thinkingOptions.length === 0 ? (
+              <option value="">{t(lang, "thinkingUnavailable")}</option>
+            ) : thinkingUnconfirmed ? (
+              <option value="">{t(lang, "thinkingUnconfirmed")}</option>
+            ) : (
+              thinkingOptions.map((level) => (
+                <option key={level} value={level}>
+                  {thinkingLevelLabel(lang, level)}
+                </option>
+              ))
+            )}
+          </select>
+        )}
         {offerManualEffort && (
           <span className="session-effort-help">
             <span aria-hidden="true" title={t(lang, "manualEffortHint")}>
@@ -564,6 +720,7 @@ export function SessionControls({
           aria-label={`${t(lang, "primaryProvider")}: ${providerPinState}. ${providerPinTitle}`}
           className={`primary-provider-pin${tab.primaryProviderPinned ? " is-active" : ""}${tab.primaryProviderPinPending ? " is-pending" : ""}`}
           disabled={
+            settingEffort ||
             installingDesktopUpdate ||
             tab.selection?.phase === "changing" ||
             tab.selection?.phase === "temporary" ||

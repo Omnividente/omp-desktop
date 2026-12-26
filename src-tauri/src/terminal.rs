@@ -44,13 +44,14 @@ use windows_sys::Win32::{
     System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Threading::{GetCurrentThreadId, OpenThread, THREAD_TERMINATE},
         IO::CancelSynchronousIo,
     },
 };
+mod effort_bridge;
 mod resume_selection;
 
 const MAX_REPLAY_OUTPUT: usize = 2 * 1024 * 1024;
@@ -114,6 +115,12 @@ impl WindowsJobObject {
             return Err(std::io::Error::last_os_error());
         }
         Ok(job)
+    }
+
+    pub(crate) fn terminate(&self) {
+        unsafe {
+            TerminateJobObject(self.0, 1);
+        }
     }
 
     pub(crate) fn assign(&self, process: std::os::windows::io::RawHandle) -> std::io::Result<()> {
@@ -612,12 +619,16 @@ struct TerminalProcess {
     launched_at: OffsetDateTime,
     tool_approval_scope: u64,
     scoped_selection: bool,
+    effort_bridge: Option<Arc<effort_bridge::EffortBridge>>,
     selection_invalidated: bool,
     selector_generation: u64,
     temporary_model: bool,
     switch_origin: Option<(u64, u64)>,
     cwd: String,
     resume_path: Option<String>,
+    // Exact catalog spelling already validated at resume, or exact file_path
+    // published by the trusted session watcher. Never used for filesystem I/O.
+    effort_renderer_path: Option<String>,
     pending_resume_path: Option<String>,
     discovery_pending: bool,
     session_lease: Option<SessionLease>,
@@ -734,6 +745,8 @@ impl TerminalOutputState {
 
 impl Drop for TerminalProcess {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        self._containment.terminate();
         lock_terminal_output(&self.output).close();
         if let Some(writer) = self.writer.as_ref() {
             writer.close();
@@ -1231,6 +1244,8 @@ pub struct TerminalStarted {
     pub terminal_id: String,
     pub tool_approval_scope: u64,
     pub scoped_selection: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub effort_bridge: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub restoring_selection: bool,
     pub process_id: Option<u32>,
@@ -1790,6 +1805,7 @@ fn start_terminal_blocking(
         &settings.provider_env,
         cwd,
         resume_path,
+        request.resume_path.as_deref(),
         args,
         PtySize {
             rows: request.rows.clamp(5, 300),
@@ -1799,6 +1815,11 @@ fn start_terminal_blocking(
         },
         restartable,
         scoped_selection,
+        restartable
+            && omp
+                .version
+                .as_deref()
+                .is_some_and(effort_bridge::supports_version),
         request.force_session_lease,
         request.resume_identity.as_ref(),
     )?;
@@ -1835,7 +1856,12 @@ fn pin_target(
     if !process.restartable {
         return Err("Эта служебная вкладка не поддерживает фиксацию провайдера".to_owned());
     }
-    if process.switch_pending {
+    if process.switch_pending
+        || process
+            .effort_bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.mutating())
+    {
         return Err("Сначала дождитесь завершения смены модели".to_owned());
     }
     if process.switch_recovery.is_some() {
@@ -1868,7 +1894,7 @@ fn set_terminal_primary_provider_pin_blocking(
     let terminals = app.state::<TerminalState>();
     let _operation = terminals.close_gate.terminal_operation()?;
     let settings_state = app.state::<SettingsState>();
-    let (known_resume_path, cwd) = {
+    let (known_resume_path, cwd, renderer_resume_path) = {
         let processes = lock_processes(&terminals);
         let process = processes
             .get(&request.terminal_id)
@@ -1880,6 +1906,7 @@ fn set_terminal_primary_provider_pin_blocking(
                 .clone()
                 .ok_or_else(|| SWITCH_BINDING_CHANGED.to_owned())?,
             process.cwd.clone(),
+            process.effort_renderer_path.clone(),
         )
     };
     verify_switch_target(&request.terminal_id, &known_resume_path, &terminals)?;
@@ -1920,6 +1947,7 @@ fn set_terminal_primary_provider_pin_blocking(
             &settings.provider_env,
             cwd.clone(),
             Some(resume_path.clone()),
+            renderer_resume_path.as_deref(),
             args,
             PtySize {
                 rows: 36,
@@ -1931,6 +1959,9 @@ fn set_terminal_primary_provider_pin_blocking(
             omp.version
                 .as_deref()
                 .is_some_and(supports_scoped_selection),
+            omp.version
+                .as_deref()
+                .is_some_and(effort_bridge::supports_version),
             false,
             None,
         )
@@ -1958,6 +1989,188 @@ fn set_terminal_primary_provider_pin_blocking(
         *transaction.candidate_mut() = next;
         Ok(started)
     })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionEffortQuery {
+    terminal_id: String,
+    expected_scope: u64,
+    expected_generation: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionEffortSetRequest {
+    terminal_id: String,
+    expected_scope: u64,
+    expected_generation: u64,
+    runtime_generation: u64,
+    session_id: String,
+    session_path: Option<String>,
+    provider: String,
+    model_id: String,
+    level: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEffortState {
+    terminal_id: String,
+    scope: u64,
+    generation: u64,
+    bound_session_path: Option<String>,
+    #[serde(flatten)]
+    runtime: effort_bridge::RuntimeEffort,
+}
+
+fn effort_process_matches(process: &TerminalProcess, query: &SessionEffortQuery) -> bool {
+    process.restartable
+        && !process.exited
+        && !process.exit_pending
+        && !process.selection_invalidated
+        && !process.discovery_pending
+        && !process.switch_pending
+        && process.switch_recovery.is_none()
+        && !process.temporary_model
+        && process.tool_approval_scope == query.expected_scope
+        && process.selector_generation == query.expected_generation
+}
+const EFFORT_REJECTED: &str =
+    "OMP не подтвердил изменение уровня рассуждений. Проверьте уровень в терминале.";
+
+fn session_effort_blocking(
+    terminals: &TerminalState,
+    query: SessionEffortQuery,
+    target: Option<effort_bridge::EffortTarget>,
+) -> Result<Option<SessionEffortState>, String> {
+    let _operation = terminals.close_gate.terminal_operation()?;
+    // Capture only the owner/stamp under the global lock. A blocked CLI or
+    // delayed GET can never delay another tab's PTY input or resize.
+    let (bridge, pid, binding, _mutation) = {
+        let processes = lock_processes(terminals);
+        let Some(process) = processes
+            .get(&query.terminal_id)
+            .filter(|p| effort_process_matches(p, &query))
+        else {
+            return Ok(None);
+        };
+        let (Some(bridge), Some(pid)) = (process.effort_bridge.as_ref(), process.process_id) else {
+            return Ok(None);
+        };
+        if target.is_some() && process.thinking {
+            return Err(EFFORT_REJECTED.to_owned());
+        }
+        let mutation = if target.is_some() {
+            Some(
+                bridge
+                    .begin_mutation()
+                    .ok_or_else(|| EFFORT_REJECTED.to_owned())?,
+            )
+        } else {
+            if bridge.mutating() {
+                return Ok(None);
+            }
+            None
+        };
+        (
+            bridge.clone(),
+            pid,
+            process
+                .resume_path
+                .clone()
+                .or_else(|| process.pending_resume_path.clone()),
+            mutation,
+        )
+    };
+    let mut runtime = match bridge.request(pid, target.as_ref(), binding.as_deref()) {
+        Ok(Some(runtime)) => runtime,
+        Ok(None) => return Ok(None),
+        Err(_) if target.is_none() => return Ok(None),
+        Err(_) => return Err(EFFORT_REJECTED.to_owned()),
+    };
+    let processes = lock_processes(terminals);
+    let Some(process) = processes.get(&query.terminal_id).filter(|p| {
+        effort_process_matches(p, &query)
+            && p.process_id == Some(pid)
+            && p.effort_bridge
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &bridge))
+    }) else {
+        return Ok(None);
+    };
+    let current_binding = process
+        .resume_path
+        .as_deref()
+        .or(process.pending_resume_path.as_deref());
+    if current_binding != binding.as_deref()
+        || !effort_bridge::verified_path_matches(current_binding, runtime.session_path.as_deref())
+    {
+        return Ok(None);
+    }
+    if let Some(target) = target.as_ref() {
+        if !runtime.matches(target)
+            || runtime.configured_level.as_deref() != Some(&target.level)
+            || runtime.effective_level.as_deref() != Some(&target.level)
+        {
+            return Err(EFFORT_REJECTED.to_owned());
+        }
+    }
+    runtime.can_set &= !process.thinking && (target.is_some() || !bridge.mutating());
+    Ok(Some(SessionEffortState {
+        terminal_id: query.terminal_id,
+        scope: query.expected_scope,
+        generation: query.expected_generation,
+        bound_session_path: process
+            .resume_path
+            .as_ref()
+            .and(process.effort_renderer_path.as_ref())
+            .cloned(),
+        runtime,
+    }))
+}
+
+#[tauri::command]
+pub async fn get_session_effort_state(
+    request: SessionEffortQuery,
+    app: AppHandle,
+) -> Result<Option<SessionEffortState>, crate::models::AppError> {
+    // Lack of a channel is normal on old/unbridged or restarting sessions.
+    crate::run_blocking(
+        "reading session effort",
+        "terminal_effort_unavailable",
+        "Session effort unavailable",
+        move || session_effort_blocking(&app.state::<TerminalState>(), request, None),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_session_effort(
+    request: SessionEffortSetRequest,
+    app: AppHandle,
+) -> Result<SessionEffortState, crate::models::AppError> {
+    crate::run_blocking(
+        "setting session effort",
+        "terminal_effort_unconfirmed",
+        EFFORT_REJECTED,
+        move || {
+            let query = SessionEffortQuery {
+                terminal_id: request.terminal_id,
+                expected_scope: request.expected_scope,
+                expected_generation: request.expected_generation,
+            };
+            let target = effort_bridge::EffortTarget {
+                runtime_generation: request.runtime_generation,
+                session_id: request.session_id,
+                session_path: request.session_path,
+                provider: request.provider,
+                model_id: request.model_id,
+                level: request.level,
+            };
+            session_effort_blocking(&app.state::<TerminalState>(), query, Some(target))?
+                .ok_or_else(|| EFFORT_REJECTED.to_owned())
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2140,7 +2353,12 @@ fn begin_terminal_switch(
             format!("Терминал не найден: {}", request.terminal_id),
         )
     })?;
-    if process.switch_pending {
+    if process.switch_pending
+        || process
+            .effort_bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.mutating())
+    {
         return Err(TerminalSwitchError::new(
             "terminal_switch_busy",
             "Смена модели уже выполняется",
@@ -3205,6 +3423,13 @@ fn build_omp_command(
     command
 }
 
+fn effort_renderer_path_for_launch(
+    verified: Option<&str>,
+    requested: Option<&str>,
+) -> Option<String> {
+    verified.map(|canonical| requested.unwrap_or(canonical).to_owned())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_terminal_process(
     app: &AppHandle,
@@ -3213,10 +3438,12 @@ fn spawn_terminal_process(
     provider_env: &HashMap<String, String>,
     cwd: String,
     resume_path: Option<String>,
+    renderer_resume_path: Option<&str>,
     args: Vec<String>,
     size: PtySize,
     restartable: bool,
     scoped_selection: bool,
+    bridge_supported: bool,
     force_session_lease: bool,
     resume_identity: Option<&ResumeIdentity>,
 ) -> Result<TerminalStarted, String> {
@@ -3256,7 +3483,14 @@ fn spawn_terminal_process(
     } else {
         None
     };
-    let command = build_omp_command(executable, &cwd, &terminal_id, provider_env, &args);
+    let mut command = build_omp_command(executable, &cwd, &terminal_id, provider_env, &args);
+    let effort_bridge = if restartable && bridge_supported {
+        effort_bridge::EffortBridge::create(&mut command).ok()
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let injected_effort_bridge = effort_bridge.is_some();
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(size)
@@ -3317,6 +3551,17 @@ fn spawn_terminal_process(
         }
     }
     let process_id = child.process_id();
+    #[cfg(windows)]
+    let (effort_bridge, injected_effort_bridge) = {
+        let mut bridge = effort_bridge;
+        let ready = if let (Some(bridge), Some(pid)) = (bridge.as_mut(), process_id) {
+            bridge.bind_windows_owner(pid, &containment)
+        } else {
+            false
+        };
+        (bridge, ready)
+    };
+    let effort_bridge = effort_bridge.map(Arc::new);
     let killer = child.clone_killer();
     let reader = match pair.master.try_clone_reader() {
         Ok(reader) => reader,
@@ -3405,11 +3650,16 @@ fn spawn_terminal_process(
         launched_at,
         tool_approval_scope,
         scoped_selection,
+        effort_bridge,
         selection_invalidated: false,
         selector_generation: 0,
         temporary_model: false,
         switch_origin: None,
         cwd: cwd.clone(),
+        effort_renderer_path: effort_renderer_path_for_launch(
+            resume_path.as_deref(),
+            renderer_resume_path,
+        ),
         resume_path,
         pending_resume_path: None,
         discovery_pending: false,
@@ -3476,6 +3726,7 @@ fn spawn_terminal_process(
         terminal_id,
         tool_approval_scope,
         scoped_selection,
+        effort_bridge: injected_effort_bridge,
         restoring_selection: false,
         process_id,
         cwd,
@@ -3868,10 +4119,12 @@ fn poll_resume_path_locked(terminal_id: &str, state: &TerminalState) -> ResumePa
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish_discovered_session<F>(
     state: &TerminalState,
     terminal_id: &str,
     resume_path: &str,
+    renderer_path: &str,
     previous_path: Option<&str>,
     output: &SharedTerminalOutput,
     session_lease: DiscoveredSessionLease,
@@ -3898,6 +4151,7 @@ where
         process.selection_invalidated = false;
         process.discovery_pending = false;
         process.resume_path = Some(resume_path.to_owned());
+        process.effort_renderer_path = Some(renderer_path.to_owned());
         let scope = NEXT_TOOL_APPROVAL_SCOPE.fetch_add(1, Ordering::Relaxed);
         // Only a genuinely initial, same-path binding can carry an in-flight switch forward.
         if initial_binding
@@ -4019,10 +4273,12 @@ fn finish_resume_path_poll(app: &AppHandle, terminal_id: &str, poll: ResumePathP
             file_path,
             identity,
         });
+    let effort_published_path = session.file_path.clone();
     if let Some(scope) = publish_discovered_session(
         &state,
         terminal_id,
         &resume_path,
+        &effort_published_path,
         previous_path.as_deref(),
         &output,
         *session_lease,
@@ -6354,6 +6610,7 @@ fn finalize_terminal_exit_in_state(
         process.switch_input_buffer.clear();
         process.switch_input_overflow_notified = false;
         process.switch_recovery = None;
+        process.effort_bridge = None;
         process.session_lease.take()
     };
     drop(session_lease);
@@ -6903,6 +7160,210 @@ fn strip_ansi_bytes(input: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn effort_pending_path_is_unbound_and_verified_renderer_alias_stays_literal() {
+        use std::{
+            io::{BufRead, BufReader, Read as _, Write as _},
+            sync::Arc,
+        };
+        let state = TerminalState::default();
+        let mut command = portable_pty::CommandBuilder::new("fixture");
+        let bridge = Arc::new(super::effort_bridge::EffortBridge::create(&mut command).unwrap());
+        assert!(bridge
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .is_none());
+        let endpoint = command
+            .get_env("OMP_DESKTOP_EFFORT_ENDPOINT")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        #[cfg(target_os = "linux")]
+        let peer = std::os::unix::net::UnixStream::connect(&endpoint).unwrap();
+        #[cfg(windows)]
+        let peer = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&endpoint)
+            .unwrap();
+        #[cfg(windows)]
+        let (actual, alias) = (
+            r"C:\fixture\real\session.jsonl",
+            r"c:/fixture/alias/session.jsonl",
+        );
+        #[cfg(not(windows))]
+        let (actual, alias) = (
+            "/fixture/real/session.jsonl",
+            "/fixture/alias/session.jsonl",
+        );
+        let mut process = terminal_process(None, None);
+        process.process_id = Some(std::process::id());
+        process.effort_bridge = Some(bridge);
+        process.pending_resume_path = Some(actual.into());
+        lock_processes(&state).insert("fresh".into(), process);
+        let peer = std::thread::spawn(move || {
+            let mut reader = BufReader::new(peer);
+            for _ in 0..2 {
+                let mut input = String::new();
+                reader.read_line(&mut input).unwrap();
+                let req: serde_json::Value = serde_json::from_str(&input).unwrap();
+                let reply = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":actual,"provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"canSet":true}});
+                writeln!(reader.get_mut(), "{reply}").unwrap();
+            }
+            let mut rest = [0];
+            let _ = reader.get_mut().read(&mut rest);
+        });
+        let query = |scope| super::SessionEffortQuery {
+            terminal_id: "fresh".into(),
+            expected_scope: scope,
+            expected_generation: 0,
+        };
+        let pending = super::session_effort_blocking(&state, query(0), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.bound_session_path, None);
+        assert_eq!(pending.runtime.session_path.as_deref(), Some(actual));
+        {
+            let mut processes = lock_processes(&state);
+            let p = processes.get_mut("fresh").unwrap();
+            p.pending_resume_path = None;
+            p.resume_path = Some(actual.into());
+            p.effort_renderer_path =
+                super::effort_renderer_path_for_launch(Some(actual), Some(alias));
+            p.tool_approval_scope = 1;
+        }
+        let bound = super::session_effort_blocking(&state, query(1), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bound.bound_session_path.as_deref(), Some(alias));
+        assert_eq!(bound.runtime.session_path.as_deref(), Some(actual));
+        assert!(super::session_effort_blocking(&state, query(0), None)
+            .unwrap()
+            .is_none());
+        drop(state);
+        peer.join().unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn validated_resume_via_configured_symlink_root_preserves_literal_display_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let alias = temp.path().join("alias");
+        let project = temp.path().join("project");
+        fs::create_dir(&real).unwrap();
+        fs::create_dir(&project).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let actual = real.join("fixture.jsonl");
+        fs::write(&actual,format!("{}\n",serde_json::json!({"type":"session","version":3,"id":"fixture","cwd":project,"timestamp":"2026-12-26T00:00:00Z"}))).unwrap();
+        let requested = alias.join("fixture.jsonl");
+        let cwd = project.canonicalize().unwrap();
+        let resolved = super::validated_resume_path(
+            requested.to_str().unwrap(),
+            &alias,
+            cwd.to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(Path::new(&resolved), actual.canonicalize().unwrap());
+        assert_eq!(
+            super::effort_renderer_path_for_launch(Some(&resolved), requested.to_str()).as_deref(),
+            requested.to_str()
+        );
+        // The literal is a display binding, not a path used to validate
+        // or execute a renderer's subsequent request.
+        assert_ne!(resolved, requested.to_str().unwrap());
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn delayed_effort_read_does_not_hold_unrelated_terminal_state() {
+        use std::{
+            io::{BufRead, BufReader, Read as _, Write as _},
+            sync::{mpsc, Arc},
+        };
+        let state = Arc::new(TerminalState::default());
+        let mut command = portable_pty::CommandBuilder::new("fixture");
+        let bridge = Arc::new(super::effort_bridge::EffortBridge::create(&mut command).unwrap());
+        assert!(bridge
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .is_none());
+        let endpoint = command
+            .get_env("OMP_DESKTOP_EFFORT_ENDPOINT")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        #[cfg(target_os = "linux")]
+        let peer = std::os::unix::net::UnixStream::connect(&endpoint).unwrap();
+        #[cfg(windows)]
+        let peer = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&endpoint)
+            .unwrap();
+        let mut first = terminal_process(None, None);
+        first.process_id = Some(std::process::id());
+        first.effort_bridge = Some(bridge);
+        {
+            let mut processes = lock_processes(&state);
+            processes.insert("first".into(), first);
+            processes.insert(
+                "second".into(),
+                terminal_process(None, Some(Box::new(std::io::sink()))),
+            );
+        }
+        let (got_tx, got_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut peer = BufReader::new(peer);
+            let mut input = String::new();
+            peer.read_line(&mut input).unwrap();
+            let req: serde_json::Value = serde_json::from_str(&input).unwrap();
+            got_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            let response = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":"/fixture/p","provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"canSet":true}});
+            writeln!(peer.get_mut(), "{response}").unwrap();
+            let mut byte = [0];
+            let _ = peer.get_mut().read(&mut byte);
+        });
+        let capture = state.clone();
+        let reader = std::thread::spawn(move || {
+            super::session_effort_blocking(
+                &capture,
+                super::SessionEffortQuery {
+                    terminal_id: "first".into(),
+                    expected_scope: 0,
+                    expected_generation: 0,
+                },
+                None,
+            )
+        });
+        got_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        // Synchronized after the outstanding frame reaches the first tab's client.
+        // On R1, try_lock would fail throughout the socket round-trip.
+        let processes = state
+            .processes
+            .try_lock()
+            .expect("unrelated terminal map held during remote GET");
+        assert!(processes.contains_key("second"));
+        drop(processes);
+        assert!(super::write_bytes("second", b"fixture".to_vec(), &state).is_ok());
+        // Retire the captured binding while the GET is outstanding. Its result
+        // is not allowed to publish to the newly scoped tab.
+        lock_processes(&state)
+            .get_mut("first")
+            .unwrap()
+            .tool_approval_scope = 1;
+        release_tx.send(()).unwrap();
+        assert!(reader.join().unwrap().unwrap().is_none());
+        drop(state);
+        server.join().unwrap();
+    }
+
     #[test]
     fn tab_title_source_uses_the_open_journal_even_after_a_replacement() {
         let dir = tempfile::tempdir().unwrap();
@@ -7348,6 +7809,7 @@ mod tests {
                 &state,
                 "terminal-1",
                 &resume_path,
+                &resume_path,
                 previous_path.as_deref(),
                 &output,
                 *session_lease,
@@ -7529,6 +7991,7 @@ mod tests {
             &state,
             "terminal-1",
             &resume_path,
+            &resume_path,
             previous_path.as_deref(),
             &output,
             *session_lease,
@@ -7638,6 +8101,7 @@ mod tests {
                 &state,
                 "terminal-1",
                 &resume_path,
+                &resume_path,
                 previous_path.as_deref(),
                 &output,
                 *session_lease,
@@ -7710,6 +8174,7 @@ mod tests {
         assert!(publish_discovered_session(
             &state,
             "terminal-1",
+            &resume_path,
             &resume_path,
             previous_path.as_deref(),
             &output,
@@ -8058,11 +8523,13 @@ mod tests {
             launched_at: super::OffsetDateTime::UNIX_EPOCH,
             tool_approval_scope: 0,
             scoped_selection: true,
+            effort_bridge: None,
             selection_invalidated: false,
             selector_generation: 0,
             temporary_model: false,
             switch_origin: None,
             cwd: "/tmp/project".to_owned(),
+            effort_renderer_path: resume_path.clone(),
             resume_path,
             pending_resume_path: None,
             discovery_pending: false,

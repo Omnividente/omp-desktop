@@ -1013,7 +1013,7 @@ pub(crate) fn windows_api_path(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 #[cfg(windows)]
-fn current_process_user_sid(
+pub(crate) fn current_process_user_sid(
     storage: &mut Vec<usize>,
 ) -> io::Result<windows_sys::Win32::Security::PSID> {
     use std::{ffi::c_void, ptr};

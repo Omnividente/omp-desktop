@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import * as effortApi from "./api"
 import { SessionControls } from "./SessionControls"
 import { applyRuntimeEventToTab } from "./runtimeEvents"
 import { applySessionSelection } from "./sessionModelSelection"
@@ -104,6 +105,402 @@ describe("running-session catalog identity", () => {
       control.dispatchEvent(new Event("change", { bubbles: true }))
     })
   }
+
+  describe("active runtime effort channel", () => {
+    const current: TerminalTab = {
+      ...tab,
+      processId: 7,
+      toolApprovalScope: 4,
+      effortBridge: true,
+      currentModel: exact.selector,
+      currentThinking: undefined,
+      currentThinkingConfigured: undefined,
+      requiresLiveSelection: true,
+      selection: {
+        phase: "bound",
+        through: 10,
+        generation: 1,
+        modelEvidence: { selector: exact.selector, scope: 4, generation: 1 },
+      },
+    }
+    const snap: effortApi.SessionEffortState = {
+      terminalId: current.id,
+      scope: 4,
+      generation: 1,
+      runtimeGeneration: 3,
+      sessionId: current.sessionId!,
+      sessionPath: current.sessionPath,
+      boundSessionPath: current.sessionPath,
+      modelId: exact.id,
+      provider: exact.provider,
+      configuredLevel: null,
+      effectiveLevel: "high",
+      supportedLevels: ["low", "high"],
+      canSet: true,
+    }
+    const draw = async (target = current) => {
+      await act(async () => render(undefined, target))
+    }
+    const tick = async (ms: number) => {
+      await act(async () => vi.advanceTimersByTimeAsync(ms))
+    }
+    const hint = () =>
+      document.getElementById(thinking().getAttribute("aria-describedby")!)?.textContent
+    const values = () => [...thinking().options].map((option) => option.value)
+    function pending<T>() {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>((done) => {
+        resolve = done
+      })
+      return { promise, resolve }
+    }
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.spyOn(document, "hasFocus").mockReturnValue(true)
+      vi.spyOn(effortApi, "getSessionEffortState").mockResolvedValue(snap)
+      vi.spyOn(effortApi, "setSessionEffort").mockResolvedValue({
+        ...snap,
+        configuredLevel: "high",
+      })
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    })
+
+    it.each(["en", "ru", "zh"] as const)(
+      "keeps effective and configured separate, and routes only supported fixed levels (%s)",
+      async (lang) => {
+        props.lang = lang
+        await draw()
+        expect(thinking().disabled).toBe(false)
+        expect(thinking().value).toBe("")
+        expect(values()).toEqual(["", "low", "high"])
+        expect(hint()).toContain("/effort")
+        expect(select().selectedOptions[0].textContent).toBe(exact.selector)
+        expect(container.querySelector<HTMLButtonElement>(".primary-provider-pin")?.disabled).toBe(
+          true,
+        )
+        await act(async () => choose("high", thinking()))
+        expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(snap, "high")
+        expect(thinking().value).toBe("high")
+        vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+          ...snap,
+          configuredLevel: "auto",
+        })
+        await tick(2500)
+        expect(thinking().value).toBe("auto")
+        expect(thinking().selectedOptions[0].disabled).toBe(true)
+        await act(async () => choose("auto", thinking()))
+        await act(async () => choose("persistent", thinking()))
+        expect(effortApi.setSessionEffort).toHaveBeenCalledTimes(1)
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+    it.each(["stay", "move", "blur", "reject", "handoff"] as const)(
+      "locks pending activation without losing or stealing focus (%s)",
+      async (mode) => {
+        await draw()
+        const control = thinking()
+        const away = document.createElement("textarea")
+        container.append(away)
+        const ack = pending<effortApi.SessionEffortState>()
+        vi.mocked(effortApi.setSessionEffort).mockReturnValueOnce(ack.promise)
+        await act(async () => control.focus())
+        choose("high", control)
+        expect(control.getAttribute("aria-disabled")).toBe("true")
+        expect(control.disabled).toBe(false)
+        expect(document.activeElement).toBe(control)
+        const key = (key: string, repeat = false) => {
+          const event = new KeyboardEvent("keydown", {
+            key,
+            repeat,
+            bubbles: true,
+            cancelable: true,
+          })
+          act(() => control.dispatchEvent(event))
+          return event.defaultPrevented
+        }
+        for (const k of ["Enter", " ", "ArrowUp", "Home", "End", "PageDown", "a"]) {
+          expect(key(k)).toBe(true)
+          expect(key(k, true)).toBe(true)
+        }
+        expect(key("Tab")).toBe(false)
+        for (const type of ["pointerdown", "mousedown"]) {
+          const event = new MouseEvent(type, { bubbles: true, cancelable: true })
+          act(() => control.dispatchEvent(event))
+          expect(event.defaultPrevented).toBe(true)
+        }
+        // A native popup, automation or assistive action might still dispatch
+        // change. It must not move the shown level or send another IPC.
+        await act(async () => choose("low", control))
+        expect(control.value).toBe("")
+        expect(effortApi.setSessionEffort).toHaveBeenCalledTimes(1)
+        if (mode === "move") await act(async () => away.focus())
+        if (mode === "blur") await act(async () => control.blur())
+        if (mode === "handoff") {
+          const other = { ...current, id: "other-tab", processId: 8 }
+          vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+            ...snap,
+            terminalId: other.id,
+            configuredLevel: "auto",
+          })
+          await draw(other)
+          expect(thinking()).not.toBe(control)
+          await act(async () => away.focus())
+        }
+        const result =
+          mode === "reject"
+            ? { ...snap, configuredLevel: null }
+            : { ...snap, configuredLevel: "high" }
+        await act(async () => ack.resolve(result))
+        if (mode === "stay") {
+          expect(thinking()).toBe(control)
+          expect(document.activeElement).toBe(control)
+          expect(control.hasAttribute("aria-disabled")).toBe(false)
+          expect(control.value).toBe("high")
+          // Repeat can arrive after acknowledgement, but a new key press is
+          // allowed. Releasing/repressing is the second deliberate choice.
+          expect(key("ArrowUp", true)).toBe(true)
+          expect(key("Enter", true)).toBe(true)
+          expect(key(" ", true)).toBe(true)
+          expect(key("ArrowUp")).toBe(false)
+          vi.mocked(effortApi.setSessionEffort).mockResolvedValue({
+            ...snap,
+            configuredLevel: "low",
+          })
+          await act(async () => choose("low", control))
+          expect(control.value).toBe("low")
+          expect(effortApi.setSessionEffort).toHaveBeenCalledTimes(2)
+        } else if (mode === "reject") {
+          expect(thinking()).not.toBe(control)
+          expect(thinking().disabled).toBe(true)
+          await tick(0)
+          expect(thinking().value).toBe("")
+          expect(document.activeElement).not.toBe(thinking())
+        } else {
+          expect(document.activeElement).toBe(mode === "blur" ? document.body : away)
+          expect(effortApi.setSessionEffort).toHaveBeenCalledTimes(1)
+          if (mode === "handoff") expect(thinking().value).toBe("auto")
+        }
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+    it("never applies a delayed pre-write read or wrong-lifecycle write receipt", async () => {
+      await draw()
+      const prior = pending<effortApi.SessionEffortState | null>()
+      vi.mocked(effortApi.getSessionEffortState).mockReturnValueOnce(prior.promise)
+      await tick(2500)
+      await act(async () => choose("high", thinking()))
+      expect(thinking().value).toBe("high")
+      await act(async () => prior.resolve({ ...snap, configuredLevel: "low" }))
+      expect(thinking().value).toBe("high")
+      vi.mocked(effortApi.setSessionEffort).mockResolvedValue({
+        ...snap,
+        runtimeGeneration: 4,
+        configuredLevel: "low",
+      })
+      await act(async () => choose("low", thinking()))
+      expect(thinking().disabled).toBe(true)
+      expect(hint()).toContain("not confirmed")
+      await tick(0)
+      expect(thinking().value).toBe("")
+      expect(effortApi.setSessionEffort).toHaveBeenCalledTimes(2)
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+    it.each([
+      "tab",
+      "path",
+      "session",
+      "scope",
+      "generation",
+      "model",
+      "runtime generation",
+    ] as const)(
+      "drops a stale %s control across a handoff, even on a delayed acknowledgment",
+      async (change) => {
+        await draw()
+        const old = thinking(),
+          reply = pending<effortApi.SessionEffortState>()
+        vi.mocked(effortApi.setSessionEffort).mockReturnValueOnce(reply.promise)
+        choose("low", old)
+        const target = { ...current, selection: { ...current.selection! } }
+        const next = { ...snap, configuredLevel: "auto" }
+        if (change === "runtime generation") {
+          // The extension changes before there is any journal event.
+          await act(async () => reply.resolve({ ...next, runtimeGeneration: 4 }))
+          vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+            ...next,
+            runtimeGeneration: 4,
+          })
+          await tick(0)
+        } else {
+          if (change === "tab") {
+            target.id = next.terminalId = "other-tab"
+            target.processId = 8
+          }
+          if (change === "path")
+            target.sessionPath = next.boundSessionPath = next.sessionPath = "/synthetic/other.jsonl"
+          if (change === "session") target.sessionId = next.sessionId = "other-session"
+          if (change === "scope") {
+            target.toolApprovalScope = next.scope = 5
+          }
+          if (change === "generation") {
+            target.selection.generation = next.generation = 2
+          }
+          if (change === "model") {
+            target.currentModel = "beta/other"
+            target.selection.modelEvidence = { selector: "beta/other", scope: 4, generation: 1 }
+            next.modelId = "other"
+          }
+          vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(next)
+          await draw(target)
+          await act(async () => reply.resolve({ ...snap, configuredLevel: "low" }))
+        }
+        expect(thinking()).not.toBe(old)
+        expect(thinking().value).toBe("auto")
+        await act(async () => choose("high", old))
+        expect(effortApi.setSessionEffort).toHaveBeenCalledTimes(1)
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+    it("holds an outstanding write across tab A→B→A without replay or stale acknowledgement", async () => {
+      const deferredAck = pending<effortApi.SessionEffortState>()
+      vi.mocked(effortApi.setSessionEffort).mockReturnValueOnce(deferredAck.promise)
+      await draw()
+      choose("low", thinking())
+      const other = { ...current, id: "another-process", processId: 11 }
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValueOnce({
+        ...snap,
+        terminalId: other.id,
+        configuredLevel: "high",
+      })
+      await draw(other)
+      expect(thinking().value).toBe("high")
+      await draw()
+      expect(thinking().disabled).toBe(true)
+      await act(async () => choose("high", thinking()))
+      expect(effortApi.setSessionEffort).toHaveBeenCalledTimes(1)
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+        ...snap,
+        configuredLevel: "auto",
+      })
+      await act(async () => deferredAck.resolve({ ...snap, configuredLevel: "low" }))
+      expect(thinking().value).toBe("auto")
+    })
+    it("does not mistake partially bound or unconfirmed sessions for fresh launches", async () => {
+      for (const fields of [
+        { sessionId: null },
+        { sessionPath: null },
+        { sessionId: null, sessionPath: null },
+      ]) {
+        const target = { ...current, ...fields }
+        vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+          ...snap,
+          sessionPath: target.sessionPath,
+          boundSessionPath: target.sessionPath,
+        })
+        await draw(target)
+        expect(thinking().disabled).toBe(true)
+        await act(async () => choose("high", thinking()))
+      }
+      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+    })
+    it("refuses disconnected, unsupported, busy, and foreign receipts without relative fallback", async () => {
+      for (const result of [
+        null,
+        { ...snap, canSet: false },
+        { ...snap, supportedLevels: [] },
+        { ...snap, scope: 3 },
+        { ...snap, generation: 0 },
+        { ...snap, sessionId: "renamed" },
+        { ...snap, sessionPath: "/other", boundSessionPath: "/other" },
+        { ...snap, boundSessionPath: null },
+        { ...snap, sessionPath: null },
+        { ...snap, provider: "wrong" },
+        { ...snap, modelId: "wrong" },
+        { ...snap, supportedLevels: ["auto"] },
+      ]) {
+        vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(result)
+        await draw()
+        await tick(5000)
+        expect(thinking().disabled).toBe(true)
+        await act(async () => choose("high", thinking()))
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+      }
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+    it("has no background reads during inactive window, tool approval, fallback, model switch or recovery", async () => {
+      await draw()
+      await act(async () => window.dispatchEvent(new Event("blur")))
+      expect(thinking().disabled).toBe(true)
+      await tick(10_000)
+      expect(effortApi.getSessionEffortState).toHaveBeenCalledTimes(1)
+      await act(async () => window.dispatchEvent(new Event("focus")))
+      expect(thinking().disabled).toBe(false)
+      for (const patch of [
+        { toolApprovalPendingScope: 4 },
+        { selection: { phase: "temporary" as const } },
+        { currentModelRole: "fallback" },
+        { switching: true },
+        { primaryProviderPinPending: true },
+        { activity: "thinking" as const },
+        { selection: { phase: "changing" as const } },
+        {
+          switchRecovery: {
+            terminalId: current.id,
+            generation: 1,
+            token: "fixture",
+            state: "pending" as const,
+            byteCount: 10,
+          },
+        },
+      ]) {
+        await draw({ ...current, ...patch })
+        await tick(10_000)
+        expect(thinking().disabled).toBe(true)
+      }
+      expect(effortApi.getSessionEffortState).toHaveBeenCalledTimes(2)
+      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+    })
+    it("does not apply effort to the previous model while an explicit model request is pending", async () => {
+      await draw({
+        ...current,
+        selection: {
+          phase: "requested",
+          generation: 1,
+          requested: { selector: "other/requested", thinkingLevel: null },
+        },
+      })
+      expect(thinking().disabled).toBe(true)
+      await act(async () => choose("high", thinking()))
+      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+        ...snap,
+        provider: "other",
+        modelId: "requested",
+      })
+      await tick(2500)
+      expect(thinking().disabled).toBe(false)
+    })
+    it("does not probe or invent capabilities for unbridged terminals", async () => {
+      await draw({ ...current, effortBridge: undefined })
+      await tick(30_000)
+      expect(thinking().disabled).toBe(true)
+      expect(effortApi.getSessionEffortState).not.toHaveBeenCalled()
+      await act(async () => choose("high", thinking()))
+      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+    it("rejects a stale click using the latest unpublished App selector guard", async () => {
+      props.canSetEffortNow = vi.fn().mockReturnValue(false)
+      await draw()
+      await act(async () => choose("high", thinking()))
+      expect(props.canSetEffortNow).toHaveBeenCalledWith(current)
+      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+  })
 
   it("explains ordinary startup in another project without using loaded catalog values", () => {
     const waiting: TerminalTab = {
