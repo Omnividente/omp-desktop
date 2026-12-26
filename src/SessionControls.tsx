@@ -1,4 +1,4 @@
-import { useSessionEffort, effortIdentity } from "./useSessionEffort"
+import { useSessionEffort, effortIdentity, nativeEffortKey } from "./useSessionEffort"
 import { projectPresetEvidence } from "./ProjectLaunchPresetDialog"
 import { type ChangeEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { Icon } from "./Icon"
@@ -113,6 +113,7 @@ export function SessionControls({
   )
   const live = effort.view?.state ?? null
   const settingEffort = effort.view?.status === "setting"
+  const refreshingEffort = effort.view?.status === "refreshing"
   const liveModel = live && `${live.provider}/${live.modelId}`
   const pendingModelChange = !!(
     live &&
@@ -121,6 +122,22 @@ export function SessionControls({
     tab.selection.requested.selector !== liveModel
   )
   const liveHintId = useId()
+  // The queued native choice must check the current UI authority again after
+  // its focus-return read, not only the props from the original DOM event.
+  const effortWriteGuard = useRef<() => boolean>(() => false)
+  useLayoutEffect(() => {
+    effortWriteGuard.current = () =>
+      bridge &&
+      !effortBusy &&
+      !pendingModelChange &&
+      !!ompConfig &&
+      tab.status === "running" &&
+      tab.kind === "agent" &&
+      (!canSetEffortNow || canSetEffortNow(tab))
+    return () => {
+      effortWriteGuard.current = () => false
+    }
+  })
   if (!ompConfig || tab.status !== "running" || tab.kind !== "agent") return null
   if (otherProfile) {
     return (
@@ -228,6 +245,7 @@ export function SessionControls({
   const recoveryPending = tab.switchRecovery !== null
   const modelControlsDisabled =
     settingEffort ||
+    refreshingEffort ||
     tab.selection?.phase === "changing" ||
     tab.switching ||
     tab.primaryProviderPinPending ||
@@ -278,9 +296,13 @@ export function SessionControls({
         !effortBusy &&
         !pendingModelChange &&
         !settingEffort &&
-        (!canSetEffortNow || canSetEffortNow(tab))
+        effortWriteGuard.current()
       )
-        effort.set(live, nextThinking)
+        effort.set(live, nextThinking, {
+          element: event.currentTarget,
+          trusted: event.nativeEvent.isTrusted,
+          canSet: () => effortWriteGuard.current(),
+        })
       return
     }
     if (
@@ -412,20 +434,24 @@ export function SessionControls({
       ? t(lang, "liveEffortBusy")
       : settingEffort
         ? t(lang, "liveEffortSetting")
-        : !live
-          ? t(
-              lang,
-              effort.view?.status === "unavailable" ? "liveEffortUnavailable" : "liveEffortLoading",
-            )
-          : !live.supportedLevels.length
-            ? t(lang, "thinkingUnavailable")
-            : !live.canSet
-              ? t(lang, "liveEffortBusy")
-              : t(lang, "liveEffortEffective").replace("{level}", () =>
-                  live.effectiveLevel
-                    ? thinkingLevelLabel(lang, live.effectiveLevel)
-                    : t(lang, "thinkingUnconfirmed"),
-                )
+        : refreshingEffort
+          ? t(lang, "liveEffortLoading")
+          : !live
+            ? t(
+                lang,
+                effort.view?.status === "unavailable"
+                  ? "liveEffortUnavailable"
+                  : "liveEffortLoading",
+              )
+            : !live.supportedLevels.length
+              ? t(lang, "thinkingUnavailable")
+              : !live.canSet
+                ? t(lang, "liveEffortBusy")
+                : t(lang, "liveEffortEffective").replace("{level}", () =>
+                    live.effectiveLevel
+                      ? thinkingLevelLabel(lang, live.effectiveLevel)
+                      : t(lang, "thinkingUnconfirmed"),
+                  )
   const liveDescription =
     (effort.view?.rejected ? t(lang, "liveEffortRejected") + " " : "") + liveHint
   const liveEffortDisabled =
@@ -445,7 +471,11 @@ export function SessionControls({
     <>
       <div
         aria-busy={
-          settingEffort || tab.switching || tab.primaryProviderPinPending || recoveryPending
+          settingEffort ||
+          refreshingEffort ||
+          tab.switching ||
+          tab.primaryProviderPinPending ||
+          recoveryPending
         }
         aria-describedby={showRequestedPair ? startupRequestId : undefined}
         className="session-controls"
@@ -591,21 +621,61 @@ export function SessionControls({
                 disabled={liveEffortDisabled}
                 onChange={handleThinkingChange}
                 onKeyDown={(event) => {
-                  // A native disabled select loses focus during an async receipt.
-                  // Keep this exact select focused if the user left it there, but
-                  // suppress activation while pending (and held-key repeat after an
-                  // acknowledgement). Tab navigation stays native.
-                  if (event.key !== "Tab" && (settingEffort || event.repeat)) {
+                  if (event.key === "Escape" || event.key === "Tab")
+                    effort.cancelNative(event.currentTarget)
+                  // Native dropdowns can transfer window focus before delivering
+                  // a choice. Keep the node enabled during revalidation; suppress
+                  // new activation, not the already-open native menu's change.
+                  if (
+                    event.key !== "Tab" &&
+                    (settingEffort || event.repeat || (refreshingEffort && event.key !== "Escape"))
+                  ) {
                     event.preventDefault()
                     event.stopPropagation()
+                    return
+                  }
+                  if (
+                    live &&
+                    !refreshingEffort &&
+                    event.nativeEvent.isTrusted &&
+                    event.key !== "Escape" &&
+                    event.key !== "Tab" &&
+                    effortWriteGuard.current()
+                  ) {
+                    const opens = nativeEffortKey(event.nativeEvent, event.currentTarget)
+                    if (opens !== null) effort.beginNative(live, event.currentTarget, opens)
                   }
                 }}
                 onPointerDown={(event) => {
-                  if (settingEffort) event.preventDefault()
+                  if (settingEffort || refreshingEffort) event.preventDefault()
+                  else if (
+                    live &&
+                    event.button === 0 &&
+                    event.nativeEvent.isTrusted &&
+                    effortWriteGuard.current()
+                  )
+                    effort.beginNative(live, event.currentTarget, true)
                 }}
                 onMouseDown={(event) => {
                   // Some native WebViews open selects on mousedown.
-                  if (settingEffort) event.preventDefault()
+                  if (settingEffort || refreshingEffort) event.preventDefault()
+                  else if (
+                    live &&
+                    event.button === 0 &&
+                    event.nativeEvent.isTrusted &&
+                    effortWriteGuard.current()
+                  )
+                    effort.beginNative(live, event.currentTarget, true)
+                }}
+                onPointerUp={(event) => effort.endNative(event.currentTarget)}
+                onMouseUp={(event) => effort.endNative(event.currentTarget)}
+                onKeyUp={(event) => effort.endNative(event.currentTarget)}
+                onBlur={(event) => {
+                  if (
+                    event.relatedTarget !== null ||
+                    (document.hasFocus() && document.activeElement !== event.currentTarget)
+                  )
+                    effort.cancelNative(event.currentTarget)
                 }}
                 title={liveDescription}
                 value={live?.configuredLevel ?? ""}
@@ -737,6 +807,7 @@ export function SessionControls({
           className={`primary-provider-pin${tab.primaryProviderPinned ? " is-active" : ""}${tab.primaryProviderPinPending ? " is-pending" : ""}`}
           disabled={
             settingEffort ||
+            refreshingEffort ||
             installingDesktopUpdate ||
             tab.selection?.phase === "changing" ||
             tab.selection?.phase === "temporary" ||

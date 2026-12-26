@@ -18,6 +18,41 @@ const fixedLevels = new Set([
 const isKnown = (value: string | null) =>
   value === null || value === "auto" || fixedLevels.has(value)
 
+// GTK delivers a native selection around the focus-return transition. A
+// trusted choice already captured may wait for its exact GET, but an empty
+// returned gesture is never authority for a delayed selection.
+export const NATIVE_EFFORT_RETURN_MS = 500
+// A captured native choice normally returns focus immediately, then needs
+// one bounded local bridge GET (650ms wire timeout). Never hold it until a
+// future unrelated focus return or arbitrarily delayed response.
+export const NATIVE_EFFORT_INTENT_MS = 2000
+export function nativeEffortKey(
+  event: Pick<
+    KeyboardEvent,
+    "key" | "repeat" | "isComposing" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey"
+  >,
+  element?: HTMLSelectElement,
+): boolean | null {
+  if (event.repeat || event.isComposing || event.ctrlKey || event.metaKey) return null
+  if (event.altKey) return !event.shiftKey && event.key === "ArrowDown" ? true : null
+  if (!event.shiftKey && [" ", "Enter", "F4"].includes(event.key)) return true
+  if (["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key))
+    return false
+  // Only an actual native typeahead candidate counts as a new choice gesture.
+  // An unrelated printable key must not clear a canceled popup's marker.
+  if (
+    /^[\p{L}\p{N}]$/u.test(event.key) &&
+    element &&
+    [...element.options].some(
+      (option) =>
+        !option.disabled &&
+        option.textContent?.trim().toLowerCase().startsWith(event.key.toLowerCase()),
+    )
+  )
+    return false
+  return null
+}
+
 export function effortIdentity(state: SessionEffortState) {
   return JSON.stringify([
     state.terminalId,
@@ -82,8 +117,28 @@ function matches(state: SessionEffortState | null, b: Binding): state is Session
 type View = {
   binding: Binding
   state: SessionEffortState | null
-  status: "loading" | "ready" | "unavailable" | "setting"
+  status: "loading" | "ready" | "unavailable" | "setting" | "refreshing"
   rejected: boolean
+}
+
+type NativeChoice = {
+  element: HTMLSelectElement
+  trusted: boolean
+  canSet: () => boolean
+}
+type NativePick = {
+  element: HTMLSelectElement
+  identity: string
+  suspended: boolean
+  returned: boolean
+  returnDeadline?: number
+  intent?: { level: string; choice: NativeChoice; deadline: number }
+}
+type EffortActions = {
+  set: (from: SessionEffortState, level: string, choice: NativeChoice) => void
+  begin: (from: SessionEffortState, element: HTMLSelectElement, mayOpen: boolean) => void
+  end: (element: HTMLSelectElement) => void
+  cancel: (element: HTMLSelectElement) => void
 }
 
 // This channel describes the running extension. Its snapshots are never fed to
@@ -144,7 +199,7 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     ],
   )
   const [view, setView] = useState<View | null>(null)
-  const write = useRef<((from: SessionEffortState, level: string) => void) | null>(null)
+  const actions = useRef<EffortActions | null>(null)
 
   useLayoutEffect(() => {
     if (!binding) return
@@ -156,8 +211,14 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     let sequence = 0
     let setting = false
     let last: SessionEffortState | null = null
+    // A snapshot can stay on the exact native control while a popup owns
+    // window focus. It must not be used as write authority until re-read.
+    let confirmed = false
+    let pick: NativePick | null = null
+    let cancelledElement: HTMLSelectElement | null = null
     let rejected = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    let returnTimer: ReturnType<typeof setTimeout> | undefined
     const publish = (status: View["status"]) => {
       if (!live) return
       const next = { binding, state: last, status, rejected }
@@ -174,38 +235,68 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       clearTimeout(timer)
       if (live && visible && !setting) timer = setTimeout(() => void read(), ms)
     }
-    async function read() {
-      if (!live || !visible || setting) return
-      const seq = ++sequence
-      const pending = writingProcesses.get(processKey)
-      if (pending) {
-        publish("setting")
-        await pending.catch(() => null)
-        if (!live || !visible || sequence !== seq) return
-      }
-      let received: SessionEffortState | null = null
-      try {
-        received = await getSessionEffortState(request)
-      } catch {
-        /* Older or disconnected runtime. */
-      }
-      if (!live || !visible || sequence !== seq) return
-      last = matches(received, binding!) ? received : null
-      publish(last ? "ready" : "unavailable")
-      schedule(last ? 2500 : 5000)
+    const inFocus = () => visible && !document.hidden && document.hasFocus()
+    const ownsNative = (element: HTMLSelectElement) =>
+      element.isConnected && document.activeElement === element
+    const stopReturnTimer = () => {
+      clearTimeout(returnTimer)
+      returnTimer = undefined
     }
-    write.current = async (from, level) => {
-      if (
-        !live ||
-        !visible ||
-        setting ||
-        writingProcesses.has(processKey) ||
-        !last?.canSet ||
-        effortIdentity(from) !== effortIdentity(last) ||
-        !last.supportedLevels.includes(level) ||
-        !fixedLevels.has(level)
-      )
-        return
+    const cancelPick = (blockLateChange = true) => {
+      stopReturnTimer()
+      if (blockLateChange && pick?.suspended) cancelledElement = pick.element
+      pick = null
+    }
+    const openReturnWindow = (current: NativePick) => {
+      if (current.intent) return
+      current.returnDeadline = performance.now() + NATIVE_EFFORT_RETURN_MS
+      stopReturnTimer()
+      returnTimer = setTimeout(() => {
+        if (live && pick === current && !current.intent) cancelPick()
+      }, NATIVE_EFFORT_RETURN_MS)
+    }
+    const returnWindowOpen = (current: NativePick) =>
+      !current.returned ||
+      (current.returnDeadline !== undefined && performance.now() < current.returnDeadline)
+    const intentAlive = (current: NativePick) =>
+      !!current.intent && performance.now() < current.intent.deadline
+    const captureIntent = (current: NativePick, level: string, choice: NativeChoice) => {
+      const intent = { level, choice, deadline: performance.now() + NATIVE_EFFORT_INTENT_MS }
+      current.intent = intent
+      stopReturnTimer()
+      returnTimer = setTimeout(() => {
+        if (live && pick === current && current.intent === intent) cancelPick()
+      }, NATIVE_EFFORT_INTENT_MS)
+    }
+    const canWrite = (
+      from: SessionEffortState,
+      level: string,
+      choice: NativeChoice,
+      requireNativeFocus: boolean,
+    ) =>
+      live &&
+      inFocus() &&
+      confirmed &&
+      !setting &&
+      !writingProcesses.has(processKey) &&
+      !!last?.canSet &&
+      effortIdentity(from) === effortIdentity(last) &&
+      last.supportedLevels.includes(level) &&
+      fixedLevels.has(level) &&
+      choice.element.isConnected &&
+      (!requireNativeFocus || ownsNative(choice.element)) &&
+      choice.canSet()
+
+    function startWrite(
+      from: SessionEffortState,
+      level: string,
+      choice: NativeChoice,
+      requireNativeFocus = false,
+    ) {
+      const current = last
+      if (!current || !canWrite(from, level, choice, requireNativeFocus)) return false
+      cancelPick(false)
+      cancelledElement = null
       // An absolute no-op is still verified by the runtime. Never suppress it
       // just because the effective value (possibly from Auto) already matches.
       clearTimeout(timer)
@@ -213,59 +304,244 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       setting = true
       rejected = false
       publish("setting")
-      let received: SessionEffortState | null = null
-      const flight = setSessionEffort(last, level)
+      const flight = setSessionEffort(current, level)
       writingProcesses.set(processKey, flight)
-      try {
-        received = await flight
-      } catch {
-        /* Read back; never retry the write. */
-      } finally {
-        if (writingProcesses.get(processKey) === flight) writingProcesses.delete(processKey)
+      void (async () => {
+        let received: SessionEffortState | null = null
+        try {
+          received = await flight
+        } catch {
+          /* Read back; never retry the write. */
+        } finally {
+          if (writingProcesses.get(processKey) === flight) writingProcesses.delete(processKey)
+        }
+        if (!live) return
+        setting = false
+        if (!inFocus() || sequence !== seq) {
+          if (visible) void read()
+          return
+        }
+        const accepted =
+          matches(received, binding!) &&
+          effortIdentity(from) === effortIdentity(received) &&
+          received.configuredLevel === level
+        last = accepted ? received : null
+        confirmed = !!last
+        rejected = !accepted
+        publish(last ? "ready" : "unavailable")
+        schedule(accepted ? 2500 : 0)
+      })()
+      return true
+    }
+
+    async function read() {
+      if (!live || !inFocus() || setting) return
+      const seq = ++sequence
+      const pending = writingProcesses.get(processKey)
+      if (pending) {
+        publish("setting")
+        await pending.catch(() => null)
+        if (!live || !inFocus() || sequence !== seq) return
       }
-      if (!live) return
-      setting = false
-      if (!visible || sequence !== seq) {
-        if (visible) void read()
+      let received: SessionEffortState | null = null
+      try {
+        received = await getSessionEffortState(request)
+      } catch {
+        /* Older or disconnected runtime. */
+      }
+      if (!live || !inFocus() || sequence !== seq) return
+      last = matches(received, binding!) ? received : null
+      confirmed = !!last
+      // Only a user choice from the same armed native popup can cross its
+      // temporary loss of window focus. Revalidation never reapplies a value
+      // from another renderer binding, model, session or runtime generation.
+      if (
+        pick &&
+        (!last ||
+          pick.identity !== effortIdentity(last) ||
+          !last.canSet ||
+          (pick.suspended && !ownsNative(pick.element)) ||
+          (pick.intent ? !intentAlive(pick) : !returnWindowOpen(pick)))
+      )
+        cancelPick()
+      if (pick?.intent) {
+        const { level, choice } = pick.intent
+        const returned = pick.suspended && pick.returned
+        if (returned && intentAlive(pick) && last && startWrite(last, level, choice, true)) return
+        cancelPick()
+      }
+      publish(last ? "ready" : "unavailable")
+      schedule(last ? 2500 : 5000)
+    }
+
+    actions.current = {
+      set(from, level, choice) {
+        if (
+          !live ||
+          setting ||
+          writingProcesses.has(processKey) ||
+          !last?.canSet ||
+          effortIdentity(from) !== effortIdentity(last) ||
+          !last.supportedLevels.includes(level) ||
+          !fixedLevels.has(level) ||
+          !choice.element.isConnected ||
+          !choice.canSet() ||
+          cancelledElement === choice.element
+        )
+          return
+
+        const held = pick?.suspended ? pick : null
+        if (held) {
+          // A native popup may deliver its trusted selection before GTK
+          // restores document focus. Keep only the one exact absolute choice,
+          // never a click or an event to replay and never send while blurred.
+          if (
+            !choice.trusted ||
+            held.element !== choice.element ||
+            held.identity !== effortIdentity(from) ||
+            document.hidden ||
+            !ownsNative(choice.element)
+          )
+            return
+          if (held.intent || !returnWindowOpen(held)) {
+            // A second selection while one is awaiting revalidation, or a
+            // late choice after the focus-return window, is ambiguous.
+            cancelPick()
+            return
+          }
+          if (!inFocus() || !confirmed) {
+            captureIntent(held, level, choice)
+            return
+          }
+          if (held.returned && startWrite(last, level, choice, true)) return
+          cancelPick()
+          return
+        }
+        startWrite(last, level, choice)
+      },
+      begin(from, element, mayOpen) {
+        if (
+          !live ||
+          !inFocus() ||
+          !confirmed ||
+          setting ||
+          writingProcesses.has(processKey) ||
+          !last?.canSet ||
+          effortIdentity(from) !== effortIdentity(last) ||
+          !element.isConnected ||
+          element.disabled
+        )
+          return
+        // New trusted user input starts a new gesture, never revives one
+        // cancelled by a different focus, a hidden window or a stale read.
+        cancelledElement = null
+        if (mayOpen) {
+          if (pick && !pick.suspended && pick.element === element) return
+          cancelPick(false)
+          pick = { element, identity: effortIdentity(last), suspended: false, returned: false }
+        } else {
+          cancelPick(false)
+        }
+      },
+      end(element) {
+        // GTK moves focus while handling the press, before delivering release.
+        // A release without that blur is not an outstanding popup gesture.
+        if (pick?.element === element && !pick.suspended) cancelPick(false)
+      },
+      cancel(element) {
+        if (pick?.element === element) cancelPick()
+      },
+    }
+
+    const changeVisibility = (next: boolean) => {
+      // A genuinely hidden document can never retain a popup interaction,
+      // including when it was already unfocused by a native dropdown.
+      if (!next && document.hidden && !visible) {
+        cancelPick()
+        confirmed = false
+        last = null
+        ++sequence
+        clearTimeout(timer)
+        publish("loading")
         return
       }
-      const accepted =
-        matches(received, binding!) &&
-        effortIdentity(from) === effortIdentity(received) &&
-        received.configuredLevel === level
-      last = accepted ? received : null
-      rejected = !accepted
-      publish(last ? "ready" : "unavailable")
-      schedule(accepted ? 2500 : 0)
-    }
-    const changeVisibility = (next: boolean) => {
       if (visible === next) return
       visible = next
       ++sequence
       clearTimeout(timer)
-      last = null
-      publish("loading")
-      if (next && !setting) void read()
+      confirmed = false
+      if (!next) {
+        if (
+          !document.hidden &&
+          !setting &&
+          pick &&
+          !pick.suspended &&
+          last &&
+          pick.identity === effortIdentity(last) &&
+          ownsNative(pick.element)
+        ) {
+          pick.suspended = true
+          publish("refreshing")
+          return
+        }
+        // Unarmed window deactivation, a second blur, or hidden state must
+        // not retain authority or an intent across this boundary.
+        cancelPick()
+        last = null
+        publish("loading")
+        return
+      }
+      if (pick?.suspended) {
+        if (!ownsNative(pick.element) || (pick.intent && !intentAlive(pick))) cancelPick()
+        else {
+          pick.returned = true
+          openReturnWindow(pick)
+        }
+      }
+      publish(last ? "refreshing" : "loading")
+      if (!setting) void read()
     }
     const check = () => changeVisibility(!document.hidden && document.hasFocus())
     const blur = () => changeVisibility(false)
+    const otherInteraction = (event: Event) => {
+      if (!pick) return
+      if (
+        event.target !== pick.element ||
+        (event.type === "pointerdown" && pick.returned) ||
+        (event instanceof KeyboardEvent &&
+          (pick.returned || nativeEffortKey(event, pick.element) === null))
+      )
+        cancelPick()
+    }
     window.addEventListener("focus", check)
     window.addEventListener("blur", blur)
     document.addEventListener("visibilitychange", check)
+    document.addEventListener("pointerdown", otherInteraction, true)
+    document.addEventListener("keydown", otherInteraction, true)
+    document.addEventListener("focusin", otherInteraction, true)
     publish("loading")
     if (visible) void read()
     return () => {
       live = false
-      write.current = null
+      actions.current = null
+      cancelPick()
       clearTimeout(timer)
       window.removeEventListener("focus", check)
       window.removeEventListener("blur", blur)
       document.removeEventListener("visibilitychange", check)
+      document.removeEventListener("pointerdown", otherInteraction, true)
+      document.removeEventListener("keydown", otherInteraction, true)
+      document.removeEventListener("focusin", otherInteraction, true)
     }
   }, [binding])
 
   return {
     view: view?.binding === binding ? view : null,
-    set: (state: SessionEffortState, level: string) => write.current?.(state, level),
+    set: (state: SessionEffortState, level: string, choice: NativeChoice) =>
+      actions.current?.set(state, level, choice),
+    beginNative: (state: SessionEffortState, element: HTMLSelectElement, mayOpen: boolean) =>
+      actions.current?.begin(state, element, mayOpen),
+    endNative: (element: HTMLSelectElement) => actions.current?.end(element),
+    cancelNative: (element: HTMLSelectElement) => actions.current?.cancel(element),
   }
 }
