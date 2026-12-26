@@ -1,0 +1,62 @@
+# Diagnostic-only witness; never product acceptance.
+name: One-shot Windows known-folder discriminator
+on:
+  push:
+    branches: [dot/proof-live-effort-windows-known-folder-v1-once]
+    paths: ['.github/workflows/windows-known-folder-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: windows-known-folder-once
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-live-effort-windows-known-folder-v1-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '274fdcd137aa1e19ae8b9d4489ebef925cf09737' && github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 5
+    env:
+      SOURCE_SHA: '274fdcd137aa1e19ae8b9d4489ebef925cf09737'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact reviewed parent and diagnostic-only files
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Windows
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = 16156fd24c99b9cb1970fead3a2fbec74051b76b
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/known-folder-probe.cs' $'A\t.github/scripts/native-smoke/known-folder-probe.mjs' $'A\t.github/workflows/windows-known-folder-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/known-folder-probe.cs
+          c4ee757475fe5015666ba7e8052983a53c9e073320618cc1bd901654c842f865  .github/scripts/native-smoke/known-folder-probe.mjs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/620/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Discriminate exact Windows known-folder API under fixture environment
+        shell: bash
+        timeout-minutes: 2
+        run: node .github/scripts/native-smoke/known-folder-probe.mjs
+      - name: Retain bounded resolver result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-known-folder-diagnostic-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/known-folder-evidence/known-folder-result.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
