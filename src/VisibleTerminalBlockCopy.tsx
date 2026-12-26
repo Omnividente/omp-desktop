@@ -25,6 +25,8 @@ export function VisibleTerminalBlockCopy({
   terminal,
   host,
   enabled,
+  linkPreviewActive = false,
+  linkLeaveRef,
   lang,
   onError,
   invalidateRef,
@@ -35,6 +37,8 @@ export function VisibleTerminalBlockCopy({
   terminal: Terminal | null
   host: RefObject<HTMLDivElement | null>
   enabled: boolean
+  linkPreviewActive?: boolean
+  linkLeaveRef?: RefObject<((event: MouseEvent) => void) | null>
   lang: Lang
   onError: (message: string) => void
   invalidateRef: RefObject<(() => void) | null>
@@ -51,6 +55,9 @@ export function VisibleTerminalBlockCopy({
   const reset = useRef<number | undefined>(undefined)
   const focusLeaving = useRef(false)
   const focusAllowedRef = useRef(focusAllowed)
+  const enabledRef = useRef(enabled)
+  const previewRef = useRef(linkPreviewActive)
+  const previewChangedRef = useRef<((active: boolean) => void) | null>(null)
   const terminalOwner = useRef(terminal)
   const focusHandoff = useRef<{
     origin: HTMLButtonElement
@@ -58,6 +65,8 @@ export function VisibleTerminalBlockCopy({
     terminal: Terminal
   } | null>(null)
   focusAllowedRef.current = focusAllowed
+  enabledRef.current = enabled
+  previewRef.current = linkPreviewActive
   terminalOwner.current = terminal
 
   const canHandOff = useCallback(
@@ -143,6 +152,7 @@ export function VisibleTerminalBlockCopy({
       Math.abs(candidate.height - position.height) < 0.5
     if (
       !enabled ||
+      previewRef.current ||
       !candidate ||
       !terminal ||
       !sameGeometry ||
@@ -180,6 +190,10 @@ export function VisibleTerminalBlockCopy({
       owner.fallback.focus({ preventScroll: true })
   }, [hit, canHandOff])
 
+  useLayoutEffect(() => {
+    previewChangedRef.current?.(linkPreviewActive)
+  }, [linkPreviewActive])
+
   useEffect(() => {
     const container = host.current
     if (!sourceStore || !enabled || !terminal || !container) return
@@ -188,18 +202,37 @@ export function VisibleTerminalBlockCopy({
     let checkedRow: number | null = null
     let hoveredRow: number | null = null
     let pressed = false
-    const hide = () => {
+    type Motion = { row: number; x: number; y: number; stamp: number }
+    type LinkExit = Motion & {
+      source: SavedBlockSource
+      viewport: number
+      rows: number
+      cols: number
+      bounds: DOMRect
+      focus: Element | null
+      capturedAt: number
+    }
+    let lastPreviewMove: Motion | null = null
+    let pendingLinkExit: LinkExit | null = null
+    let rearmDwell = false
+    const cancelDwell = () => {
       clearTimeout(timer)
-      clearTimeout(reset.current)
       timer = undefined
       scheduledRow = null
       checkedRow = null
+      rearmDwell = false
+    }
+    const hide = () => {
+      cancelDwell()
+      clearTimeout(reset.current)
       hoveredRow = null
+      lastPreviewMove = null
+      pendingLinkExit = null
       invalidate()
     }
     invalidateRef.current = hide
     const screen = () => container.querySelector<HTMLElement>(".xterm-screen")
-    const rowAt = (event: PointerEvent) => {
+    const rowAt = (event: Pick<MouseEvent, "clientX" | "clientY">) => {
       const bounds = screen()?.getBoundingClientRect()
       if (
         !bounds ||
@@ -218,6 +251,9 @@ export function VisibleTerminalBlockCopy({
     }
     const show = (row: number) => {
       if (
+        !enabledRef.current ||
+        terminalOwner.current !== terminal ||
+        previewRef.current ||
         hoveredRow !== row ||
         !settledRef.current?.() ||
         pressed ||
@@ -247,8 +283,122 @@ export function VisibleTerminalBlockCopy({
       current.current = identified
       setHit(identified)
     }
+    const startDwell = (row: number, guard?: () => boolean) => {
+      invalidate()
+      clearTimeout(timer)
+      scheduledRow = row
+      rearmDwell = !!guard
+      timer = window.setTimeout(() => {
+        scheduledRow = null
+        rearmDwell = false
+        if (guard && !guard()) {
+          checkedRow = null
+          return
+        }
+        checkedRow = row
+        show(row)
+      }, HOVER_DELAY_MS)
+    }
+    const pointHitsScreen = (x: number, y: number) => {
+      const target = document.elementFromPoint(x, y)
+      return !!target && !!screen()?.contains(target)
+    }
+    const linkExitAllowed = () =>
+      enabledRef.current &&
+      terminalOwner.current === terminal &&
+      !pressed &&
+      !!settledRef.current?.() &&
+      terminal.buffer.active.type === "normal" &&
+      terminal.modes.mouseTrackingMode === "none" &&
+      !terminal.hasSelection() &&
+      document.hasFocus() &&
+      container.isConnected &&
+      !container.closest("[inert], [hidden]") &&
+      !document.querySelector('[aria-modal="true"], .terminal-tab-picker')
+    const sameLinkExit = (exit: LinkExit) => {
+      const bounds = screen()?.getBoundingClientRect()
+      return (
+        linkExitAllowed() &&
+        !previewRef.current &&
+        sourceStore.get() === exit.source &&
+        hoveredRow === exit.row &&
+        terminal.buffer.active.viewportY === exit.viewport &&
+        terminal.rows === exit.rows &&
+        terminal.cols === exit.cols &&
+        document.activeElement === exit.focus &&
+        !!bounds &&
+        bounds.left === exit.bounds.left &&
+        bounds.top === exit.bounds.top &&
+        bounds.width === exit.bounds.width &&
+        bounds.height === exit.bounds.height &&
+        pointHitsScreen(exit.x, exit.y) &&
+        rowAt({ clientX: exit.x, clientY: exit.y }) === exit.row
+      )
+    }
+    const linkLeft = (event: MouseEvent) => {
+      pendingLinkExit = null
+      const motion = lastPreviewMove
+      lastPreviewMove = null
+      // xterm also calls link.leave on resize, scroll and renderer changes,
+      // passing its cached last MouseEvent. Only a genuinely dispatching
+      // mousemove with its preceding trusted mouse pointermove can rearm.
+      if (
+        !previewRef.current ||
+        !linkExitAllowed() ||
+        !motion ||
+        !event.isTrusted ||
+        event.type !== "mousemove" ||
+        event.eventPhase === Event.NONE ||
+        event.buttons !== 0 ||
+        event.timeStamp < motion.stamp ||
+        event.timeStamp - motion.stamp > 50 ||
+        event.clientX !== motion.x ||
+        event.clientY !== motion.y ||
+        hoveredRow !== motion.row ||
+        rowAt(event) !== motion.row ||
+        !(event.target instanceof Node) ||
+        !screen()?.contains(event.target) ||
+        !pointHitsScreen(motion.x, motion.y)
+      )
+        return
+      const source = sourceStore.get()
+      const bounds = screen()?.getBoundingClientRect()
+      if (!source || !bounds) return
+      pendingLinkExit = {
+        ...motion,
+        source,
+        viewport: terminal.buffer.active.viewportY,
+        rows: terminal.rows,
+        cols: terminal.cols,
+        bounds,
+        focus: document.activeElement,
+        capturedAt: performance.now(),
+      }
+    }
+    const previewChanged = (active: boolean) => {
+      if (active) {
+        hide()
+        return
+      }
+      const exit = pendingLinkExit
+      pendingLinkExit = null
+      lastPreviewMove = null
+      // A genuine leave belongs to this preview transition only, not a later
+      // unrelated closure. No timer is started while the preview is visible.
+      if (exit && performance.now() - exit.capturedAt <= HOVER_DELAY_MS && sameLinkExit(exit)) {
+        startDwell(exit.row, () => sameLinkExit(exit))
+      }
+    }
+    if (linkLeaveRef) linkLeaveRef.current = linkLeft
+    previewChangedRef.current = previewChanged
     const move = (event: PointerEvent) => {
-      if (event.pointerType !== "mouse" || event.buttons !== 0 || pressed) {
+      if (
+        !enabledRef.current ||
+        terminalOwner.current !== terminal ||
+        event.pointerType !== "mouse" ||
+        event.buttons !== 0 ||
+        pressed
+      ) {
         hide()
         return
       }
@@ -263,17 +413,20 @@ export function VisibleTerminalBlockCopy({
       // replace its timer rather than inherit the earlier checked row.
       if (hoveredRow !== row) checkedRow = null
       hoveredRow = row
+      pendingLinkExit = null
+      if (previewRef.current) {
+        cancelDwell()
+        invalidate()
+        lastPreviewMove = event.isTrusted
+          ? { row, x: event.clientX, y: event.clientY, stamp: event.timeStamp }
+          : null
+        return
+      }
+      lastPreviewMove = null
       const known = current.current
       if (known && row >= known.fence.start && row <= known.fence.end) return
       if (scheduledRow === row || checkedRow === row) return
-      invalidate()
-      clearTimeout(timer)
-      scheduledRow = row
-      timer = window.setTimeout(() => {
-        scheduledRow = null
-        checkedRow = row
-        show(row)
-      }, HOVER_DELAY_MS)
+      startDwell(row)
     }
     const leave = (event: PointerEvent) => {
       if (event.relatedTarget instanceof Node && button.current?.contains(event.relatedTarget))
@@ -293,8 +446,10 @@ export function VisibleTerminalBlockCopy({
         focusLeaving.current = false
       }
     }
-    const release = () => {
+    const release = (event: PointerEvent) => {
       pressed = false
+      if (event.type === "pointercancel" && (lastPreviewMove || pendingLinkExit || rearmDwell))
+        hide()
     }
     const controls = focusFallback.current
     const reverseTab = (event: KeyboardEvent) => {
@@ -364,6 +519,7 @@ export function VisibleTerminalBlockCopy({
     window.addEventListener("pointerup", release, true)
     window.addEventListener("pointercancel", release, true)
     const cancelPointerHandoff = (event: PointerEvent) => {
+      if (lastPreviewMove || pendingLinkExit || rearmDwell) hide()
       const owner = focusHandoff.current
       if (owner && (!(event.target instanceof Node) || !owner.origin.contains(event.target)))
         focusHandoff.current = null
@@ -395,6 +551,8 @@ export function VisibleTerminalBlockCopy({
     return () => {
       hide()
       if (invalidateRef.current === hide) invalidateRef.current = null
+      if (linkLeaveRef?.current === linkLeft) linkLeaveRef.current = null
+      if (previewChangedRef.current === previewChanged) previewChangedRef.current = null
       subscription()
       for (const listener of listeners) listener.dispose()
       observer.disconnect()
@@ -415,6 +573,7 @@ export function VisibleTerminalBlockCopy({
     host,
     sourceStore,
     invalidateRef,
+    linkLeaveRef,
     settledRef,
     focusFallback,
     invalidate,
