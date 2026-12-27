@@ -6,6 +6,7 @@ import { readFile, readdir, readlink, realpath } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { dragScrollbarTop } from './buffer-map.mjs'
 
 export const windows = process.platform === 'win32'
 
@@ -168,14 +169,19 @@ async function attachWindows(app, port, base, stop) {
         await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
       }
     },
+    dragScrollbarTop: () => dragScrollbarTop(evaluate,
+      (x,y,pressed) => send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y,button:pressed?'left':'none',buttons:pressed?1:0}),
+      (x,y) => send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1}),
+      (x,y) => send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1}),
+      delay),
     text: text => send('Input.insertText', { text }),
     async key(chord) {
-      const key = chord === 'Control+Shift+F6' ? 'F6' : chord
-      const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
+      const key = chord === 'Control+Shift+F6' ? 'F6' : chord === 'Shift+Tab' ? 'Tab' : chord
+      const vk = { Enter: 13, Escape: 27, F6: 117, Tab: 9, End: 35 }[key]
       requireThat(vk, 'unsupported-key')
       for (const type of ['keyDown', 'keyUp']) {
         await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: vk,
-          nativeVirtualKeyCode: vk, modifiers: key === 'F6' ? 10 : 0,
+          nativeVirtualKeyCode: vk, modifiers: key === 'F6' ? 10 : chord === 'Shift+Tab' ? 8 : 0,
           text: type === 'keyDown' && key === 'Enter' ? '\r' : '' })
       }
     },
@@ -229,6 +235,20 @@ async function attachLinux(driver, port, base, exe, stop) {
   return {
     pid, engine: 'WebKitGTK', version: command('dpkg-query', ['-W', '-f=${Version}', 'libwebkit2gtk-4.1-0']), evaluate,
     click: async selector => post(await element(`document.querySelector(${JSON.stringify(selector)})`) + '/click', {}),
+    async dragScrollbarTop() {
+      const owned=async()=>{
+        requireThat(x('getwindowfocus')===window && Number(x('getwindowpid',window))===pid &&
+          await realpath(`/proc/${pid}/exe`)===exe,'gtk-window')
+      }
+      await owned()
+      await dragScrollbarTop(evaluate,
+        async (xp,yp)=>{await owned();x('mousemove','--window',window,xp,yp)},
+        async ()=>{await owned();x('mousedown','1')},
+        // Always release in the isolated Xvfb display, including a failed drag.
+        async ()=>{x('mouseup','1')},
+        delay)
+      await owned()
+    },
     text: async text => {
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       // xterm's helper textarea is not an ordinary WebDriver text field.
@@ -236,7 +256,7 @@ async function attachLinux(driver, port, base, exe, stop) {
       else await post(await element('document.activeElement') + '/value', { text })
     },
     key(key) {
-      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
+      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6', 'Shift+Tab': 'shift+Tab', End: 'End' }[key]
       requireThat(chord, 'unsupported-key')
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       x('key', chord)

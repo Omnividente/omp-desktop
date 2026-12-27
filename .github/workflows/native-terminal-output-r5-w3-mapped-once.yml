@@ -1,0 +1,129 @@
+# Private activation template. Build the unchanged source parent, never this harness as product.
+name: One-shot terminal buffer row mapped witness W3
+on:
+  push:
+    branches: [dot/proof-terminal-output-r5-w3-mapped-once]
+    paths: ['.github/workflows/native-terminal-output-r5-w3-mapped-once.yml']
+permissions: { contents: read }
+concurrency: { group: native-terminal-output-r5-w3-mapped-once, cancel-in-progress: false }
+jobs:
+  buffer:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-terminal-output-r5-w3-mapped-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced && github.event.after == github.sha &&
+          github.event.before == 'fe4928ca5c779b83d19a4adc74d132abfc14242a' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: 'fe4928ca5c779b83d19a4adc74d132abfc14242a'
+      SOURCE_TREE: 'f9dbb2fcbce8bef2120b893862a07be657c45753'
+      R4_SOURCE: 'b86342a78f2fac0e0b19a529fd62d61ab45e922d'
+      R4_TREE: '448a9c568bb73fb68e076ca3269b33183466382c'
+      BASE_SHA: '2e1e9067fcf77ac29b7628024d6d60c0599d012f'
+      BASE_TREE: '51ad1a545c8d907fc252369ad331d6b264f93618'
+      PREVIOUS_SOURCE: '54dedad837306aac3aea41af2b2ee0a4123b6e18'
+      PREVIOUS_TREE: 'd4a1f8ff3b8a8f66ec3f716a83496558d3946cfd'
+      PREVIOUS_BASE: 'd0310a09de7db1705058f0f6b8265a9bafa5f785'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 7
+          persist-credentials: false
+      - name: Verify the exact isolated source and allowed witness delta
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$R4_SOURCE"
+          test "$(git rev-parse "$R4_SOURCE^{tree}")" = "$R4_TREE"
+          test "$(git show -s --format=%P "$R4_SOURCE")" = "$PREVIOUS_SOURCE $BASE_SHA"
+          test "$(git rev-parse "$PREVIOUS_SOURCE^{tree}")" = "$PREVIOUS_TREE"
+          test "$(git show -s --format=%P "$PREVIOUS_SOURCE")" = "$PREVIOUS_BASE"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          test "$(git merge-base "$PREVIOUS_SOURCE" "$BASE_SHA")" = "$PREVIOUS_BASE"
+          test "$(git merge-tree --write-tree "$PREVIOUS_SOURCE" "$BASE_SHA")" = "$R4_TREE"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$(printf '%s\n' $'A\t.github/scripts/native-smoke/buffer-diagnostics.mjs' $'A\t.github/scripts/native-smoke/buffer-diagnostics.test.mjs' $'A\t.github/scripts/native-smoke/buffer-fixture/CMakeLists.txt' $'A\t.github/scripts/native-smoke/buffer-fixture/buffer-receiver.cpp' $'A\t.github/scripts/native-smoke/buffer-map.mjs' $'A\t.github/scripts/native-smoke/buffer-map.test.mjs' $'A\t.github/scripts/native-smoke/buffer-pixels.mjs' $'A\t.github/scripts/native-smoke/buffer-witness.mjs' $'M\t.github/scripts/native-smoke/host.mjs' $'A\t.github/workflows/native-terminal-output-r5-w3-mapped-once.yml')"
+          sha256sum --strict -c <<'EXPECTED'
+          3327c12509dd14d6407a1bdd0b63d1b34050df672fdc3bd9294b84259ac6f976  .github/scripts/native-smoke/buffer-diagnostics.mjs
+          700d19866fe86bcb263428acad9f378fb53b93ac95947afed223956617466c33  .github/scripts/native-smoke/buffer-diagnostics.test.mjs
+          13bd794ef877e2df9eb7777290e1012feb1cd62a4495f53b335635cbd21228a8  .github/scripts/native-smoke/buffer-fixture/CMakeLists.txt
+          156ba8c99174ef6d7a2818d41acfcb340160d136126015e869ba6a75154fe9e1  .github/scripts/native-smoke/buffer-fixture/buffer-receiver.cpp
+          617a4937ed7ea23745473ea76cd13be6825fcf56f458b813388f820e7991f62c  .github/scripts/native-smoke/buffer-map.mjs
+          d0ebae3abbeba8926af158314a9287cedc28966741d88e4bb9d3740f50677872  .github/scripts/native-smoke/buffer-map.test.mjs
+          406e8f6ef96c0a7bafdae06c80f31615398e20f3094b7545075057da69cb49a7  .github/scripts/native-smoke/buffer-pixels.mjs
+          7664cd0aef0fb1de2e4c813ce1dc24de2619b927ec92288b55baa3d36bedc04e  .github/scripts/native-smoke/buffer-witness.mjs
+          8b0a43bbc2ee69f6658494c57c72489f37de728b2f1764be7c0ad5a2c1de4018  .github/scripts/native-smoke/host.mjs
+          EXPECTED
+          git worktree add --detach product "$SOURCE_SHA"
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Verify diagnostic observation and independent mapping contract
+        shell: bash
+        timeout-minutes: 1
+        run: node --test .github/scripts/native-smoke/buffer-diagnostics.test.mjs .github/scripts/native-smoke/buffer-map.test.mjs
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop and separate offline receiver
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cmake -S .github/scripts/native-smoke/buffer-fixture -B "$RUNNER_TEMP/r4-receiver-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/r4-receiver-build" --config Release
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "$RUNNER_TEMP/r4-receiver-build/Release/receiver.exe" "$RUNNER_TEMP/receiver.exe"
+          else
+            cp "$RUNNER_TEMP/r4-receiver-build/receiver" "$RUNNER_TEMP/receiver"
+          fi
+          npm ci --prefix .github/scripts/native-smoke/visual --ignore-scripts --no-audit --no-fund
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise one native offline terminal
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/buffer-witness.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/buffer-witness.mjs
+            '
+          fi
+      - name: Preserve only the compact native receipt, never terminal text or screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: terminal-buffer-w3-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence/buffer-result.json
+          retention-days: 7
+          if-no-files-found: error
