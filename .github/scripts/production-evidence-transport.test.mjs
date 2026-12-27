@@ -168,14 +168,17 @@ for (const [label, location, hosts] of [
   })
 }
 
-for (const account of [7, 18]) {
+for (const account of [7, 13, 18]) {
   test(`reviewed account ${account} serves logs and receipts but not release manifests`, async () => {
     const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
     const location = signed.replace(storage, `productionresultssa${account}.blob.core.windows.net`)
     const redirect = () => new Response(null, { status: 302, headers: { location } })
     f.routes.set(`https://api.github.com${stepPath}`, redirect)
     f.routes.set(location, () => new Response("log bytes"))
-    assert.equal((await f.transport.readStepLog(stepPath, { maxBytes: 64 })).toString(), "log bytes")
+    assert.equal(
+      (await f.transport.readStepLog(stepPath, { maxBytes: 64 })).toString(),
+      "log bytes",
+    )
     f.routes.set(archivePath, redirect)
     f.routes.set(location, () => new Response(normalZip))
     assert.deepEqual(await load(f), JSON.parse(jsonReceipt))
@@ -191,9 +194,71 @@ for (const account of [7, 18]) {
     )
     const downloads = f.calls.filter(({ url }) => url === location)
     assert.equal(downloads.length, 2)
-    for (const { opts } of downloads) assert.deepEqual(opts.headers, { "accept-encoding": "identity" })
+    for (const { opts } of downloads)
+      assert.deepEqual(opts.headers, { "accept-encoding": "identity" })
   })
 }
+
+test("keeps artifact-only accounts 9, 14 and 16 outside the step role", async () => {
+  for (const account of [9, 14, 16]) {
+    const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
+    const location = signed.replace(storage, `productionresultssa${account}.blob.core.windows.net`)
+    const redirect = () => new Response(null, { status: 302, headers: { location } })
+    f.routes.set(`https://api.github.com${stepPath}`, redirect)
+    await assert.rejects(
+      f.transport.readStepLog(stepPath, { maxBytes: 64 }),
+      /step redirect host or URL is not approved/,
+    )
+    assert.equal(f.calls.length, 1)
+
+    f.routes.set(archivePath, redirect)
+    f.routes.set(location, () => new Response(normalZip))
+    assert.deepEqual(await load(f), JSON.parse(jsonReceipt))
+    const downloads = f.calls.filter(({ url }) => url === location)
+    assert.equal(downloads.length, 1)
+    assert.deepEqual(downloads[0].opts.headers, { "accept-encoding": "identity" })
+  }
+})
+
+test("step account 13 still rejects foreign and malformed signed locations", async () => {
+  const host = "productionresultssa13.blob.core.windows.net"
+  const location = `https://${host}/synthetic-container/opaque-step-log?temporary=FAKE_LOCATION_PROOF`
+  for (const [url, error] of [
+    [location.replace(host, "productionresultssa99.blob.core.windows.net"), /step redirect/],
+    [location.replace(host, `alias.${host}`), /step redirect/],
+    [location.replace(host, `${host}.example`), /step redirect/],
+    [location.replace("https:", "http:"), /Invalid GitHub download redirect/],
+    [location.replace(host, `${host}:443`), /Invalid GitHub download redirect/],
+    [location.replace(host, `user:pass@${host}`), /Invalid GitHub download redirect/],
+    [location + "#fragment", /Invalid GitHub download redirect/],
+    ["/synthetic-container/opaque-step-log", /Invalid GitHub download redirect/],
+  ]) {
+    const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
+    f.routes.set(
+      `https://api.github.com${stepPath}`,
+      () => new Response(null, { status: 302, headers: { location: url } }),
+    )
+    await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), error)
+    assert.equal(f.calls.length, 1)
+  }
+})
+
+test("step account 13 cannot forward credentials or cause a second redirect", async () => {
+  const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
+  const step = `https://api.github.com${stepPath}`
+  const location =
+    "https://productionresultssa13.blob.core.windows.net/synthetic-container/opaque-step-log?temporary=FAKE_LOCATION_PROOF"
+  f.routes.set(step, () => new Response(null, { status: 302, headers: { location } }))
+  f.routes.set(location, () => new Response(null, { status: 302, headers: { location: step } }))
+  await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), /status/)
+  assert.deepEqual(
+    f.calls.map(({ url }) => url),
+    [step, location],
+  )
+  assert.equal(f.calls[0].opts.headers.authorization, `Bearer ${token}`)
+  assert.deepEqual(f.calls[1].opts.headers, { "accept-encoding": "identity" })
+  for (const { opts } of f.calls) assert.equal(opts.redirect, "manual")
+})
 
 test("accepts a single authorized 303 for a step log or an artifact", async () => {
   const seeOther = () => new Response(null, { status: 303, headers: { location: signed } })
