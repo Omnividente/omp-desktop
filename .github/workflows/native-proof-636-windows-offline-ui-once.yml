@@ -1,0 +1,104 @@
+name: Proof 636 Windows native UI with offline CLI double
+on:
+  push:
+    branches: [dot/proof-636-windows-offline-ui]
+    paths: [.github/workflows/native-proof-636-windows-offline-ui-once.yml]
+permissions:
+  contents: read
+concurrency:
+  group: proof-636-windows-offline-ui-once
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.repository == 'Omnividente/omp-desktop' && github.event.before == '6a8c56fc154cb1e0842f8ae4db8a7140aebaa0f7' && github.run_attempt == 1
+    runs-on: windows-2022
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      SOURCE_SHA: '6a8c56fc154cb1e0842f8ae4db8a7140aebaa0f7'
+      SOURCE_TREE: 'f24ae9f75b9003306cc554a1cadcfe20e3a36f3e'
+      PROOF_DIR: '.github/scripts/native-smoke/proof-636-windows-offline-ui'
+    steps:
+      - name: Checkout proof-only witness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Admit exact proof parent and product tree
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" == github-hosted/Windows/X64 ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$SOURCE_SHA" ]]
+          [[ "$(git rev-parse "$SOURCE_SHA^{tree}")" == "$SOURCE_TREE" ]]
+          expected=$(printf '%s\n' ".github/workflows/native-proof-636-windows-offline-ui-once.yml" \
+            "$PROOF_DIR/host-admission.mjs" "$PROOF_DIR/offline-cli.cpp" "$PROOF_DIR/preflight.mjs" \
+            "$PROOF_DIR/run.mjs" "$PROOF_DIR/selftest.mjs" "$PROOF_DIR/witness.mjs" | sort)
+          [[ "$(git diff --name-only "$SOURCE_SHA" HEAD | sort)" == "$expected" ]]
+          git worktree add --detach product "$SOURCE_SHA"
+          [[ "$(git -C product rev-parse HEAD)" == "$SOURCE_SHA" && "$(git -C product rev-parse 'HEAD^{tree}')" == "$SOURCE_TREE" ]]
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+
+      - name: Cheap MSVC offline-double compilation and refusal selftest
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or @($vs).Count -ne 1 -or !$vs) { throw 'MSVC not available' }
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $gate = Join-Path $env:RUNNER_TEMP 'omp-636-offline.exe'
+          $obj = Join-Path $env:RUNNER_TEMP 'omp-636-offline.obj'
+          $cpp = Join-Path $env:PROOF_DIR 'offline-cli.cpp'
+          & cl.exe /nologo /std:c++17 /EHsc /W4 /WX /D_CRT_SECURE_NO_WARNINGS /O2 "/Fe:$gate" "/Fo:$obj" $cpp
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & node (Join-Path $env:PROOF_DIR 'selftest.mjs') $gate
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & node (Join-Path $env:PROOF_DIR 'preflight.mjs') (Join-Path $PWD 'product') $gate
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $hash = (Get-FileHash -Algorithm SHA256 $gate).Hash.ToLowerInvariant()
+          "WIN636_GATE_SHA=$hash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build exact Desktop once with embedded frontend, no install
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          cd product
+          rustup toolchain install stable --profile minimal
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -f src-tauri/target/debug/omp-desktop.exe
+
+      - name: Exercise Windows WebView2 with offline CLI double only
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $product = Join-Path $PWD 'product'
+          $exe = Join-Path $product 'src-tauri\target\debug\omp-desktop.exe'
+          $gate = Join-Path $env:RUNNER_TEMP 'omp-636-offline.exe'
+          $exeHash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          $out = Join-Path $env:RUNNER_TEMP 'proof-636-win-offline-evidence'
+          & node (Join-Path $env:PROOF_DIR 'run.mjs') $product $exe $gate $out $exeHash $env:WIN636_GATE_SHA
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Retain narrow evidence only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-636-windows-offline-ui
+          path: ${{ runner.temp }}/proof-636-win-offline-evidence
+          if-no-files-found: warn
+          retention-days: 7
