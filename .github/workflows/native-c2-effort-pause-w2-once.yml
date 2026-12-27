@@ -1,0 +1,99 @@
+# Proof-only workflow: one hosted attempt on the exact reviewed C2 source.
+name: One-shot Windows C2 startup diagnosis and conditional pause gate
+on:
+  push:
+    branches: [dot/proof-c2-effort-pause-stock-w2-once]
+    paths: ['.github/workflows/native-c2-effort-pause-w2-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-c2-effort-pause-w2-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-c2-effort-pause-stock-w2-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '27de5994477ec0b28c0285f5edc1ef94a921b30b' && github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 17
+    env:
+      SOURCE_SHA: '27de5994477ec0b28c0285f5edc1ef94a921b30b'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact source and proof-only files
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = a3b88cd684ff53a1196a3abd2fd73ff1084d169f
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/effort-pause-w2/Cargo.lock' $'A\t.github/scripts/native-smoke/effort-pause-w2/Cargo.toml' $'A\t.github/scripts/native-smoke/effort-pause-w2/observer.ts' $'A\t.github/scripts/native-smoke/effort-pause-w2/receipt.mjs' $'A\t.github/scripts/native-smoke/effort-pause-w2/run.mjs' $'A\t.github/scripts/native-smoke/effort-pause-w2/src/main.rs' $'A\t.github/scripts/native-smoke/effort-pause-w2/startup.mjs' $'A\t.github/scripts/native-smoke/effort-pause-w2/startup.test.mjs' $'A\t.github/workflows/native-c2-effort-pause-w2-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          2830718744203cc8e3cc64360aab411ef069bf458dc43206ee063b3cbaae794f  .github/scripts/native-smoke/effort-pause-w2/Cargo.lock
+          c580e09c39e876035b3999e13c06532ba81025fc20b6763d91134533608add2f  .github/scripts/native-smoke/effort-pause-w2/Cargo.toml
+          da53e46f798962002d70c00cf8d6d09781d55b5749e69def0ae5cdb97bfe04fb  .github/scripts/native-smoke/effort-pause-w2/observer.ts
+          6f994aafc21f22cb0f65a9a53f225e2ed323a2036542fa7c48bfea73c07c9dce  .github/scripts/native-smoke/effort-pause-w2/receipt.mjs
+          955c1b481b371dd37a593c57e1f0979a359fdb186a0260295b3d2c4e48a18d21  .github/scripts/native-smoke/effort-pause-w2/run.mjs
+          0cb333820fa6e8a138d97976b1583393bbf16a9b0490abee5f3a68aadcf3f75d  .github/scripts/native-smoke/effort-pause-w2/src/main.rs
+          6baed6ea70dfff553abbf08f668372e200a96f64e68cbfc6893a75c0d30c2749  .github/scripts/native-smoke/effort-pause-w2/startup.mjs
+          f12027ab81d690efaa95062b80558582a416d16a6928821d61f8afab9f593816  .github/scripts/native-smoke/effort-pause-w2/startup.test.mjs
+          EXPECTED_SHA256
+          printf '%s  %s\n' 4dcbb515a3a463fe2cc7ea2626ad79e16ffaccb4fd7accdc402997245b9ce6ab src-tauri/resources/session-effort.ts | sha256sum -c -
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Validate startup diagnostic admission and redaction
+        shell: bash
+        timeout-minutes: 1
+        run: node --test .github/scripts/native-smoke/effort-pause-w2/startup.test.mjs
+      - name: Build only the locked test PTY driver (no Desktop/WebView)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path .github/scripts/native-smoke/effort-pause-w2/Cargo.toml --target-dir "$RUNNER_TEMP/pause-driver"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Fetch digest-pinned official standalone OMP 19.8.14
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test "$RUNNER_OS" = Windows
+          name=omp-windows-x64.exe; dest=omp.exe; sha=39960c219654fc6f524d97d54120c58e21710af6ce16b7c6066ef4edb5fa8872; size=388811008
+          test ! -e "$dest"
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 "https://github.com/can1357/oh-my-pi/releases/download/v19.8.14/$name" -o "$dest"
+          printf '%s  %s\n' "$sha" "$dest" | sha256sum -c -
+          test "$(wc -c < "$dest" | tr -d '[:space:]')" = "$size"
+          chmod +x "$dest"
+      - name: Native owned TUI startup, conditional exact direct protocol
+        shell: bash
+        timeout-minutes: 5
+        run: node .github/scripts/native-smoke/effort-pause-w2/run.mjs
+      - name: Validate bounded native receipt
+        shell: bash
+        timeout-minutes: 1
+        run: node .github/scripts/native-smoke/effort-pause-w2/receipt.mjs
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: c2-pause-stock-w2-windows-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence/pause-result.json
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
