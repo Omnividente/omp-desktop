@@ -264,6 +264,72 @@ test.each(['/clear', '/clear:', 'clear'])('%s keeps delayed writes before the in
   expect((await send()).state).toMatchObject({ sessionId: 'root', modelId: 'beta', canSet: true, canSetModel: true })
 })
 
+test.each([false, true])('/clear bars fresh writes while the next input handler waits (drain: %s)', async drain => {
+  const channel = await openChannel()
+  const { hooks, context, session, send, pi } = channel
+  session.isStreaming = false
+  const first = drain ? await pendingSelection(channel) : null
+  const nextHandler = Promise.withResolvers()
+  const proceed = Promise.withResolvers()
+  const entries = session.sessionManager.getEntriesView()
+  const dispatch = (async () => {
+    const result = await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)
+    nextHandler.resolve(result)
+    await proceed.promise
+    entries.push({ type: 'reset_boundary' })
+    hooks.get('session_clear')({}, context)
+  })()
+  if (first) {
+    first.reconcile.resolve()
+    expect((await first.response).ok).toBe(false)
+  }
+  expect(await nextHandler.promise).toBeUndefined()
+  hooks.get('agent_start')({}, context)
+  const { state } = await send()
+  const current = { ...target, runtimeGeneration: state.runtimeGeneration, modelId: state.modelId }
+  const requested = { ...current, nextProvider: 'local', nextModelId: drain ? 'alpha' : 'beta' }
+  const setter = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  session.setModelTemporary.mockImplementationOnce(async model => {
+    session.startSwap(model)
+    started.resolve()
+    await setter.promise
+    session.commitSwap()
+    entries.push({ type: 'thinking_level_change', level: 'medium' })
+  })
+  const effort = await send('set', { ...current, level: 'medium' })
+  const selection = send('model', requested)
+  await Promise.race([started.promise, selection])
+  proceed.resolve()
+  await dispatch
+  setter.resolve()
+  expect((await selection).ok).toBe(false)
+  expect(entries.at(-1)).toEqual({ type: 'reset_boundary' })
+  expect(effort.ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(session.setModelTemporary).toHaveBeenCalledTimes(drain ? 1 : 0)
+  expect(state).toMatchObject({ canSet: false, canSetModel: false })
+  expect((await send()).state).toMatchObject({ modelId: current.modelId, canSet: true, canSetModel: true })
+})
+
+test('a consumed /clear releases on the next main TUI input, never on a background event', async () => {
+  const { hooks, context, send, session, child } = await openChannel()
+  const input = hooks.get('input')
+  const event = { source: 'interactive', text: '/clear' }
+  await input(event, context) // a later handler consumes it without session_clear
+  const blocked = (await send()).state
+  await input({ source: 'extension', text: 'background' }, context)
+  await input({ ...event, text: 'other' }, { ...context, sessionManager: child.sessionManager })
+  hooks.get('session_clear')({}, { ...context, sessionManager: child.sessionManager })
+  expect((await send()).state).toMatchObject({ canSet: false, canSetModel: false })
+  await input({ ...event, text: '/help' }, context)
+  const current = (await send()).state
+  expect(current).toMatchObject({ canSet: true, canSetModel: true })
+  expect((await send('model', { ...change, runtimeGeneration: blocked.runtimeGeneration })).ok).toBe(false)
+  expect((await send('model', { ...change, runtimeGeneration: current.runtimeGeneration })).ok).toBe(true)
+  expect(session.model).toBe(b)
+})
+
 test('ordinary input is not held or consumed by a pending model switch', async () => {
   const channel = await openChannel()
   const { response, reconcile, input } = await pendingSelection(channel)

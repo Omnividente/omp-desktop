@@ -27,6 +27,7 @@ export default function (pi) {
   let modelRevision = 0
   let writing = false
   let committing = null
+  let clearEpoch = 0
   let frame = ""
   let lastRequest = 0
   let stopped = false
@@ -176,7 +177,7 @@ export default function (pi) {
     const configured = session?.configuredThinkingLevel()
     // Streaming and queued user messages are not transitions. Neither setter
     // touches the composer, the approval dialog or the input queue.
-    const writable = !!session && (!writing || ownWrite) && !changing && !stopped && session.model === m &&
+    const writable = !!session && (!writing || ownWrite) && !clearEpoch && !changing && !stopped && session.model === m &&
       session.isSessionTransitioning === false &&
       session.isCompacting === false && session.isBackgroundCompacting === false &&
       session.isRetrying === false && session.isAborting === false && modelSettled(session, m) &&
@@ -337,16 +338,26 @@ export default function (pi) {
   }
   const bareCommands = { segments: ["input", "bareSlashCommands"], definition: {} }
   pi.on("input", async (event, c) => {
-    // In 19.8.14 /clear runs in place. session_clear is AFTER the reset
-    // boundary, but Enter and follow-up both await input before dispatch.
-    if (!writing || !active(c) || event.source !== "interactive" || c.sessionManager !== owner?.sessionManager) return
-    if (!/^\/clear:?$/.test(event.text) &&
-        !(/^clear$/i.test(event.text) && !event.images?.length && owner.settings?.rawValue?.(bareCommands) === true)) return
-    const epoch = ++generation // invalidate any probe still awaiting metadata
+    if (!active(c) || event.source !== "interactive" || c.sessionManager !== ctx?.sessionManager) return
+    // OMP serializes Enter and follow-up input chains. If a later handler
+    // consumed /clear or OMP refused it, no session_clear is sent. The next
+    // submission retires that gate; a reset in progress has its own native
+    // isSessionTransitioning guard. Neither polling nor agent_start is proof.
+    if (clearEpoch) {
+      clearEpoch = 0
+      ++generation
+    }
+    if (!/^\/clear:?\s*$/.test(event.text) &&
+        !(/^clear$/i.test(event.text) && !event.images?.length && owner?.settings?.rawValue?.(bareCommands) === true)) return
+    // Close admission BEFORE yielding, even with no writer. OMP still awaits
+    // the remaining input handlers after we return, including after a drain.
+    const epoch = ++generation
+    clearEpoch = epoch
     if (!committing) return
     const id = c.sessionManager.getSessionId()
     const complete = await waitForCommit()
     if (complete && generation === epoch && c.sessionManager.getSessionId() === id && mainSession() === owner) return
+    if (clearEpoch === epoch) clearEpoch = 0
     c.ui.notify("Context not cleared. Check the active session and retry /clear after the model switch.", "warning")
     return { handled: true }
   })
@@ -368,7 +379,12 @@ export default function (pi) {
     if (event.reason === "resume") beginResume(c)
     else advance(c, false)
   })
-  for (const event of ["session_clear", "session_branch", "session_tree"]) {
+  pi.on("session_clear", (_event, c) => {
+    if (!active(c) || c.sessionManager !== ctx?.sessionManager) return
+    clearEpoch = 0
+    advance(c, false)
+  })
+  for (const event of ["session_branch", "session_tree"]) {
     pi.on(event, (_event, c) => advance(c, false))
   }
   // A new admitted turn also settles a handoff cancelled by another extension.
