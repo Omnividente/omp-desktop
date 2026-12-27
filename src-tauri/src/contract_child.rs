@@ -1558,29 +1558,32 @@ mod tests {
     #[test]
     fn timeout_parent_loss_root_exit_and_invalid_stop_never_succeed() {
         let dir = test_directory();
+        // Match the actual parent launch contract, not the raw temp alias.
+        let root = canonical_local(dir.path()).unwrap();
         let nonce = "0123456789abcdef0123456789abcdef";
         let pid = 123;
         let deadline = || Instant::now() + Duration::from_secs(1);
-        assert!(wait_for_stop(dir.path(), nonce, pid, Instant::now(), || true, || true).is_err());
-        assert!(wait_for_stop(dir.path(), nonce, pid, deadline(), || false, || true).is_err());
-        assert!(wait_for_stop(dir.path(), nonce, pid, deadline(), || true, || false).is_err());
-        let stop = dir.path().join(STOP_FILE);
+        assert!(wait_for_stop(&root, nonce, pid, Instant::now(), || true, || true).is_err());
+        assert!(wait_for_stop(&root, nonce, pid, deadline(), || false, || true).is_err());
+        assert!(wait_for_stop(&root, nonce, pid, deadline(), || true, || false).is_err());
+        let stop = root.join(STOP_FILE);
         fs::write(
             &stop,
             serde_json::json!({"schema":1,"nonce":nonce,"pid":pid+1}).to_string(),
         )
         .unwrap();
-        assert!(wait_for_stop(dir.path(), nonce, pid, deadline(), || true, || true).is_err());
+        assert!(wait_for_stop(&root, nonce, pid, deadline(), || true, || true).is_err());
         fs::remove_file(&stop).unwrap();
         publish(
-            dir.path(),
+            &root,
             STOP_FILE,
             &serde_json::json!({"schema":1,"nonce":nonce,"pid":pid}),
         )
         .unwrap();
+        assert!(explicit_stop(&root, nonce, pid).unwrap());
         let mut alive_calls = 0;
         assert!(wait_for_stop(
-            dir.path(),
+            &root,
             nonce,
             pid,
             deadline(),
@@ -1591,7 +1594,21 @@ mod tests {
             },
         )
         .is_err());
-        assert!(wait_for_stop(dir.path(), nonce, pid, deadline(), || true, || true).is_ok());
+        assert_eq!(alive_calls, 2);
+        alive_calls = 0;
+        wait_for_stop(
+            &root,
+            nonce,
+            pid,
+            deadline(),
+            || true,
+            || {
+                alive_calls += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(alive_calls, 2);
     }
 
     fn synthetic_request(root: &Path) -> Launch {
