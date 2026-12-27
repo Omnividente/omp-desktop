@@ -1,0 +1,174 @@
+# Isolated test-only witness, never merge into product.
+name: One-shot OMP GUI focus recovery
+on:
+  push:
+    branches: [dot/proof-635-f3-native-gui-once]
+    paths: ['.github/workflows/native-635-effort-gui-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-635-f3-effort-gui-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-635-f3-native-gui-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'afb69928af8003cdc748967febc8265869f219ea' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: 'afb69928af8003cdc748967febc8265869f219ea'
+      SOURCE_TREE: 'ea2da6f5429809682ff36dde7feaefada3dc10a6'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact product and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/effort-gui-635/daemon-cleanup.mjs' $'A\t.github/scripts/native-smoke/effort-gui-635/diagnostic.mjs' $'A\t.github/scripts/native-smoke/effort-gui-635/diagnostic.test.mjs' $'A\t.github/scripts/native-smoke/effort-gui-635/host.mjs' $'A\t.github/scripts/native-smoke/effort-gui-635/known-folder-probe.cs' $'A\t.github/scripts/native-smoke/effort-gui-635/marker.mjs' $'A\t.github/scripts/native-smoke/effort-gui-635/marker.test.mjs' $'A\t.github/scripts/native-smoke/effort-gui-635/observer.ts' $'A\t.github/scripts/native-smoke/effort-gui-635/run.mjs' $'A\t.github/workflows/native-635-effort-gui-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          5e3456c6d8a946ab5d858b6a9b638f97267b3cbb5a22e1797bbd46a48c0c515e  .github/scripts/native-smoke/effort-gui-635/daemon-cleanup.mjs
+          3e32bd366110f3201ce93895738df240c3eaf12b1a67003538bb12d08bd99390  .github/scripts/native-smoke/effort-gui-635/diagnostic.mjs
+          f7b56c47454d76d2786cd60b8872362205609cf07bdcc82f784a7f62b992529d  .github/scripts/native-smoke/effort-gui-635/diagnostic.test.mjs
+          3ab3c5778421df9c76d97ab7aa0862022bb8d15f8cea4a6febade0d1e576f693  .github/scripts/native-smoke/effort-gui-635/host.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/effort-gui-635/known-folder-probe.cs
+          8bfa23ae01977ee6dbc54e7eb78aebe54ccaaa58ae5556c6d6fe221b117ec889  .github/scripts/native-smoke/effort-gui-635/marker.mjs
+          48fb1a019325df315cdd6bd8b616efe5ed0c94d054b38fe990410e240dc18998  .github/scripts/native-smoke/effort-gui-635/marker.test.mjs
+          fda5011bf3f180a33202812d5b11c8c54104e8eff58217c12f3e893e07a290cd  .github/scripts/native-smoke/effort-gui-635/observer.ts
+          751afb94d3184dd2f274d33a1c0f9615f6a82eb4763a6a27270e9d42da01b8c6  .github/scripts/native-smoke/effort-gui-635/run.mjs
+          EXPECTED_SHA256
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Verify no-replace marker and bounded diagnostic
+        shell: bash
+        timeout-minutes: 1
+        run: node --test .github/scripts/native-smoke/effort-gui-635/marker.test.mjs .github/scripts/native-smoke/effort-gui-635/diagnostic.test.mjs
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Fetch digest-pinned official standalone OMP 19.8.15
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          case "$RUNNER_OS" in
+            Linux) name=omp-linux-x64; dest=omp; sha=22128f20eaf1b28b6970877548485120ce33061d40ef842622f4d532785d0b4e; size=390085136 ;;
+            Windows) name=omp-windows-x64.exe; dest=omp.exe; sha=4103503674124de00921c4c003d446497a62d29d1c918a4d4cdb55012ae43723; size=390257408 ;;
+            *) exit 1 ;;
+          esac
+          test ! -e "$dest"
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 "https://github.com/can1357/oh-my-pi/releases/download/v19.8.15/$name" -o "$dest"
+          printf '%s  %s\n' "$sha" "$dest" | sha256sum -c -
+          test "$(wc -c < "$dest" | tr -d '[:space:]')" = "$size"
+          chmod +x "$dest"
+      - name: Exercise actual Desktop and stock offline OMP
+        shell: bash
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/effort-gui-635/run.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/effort-gui-635/run.mjs
+            '
+          fi
+      - name: Validate bounded actual GUI receipt
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFile, readdir } from 'node:fs/promises'
+          import { createHash } from 'node:crypto'
+          import { join } from 'node:path'
+          import { naturalFocusRemount } from './.github/scripts/native-smoke/effort-gui-635/diagnostic.mjs'
+          const e = process.env, d = join(e.RUNNER_TEMP,'native-evidence')
+          const r = JSON.parse(await readFile(join(d,'gui-result.json'),'utf8'))
+          assert.equal(r.source,e.SOURCE_SHA); assert.equal(r.tree,e.SOURCE_TREE); assert.equal(r.witness,e.GITHUB_SHA)
+          assert.equal(r.status,'passed'); assert.equal(r.guiRoute,'passed'); assert.equal(r.runtimeVersion,'19.8.15')
+          assert.equal(r.engine,e.RUNNER_OS==='Windows'?'WebView2':'WebKitGTK')
+          assert.equal(r.providerConnections,0); assert.equal(r.providerRequests,0)
+          assert.equal(r.normalExit,true); assert.equal(r.runtimeProvenance,true); assert.equal(r.profileUnchanged,true)
+          assert.equal(r.cleanup.remaining,0); assert.equal(r.reload.actualCommand,true); assert.equal(r.reload.newStart,true)
+          assert.equal(r.reload.sameSession,true); assert.equal(r.reload.sameProcess,true); assert.equal(r.reload.recovered,true)
+          assert.deepEqual(r.actions.map(x=>[x.kind,x.registration]),[['model',1],['effort',1],['model',2],['effort',2]])
+          assert(r.actions.every(x=>x.trusted&&x.focus&&x.actualReceipt&&x.decodedInputDelta===0&&x.focusGestureInputDelta===0))
+          const x=r.diagnostic,t=x?.trace
+          assert.equal(x.stage,'complete'); assert.equal(x.previousRun,52150818614)
+          assert.equal(x.preKey.busy,false); assert.equal(x.preKey.active,'model'); assert.equal(x.preKey.focus,true)
+          assert(['direct-greater-runtime-generation','dom-remount-proxy','not-observed'].includes(x.freshness))
+          assert(t&&t.transport==='not-observed'&&!t.eventOverflow&&!t.stateOverflow)
+          assert(t.events.length<=64&&t.states.length<=64)
+          assert(t.events.some(e=>e.type==='change'&&e.target==='model'&&e.trusted===true&&e.value===x.target))
+          assert.equal(x.observer.latest.sameOwner,true); assert.equal(x.observer.latest.model,x.target)
+          assert.equal(x.observer.latest.modelRows,x.baseline.latest.modelRows+1)
+          assert.deepEqual(x.focusRemount,naturalFocusRemount(x))
+          if(e.RUNNER_OS==='Linux'){
+            assert.equal(x.focusRemount.status,'verified')
+            assert(['direct-runtime-generation','dom-remount-proxy'].includes(x.focusRemount.proof))
+            assert.equal(x.focusRemount.newNode,x.focusRemount.oldNode+1)
+            assert(x.focusRemount.oldOrder<x.focusRemount.newOrder&&x.focusRemount.newOrder<=x.focusRemount.preKeyOrder)
+          }else assert(['verified','unverified'].includes(x.focusRemount.status))
+          assert.deepEqual(r.frames.map(x=>x.name),['before-reload','after-reload'])
+          assert(r.frames.every(x=>x.geometry&&x.a11y&&x.hit))
+          assert.deepEqual((await readdir(d)).sort(),['after-reload.png','before-reload.png','gui-result.json'])
+          for(const f of r.frames)assert.equal(createHash('sha256').update(await readFile(join(d,f.name+'.png'))).digest('hex'),f.sha256)
+          JS
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: effort-gui-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/gui-result.json
+            ${{ runner.temp }}/native-evidence/before-reload.png
+            ${{ runner.temp }}/native-evidence/after-reload.png
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
