@@ -1834,6 +1834,7 @@ describe("App lifecycle serialization", () => {
           configuredLevel: null,
           supportedLevels: ["low", "high"],
           canSet: true,
+          canSetModel: true,
         }
         const ack = deferred<api.SessionEffortState>()
         invokeMock.mockImplementation((cmd) =>
@@ -1841,7 +1842,9 @@ describe("App lifecycle serialization", () => {
             ? Promise.resolve(read)
             : cmd === "set_session_effort"
               ? ack.promise
-              : undefined,
+              : cmd === "set_session_model"
+                ? Promise.resolve({ ...read, modelId: "Initial", configuredLevel: "low" })
+                : undefined,
         )
         if (mode === "fresh") await start()
         else await mountAndResume()
@@ -1885,6 +1888,26 @@ describe("App lifecycle serialization", () => {
         expect(effort().disabled).toBe(false)
         expect(effort().hasAttribute("aria-disabled")).toBe(false)
         expect(document.activeElement).toBe(held)
+        await choose(model(), initialModel)
+        expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "set_session_model")).toEqual([
+          [
+            "set_session_model",
+            {
+              request: {
+                ...request,
+                runtimeGeneration: 1,
+                sessionId: read.sessionId,
+                sessionPath: read.sessionPath,
+                provider: "provider",
+                modelId: "Actual",
+                nextProvider: "provider",
+                nextModelId: "Initial",
+              },
+            },
+            undefined,
+          ],
+        ])
+        expect(pair()).toEqual([initialModel, "low"])
         expect(element<HTMLElement>("[data-active=true]").dataset.runtimeModel).toBe("")
         expect(api.startTerminal).toHaveBeenCalledTimes(1)
         expect(api.switchTerminal).not.toHaveBeenCalled()

@@ -16,6 +16,7 @@ use std::{
 const EXTENSION: &[u8] = include_bytes!("../../resources/session-effort.ts");
 const MAX_FRAME: usize = 16 * 1024;
 const WAIT: Duration = Duration::from_millis(650);
+const MODEL_WAIT: Duration = Duration::from_secs(12);
 const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 
 pub(super) fn fixed_level(level: &str) -> bool {
@@ -41,6 +42,7 @@ pub struct RuntimeEffort {
     pub configured_level: Option<String>,
     pub supported_levels: Vec<String>,
     pub can_set: bool,
+    pub can_set_model: bool,
 }
 impl RuntimeEffort {
     fn valid(&self) -> bool {
@@ -65,35 +67,67 @@ impl RuntimeEffort {
                 .all(|(i, s)| fixed_level(s) && !self.supported_levels[..i].contains(s))
             && (!self.can_set || !self.supported_levels.is_empty())
     }
-    pub(super) fn matches(&self, expected: &EffortTarget) -> bool {
-        self.runtime_generation == expected.runtime_generation
-            && self.session_id == expected.session_id
-            && self.session_path == expected.session_path
-            && self.provider == expected.provider
-            && self.model_id == expected.model_id
-    }
 }
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EffortTarget {
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub(super) enum Change {
+    Effort {
+        level: String,
+    },
+    Model {
+        next_provider: String,
+        next_model_id: String,
+    },
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct EffortTarget {
     pub runtime_generation: u64,
     pub session_id: String,
     pub session_path: Option<String>,
     pub provider: String,
     pub model_id: String,
-    pub level: String,
+    #[serde(flatten)]
+    pub change: Change,
 }
 impl EffortTarget {
-    fn valid(&self) -> bool {
-        fixed_level(&self.level)
-            && (1..=MAX_SAFE_INT).contains(&self.runtime_generation)
-            && valid_text(&self.session_id, 256)
-            && self
-                .session_path
-                .as_ref()
-                .is_none_or(|s| valid_text(s, 8192))
-            && valid_text(&self.model_id, 1024)
-            && valid_text(&self.provider, 1024)
+    fn same_session(&self, state: &RuntimeEffort) -> bool {
+        self.runtime_generation == state.runtime_generation
+            && self.session_id == state.session_id
+            && self.session_path == state.session_path
+    }
+    fn same_model(&self, state: &RuntimeEffort) -> bool {
+        self.provider == state.provider && self.model_id == state.model_id
+    }
+    fn allowed_by(&self, state: &RuntimeEffort) -> bool {
+        // Identity and supported levels are already validated on receipt.
+        self.same_session(state)
+            && self.same_model(state)
+            && match &self.change {
+                Change::Effort { level } => state.can_set && state.supported_levels.contains(level),
+                Change::Model {
+                    next_provider,
+                    next_model_id,
+                } => {
+                    state.can_set_model
+                        && valid_text(next_provider, 1024)
+                        && valid_text(next_model_id, 1024)
+                }
+            }
+    }
+    fn confirmed_by(&self, state: &RuntimeEffort) -> bool {
+        self.same_session(state)
+            && match &self.change {
+                Change::Effort { level } => {
+                    self.same_model(state)
+                        && state.configured_level.as_ref() == Some(level)
+                        && state.effective_level.as_ref() == Some(level)
+                }
+                Change::Model {
+                    next_provider,
+                    next_model_id,
+                } => state.provider == *next_provider && state.model_id == *next_model_id,
+            }
     }
 }
 fn valid_text(value: &str, max: usize) -> bool {
@@ -206,7 +240,7 @@ pub(super) struct EffortBridge {
 struct Channel {
     transport: platform::Transport,
     seq: u64,
-    deferred_get: Option<u64>,
+    deferred_reply: Option<u64>,
     input: Vec<u8>,
     last: Option<RuntimeEffort>,
 }
@@ -235,7 +269,7 @@ impl EffortBridge {
             io: Mutex::new(Some(Channel {
                 transport,
                 seq: 0,
-                deferred_get: None,
+                deferred_reply: None,
                 input: Vec::new(),
                 last: None,
             })),
@@ -284,14 +318,9 @@ impl EffortBridge {
         if let Some(target) = target {
             // Untrusted renderer data is compared literally against the last
             // authenticated state before any write, not resolved in the FS.
-            if !target.valid()
-                || !channel.last.as_ref().is_some_and(|s| {
-                    s.matches(target)
-                        && s.can_set
-                        && s.supported_levels.contains(&target.level)
-                        && verified_path_matches(bound, s.session_path.as_deref())
-                })
-            {
+            if !channel.last.as_ref().is_some_and(|s| {
+                target.allowed_by(s) && verified_path_matches(bound, s.session_path.as_deref())
+            }) {
                 return Ok(None);
             }
         }
@@ -313,11 +342,11 @@ impl EffortBridge {
             }
             Ok(true) => {}
         }
-        // A timed-out read-only request may still have a response in flight.
+        // A GET or async model change may still have a response in flight.
         // Drain ONLY that known ID, without sending a new frame or blocking.
-        if let Some(id) = channel.deferred_get {
+        if let Some(id) = channel.deferred_reply {
             match channel.receive(id, None) {
-                Ok(Some(_)) => channel.deferred_get = None,
+                Ok(Some(_)) => channel.deferred_reply = None,
                 Ok(None) => return Ok(None),
                 Err(_) => {
                     *lock = None;
@@ -331,16 +360,19 @@ impl EffortBridge {
                     .ok
                     .then_some(reply.state)
                     .flatten()
-                    .filter(|s| verified_path_matches(bound, s.session_path.as_deref()));
+                    .filter(|s| verified_path_matches(bound, s.session_path.as_deref()))
+                    .filter(|s| target.is_none_or(|t| t.confirmed_by(s)));
                 channel.last = state.clone();
                 Ok(state)
             }
-            Ok(None) if target.is_none() => {
+            Ok(None) if target.is_none_or(|t| matches!(t.change, Change::Model { .. })) => {
+                // No further mutation until a fresh GET after the late reply.
+                // Never replay the setter or publish its late result.
                 channel.last = None;
-                channel.deferred_get = Some(channel.seq);
+                channel.deferred_reply = Some(channel.seq);
                 Ok(None)
             }
-            // An ambiguous SET, a framing error, or a partial write never
+            // An ambiguous effort SET, a framing error, or a partial write never
             // replays a mutation or permits another request on this connection.
             _ => {
                 *lock = None;
@@ -364,17 +396,22 @@ impl Channel {
             .checked_add(1)
             .filter(|n| *n <= MAX_SAFE_INT)
             .ok_or_else(error)?;
-        let deadline = Instant::now() + WAIT;
+        let (op, wait) = match target.map(|t| &t.change) {
+            None => ("get", WAIT),
+            Some(Change::Effort { .. }) => ("set", WAIT),
+            Some(Change::Model { .. }) => ("model", MODEL_WAIT),
+        };
+        let deadline = Instant::now() + wait;
         let expires = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| error())?
             .as_millis()
-            + WAIT.as_millis();
+            + wait.as_millis();
         let req = Request {
             id: self.seq,
             token,
             deadline: expires.try_into().map_err(|_| error())?,
-            op: if target.is_some() { "set" } else { "get" },
+            op,
             target,
         };
         let mut bytes = serde_json::to_vec(&req).map_err(|_| error())?;
@@ -980,6 +1017,7 @@ mod tests {
             configured_level: None,
             supported_levels: vec!["low".into(), "high".into()],
             can_set: true,
+            can_set_model: true,
         }
     }
     #[test]
@@ -1001,6 +1039,37 @@ mod tests {
         assert!(!supports_version("19.8.13"));
         assert!(supports_version("19.8.14"));
     }
+    #[test]
+    fn model_receipt_cannot_cross_session_or_generation() {
+        let mut source = state();
+        let change = EffortTarget {
+            runtime_generation: source.runtime_generation,
+            session_id: source.session_id.clone(),
+            session_path: source.session_path.clone(),
+            provider: source.provider.clone(),
+            model_id: source.model_id.clone(),
+            change: Change::Model {
+                next_provider: "other".into(),
+                next_model_id: "next".into(),
+            },
+        };
+        source.can_set_model = false;
+        assert!(!change.allowed_by(&source));
+        let mut receipt = source;
+        receipt.provider = "other".into();
+        assert!(!change.confirmed_by(&receipt));
+        receipt.model_id = "next".into();
+        assert!(change.confirmed_by(&receipt));
+        receipt.runtime_generation += 1;
+        assert!(!change.confirmed_by(&receipt));
+        receipt.runtime_generation -= 1;
+        receipt.session_path = None;
+        assert!(!change.confirmed_by(&receipt));
+        receipt.session_path = change.session_path.clone();
+        receipt.session_id = "replaced".into();
+        assert!(!change.confirmed_by(&receipt));
+    }
+
     #[test]
     fn private_local_transport_requires_exact_peer() {
         let private = PrivateFiles::create().unwrap();
@@ -1073,7 +1142,9 @@ mod tests {
             session_path: Some("/fixture/session".into()),
             provider: "fixture".into(),
             model_id: "model".into(),
-            level: "high".into(),
+            change: Change::Effort {
+                level: "high".into(),
+            },
         };
         let mut forged = EffortTarget {
             runtime_generation: target.runtime_generation,
@@ -1081,7 +1152,9 @@ mod tests {
             session_path: Some(r"\\untrusted.invalid\share\secret".into()),
             provider: target.provider.clone(),
             model_id: target.model_id.clone(),
-            level: target.level.clone(),
+            change: Change::Effort {
+                level: "high".into(),
+            },
         };
         assert!(bridge
             .request(std::process::id(), Some(&forged), None)

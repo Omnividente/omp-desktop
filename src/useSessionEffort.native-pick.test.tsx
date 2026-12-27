@@ -62,6 +62,7 @@ const snap: api.SessionEffortState = {
   effectiveLevel: "xhigh",
   supportedLevels: ["off", "low", "xhigh"],
   canSet: true,
+  canSetModel: true,
 }
 
 function deferred<T>() {
@@ -99,6 +100,9 @@ describe("native effort popup focus revalidation", () => {
               {level}
             </option>
           ))}
+        </select>
+        <select aria-label="model" disabled={!live?.canSetModel}>
+          <option value="other">Other</option>
         </select>
         <textarea aria-label="unrelated focus" />
       </>
@@ -143,12 +147,14 @@ describe("native effort popup focus revalidation", () => {
   }
   const arm = async (element: HTMLSelectElement, mayOpen = true) => {
     await act(async () => {
-      view.beginNative(view.view!.state!, element, mayOpen)
+      view.beginNative(view.view!.state!, element, mayOpen, "effort")
       element.focus()
     })
   }
   const choose = async (element: HTMLSelectElement, level = "off", trusted = true) => {
-    await act(async () => view.set(snap, level, { element, trusted, canSet: () => canSet }))
+    await act(async () =>
+      view.set(snap, { kind: "effort", level }, { element, trusted, canSet: () => canSet }),
+    )
   }
   const begin = async () => {
     await render()
@@ -163,6 +169,42 @@ describe("native effort popup focus revalidation", () => {
     expect(document.activeElement).toBe(element)
     return element
   }
+
+  it.each(["allowed", "blocked", "source", "generation", "guard"] as const)(
+    "revalidates model picks independently of effort on focus return (%s)",
+    async (mode) => {
+      const from = { ...snap, canSet: false, supportedLevels: [] }
+      const target = { provider: "other", modelId: "nested/id" }
+      read.mockResolvedValue(from)
+      const setModel = vi.spyOn(api, "setSessionModel").mockResolvedValue({ ...snap, ...target })
+      await render()
+      const element = host.querySelector<HTMLSelectElement>('[aria-label="model"]')!
+      await act(async () => {
+        view.beginNative(from, element, true, "model")
+        element.focus()
+      })
+      await windowBlur()
+      await act(async () =>
+        view.set(
+          from,
+          { kind: "model", ...target },
+          { element, trusted: true, canSet: () => canSet },
+        ),
+      )
+      expect(setModel).not.toHaveBeenCalled()
+      if (mode === "blocked") read.mockResolvedValue({ ...from, canSetModel: false })
+      if (mode === "source") read.mockResolvedValue({ ...from, provider: "moved" })
+      if (mode === "generation") read.mockResolvedValue({ ...from, runtimeGeneration: 4 })
+      if (mode === "guard") canSet = false
+      await windowFocus()
+      if (mode === "allowed") {
+        expect(setModel).toHaveBeenCalledExactlyOnceWith(from, target.provider, target.modelId)
+        expect(view.view?.state).toEqual({ ...snap, ...target })
+        expect(document.activeElement).toBe(element)
+      } else expect(setModel).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+    },
+  )
 
   it.each(["blurred", "refocusing", "after-refresh"] as const)(
     "revalidates the same native choice before one absolute write (%s)",
@@ -349,7 +391,7 @@ describe("native effort popup focus revalidation", () => {
     expect(kind).toBeNull()
     await act(async () => {
       element.dispatchEvent(inert)
-      if (kind !== null) view.beginNative(view.view!.state!, element, kind)
+      if (kind !== null) view.beginNative(view.view!.state!, element, kind, "effort")
     })
     // A late trusted event from the canceled actual native control stays
     // blocked, even if it is still the exact focused, connected node.

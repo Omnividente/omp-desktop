@@ -138,6 +138,7 @@ describe("running-session catalog identity", () => {
       effectiveLevel: "high",
       supportedLevels: ["low", "high"],
       canSet: true,
+      canSetModel: true,
     }
     const draw = async (target = current) => {
       await act(async () => render(undefined, target))
@@ -159,6 +160,13 @@ describe("running-session catalog identity", () => {
       vi.useFakeTimers()
       vi.spyOn(document, "hasFocus").mockReturnValue(true)
       vi.spyOn(effortApi, "getSessionEffortState").mockResolvedValue(snap)
+      vi.spyOn(effortApi, "setSessionModel").mockImplementation(
+        async (state, provider, modelId) => ({
+          ...state,
+          provider,
+          modelId,
+        }),
+      )
       vi.spyOn(effortApi, "setSessionEffort").mockResolvedValue({
         ...snap,
         configuredLevel: "high",
@@ -481,8 +489,8 @@ describe("running-session catalog identity", () => {
         { ...snap, sessionPath: "/other", boundSessionPath: "/other" },
         { ...snap, boundSessionPath: null },
         { ...snap, sessionPath: null },
-        { ...snap, provider: "wrong" },
-        { ...snap, modelId: "wrong" },
+        { ...snap, provider: "" },
+        { ...snap, modelId: "" },
         { ...snap, supportedLevels: ["auto"] },
       ]) {
         vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(result)
@@ -538,11 +546,149 @@ describe("running-session catalog identity", () => {
       })
       await draw({ ...current, activity: "thinking", currentThinking: "high" })
       expect(container.querySelector(".session-model-provider")?.textContent).toBe(exact.provider)
-      choose(other.selector)
-      expect(props.onSwitch).toHaveBeenCalledExactlyOnceWith(current.id, other.selector, null)
+      await act(async () => choose(other.selector))
+      expect(effortApi.setSessionModel).toHaveBeenCalledExactlyOnceWith(
+        { ...snap, configuredLevel: "high" },
+        other.provider,
+        other.id,
+      )
+      expect(container.querySelector(".session-model-provider")?.textContent).toBe(other.provider)
+      expect(props.onSwitch).not.toHaveBeenCalled()
       expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
     })
-    it("has no background reads during inactive window, tool approval, fallback, model switch or recovery", async () => {
+    it("allows a filtered return to the journal model from a live non-reasoning model", async () => {
+      const from = {
+        ...snap,
+        provider: collision.provider,
+        modelId: collision.id,
+        effectiveLevel: null,
+        supportedLevels: [],
+        canSet: false,
+      }
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(from)
+      const reply = pending<effortApi.SessionEffortState>()
+      vi.mocked(effortApi.setSessionModel).mockReturnValueOnce(reply.promise)
+      await draw({ ...current, activity: "thinking" })
+      expect(thinking().disabled).toBe(true)
+      expect(select().disabled).toBe(false)
+      act(() => container.querySelector<HTMLButtonElement>(".session-model-search-toggle")!.click())
+      const search = container.querySelector<HTMLInputElement>(".session-model-search")!
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          search,
+          exact.name,
+        )
+        search.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      const control = select()
+      expect([...control.options].map((o) => o.value)).toEqual([collision.selector, exact.selector])
+      expect(control.value).toBe(collision.selector)
+      act(() => control.focus())
+      choose(exact.selector)
+      expect(control.getAttribute("aria-disabled")).toBe("true")
+      expect(control.value).toBe(collision.selector)
+      choose(exact.selector)
+      expect(effortApi.setSessionModel).toHaveBeenCalledExactlyOnceWith(
+        from,
+        exact.provider,
+        exact.id,
+      )
+      await act(async () => reply.resolve(snap))
+      expect(select()).toBe(control)
+      expect(document.activeElement).toBe(control)
+      expect(control.value).toBe(exact.selector)
+      expect(thinking().disabled).toBe(false)
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+    it("serializes both controls and discards a late model receipt after a handoff", async () => {
+      const level = pending<effortApi.SessionEffortState>()
+      vi.mocked(effortApi.setSessionEffort).mockReturnValueOnce(level.promise)
+      const reply = pending<effortApi.SessionEffortState>()
+      vi.mocked(effortApi.setSessionModel).mockReturnValueOnce(reply.promise)
+      await draw()
+      choose("low", thinking())
+      expect(select().disabled).toBe(true)
+      choose(initial.selector)
+      expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+      await act(async () => level.resolve({ ...snap, configuredLevel: "low" }))
+      const old = select()
+      choose(initial.selector)
+      expect(thinking().disabled).toBe(true)
+      choose("high", thinking())
+      expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(snap, "low")
+      const sessionId = "new-session"
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({ ...snap, sessionId })
+      await draw({ ...current, sessionId })
+      expect(select().disabled).toBe(true)
+      await act(async () =>
+        reply.resolve({ ...snap, provider: initial.provider, modelId: initial.id }),
+      )
+      expect(select()).not.toBe(old)
+      expect(select().value).toBe(exact.selector)
+      choose(collision.selector, old)
+      expect(effortApi.setSessionModel).toHaveBeenCalledTimes(1)
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+    it.each(["error", "target", "runtime", "path", "session", "generation"] as const)(
+      "reports an unconfirmed model, not an effort failure, and reads back once (%s)",
+      async (mode) => {
+        const set = vi.mocked(effortApi.setSessionModel)
+        const reply = { ...snap, provider: initial.provider, modelId: initial.id }
+        if (mode === "target") reply.provider = "other"
+        if (mode === "runtime") reply.runtimeGeneration++
+        if (mode === "generation") reply.generation++
+        if (mode === "path") reply.sessionPath = "/changed.jsonl"
+        if (mode === "session") reply.sessionId = "changed"
+        if (mode === "error") set.mockRejectedValueOnce(new Error("unavailable"))
+        else set.mockResolvedValueOnce(reply)
+        await draw()
+        await act(async () => choose(initial.selector))
+        expect(select().disabled).toBe(true)
+        expect(select().value).toBe("")
+        choose(collision.selector)
+        await tick(0)
+        expect(select().value).toBe(exact.selector)
+        expect(select().title).toContain(t("en", "liveModelRejected"))
+        expect(hint()).not.toContain(t("en", "liveEffortRejected"))
+        expect(set).toHaveBeenCalledTimes(1)
+        expect(effortApi.getSessionEffortState).toHaveBeenCalledTimes(2)
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+    it("keeps reading a busy session and respects independent model permission", async () => {
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({ ...snap, canSetModel: false })
+      await draw()
+      expect(thinking().disabled).toBe(false)
+      expect(select().disabled).toBe(true)
+      expect(select().title).toContain(t("en", "liveModelBusy"))
+      choose(initial.selector)
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+        ...snap,
+        modelId: initial.id,
+        provider: initial.provider,
+      })
+      for (const patch of [
+        { toolApprovalPendingScope: 4 },
+        { selection: { ...current.selection!, phase: "temporary" as const } },
+        { currentModelRole: "fallback" },
+      ]) {
+        await draw({ ...current, ...patch })
+        await tick(2500)
+        expect(select().value).toBe(initial.selector)
+        expect(select().disabled).toBe(true)
+        expect(thinking().disabled).toBe(true)
+        choose(exact.selector)
+      }
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(null)
+      await draw()
+      await tick(2500)
+      expect(select().disabled).toBe(true)
+      expect(select().title).toContain(t("en", "liveModelUnavailable"))
+      choose(initial.selector)
+      expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+    it("has no background reads during inactive window, model switch or recovery", async () => {
       await draw()
       await act(async () => window.dispatchEvent(new Event("blur")))
       expect(thinking().disabled).toBe(true)
@@ -552,9 +698,6 @@ describe("running-session catalog identity", () => {
       await act(async () => window.dispatchEvent(new Event("focus")))
       expect(thinking().disabled).toBe(false)
       for (const patch of [
-        { toolApprovalPendingScope: 4 },
-        { selection: { phase: "temporary" as const } },
-        { currentModelRole: "fallback" },
         { switching: true },
         { primaryProviderPinPending: true },
         { activity: "error" as const },
@@ -576,7 +719,7 @@ describe("running-session catalog identity", () => {
       expect(effortApi.getSessionEffortState).toHaveBeenCalledTimes(2)
       expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
     })
-    it("does not apply effort to the previous model while an explicit model request is pending", async () => {
+    it("does not treat a stale launch request as a pending live switch", async () => {
       await draw({
         ...current,
         selection: {
@@ -585,16 +728,12 @@ describe("running-session catalog identity", () => {
           requested: { selector: "other/requested", thinkingLevel: null },
         },
       })
-      expect(thinking().disabled).toBe(true)
-      await act(async () => choose("high", thinking()))
-      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
-      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
-        ...snap,
-        provider: "other",
-        modelId: "requested",
-      })
-      await tick(2500)
+      expect(select().value).toBe(exact.selector)
+      expect(select().disabled).toBe(false)
       expect(thinking().disabled).toBe(false)
+      await act(async () => choose("high", thinking()))
+      expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(snap, "high")
+      expect(props.onSwitch).not.toHaveBeenCalled()
     })
     it("does not probe or invent capabilities for unbridged terminals", async () => {
       await draw({ ...current, effortBridge: undefined })
@@ -608,6 +747,8 @@ describe("running-session catalog identity", () => {
     it("rejects a stale click using the latest unpublished App selector guard", async () => {
       props.canSetEffortNow = vi.fn().mockReturnValue(false)
       await draw()
+      choose(initial.selector)
+      expect(effortApi.setSessionModel).not.toHaveBeenCalled()
       await act(async () => choose("high", thinking()))
       expect(props.canSetEffortNow).toHaveBeenCalledWith(current)
       expect(effortApi.setSessionEffort).not.toHaveBeenCalled()

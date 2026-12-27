@@ -20,12 +20,13 @@ export default function (pi) {
   let changing = true
   let transitionOrigin = null
   let pendingResume = null
-  let baseline = null
-  let lastSet = null
+  let owner = null
+  let unsubscribe = null
+  let modelCursor = null
+  let writing = false
   let frame = ""
   let lastRequest = 0
   let stopped = false
-  let compacting = false
 
   const active = (c) => c?.agent?.kind === "main" && c?.mode === "tui"
   function advance(c, inTransition) {
@@ -42,9 +43,7 @@ export default function (pi) {
     }
     changing = inTransition
     ctx = c
-    baseline = c.sessionManager.getLeafId() ?? null
-    lastSet = null
-    if (!inTransition) compacting = false
+    if (!inTransition) bindOwner()
   }
   function supported(m) {
     if (!m?.reasoning) return []
@@ -55,38 +54,40 @@ export default function (pi) {
     if (!m.thinking?.requiresEffort || m.thinking?.suppressWhenOff === true) result.unshift("off")
     return result
   }
-  function currentConfigured(model, effective) {
-    // Pre-activation/archive entries are NOT proof of current configuration.
-    // Read only selector metadata of at most 128 entries added since activation
-    // or the last explicit receipt. A model event is a barrier.
-    let entry = ctx.sessionManager.getLeafEntry()
-    for (let n = 0; n < 128; n++) {
-      if (lastSet && (entry?.id ?? null) === lastSet.cursor) {
-        return lastSet.provider === model.provider && lastSet.modelId === model.id && lastSet.level === effective
-          ? lastSet.level : null
-      }
-      if (!entry || entry.id === baseline || entry.type === "model_change") break
-      if (entry.type === "thinking_level_change") {
-        const configured = entry.configured
-        return configured === "auto" || (LEVELS.includes(configured) && configured === effective)
-          ? configured : null
-      }
-      if (!entry.parentId) break
-      entry = ctx.sessionManager.getEntry(entry.parentId)
-    }
-    return null
+  // Never follow the terminal's focused agent. Only the local session that
+  // owns this extension's manager may supply runtime guards or accept writes.
+  function mainSession() {
+    const session = pi.pi.AgentRegistry?.global().get(ctx.agent.id)?.session
+    return session && !session.isDisposed && session.sessionManager === ctx.sessionManager
+      ? session : null
   }
-  function recentlyFallback() {
-    // A runtime fallback marker can precede Desktop's file watcher. Never
-    // mutate a model positively recorded as fallback. No archive is used
-    // to prove capability or selection, only to conservatively refuse.
-    let entry = ctx.sessionManager.getLeafEntry()
-    for (let n = 0; entry && n < 128; n++) {
-      if (entry.type === "model_change") return entry.resolvedModelIsFallback === true || entry.role === "fallback"
-      if (entry.type === "retry_fallback_applied") return true
-      entry = entry.parentId ? ctx.sessionManager.getEntry(entry.parentId) : null
+  function bindOwner() {
+    unsubscribe?.()
+    owner = mainSession()
+    modelCursor = null
+    unsubscribe = owner?.subscribe((event) => {
+      if (event.type !== "model_changed") return
+      // OMP emits this synchronously BEFORE awaiting provider reconciliation,
+      // appending the model_change and arming retryFallbackPrimary(). During
+      // that gap even a fresh query for the incoming model must be read-only.
+      modelCursor = owner.sessionManager.getEntriesView().length
+    })
+  }
+  function modelSettled(session, model) {
+    if (modelCursor !== null) {
+      // Only new metadata in OMP's live view. A tab can be in the background
+      // for many turns between polls; never copy or search its archived history.
+      const entries = session.sessionManager.getEntriesView()
+      let latest
+      while (modelCursor < entries.length) {
+        const entry = entries[modelCursor++]
+        if (entry.type === "model_change") latest = entry
+      }
+      if (!latest || latest.resolvedModelIsFallback || latest.role === "fallback" ||
+          latest.model !== `${model.provider}/${model.id}`) return false
+      modelCursor = null
     }
-    return false
+    return !session.retryFallbackPrimary()
   }
   function beginResume(c) {
     if (!active(c)) return
@@ -95,12 +96,10 @@ export default function (pi) {
     ++generation
     changing = true
     ctx = c
-    baseline = c.sessionManager.getLeafId() ?? null
-    lastSet = null
     pendingResume = {
       id: c.sessionManager.getSessionId(),
       path: c.sessionManager.getSessionFile() ?? null,
-      cursor: baseline,
+      cursor: c.sessionManager.getLeafId() ?? null,
       different: !!transitionOrigin && (transitionOrigin.id !== c.sessionManager.getSessionId() || transitionOrigin.path !== (c.sessionManager.getSessionFile() ?? null)),
     }
   }
@@ -132,20 +131,24 @@ export default function (pi) {
           !activationAfter(pendingResume.cursor)) return null
       advance(ctx, false)
     }
-    // During a handoff, the old still-current session is an exact logical
-    // target at this instant. A staged/new identity is not eligible until
-    // the completion event; old pre-handoff request epochs never match.
+    // The outgoing caption can still be displayed during a handoff, but
+    // neither generation may write until the new session is established.
     if (changing && (!transitionOrigin || transitionOrigin.id !== sessionId || transitionOrigin.path !== sessionPath)) return null
     const m = ctx.models.current()
     if (!m || typeof m.provider !== "string" || typeof m.id !== "string") return null
     const supportedLevels = supported(m)
     const actual = pi.getThinkingLevel()
     const effectiveLevel = LEVELS.includes(actual) ? actual : null
-    // This synchronous session setting affects subsequent model calls. It
-    // neither interrupts a streaming request nor submits pending user input.
-    const canSet = supportedLevels.length > 0 && !compacting && !recentlyFallback() &&
-      typeof ctx.getPendingToolApprovals === "function" && ctx.getPendingToolApprovals().length === 0 &&
-      typeof ctx.getPendingPlanReview === "function" && !ctx.getPendingPlanReview()
+    if (!owner && !changing) bindOwner()
+    const session = owner && mainSession() === owner ? owner : null
+    const configured = session?.configuredThinkingLevel()
+    // Streaming and queued user messages are not transitions. Neither setter
+    // touches the composer, the approval dialog or the input queue.
+    const writable = !!session && !writing && !changing && !stopped && session.model === m &&
+      session.isCompacting === false && session.isBackgroundCompacting === false &&
+      session.isRetrying === false && session.isAborting === false && modelSettled(session, m) &&
+      ctx.getPendingToolApprovals?.()?.length === 0 && typeof ctx.getPendingPlanReview === "function" &&
+      !ctx.getPendingPlanReview()
     return {
       runtimeGeneration: generation,
       sessionId,
@@ -153,30 +156,61 @@ export default function (pi) {
       provider: m.provider,
       modelId: m.id,
       effectiveLevel,
-      configuredLevel: currentConfigured(m, effectiveLevel),
+      configuredLevel: configured === "auto" || configured === effectiveLevel ? configured : null,
       supportedLevels,
-      canSet,
+      canSet: writable && supportedLevels.length > 0,
+      canSetModel: writable && typeof session.applyAgentModelChange === "function",
     }
   }
-  function matches(s, target) {
+  function matches(s, target, provider = target?.provider, modelId = target?.modelId) {
     return target && s && s.runtimeGeneration === target.runtimeGeneration &&
       s.sessionId === target.sessionId && s.sessionPath === target.sessionPath &&
-      s.provider === target.provider && s.modelId === target.modelId
+      s.provider === provider && s.modelId === modelId
   }
   function respond(req, ok, state = null) {
-    if (!socket?.destroyed) {
+    if (socket && !socket.destroyed && !stopped) {
       const row = JSON.stringify({ id: req.id, ok, state }) + "\n"
       if (Buffer.byteLength(row) <= MAX_FRAME) socket.write(row)
       else socket.destroy()
     }
   }
   const liveDeadline = (req) => Number.isSafeInteger(req.deadline) &&
-    req.deadline >= Date.now() && req.deadline <= Date.now() + 1000
-  function request(raw) {
+    req.deadline >= Date.now() && req.deadline <= Date.now() + (req.op === "model" ? 15000 : 1000)
+  async function changeModel(req) {
+    const { nextProvider, nextModelId } = req.target
+    const selector = `${nextProvider}/${nextModelId}`
+    // Only literal, authenticated catalog entries. Never accept a role,
+    // wildcard, reasoning suffix or a fuzzy substitute for a missing ID.
+    let found = false
+    for (const candidate of ctx.models.list()) {
+      if (candidate.provider !== nextProvider || candidate.id !== nextModelId) continue
+      if (found) return null
+      found = true
+    }
+    if (!found) return null
+    const resolved = ctx.models.resolve(selector)
+    if (resolved?.provider !== nextProvider || resolved.id !== nextModelId) return null
+    const session = owner
+    const fresh = snapshot()
+    if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req)) return null
+    writing = true
+    let result
+    try {
+      // Unlike pi.setModel(), this session-only API rechecks OMP's own
+      // generation after asynchronous metadata discovery, before committing.
+      result = await session.applyAgentModelChange({ kind: "main", patterns: [selector] })
+    } finally {
+      writing = false
+    }
+    if (stopped || owner !== session || !liveDeadline(req) || result?.model !== selector) return null
+    const after = snapshot()
+    return after?.canSetModel && matches(after, req.target, nextProvider, nextModelId) ? after : null
+  }
+  async function request(raw) {
     let req
     try { req = JSON.parse(raw) } catch { socket.destroy(); return }
     if (!req || req.token !== token || !Number.isSafeInteger(req.id) || req.id <= lastRequest ||
-        !["get", "set"].includes(req.op)) {
+        !["get", "set", "model"].includes(req.op)) {
       socket.destroy()
       return
     }
@@ -186,25 +220,24 @@ export default function (pi) {
       const before = snapshot()
       if (req.op === "get") { respond(req, !!before, before); return }
       const target = req.target
-      if (!matches(before, target) || !before.canSet || !before.supportedLevels.includes(target.level) ||
-          !liveDeadline(req)) { respond(req, false); return }
+      if (!matches(before, target)) { respond(req, false); return }
+      if (req.op === "model") {
+        const after = before.canSetModel ? await changeModel(req) : null
+        respond(req, !!after, after)
+        return
+      }
+      if (!before.canSet || !before.supportedLevels.includes(target.level) || !liveDeadline(req)) {
+        respond(req, false)
+        return
+      }
       // The public ExtensionAPI's synchronous setter is session-only. Even a
       // request equal to the effective level matters if Auto was configured.
       // No await or terminal/editor access between validation and mutation.
       pi.setThinkingLevel(target.level)
       const after = snapshot()
-      if (!matches(after, target) || after.effectiveLevel !== target.level) {
-        lastSet = null
-        respond(req, false)
-        return
-      }
-      lastSet = {
-        provider: after.provider,
-        modelId: after.modelId,
-        level: target.level,
-        cursor: ctx.sessionManager.getLeafId() ?? null,
-      }
-      respond(req, true, { ...after, configuredLevel: target.level })
+      const confirmed = matches(after, target) && after.canSet && after.effectiveLevel === target.level &&
+        after.configuredLevel === target.level
+      respond(req, !!confirmed, confirmed ? after : null)
     } catch { respond(req, false) }
   }
   function connect() {
@@ -221,7 +254,7 @@ export default function (pi) {
         frame = rows.pop()
         // The host serializes requests; unsolicited multiple frames are invalid.
         if (rows.length > 1) { socket.destroy(); return }
-        if (rows.length === 1) request(rows[0])
+        if (rows.length === 1) void request(rows[0])
       })
     } catch { /* optional channel; never prevent the TUI from launching */ }
   }
@@ -240,19 +273,15 @@ export default function (pi) {
   for (const event of ["session_clear", "session_branch", "session_tree"]) {
     pi.on(event, (_event, c) => advance(c, false))
   }
-  // A new admitted turn also establishes that a cancelled handoff or
-  // interrupted manual compaction is no longer in progress.
+  // A new admitted turn also settles a handoff cancelled by another extension.
   pi.on("agent_start", (_event, c) => {
-    if (!active(c)) return
-    if (changing) advance(c, false)
-    compacting = false
+    if (active(c) && changing) advance(c, false)
   })
-  pi.on("session.compacting", (_event, c) => { if (active(c)) compacting = true })
-  pi.on("session_compact", (_event, c) => { if (active(c)) compacting = false })
   pi.on("session_shutdown", (_event, c) => {
     if (!active(c)) return
     advance(c, true)
     stopped = true
+    unsubscribe?.()
     socket?.destroy()
   })
 }
