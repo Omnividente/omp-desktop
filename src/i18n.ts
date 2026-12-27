@@ -4531,7 +4531,8 @@ export const UI_TEXT = {
     liveEffortUnavailable:
       "当前会话未连接。如支持，请在此终端中输入 /effort，或在方便时重新打开会话。",
     liveEffortBusy: "请等待会话就绪。",
-    liveEffortStillUnavailable: "若级别选择仍不可用，可在此会话的终端中使用 /effort（如果支持且可用）。",
+    liveEffortStillUnavailable:
+      "若级别选择仍不可用，可在此会话的终端中使用 /effort（如果支持且可用）。",
     liveClearEffortPending: "若支持且可使用 /effort，可在此会话的终端中调整推理级别。",
     liveClearPending:
       "OMP 尚未确认 /clear。如需在不重启的情况下切换模型，请在此会话的终端中使用 /switch。",
@@ -4541,7 +4542,8 @@ export const UI_TEXT = {
     liveModelSetting: "正在切换模型…",
     liveModelUnavailable: "当前会话未连接，暂时无法切换模型。",
     liveModelBusy: "请等待会话就绪后再切换模型。",
-    liveModelStillUnavailable: "若模型选择仍不可用，可在此会话的终端中使用 /switch（如果支持且可用）。",
+    liveModelStillUnavailable:
+      "若模型选择仍不可用，可在此会话的终端中使用 /switch（如果支持且可用）。",
     liveModelRejected: "OMP 未确认模型切换。",
     primaryProvider: "主提供商",
     pinPrimaryProvider: "等待主提供商且不使用备用，并重启会话",
