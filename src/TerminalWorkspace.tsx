@@ -20,7 +20,7 @@ import { differentResumeProfile, hasKnownResumeCatalogProfile } from "./ompResum
 import { TerminalView } from "./TerminalView"
 import { TerminalTabLabelDialog } from "./TerminalTabLabelDialog"
 import { TerminalTabPicker } from "./TerminalTabPicker"
-import type { TerminalOutputReader } from "./terminalOutputSearch"
+import type { TerminalOutputReader, TerminalOutputHit } from "./terminalOutputSearch"
 import type {
   OmpConfigSnapshot,
   PtyExitEvent,
@@ -275,6 +275,17 @@ export function TerminalWorkspace({
 
   const [tabPicker, setTabPicker] = useState<"focus" | "monitor" | null>(null)
   const tabPickerOpen = tabPicker !== null
+  const [pickedOutput, setPickedOutput] = useState<{
+    id: string
+    hit: TerminalOutputHit | null
+  } | null>(null)
+  useLayoutEffect(() => {
+    if (
+      pickedOutput &&
+      (pickedOutput.id !== activeTabId || tabPickerOpen || !tabsById.has(pickedOutput.id))
+    )
+      setPickedOutput(null)
+  }, [activeTabId, pickedOutput, tabPickerOpen, tabsById])
   const tabPickerTriggerRef = useRef<HTMLButtonElement>(null)
   const outputReaders = useRef(new Map<string, TerminalOutputReader>())
   const registerOutputReader = useCallback((id: string, reader: TerminalOutputReader | null) => {
@@ -927,6 +938,24 @@ export function TerminalWorkspace({
             )}
           </div>
           <div className="terminal-meta">
+            {pickedOutput && pickedOutput.id === activeTabId && (
+              <button
+                className="button secondary terminal-output-reveal"
+                type="button"
+                aria-disabled={!pickedOutput.hit}
+                onClick={() => {
+                  if (pickedOutput.hit && !pickedOutput.hit.reveal?.())
+                    setPickedOutput({ id: pickedOutput.id, hit: null })
+                }}
+              >
+                {pickedOutput.hit
+                  ? t(language, "terminalOutputReveal").replace(
+                      "{row}",
+                      String(pickedOutput.hit.row),
+                    )
+                  : t(language, "terminalTabPickerOutputChanged")}
+              </button>
+            )}
             {activeTab && (
               <SessionControls
                 canSetEffortNow={canSetEffortNow}
@@ -1116,7 +1145,8 @@ export function TerminalWorkspace({
           platform={runtime.platform}
           monitoring={tabPicker === "monitor"}
           onClose={() => setTabPicker(null)}
-          onSelect={(terminalId) => {
+          onSelect={(terminalId, hit) => {
+            setPickedOutput(tabPicker === "focus" && hit?.reveal ? { id: terminalId, hit } : null)
             setTabPicker(null)
             if (tabPicker === "focus") onFocusTerminal(terminalId)
             else if (activeTab && monitorCandidates.some((tab) => tab.id === terminalId))
@@ -1124,8 +1154,9 @@ export function TerminalWorkspace({
           }}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
           readTerminalOutput={(id, needle, locale) =>
-            outputReaders.current.get(id)?.(needle, locale) ?? "unavailable"
+            outputReaders.current.get(id)?.(needle, locale) ?? { status: "unavailable" }
           }
+          stripTabs={tabs}
           tabs={tabPicker === "monitor" ? monitorCandidates : tabs}
           tabsWithNewAnswers={tabsWithNewAnswers}
         />

@@ -173,10 +173,13 @@ export const UI_TEXT = {
     terminalTabPickerOutput: "Тексту в терминалах",
     terminalTabPickerOutputQuery: "Текст в терминале",
     terminalTabPickerOutputCheck: "Проверить вкладки",
+    terminalTabPickerOutputMore: "Искать дальше",
+    terminalOutputReveal: "Перейти к строке {row}",
+    terminalOutputLocation: "Вкладка №{tab} · Строка буфера {row}",
     terminalTabPickerOutputHelp:
-      "До {rows} последних строк текущего буфера на вкладку. Проверяет до {tabs} вкладок, подходящих под фильтры: текущую и последние в списке. Сохранённые диалоги не ищет.",
+      "За раз проверяет до {tabs} вкладок, до {rows} строк в каждой. «Искать дальше» проверяет остальные вкладки и более ранние строки, пока буфер не изменился. Сохранённые диалоги не ищет.",
     terminalTabPickerOutputStatus:
-      "Совпадения: {count}. Проверено вкладок: {checked}, недоступно: {unavailable}, вне лимита: {omitted}.",
+      "Совпадения: {count}. Проверено вкладок: {checked}, недоступно: {unavailable}, пока не проверено: {omitted}, есть более ранние строки: {older}.",
     terminalTabPickerOutputChanged: "Вывод или вкладки изменились. Проверьте ещё раз.",
     terminalTabPickerEmpty: "Подходящих открытых вкладок нет",
     terminalTabPickerResetFilters: "Сбросить фильтры",
@@ -1824,10 +1827,13 @@ export const UI_TEXT = {
     terminalTabPickerOutput: "Terminal text",
     terminalTabPickerOutputQuery: "Text in the terminal",
     terminalTabPickerOutputCheck: "Check tabs",
+    terminalTabPickerOutputMore: "Search further",
+    terminalOutputReveal: "Go to buffer row {row}",
+    terminalOutputLocation: "Tab #{tab} · Buffer row {row}",
     terminalTabPickerOutputHelp:
-      "Up to {rows} recent rows of the current buffer per tab. Checks up to {tabs} filtered tabs: the current tab and tabs near the end of the strip. Does not search saved conversations.",
+      "Each check reads up to {rows} display rows in up to {tabs} tabs. Search further checks the remaining tabs, then older rows in unchanged buffers. Saved conversations are not searched.",
     terminalTabPickerOutputStatus:
-      "Matches: {count}. Tabs checked: {checked}, unavailable: {unavailable}, beyond the limit: {omitted}.",
+      "Matches: {count}. Tabs checked: {checked}, unavailable: {unavailable}, not yet checked: {omitted}, with earlier rows: {older}.",
     terminalTabPickerOutputChanged: "The output or tabs have changed. Check again.",
     terminalTabPickerEmpty: "No matching open tabs",
     terminalTabPickerResetFilters: "Reset filters",
@@ -3504,10 +3510,13 @@ export const UI_TEXT = {
     terminalTabPickerOutput: "终端文本",
     terminalTabPickerOutputQuery: "终端中的文本",
     terminalTabPickerOutputCheck: "检查标签页",
+    terminalTabPickerOutputMore: "继续查找",
+    terminalOutputReveal: "跳转到缓冲区第 {row} 行",
+    terminalOutputLocation: "第 {tab} 个标签页 · 缓冲区第 {row} 行",
     terminalTabPickerOutputHelp:
-      "每个标签页最多搜索当前缓冲区的最近 {rows} 行。在筛选后的标签页中，检查当前及标签栏末尾共最多 {tabs} 个标签页，不搜索已保存的对话。",
+      "每次最多检查 {tabs} 个标签页，每个最多 {rows} 个显示行。选择“继续查找”检查其余标签页，再检查未变化缓冲区中的较早行。不搜索已保存的对话。",
     terminalTabPickerOutputStatus:
-      "匹配：{count}。已检查标签页：{checked}，不可用：{unavailable}，超出上限：{omitted}。",
+      "匹配：{count}。已检查标签页：{checked}，不可用：{unavailable}，尚未检查：{omitted}，含较早行：{older}。",
     terminalTabPickerOutputChanged: "输出或标签页已更改。请重新检查。",
     terminalTabPickerEmpty: "没有匹配的已打开标签页",
     terminalTabPickerResetFilters: "重置筛选条件",

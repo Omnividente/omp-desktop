@@ -44,7 +44,11 @@ import { t, type Lang } from "./i18n"
 import { CONTENT_URL_PATTERN, isContentLink, isFileContentLink } from "./contentLinks"
 import { terminalShortcutInput } from "./terminalShortcuts"
 import { WEBGL_SIMPLE_COLOR_ATTRIBUTE } from "./terminalWebglCells"
-import { findTerminalOutputRow, type TerminalOutputReader } from "./terminalOutputSearch"
+import {
+  findTerminalOutputRow,
+  renderedOutputMatcher,
+  type TerminalOutputReader,
+} from "./terminalOutputSearch"
 
 // The xterm addon adds its own global flag when scanning wrapped lines.
 const TERMINAL_URL_PATTERN = new RegExp(CONTENT_URL_PATTERN.source, "i")
@@ -179,6 +183,21 @@ export function TerminalView({
   const onReadyRef = useRef(onReady)
   const inputBlockedRef = useRef(terminalInputBlocked(tab))
   const sessionPathRef = useRef(tab.sessionPath)
+  const outputOwner = useRef(0)
+  useLayoutEffect(() => {
+    outputOwner.current++
+  }, [
+    tab.id,
+    tab.processId,
+    tab.sessionPath,
+    tab.sessionId,
+    tab.selection?.scope,
+    tab.cwd,
+    tab.savedSessionIdentity?.id,
+    tab.savedSessionIdentity?.createdAt,
+    tab.savedSessionIdentity?.cwd,
+    tab.savedSessionIdentity?.filePath,
+  ])
 
   activeRef.current = active
   monitoringRef.current = monitoring
@@ -426,7 +445,9 @@ export function TerminalView({
         clearSearchSelection()
       },
     }
+    let outputRevision = 0
     const bufferSubscription = terminal.buffer.onBufferChange(() => {
+      outputRevision++
       // The addon caches translated rows across commands; display rows can
       // change without a line feed, move or resize (notably alternate screen).
       searchSelection = undefined
@@ -436,7 +457,10 @@ export function TerminalView({
       if (findOpenRef.current) setFindStatus(null)
     })
     const parsedFindSubscription = terminal.onWriteParsed(invalidateFind)
-    const resizeFindSubscription = terminal.onResize(invalidateFind)
+    const resizeFindSubscription = terminal.onResize(() => {
+      outputRevision++
+      invalidateFind()
+    })
 
     let pointerDownCell: TerminalCell | null = null
     const clearArmedSelection = () => {
@@ -1020,6 +1044,7 @@ export function TerminalView({
     }
     const invalidateBlockCopy = () => invalidateVisibleCopy.current?.()
     const writeOutput = (output: string | Uint8Array, onParsed?: () => void) => {
+      outputRevision++
       invalidateBlockCopy()
       trace.record(
         "writes",
@@ -1055,11 +1080,46 @@ export function TerminalView({
     let outputReady = false
     visibleCopySettled.current = () =>
       !disposed && outputReady && pendingWrites === 0 && !outputBatcher.hasBufferedOutput()
-    registerOutputReader?.(tab.id, (needle, locale) =>
-      !disposed && outputReady && pendingWrites === 0 && !outputBatcher.hasBufferedOutput()
-        ? findTerminalOutputRow(terminal.buffer.active, terminal.cols, needle, locale)
-        : "unavailable",
-    )
+    registerOutputReader?.(tab.id, (needle, locale) => {
+      const settled = () =>
+        !disposed && outputReady && pendingWrites === 0 && !outputBatcher.hasBufferedOutput()
+      if (!settled()) return { status: "unavailable" }
+      const buffer = terminal.buffer.active
+      const cols = terminal.cols
+      const length = buffer.length
+      const revision = outputRevision
+      const owner = outputOwner.current
+      const current = () =>
+        settled() &&
+        owner === outputOwner.current &&
+        revision === outputRevision &&
+        terminal.cols === cols &&
+        terminal.buffer.active === buffer &&
+        buffer.length === length
+      return findTerminalOutputRow(
+        buffer,
+        cols,
+        needle,
+        current,
+        () => renderedOutputMatcher(terminal, cols, needle, locale),
+        buffer.type === "normal"
+          ? (index) => {
+              if (
+                !activeRef.current ||
+                monitoringRef.current ||
+                document.hidden ||
+                document.querySelector('[aria-modal="true"]') !== null ||
+                !container.getClientRects().length
+              )
+                return false
+              markUserScroll()
+              trace.record("jumps", followingOutput)
+              scrollImmediately(terminal, index)
+              return true
+            }
+          : undefined,
+      )
+    })
     let exitHandled = false
     let deferredExit: PtyExitEvent | null = null
 
@@ -1072,6 +1132,8 @@ export function TerminalView({
     }
     const handleOutputEvent = (event: PtyOutputEvent) => {
       const decision = applyTerminalOutputEvent(event)
+      // A stream discontinuity can be reported even without display bytes.
+      if (decision.generationChanged || decision.gap) outputRevision++
       if (decision.generationChanged) {
         position.cancelRecovery()
         loseOutputMark()
