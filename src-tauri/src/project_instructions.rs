@@ -523,25 +523,75 @@ mod tests {
     use super::*;
     use std::fs;
 
-    struct DirectoryFixture(std::path::PathBuf);
+    struct DirectoryFixture(tempfile::TempDir);
     impl DirectoryFixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "omp-instructions-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(
+                tempfile::Builder::new()
+                    .prefix("omp-instructions-")
+                    .tempdir()
+                    .unwrap(),
+            )
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
     }
-    impl Drop for DirectoryFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+
+    #[test]
+    fn concurrent_directory_fixtures_own_distinct_paths_and_cleanup() {
+        const WORKERS: usize = 8;
+        const PER_WORKER: usize = 8;
+        let sibling = DirectoryFixture::new();
+        let sibling_file = sibling.path().join("owner");
+        fs::write(&sibling_file, b"keep sibling").unwrap();
+
+        let allocations = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            let mut starts = Vec::new();
+            for worker in 0..WORKERS {
+                let (start, ready) = std::sync::mpsc::channel();
+                starts.push(start);
+                workers.push(scope.spawn(move || {
+                    // A spawn unwind drops the senders and releases waiting workers.
+                    if ready.recv().is_err() {
+                        return Vec::new();
+                    }
+                    let mut fixtures = Vec::new();
+                    for index in 0..PER_WORKER {
+                        let fixture = DirectoryFixture::new();
+                        let marker = format!("{worker}-{index}");
+                        fs::write(fixture.path().join("owner"), marker.as_bytes()).unwrap();
+                        fixtures.push((fixture, marker));
+                    }
+                    fixtures
+                }));
+            }
+            for start in starts {
+                start.send(()).unwrap();
+            }
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+
+        let mut paths = std::collections::HashSet::new();
+        for (fixture, marker) in &allocations {
+            assert!(paths.insert(fixture.path().canonicalize().unwrap()));
+            assert_eq!(
+                fs::read_to_string(fixture.path().join("owner")).unwrap(),
+                marker.as_str()
+            );
         }
+        assert_eq!(paths.len(), WORKERS * PER_WORKER);
+        drop(allocations);
+
+        for path in paths {
+            assert!(!path.try_exists().unwrap(), "fixture leaked: {path:?}");
+        }
+        assert_eq!(fs::read(&sibling_file).unwrap(), b"keep sibling");
     }
 
     #[test]
@@ -640,9 +690,9 @@ mod tests {
     #[test]
     fn project_declaration_returns_two_independent_literal_fields_only() {
         let root = DirectoryFixture::new();
-        let config_dir = root.0.join(".omp");
+        let config_dir = root.path().join(".omp");
         fs::create_dir(&config_dir).unwrap();
-        let root_path = root.0.canonicalize().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
         let config = config_dir.join("config.yml");
         // Project's native config does not fall back to .yaml, a parent's config or history.
         fs::write(config_dir.join("config.yaml"), "defaultThinkingLevel: max").unwrap();
@@ -747,11 +797,11 @@ mod tests {
             assert!(parse_launch_declaration(text).is_err(), "{text}");
         }
         let root = DirectoryFixture::new();
-        fs::create_dir(root.0.join(".omp")).unwrap();
-        let config = root.0.join(".omp/config.yml");
+        fs::create_dir(root.path().join(".omp")).unwrap();
+        let config = root.path().join(".omp/config.yml");
         for content in [vec![b'a'; MAX_BYTES + 1], vec![0xff]] {
             fs::write(&config, content).unwrap();
-            assert!(read_project_launch_declaration(&root.0.canonicalize().unwrap()).is_err());
+            assert!(read_project_launch_declaration(&root.path().canonicalize().unwrap()).is_err());
         }
     }
 
@@ -761,8 +811,8 @@ mod tests {
         use std::os::unix::fs::symlink;
         let root = DirectoryFixture::new();
         let other = DirectoryFixture::new();
-        let root_path = root.0.canonicalize().unwrap();
-        let other_path = other.0.canonicalize().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        let other_path = other.path().canonicalize().unwrap();
         let cfg = root_path.join(".omp");
         fs::create_dir(&cfg).unwrap();
         let source = other_path.join("synthetic.yml");
@@ -782,13 +832,13 @@ mod tests {
     #[test]
     fn only_fixed_local_files_and_bounded_utf8_are_previewed() {
         let root = DirectoryFixture::new();
-        fs::create_dir(root.0.join(".omp")).unwrap();
+        fs::create_dir(root.path().join(".omp")).unwrap();
         let instructions = "## Правила\n@outside.md\n<script>plain text</script>";
-        fs::write(root.0.join("AGENTS.md"), instructions).unwrap();
-        fs::write(root.0.join("outside.md"), b"must not follow the import").unwrap();
-        fs::write(root.0.join(".omp/AGENTS.md"), vec![b'a'; MAX_BYTES + 1]).unwrap();
-        fs::write(root.0.join(".omp/RULES.md"), [0xff]).unwrap();
-        let files = read_project_instructions(&root.0.canonicalize().unwrap()).unwrap();
+        fs::write(root.path().join("AGENTS.md"), instructions).unwrap();
+        fs::write(root.path().join("outside.md"), b"must not follow the import").unwrap();
+        fs::write(root.path().join(".omp/AGENTS.md"), vec![b'a'; MAX_BYTES + 1]).unwrap();
+        fs::write(root.path().join(".omp/RULES.md"), [0xff]).unwrap();
+        let files = read_project_instructions(&root.path().canonicalize().unwrap()).unwrap();
         assert_eq!(files[0].name, "AGENTS.md");
         assert_eq!(files[0].preview, Preview::Ready(instructions.to_owned()));
         assert_eq!(files[1].preview, Preview::Missing);
@@ -800,10 +850,10 @@ mod tests {
     fn refusing_a_linked_file_does_not_hide_the_other_previews() {
         let root = DirectoryFixture::new();
         let outside = DirectoryFixture::new();
-        fs::write(outside.0.join("other.md"), b"outside").unwrap();
-        fs::hard_link(outside.0.join("other.md"), root.0.join("AGENTS.md")).unwrap();
-        fs::write(root.0.join("CLAUDE.md"), b"inside").unwrap();
-        let files = read_project_instructions(&root.0.canonicalize().unwrap()).unwrap();
+        fs::write(outside.path().join("other.md"), b"outside").unwrap();
+        fs::hard_link(outside.path().join("other.md"), root.path().join("AGENTS.md")).unwrap();
+        fs::write(root.path().join("CLAUDE.md"), b"inside").unwrap();
+        let files = read_project_instructions(&root.path().canonicalize().unwrap()).unwrap();
         assert_eq!(files[0].preview, Preview::Unavailable);
         assert_eq!(files[1].preview, Preview::Ready("inside".to_owned()));
     }
@@ -814,11 +864,11 @@ mod tests {
         use std::os::unix::fs::symlink;
         let root = DirectoryFixture::new();
         let outside = DirectoryFixture::new();
-        fs::write(outside.0.join("AGENTS.md"), b"outside").unwrap();
-        symlink(outside.0.join("AGENTS.md"), root.0.join("AGENTS.md")).unwrap();
-        symlink(&outside.0, root.0.join(".omp")).unwrap();
-        fs::create_dir(root.0.join("CLAUDE.md")).unwrap();
-        let files = read_project_instructions(&root.0.canonicalize().unwrap()).unwrap();
+        fs::write(outside.path().join("AGENTS.md"), b"outside").unwrap();
+        symlink(outside.path().join("AGENTS.md"), root.path().join("AGENTS.md")).unwrap();
+        symlink(outside.path(), root.path().join(".omp")).unwrap();
+        fs::create_dir(root.path().join("CLAUDE.md")).unwrap();
+        let files = read_project_instructions(&root.path().canonicalize().unwrap()).unwrap();
         for file in files {
             assert_eq!(file.preview, Preview::Unavailable);
         }
