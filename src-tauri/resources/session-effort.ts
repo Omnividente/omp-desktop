@@ -352,39 +352,30 @@ export default function (pi) {
   }
   pi.on("input", async (event, c) => {
     if (!active(c) || event.source !== "interactive" || c.sessionManager !== ctx?.sessionManager) return
-    const bare = /^clear$/i.test(event.text) && !event.images?.length && owner?.settings?.rawValue?.(bareCommands) === true
-    // In 19.8.14 only session_clear proves a dispatched reset finished.
-    // Neither another input nor compaction ending proves cancellation: the
-    // original command can still be waiting to enter resetSessionContext.
-    if (!bare && !/^\/clear:?\s*$/.test(event.text)) {
-      if (pendingClear) pendingClear.confirm = null
-      return
+    // OMP 19.8.14 trims input before this hook. With bare commands enabled,
+    // " clear" (message) and "clear" (possible reset) are indistinguishable.
+    // Consume neither as a reset nor as a prompt. Never arm a speculative gate.
+    if (/^clear$/i.test(event.text) && !event.images?.length && owner?.settings?.rawValue?.(bareCommands) === true) {
+      return refuseClear(c, '"clear" was not sent. Use /clear to reset the context, or rephrase the message.')
     }
+    if (!/^\/clear:?\s*$/.test(event.text)) return
     // OMP waits for compaction cancellation BEFORE entering a native reset.
     // Do not queue a reset in that gap, or replace a gate still owned by one.
     const session = mainSession()
     const blocked = clearBlocked(session)
     if (blocked) return refuseClear(c, blocked)
     if (pendingClear) {
-      // With bare commands enabled OMP asks for a second Enter in a
-      // non-empty conversation. Confirm the same gate, never open a new one.
-      if (bare && pendingClear.confirm === event.text && !committing) {
-        pendingClear.confirm = null
-        return
-      }
       return refuseClear(c, "A previous /clear is unconfirmed. Use /switch or /effort in the terminal. If cancelled, restart the OMP process to restore the controls.")
     }
     const epoch = ++generation
-    // The first streamed turn can precede the first message in the transcript.
-    const confirm = bare && (session.isStreaming || session.messages?.length)
-    const gate = { confirm: confirm ? event.text : null }
-    pendingClear = gate
+    // Only session_clear or our own pre-dispatch veto may release this epoch.
+    pendingClear = epoch
     if (!committing) return
     const id = c.sessionManager.getSessionId()
     const complete = await waitForCommit()
     const reason = clearBlocked(mainSession())
     if (complete && generation === epoch && c.sessionManager.getSessionId() === id && !reason) return
-    if (pendingClear === gate) pendingClear = null
+    if (pendingClear === epoch) pendingClear = null
     return refuseClear(c, reason ?? "Context not cleared. Check the active session and retry /clear after the model switch.")
   })
   for (const event of ["session_before_switch", "session_before_branch", "session_before_tree"]) {

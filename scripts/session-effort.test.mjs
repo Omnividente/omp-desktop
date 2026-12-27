@@ -240,7 +240,7 @@ async function pendingSelection(channel) {
   return { response, reconcile, input }
 }
 
-test.each(['/clear', '/clear:', 'clear'])('%s keeps delayed writes before the in-place reset', async text => {
+test.each(['/clear', '/clear:'])('%s keeps delayed writes before the in-place reset', async text => {
   const channel = await openChannel()
   const { session, context, hooks, send } = channel
   session.settings.rawValue = setting => setting.segments.join('.') === 'input.bareSlashCommands'
@@ -367,20 +367,40 @@ test('a second /clear cannot replace the first gate or run after its session_cle
   expect(session.level).toBe('medium')
 })
 
-test.each([false, true])('bare clear allows one confirmation (first streaming turn: %s)', async streaming => {
+test.each([
+  [' clear', false], // message with a leading space
+  ['clear', false], // before the first stream or transcript entry
+  ['CLEAR', true],  // first stream, still no transcript entry
+])('ambiguous %j is not sent or mistaken for a pending reset (streaming: %s)', async (raw, streaming) => {
   const { hooks, context, session, send } = await openChannel()
   context.ui = { notify: vi.fn() }
   session.isStreaming = streaming
-  session.messages = streaming ? [] : [{ role: 'user' }]
+  session.messages = []
   session.settings.rawValue = setting => setting.segments.join('.') === 'input.bareSlashCommands'
-  const enter = () => hooks.get('input')({ source: 'interactive', text: 'clear' }, context)
-  expect(await enter()).toBeUndefined()
-  const before = (await send()).state
-  expect(await enter()).toBeUndefined()
-  expect(await enter()).toEqual({ handled: true })
-  expect((await send()).state).toMatchObject({ runtimeGeneration: before.runtimeGeneration, canSet: false, canSetModel: false })
+  const input = hooks.get('input')
+  // Match the TUI contract: the original string is not exposed to extensions.
+  const event = { source: 'interactive', text: raw.trim() }
+  expect(await input(event, context)).toEqual({ handled: true })
+  expect(await input(event, context)).toEqual({ handled: true })
+  expect(context.ui.notify).toHaveBeenCalledWith(expect.stringMatching(/not sent.*\/clear/i), 'warning')
+  expect((await send()).state).toMatchObject({ clearPending: false, canSet: true, canSetModel: true })
+  expect((await send('model', change)).ok).toBe(true)
+  expect(session.model).toBe(b)
+})
+
+test('bare command restriction preserves unambiguous messages and never releases an explicit reset', async () => {
+  const { hooks, context, session, send } = await openChannel()
+  context.ui = { notify: vi.fn() }
+  const input = (text, images) => hooks.get('input')({ source: 'interactive', text, images }, context)
+  expect(await input('clear')).toBeUndefined()
+  session.settings.rawValue = setting => setting.segments.join('.') === 'input.bareSlashCommands'
+  expect(await input('clear', [{ type: 'image' }])).toBeUndefined()
+  expect(await input('clear the draft')).toBeUndefined()
+  expect(await input('/clear')).toBeUndefined()
+  expect(await input('clear')).toEqual({ handled: true })
+  expect((await send()).state).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
   hooks.get('session_clear')({}, context)
-  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+  expect((await send()).state).toMatchObject({ clearPending: false, canSet: true, canSetModel: true })
 })
 
 test('compaction after /clear admission and later input cannot admit a write before reset', async () => {
