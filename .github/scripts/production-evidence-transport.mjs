@@ -451,7 +451,7 @@ export function createProductionEvidenceTransport({
 const resultHosts = (accounts) =>
   Object.freeze(accounts.map((id) => `productionresultssa${id}.blob.core.windows.net`))
 export const productionDeliveryHosts = Object.freeze({
-  step: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 15, 18, 19, 30, 31, 32]),
+  step: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13, 15, 18, 19, 30, 31, 32]),
   archive: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 18, 19, 30, 31, 32]),
   manifest: Object.freeze(["release-assets.githubusercontent.com"]),
 })
