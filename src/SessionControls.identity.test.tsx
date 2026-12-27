@@ -359,6 +359,195 @@ describe("running-session catalog identity", () => {
         expect(props.onSwitch).not.toHaveBeenCalled()
       },
     )
+    it.each(["model", "effort"] as const)(
+      "keeps keyboard focus on a new ready same-owner runtime selector without replay (%s)",
+      async (kind) => {
+        await draw()
+        const control = () => (kind === "model" ? select() : thinking())
+        const old = control()
+        await act(async () => old.focus())
+        expect(document.activeElement).toBe(old)
+
+        const fresh = { ...snap, runtimeGeneration: snap.runtimeGeneration + 2 }
+        vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(fresh)
+        const focus = vi.spyOn(HTMLElement.prototype, "focus")
+        await tick(2500)
+        expect(control()).not.toBe(old)
+        expect(old.isConnected).toBe(false)
+        expect(document.activeElement).toBe(control())
+        expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+        expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+
+        // Old native popup events must never be rebound to the new generation.
+        await act(async () => choose(kind === "model" ? initial.selector : "low", old))
+        expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+        const key = new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })
+        act(() => control().dispatchEvent(key))
+        expect(key.defaultPrevented).toBe(false)
+        if (kind === "model") {
+          await act(async () => choose(initial.selector, control()))
+          expect(effortApi.setSessionModel).toHaveBeenCalledExactlyOnceWith(
+            fresh,
+            initial.provider,
+            initial.id,
+          )
+          expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+        } else {
+          vi.mocked(effortApi.setSessionEffort).mockResolvedValueOnce({
+            ...fresh,
+            configuredLevel: "low",
+            effectiveLevel: "low",
+          })
+          await act(async () => choose("low", control()))
+          expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(fresh, "low")
+          expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        }
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(["model", "effort"] as const)(
+      "does not reclaim focus after a deliberate transfer or unverified remount (%s)",
+      async (kind) => {
+        const control = () => (kind === "model" ? select() : thinking())
+        const away = document.createElement("textarea")
+        away.className = "xterm-helper-textarea"
+        const read = vi.mocked(effortApi.getSessionEffortState)
+        let state = snap
+        await draw()
+        container.append(away)
+
+        // An actual terminal/other element owns focus; refresh must not steal it.
+        await act(async () => control().focus())
+        await act(async () => away.focus())
+        expect(away.isConnected).toBe(true)
+        expect(document.activeElement).toBe(away)
+        const moved = control()
+        state = { ...state, runtimeGeneration: state.runtimeGeneration + 2 }
+        read.mockResolvedValue(state)
+        await tick(2500)
+        expect(control()).not.toBe(moved)
+        expect(document.activeElement).toBe(away)
+
+        // Focus deliberately cleared, while the document remains focused.
+        const blurred = control()
+        await act(async () => blurred.focus())
+        await act(async () => blurred.blur())
+        state = { ...state, runtimeGeneration: state.runtimeGeneration + 2 }
+        read.mockResolvedValue(state)
+        await tick(2500)
+        expect(control()).not.toBe(blurred)
+        expect(document.activeElement).toBe(document.body)
+
+        // A transfer gesture may precede the browser's focus update. Do not
+        // reclaim even if the old control is still active at ref detachment.
+        for (const gesture of ["Tab", "outside pointer"] as const) {
+          const leaving = control()
+          await act(async () => leaving.focus())
+          act(() => {
+            if (gesture === "Tab")
+              leaving.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }))
+            else away.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }))
+          })
+          expect(document.activeElement).toBe(leaving)
+          state = { ...state, runtimeGeneration: state.runtimeGeneration + 2 }
+          read.mockResolvedValue(state)
+          await tick(2500)
+          expect(control()).not.toBe(leaving)
+          expect(document.activeElement).not.toBe(control())
+        }
+
+        // Same-generation external model change keeps stale menu invalidation,
+        // but is not a same-owner runtime refresh and must not reclaim focus.
+        const ordinary = control()
+        await act(async () => ordinary.focus())
+        state = { ...state, provider: initial.provider, modelId: initial.id }
+        read.mockResolvedValue(state)
+        await tick(2500)
+        expect(control()).not.toBe(ordinary)
+        expect(document.activeElement).not.toBe(control())
+
+        // A newer runtime generation alone is not sufficient when the
+        // live model differs; nor can an older generation recover focus.
+        for (const change of [
+          {
+            runtimeGeneration: state.runtimeGeneration + 2,
+            provider: exact.provider,
+            modelId: exact.id,
+          },
+          {
+            runtimeGeneration: state.runtimeGeneration - 1,
+            provider: exact.provider,
+            modelId: exact.id,
+          },
+        ]) {
+          const stale = control()
+          await act(async () => stale.focus())
+          state = { ...state, ...change }
+          read.mockResolvedValue(state)
+          await tick(2500)
+          expect(control()).not.toBe(stale)
+          expect(document.activeElement).not.toBe(control())
+        }
+
+        // A newly disabled control cannot accept recovered keyboard focus.
+        const denied = control()
+        await act(async () => denied.focus())
+        state = {
+          ...state,
+          runtimeGeneration: state.runtimeGeneration + 2,
+          canSet: false,
+          canSetModel: false,
+        }
+        read.mockResolvedValue(state)
+        await tick(2500)
+        expect(control()).not.toBe(denied)
+        expect(control().disabled).toBe(true)
+        expect(document.activeElement).not.toBe(control())
+
+        // A different tab/process/scope is never a continuation of this focus.
+        state = { ...state, canSet: true, canSetModel: true }
+        read.mockResolvedValue(state)
+        await tick(2500)
+        await act(async () => control().focus())
+        const other = { ...current, id: "other-tab", processId: 8, toolApprovalScope: 5 }
+        read.mockResolvedValue({ ...state, terminalId: other.id, scope: 5 })
+        await draw(other)
+        expect(document.activeElement).not.toBe(control())
+        expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(["model", "effort"] as const)(
+      "does not recover a focused selector through a real document blur (%s)",
+      async (kind) => {
+        await draw()
+        const control = () => (kind === "model" ? select() : thinking())
+        const old = control()
+        await act(async () => old.focus())
+        const focus = vi.spyOn(HTMLElement.prototype, "focus")
+        vi.mocked(document.hasFocus).mockReturnValue(false)
+        await act(async () => window.dispatchEvent(new Event("blur")))
+        expect(document.hasFocus()).toBe(false)
+        vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+          ...snap,
+          runtimeGeneration: snap.runtimeGeneration + 2,
+        })
+        vi.mocked(document.hasFocus).mockReturnValue(true)
+        await act(async () => window.dispatchEvent(new Event("focus")))
+        expect(control()).not.toBe(old)
+        expect(document.activeElement).not.toBe(control())
+        expect(focus).not.toHaveBeenCalled()
+        expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+
     it("never applies a delayed pre-write read or wrong-lifecycle write receipt", async () => {
       await draw()
       const prior = pending<effortApi.SessionEffortState | null>()

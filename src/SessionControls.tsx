@@ -4,6 +4,7 @@ import {
   type ChangeEvent,
   type MouseEvent,
   type SelectHTMLAttributes,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -17,6 +18,7 @@ import { sessionControlSelection } from "./sessionModelSelection"
 import { isWaitingForToolApproval } from "./runtimeEvents"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { OmpConfigSnapshot, TerminalTab } from "./types"
+import type { SessionEffortState } from "./api"
 
 interface SessionControlsProps {
   tab: TerminalTab
@@ -32,6 +34,142 @@ interface SessionControlsProps {
   onSendSwitchRecovery: (tabId: string) => void
   onSwitch: (tabId: string, model: string, thinking: string | null) => void
   onTogglePrimaryProviderPin: (tabId: string, pinned: boolean) => void
+}
+
+type RuntimeSelect = "model" | "effort"
+type FocusOwner = { identity: string; runtimeGeneration: number }
+
+// Keep the native select replacement (and its stale-menu fence), but do not
+// abandon keyboard focus when a confirmed reload refreshes the same owner.
+function useRuntimeSelectFocus(
+  processId: number | null,
+  state: SessionEffortState | null,
+  ready: boolean,
+) {
+  const nodes = useRef<Record<RuntimeSelect, HTMLSelectElement | null>>({
+    model: null,
+    effort: null,
+  })
+  const committed = useRef<FocusOwner | null>(null)
+  const lost = useRef<{ kind: RuntimeSelect; node: HTMLSelectElement; owner: FocusOwner } | null>(
+    null,
+  )
+  const leaving = useRef<HTMLSelectElement | null>(null)
+
+  // A stable callback ref detaches before the keyed DOM node is removed.
+  // Read the previous committed owner, never a speculative render's state.
+  const attach = useCallback((kind: RuntimeSelect, node: HTMLSelectElement | null) => {
+    const old = nodes.current[kind]
+    if (!node && old) {
+      const doc = old.ownerDocument
+      if (
+        committed.current &&
+        old.isConnected &&
+        doc.hasFocus() &&
+        !doc.hidden &&
+        doc.activeElement === old &&
+        leaving.current !== old
+      )
+        lost.current = { kind, node: old, owner: committed.current }
+      if (leaving.current === old) leaving.current = null
+    }
+    nodes.current[kind] = node
+  }, [])
+  const model = useCallback((node: HTMLSelectElement | null) => attach("model", node), [attach])
+  const effort = useCallback((node: HTMLSelectElement | null) => attach("effort", node), [attach])
+
+  useLayoutEffect(() => {
+    // A transfer can start before the browser updates activeElement.
+    const activeSelect = () => {
+      const active = document.activeElement
+      return active === nodes.current.model
+        ? nodes.current.model
+        : active === nodes.current.effort
+          ? nodes.current.effort
+          : null
+    }
+    const pointer = (event: Event) => {
+      const active = activeSelect()
+      if (active)
+        leaving.current =
+          event.target instanceof Node && active.contains(event.target) ? null : active
+    }
+    const key = (event: KeyboardEvent) => {
+      const active = activeSelect()
+      if (active && event.target === active) {
+        if (event.key === "Tab") leaving.current = active
+        else if (event.isTrusted && !event.repeat) leaving.current = null
+      }
+    }
+    const focused = (event: FocusEvent) => {
+      if (event.target === nodes.current.model || event.target === nodes.current.effort)
+        leaving.current = null
+    }
+    document.addEventListener("pointerdown", pointer, true)
+    document.addEventListener("keydown", key, true)
+    document.addEventListener("focusin", focused, true)
+    return () => {
+      document.removeEventListener("pointerdown", pointer, true)
+      document.removeEventListener("keydown", key, true)
+      document.removeEventListener("focusin", focused, true)
+      lost.current = null
+      leaving.current = null
+      committed.current = null
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const previous = lost.current
+    lost.current = null
+    const owner =
+      processId && state
+        ? {
+            identity: JSON.stringify([
+              processId,
+              state.terminalId,
+              state.scope,
+              state.generation,
+              state.sessionId,
+              state.sessionPath,
+              state.boundSessionPath,
+              state.provider,
+              state.modelId,
+            ]),
+            runtimeGeneration: state.runtimeGeneration,
+          }
+        : null
+    committed.current = owner
+    if (
+      !previous ||
+      !owner ||
+      !state ||
+      !ready ||
+      owner.identity !== previous.owner.identity ||
+      owner.runtimeGeneration <= previous.owner.runtimeGeneration ||
+      previous.node.isConnected ||
+      !(previous.kind === "model" ? state.canSetModel : state.canSet)
+    )
+      return
+
+    const next = nodes.current[previous.kind]
+    if (
+      !next ||
+      !next.isConnected ||
+      next.disabled ||
+      next.getAttribute("aria-disabled") === "true"
+    )
+      return
+    const doc = next.ownerDocument
+    if (
+      doc === previous.node.ownerDocument &&
+      doc.hasFocus() &&
+      !doc.hidden &&
+      (doc.activeElement === doc.body || doc.activeElement === doc.documentElement)
+    )
+      next.focus({ preventScroll: true })
+  })
+
+  return { model, effort }
 }
 
 export function SessionControls({
@@ -128,6 +266,13 @@ export function SessionControls({
   const settingModel = effort.view?.status === "settingModel"
   const writing = settingEffort || settingModel
   const refreshingEffort = effort.view?.status === "refreshing"
+  const runtimeFocus = useRuntimeSelectFocus(
+    tab.processId,
+    bridge && (effort.view?.status === "ready" || effort.view?.status === "refreshing")
+      ? effort.view.state
+      : null,
+    effort.view?.status === "ready",
+  )
   const liveModel = live && `${live.provider}/${live.modelId}`
   const liveHintId = useId()
   const modelHintId = useId()
@@ -626,6 +771,7 @@ export function SessionControls({
           <div className="session-model-choice">
             <select
               key={bridge ? (effort.view?.modelKey ?? "unbound") : "journal"}
+              ref={bridge ? runtimeFocus.model : undefined}
               {...(bridge ? nativeEvents("model") : undefined)}
               aria-describedby={
                 [
@@ -721,6 +867,7 @@ export function SessionControls({
             >
               <select
                 key={effort.view?.state ? effortIdentity(effort.view.state) : "unbound"}
+                ref={runtimeFocus.effort}
                 aria-describedby={liveHintId}
                 aria-label={t(lang, "sessionThinking")}
                 className="session-thinking-select"
