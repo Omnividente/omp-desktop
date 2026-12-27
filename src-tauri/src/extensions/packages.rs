@@ -1077,7 +1077,13 @@ mod tests {
             assert!(!trusted_file(&ctx, &project.join("outward-node")));
         }
         #[cfg(windows)]
-        assert!(under_project(&canonical_inside, &project));
+        {
+            // The raw temp directory can use a filesystem alias. Compare
+            // ordinary and verbatim spellings of the same canonical root.
+            let canonical = fs::canonicalize(&project).unwrap();
+            let ordinary = crate::sessions::normalize_windows_verbatim_path(canonical);
+            assert!(under_project(&canonical_inside, &ordinary));
+        }
 
         // Missing raw project: user list/history still run, but executable
         // lookup has no verified exclude boundary and must refuse.
