@@ -208,6 +208,7 @@ import {
   tabMatchesSession,
 } from "./uiUtils"
 import { useClientUpdater } from "./useClientUpdater"
+import { useExtensionUpdates } from "./extensions"
 import { useWindowActivity } from "./useWindowActivity"
 import { useTranscript } from "./useTranscript"
 import packageMetadata from "../package.json"
@@ -1004,6 +1005,14 @@ function App() {
   const showNotice = useCallback(
     (message: string) => pushToast({ kind: "notice", message }),
     [pushToast],
+  )
+  const extensionProject =
+    selectedWorkspace?.pinned && !selectedWorkspace.directoryMissing ? selectedWorkspace.path : null
+  useExtensionUpdates(
+    Boolean(payload?.runtime.ompAvailable) && !settingsOpen,
+    extensionProject,
+    lang,
+    showNotice,
   )
 
   useEffect(
@@ -6012,6 +6021,7 @@ function App() {
       {settingsOpenedAt !== null && (
         <SettingsPanel
           appVersion={appVersion}
+          extensionProject={extensionProject}
           initialOmpConfig={
             ompConfig &&
             ompConfigBaselineRef.current?.runtime.ompAvailable === payload.runtime.ompAvailable &&

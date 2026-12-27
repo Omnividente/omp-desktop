@@ -32,6 +32,7 @@ import {
 } from "./i18n"
 import { localeTag } from "./uiUtils"
 import { AgentDefinitionPassport } from "./AgentDefinitionPassport"
+import { ExtensionsPanel } from "./ExtensionsPanel"
 import { ModelPicker } from "./ModelPicker"
 import { ModelContextEditor } from "./ModelContextEditor"
 import { useModalFocus } from "./useModalFocus"
@@ -271,6 +272,7 @@ function ompProbeFailureMessage(value: unknown, language: Lang): string {
 }
 
 interface SettingsPanelProps {
+  extensionProject?: string | null
   appVersion?: string
   settings: AppSettings
   runtime: RuntimeInfo
@@ -546,6 +548,7 @@ function catalogProfileName(snapshot: OmpConfigSnapshot | null): string | null |
 }
 
 export function SettingsPanel({
+  extensionProject = null,
   appVersion,
   settings,
   runtime,
@@ -1738,6 +1741,22 @@ export function SettingsPanel({
               <span>{t(language, "operationsTab")}</span>
             </button>
             <button
+              aria-controls="settings-panel-extensions"
+              aria-selected={activeSection === "extensions"}
+              className={activeSection === "extensions" ? "is-active" : ""}
+              id="settings-tab-extensions"
+              tabIndex={activeSection === "extensions" ? 0 : -1}
+              onClick={() => {
+                setActiveSection("extensions")
+                setOpenRole(null)
+              }}
+              role="tab"
+              type="button"
+            >
+              <Icon name="agents" size={15} />
+              <span>{t(language, "settingsExtensionsTab")}</span>
+            </button>
+            <button
               aria-controls="settings-panel-models"
               aria-selected={activeSection === "models"}
               className={activeSection === "models" ? "is-active" : ""}
@@ -1786,6 +1805,15 @@ export function SettingsPanel({
             role="tabpanel"
             tabIndex={0}
           >
+            {activeSection === "extensions" && (
+              <div id="settings-extensions" tabIndex={-1}>
+                <ExtensionsPanel
+                  key={extensionProject}
+                  language={language}
+                  project={extensionProject}
+                />
+              </div>
+            )}
             {activeSection === "general" && (
               <div className="settings-fields workspace-interface">
                 <section className="settings-section">

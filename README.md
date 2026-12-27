@@ -26,6 +26,7 @@ Windows / Linux (x86-64) · [Установите Oh My Pi отдельно / In
 - **Вернуться к проекту.** Откройте недавнюю сессию или проследите, в каких сессиях продолжалась работа после передачи контекста (handoff).
 - **Перенести историю.** Импортируйте JSONL из OMP или Codex либо скопируйте сохранённую сессию в другой проект.
 - **Настроить OMP.** Выберите модели, роли и провайдеров. Посмотрите доступные определения агентов и сведения о лимитах, которые передаёт установленный OMP.
+- **Управлять расширениями.** В разделе «Настройки → Расширения» можно установить навыки, плагины и серверы MCP, проверить подключение и выбрать, какие обновления Desktop будет искать в фоне.
 - **Настроить интерфейс.** Выберите русский, английский или упрощённый китайский язык, тёмную, светлую или системную тему. Размеры текста интерфейса и терминала можно менять отдельно.
 - **Разобраться с проблемой.** Проверьте память, свободное место на диске и процессы OMP. Подробности о сбоях доступны в центре сбоев.
 
@@ -106,6 +107,7 @@ OMP Desktop — самостоятельный проект с открытым 
 - **Return to a project.** Reopen a recent session or see how work continued across sessions after a handoff.
 - **Bring your history.** Import OMP or Codex JSONL files, or copy a saved session to another project.
 - **Configure OMP.** Choose models, roles, and providers. Review agent definitions and the usage information available from your installed runtime.
+- **Manage extensions.** In Settings → Extensions, install skills, plugins and MCP servers, test connections and choose which updates Desktop checks for in the background.
 - **Adjust the interface.** Choose Russian, English, or Simplified Chinese and a dark, light, or system theme. Set separate text sizes for the interface and terminal.
 - **Investigate problems.** Check memory, disk space, OMP processes, and reported runtime incidents.
 

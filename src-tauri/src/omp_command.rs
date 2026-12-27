@@ -232,6 +232,29 @@ pub fn run_omp_command(
     run_command(command, operation.label(), operation.limits())
 }
 
+/// Package operations use the same process-tree containment as OMP. Never
+/// return child diagnostics: CLI errors may echo environment values or URLs.
+pub(crate) fn run_extension_command(mut command: Command, write: bool) -> Result<String, String> {
+    command.stdin(Stdio::null());
+    for key in GITHUB_AUTH_ENV_KEYS {
+        command.env_remove(key);
+    }
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let limits = CommandLimits::new(
+        Duration::from_secs(if write { 120 } else { 20 }),
+        4 * 1024 * 1024,
+    );
+    let result = run_command(command, "extensions", limits).map_err(|error| match error {
+        OmpCommandError::Timeout { .. } => "timeout",
+        OmpCommandError::Spawn { .. } => "unavailable",
+        _ => "failed",
+    })?;
+    if !result.status.success() {
+        return Err("failed".into());
+    }
+    String::from_utf8(result.stdout).map_err(|_| "invalid".into())
+}
 fn run_command(
     mut command: Command,
     operation: &'static str,

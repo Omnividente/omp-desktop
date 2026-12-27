@@ -114,6 +114,18 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Agent search filters the loaded catalog by name, description, and source without changing assignments or delegation flags.
 
+## Extensions
+
+[View the installed extensions panel with sample data (Russian UI)](media/omp-desktop-extensions.png)
+
+Settings → Extensions lists installations for the user and the selected pinned project separately, including names shared between scopes. Changes take effect independently of the settings form. Cancelling settings does not undo them. Start a new OMP session to pick up the changed configuration.
+
+- Install skills from the OMP registry, a local directory containing `SKILL.md`, or a public GitHub repository. Use `https://github.com/owner/repo/tree/main/path` for a subdirectory. Link a copied skill to its repository explicitly. Desktop never guesses a source by name or automatically replaces local edits.
+- Desktop uses OMP and its configured Marketplace catalogs for plugins. Actions depend on the source and installed OMP version. Installation can execute third-party code. Check the publisher, scope and version before confirming.
+- Pick an MCP server from the official registry, install an npm or Python package or enter a server configuration. Leave `<redacted>` unchanged to preserve hidden values when editing. A connection test starts a separate server or contacts a remote endpoint and requests its tools. It does not reconnect running sessions. Remote services are not updated locally.
+- Checks are manual by default. With notifications or automatic updates enabled, Desktop checks opted-in installations daily while open. Project updates require manual approval. Automatic installation is limited to tracked user GitHub skills and eligible user MCP packages within a major version (within the same minor version for `0.x`). Open Desktop terminals defer automatic installation.
+- Pinning blocks updates through Desktop. Use rollback to restore the previous version where available. Removing an extension is different from disabling it. The log keeps the last 100 operations per scope without configuration contents.
+
 ## Import, copy and deletion
 
 - Idempotent OMP and Codex JSONL import with skip, update, and copy modes: JSONL is capped at 256 MiB; related artifacts are copied transactionally without links and capped at 512 MiB, 10,000 entries, and 16 directory levels. After a partial Codex import, successful items are deselected so a retry includes only failed items. Failure reasons remain in the dialog with 20 files per page; an active-session refusal includes a localized explanation while preserving the original diagnostic. An interrupted JSONL/artifact update is recovered on the next session scan. Large Codex lists render only visible rows without limiting session selection.

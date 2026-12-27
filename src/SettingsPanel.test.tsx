@@ -305,17 +305,18 @@ describe("SettingsPanel Save state", () => {
         tabs[expected].id,
       )
     }
-    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1, -1])
+    expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([tabs[0]])
     tabs[0].focus()
-    press("ArrowUp", 4)
+    press("ArrowUp", tabs.length - 1)
     press("ArrowDown", 0)
     press("ArrowRight", 1)
     press("ArrowLeft", 0)
-    press("End", 4)
+    press("End", tabs.length - 1)
     press("Home", 0)
-    act(() => tabs[3].click())
-    tabs[3].focus()
-    press("ArrowDown", 4)
+    const models = tabs.findIndex((tab) => tab.id === "settings-tab-models")
+    act(() => tabs[models].click())
+    tabs[models].focus()
+    press("ArrowDown", models + 1)
     expect(saveSettingsBundleMock).not.toHaveBeenCalled()
   })
 
@@ -688,7 +689,8 @@ describe("SettingsPanel Save state", () => {
       clientLeft: { value: 2 },
       clientTop: { value: 3 },
     })
-    vi.spyOn(tabs[4], "getBoundingClientRect").mockReturnValue({
+    const last = tabs[tabs.length - 1]
+    vi.spyOn(last, "getBoundingClientRect").mockReturnValue({
       left: 350,
       right: 430,
       top: 340,
@@ -704,7 +706,7 @@ describe("SettingsPanel Save state", () => {
       top: 150,
       bottom: 186,
     } as DOMRect)
-    act(() => tabs[4].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })))
+    act(() => last.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })))
     expect(nav.scrollLeft).toBe(126)
     expect(nav.scrollTop).toBe(70)
     expect(dialog.scrollTop).toBe(71)
