@@ -3,13 +3,14 @@ import { captureSavedWorkTabStamps } from "./api"
 import { resolveClosedSavedTab } from "./closedSavedTab"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
+import { workSetNameIssue, WORK_SET_NAME_LIMIT, type WorkSetWriteStatus } from "./namedWorkSets"
 import {
   bindWorkTabStamps,
   readSavedWorkTabsRevision,
   saveWorkTabs,
   SAVED_WORK_TABS_LIMIT,
 } from "./savedWorkTabs"
-import type { SessionSummary, TerminalTab, WorkTabStampRequest } from "./types"
+import type { SavedWorkTab, SessionSummary, TerminalTab, WorkTabStampRequest } from "./types"
 import { useModalFocus } from "./useModalFocus"
 
 interface Choice {
@@ -91,6 +92,15 @@ function ChoiceRow({
   )
 }
 
+export interface NamedWorkSetCapture {
+  kind: "create" | "replace"
+  name: string
+  existingNames: readonly string[]
+  stale: boolean
+  isCurrent: () => boolean
+  commit: (name: string, snapshot: readonly SavedWorkTab[]) => WorkSetWriteStatus
+}
+
 export function SavedWorkTabsChooser({
   lang,
   candidates,
@@ -98,6 +108,7 @@ export function SavedWorkTabsChooser({
   sessions,
   disabled,
   revision,
+  namedSet,
   onClose,
   onSaved,
 }: {
@@ -107,17 +118,22 @@ export function SavedWorkTabsChooser({
   sessions: readonly SessionSummary[]
   disabled: boolean
   revision: string | null
+  namedSet?: NamedWorkSetCapture
   onClose: () => void
   onSaved: () => void
 }) {
   const panelRef = useRef<HTMLElement>(null)
   const titleId = useId()
+  const nameId = useId()
   const modalKeys = useModalFocus(panelRef, onClose, { restoreFocus: false })
   const choices = useMemo(
     () => choicesFor(candidates, tabs, sessions),
     [candidates, tabs, sessions],
   )
   const [picked, setPicked] = useState<string[]>([])
+  const [name, setName] = useState(namedSet?.name ?? "")
+  const nameIssue =
+    namedSet?.kind === "create" ? workSetNameIssue(name, namedSet.existingNames) : null
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
   const flight = useRef<{ valid: boolean } | null>(null)
@@ -129,11 +145,14 @@ export function SavedWorkTabsChooser({
     !disabled &&
     !saving &&
     !missing &&
+    !namedSet?.stale &&
+    !nameIssue &&
     selected.length > 0 &&
     selected.length <= SAVED_WORK_TABS_LIMIT
-  const live = useRef({ selected, selectedKeys, missing, disabled })
+  const live = useRef({ selectedKeys, missing, disabled, name })
   useLayoutEffect(() => {
-    live.current = { selected, selectedKeys, missing, disabled }
+    live.current = { selectedKeys, missing, disabled, name }
+    if (namedSet && (disabled || namedSet.stale) && flight.current) flight.current.valid = false
     if (missing) {
       // An observed disappearance (including A→B→A before a reply) retires
       // the entire explicit selection. Never silently save a smaller set.
@@ -141,7 +160,7 @@ export function SavedWorkTabsChooser({
       setPicked([])
       setError(t(lang, "savedWorkTabsSelectionChanged"))
     }
-  }, [selected, selectedKeys, missing, disabled, lang])
+  }, [selectedKeys, missing, disabled, name, namedSet, lang])
   useLayoutEffect(() => {
     mounted.current = true
     return () => {
@@ -156,11 +175,12 @@ export function SavedWorkTabsChooser({
       flight.current ||
       live.current.selectedKeys !== selectedKeys ||
       live.current.missing ||
-      live.current.disabled
+      live.current.disabled ||
+      live.current.name !== name
     )
       return
-    if (readSavedWorkTabsRevision() !== revision) {
-      setError(t(lang, "savedWorkTabsListChanged"))
+    if (namedSet ? !namedSet.isCurrent() : readSavedWorkTabsRevision() !== revision) {
+      setError(t(lang, namedSet ? "namedWorkSetsChanged" : "savedWorkTabsListChanged"))
       return
     }
     const token = { valid: true }
@@ -174,17 +194,35 @@ export function SavedWorkTabsChooser({
       if (
         live.current.selectedKeys !== selectedKeys ||
         live.current.missing ||
-        live.current.disabled
+        live.current.disabled ||
+        live.current.name !== name
       ) {
         setError(t(lang, "savedWorkTabsSelectionChanged"))
         return
       }
       const snapshot = bindWorkTabStamps(requests, stamps)
-      const result = snapshot ? saveWorkTabs(snapshot, undefined, revision) : "invalid"
+      const result = snapshot
+        ? namedSet
+          ? namedSet.isCurrent()
+            ? namedSet.commit(name, snapshot)
+            : "stale"
+          : saveWorkTabs(snapshot, undefined, revision)
+        : "invalid"
       if (result === "saved") onSaved()
       else
         setError(
-          t(lang, result === "stale" ? "savedWorkTabsListChanged" : "savedWorkTabsSaveFailed"),
+          t(
+            lang,
+            namedSet
+              ? result === "stale"
+                ? "namedWorkSetsChanged"
+                : result === "duplicate"
+                  ? "namedWorkSetNameDuplicate"
+                  : "namedWorkSetsSaveFailed"
+              : result === "stale"
+                ? "savedWorkTabsListChanged"
+                : "savedWorkTabsSaveFailed",
+          ),
         )
     } catch {
       if (mounted.current && token.valid) setError(t(lang, "savedWorkTabsVerificationFailed"))
@@ -206,7 +244,7 @@ export function SavedWorkTabsChooser({
         aria-labelledby={titleId}
         aria-modal="true"
         aria-busy={saving}
-        className="settings-panel saved-work-chooser"
+        className={`settings-panel saved-work-chooser${namedSet ? " named-work-set-chooser" : ""}`}
         onMouseDown={(event) => event.stopPropagation()}
         onKeyDownCapture={(event) => {
           if (event.key === "Enter" && event.repeat) {
@@ -223,7 +261,16 @@ export function SavedWorkTabsChooser({
         tabIndex={-1}
       >
         <header className="settings-header">
-          <h2 id={titleId}>{t(lang, "savedWorkTabsChoose")}</h2>
+          <h2 id={titleId}>
+            {t(
+              lang,
+              namedSet?.kind === "create"
+                ? "namedWorkSetCreate"
+                : namedSet?.kind === "replace"
+                  ? "namedWorkSetReplace"
+                  : "savedWorkTabsChoose",
+            )}
+          </h2>
           <button
             type="button"
             className="icon-button"
@@ -233,14 +280,43 @@ export function SavedWorkTabsChooser({
             <Icon name="close" />
           </button>
         </header>
-        <p>{t(lang, "savedWorkTabsChooseHelp")}</p>
+        {namedSet?.kind === "create" && (
+          <label className="named-work-set-name" htmlFor={nameId}>
+            <span>{t(lang, "namedWorkSetName")}</span>
+            <input
+              id={nameId}
+              type="text"
+              value={name}
+              maxLength={WORK_SET_NAME_LIMIT * 2}
+              disabled={disabled || saving || !!namedSet?.stale}
+              aria-invalid={!!name.trim() && !!nameIssue}
+              onChange={(event) => {
+                if (flight.current || live.current.disabled) return
+                setName(event.currentTarget.value)
+                setError("")
+              }}
+            />
+            {nameIssue === "duplicate" && <small>{t(lang, "namedWorkSetNameDuplicate")}</small>}
+            {name.trim() && nameIssue === "invalid" && (
+              <small>{t(lang, "namedWorkSetNameInvalid")}</small>
+            )}
+          </label>
+        )}
+        {namedSet?.kind === "replace" && (
+          <strong className="named-work-set-target">
+            <bdi>{namedSet.name}</bdi>
+          </strong>
+        )}
+        <p>{t(lang, namedSet ? "namedWorkSetChooseHelp" : "savedWorkTabsChooseHelp")}</p>
         <p role="status">
           {t(lang, "savedWorkTabsSelectedCount").replace("{count}", String(selected.length))}
         </p>
         {selected.length >= SAVED_WORK_TABS_LIMIT && (
           <p>{t(lang, "savedWorkTabsLimit").replace("{count}", String(SAVED_WORK_TABS_LIMIT))}</p>
         )}
-        {error && <p role="alert">{error}</p>}
+        {(namedSet?.stale || error) && (
+          <p role="alert">{namedSet?.stale ? t(lang, "namedWorkSetsChanged") : error}</p>
+        )}
         <div className="settings-scroll saved-work-chooser-list">
           {choices.map((choice) => {
             const checked = picked.includes(choice.key)
@@ -250,7 +326,10 @@ export function SavedWorkTabsChooser({
                 choice={choice}
                 checked={checked}
                 disabled={
-                  saving || disabled || (!checked && picked.length >= SAVED_WORK_TABS_LIMIT)
+                  saving ||
+                  disabled ||
+                  !!namedSet?.stale ||
+                  (!checked && picked.length >= SAVED_WORK_TABS_LIMIT)
                 }
                 onChange={(checked) => {
                   if (
@@ -277,16 +356,22 @@ export function SavedWorkTabsChooser({
             {t(lang, "cancel")}
           </button>
           <button
-            key={JSON.stringify([selectedKeys, canSave])}
+            key={JSON.stringify([selectedKeys, canSave, name])}
             type="button"
             className="button primary saved-work-chooser-save"
             disabled={!canSave}
             onClick={() => void saveSelected()}
           >
-            {t(lang, revision === null ? "savedWorkTabsSave" : "savedWorkTabsReplace").replace(
-              "{count}",
-              String(selected.length),
-            )}
+            {t(
+              lang,
+              namedSet?.kind === "create"
+                ? "namedWorkSetSave"
+                : namedSet?.kind === "replace"
+                  ? "namedWorkSetReplaceCount"
+                  : revision === null
+                    ? "savedWorkTabsSave"
+                    : "savedWorkTabsReplace",
+            ).replace("{count}", String(selected.length))}
           </button>
         </footer>
       </section>

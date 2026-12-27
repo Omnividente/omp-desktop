@@ -534,3 +534,70 @@ button.answer-comparison-trigger:focus:not(:disabled) {
   justify-content: flex-end;
   padding-block-start: 10px;
 }
+
+.named-work-sets-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-block-end: 8px;
+}
+
+.named-work-sets-bar label,
+.named-work-set-name {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: var(--text-soft);
+  font-size: 0.875rem;
+}
+
+.named-work-sets-bar label {
+  flex: 1 1 12rem;
+  max-width: 24rem;
+}
+
+.named-work-sets-select,
+.named-work-set-name input {
+  min-width: 0;
+  width: 100%;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+  padding: 6px 8px;
+}
+
+.named-work-set-name {
+  flex: none;
+}
+
+.named-work-set-name small,
+.named-work-set-target {
+  overflow-wrap: anywhere;
+}
+
+.named-work-set-edit-body {
+  min-height: 0;
+}
+
+.settings-panel.named-work-set-edit {
+  width: min(30rem, 96vw);
+  height: auto;
+  max-height: 94vh;
+  align-self: center;
+  overflow: auto;
+}
+
+.settings-panel.named-work-set-chooser {
+  overflow-y: auto;
+}
+
+.named-work-set-chooser .saved-work-chooser-list {
+  min-height: 3.5rem;
+}
+
+.named-work-set-chooser .saved-work-chooser-actions,
+.named-work-set-edit .saved-work-chooser-actions {
+  flex-shrink: 0;
+}
