@@ -749,7 +749,7 @@ fn xxh64(input: &[u8], seed: u64) -> u64 {
             .rotate_left(31)
             .wrapping_mul(P1)
     };
-    let mut blocks = input.chunks_exact(32);
+    let (blocks, remainder) = input.as_chunks::<32>();
     let mut hash = if input.len() >= 32 {
         let mut acc = [
             seed.wrapping_add(P1).wrapping_add(P2),
@@ -757,12 +757,9 @@ fn xxh64(input: &[u8], seed: u64) -> u64 {
             seed,
             seed.wrapping_sub(P1),
         ];
-        for block in &mut blocks {
-            for (lane, bytes) in acc.iter_mut().zip(block.chunks_exact(8)) {
-                *lane = round(
-                    *lane,
-                    u64::from_le_bytes(bytes.try_into().expect("eight bytes")),
-                );
+        for block in blocks {
+            for (lane, bytes) in acc.iter_mut().zip(block.as_chunks::<8>().0) {
+                *lane = round(*lane, u64::from_le_bytes(*bytes));
             }
         }
         let mut hash = acc[0]
@@ -778,15 +775,11 @@ fn xxh64(input: &[u8], seed: u64) -> u64 {
         seed.wrapping_add(P5)
     };
     hash = hash.wrapping_add(input.len() as u64);
-    let mut words = blocks.remainder().chunks_exact(8);
-    for bytes in &mut words {
-        hash ^= round(
-            0,
-            u64::from_le_bytes(bytes.try_into().expect("eight bytes")),
-        );
+    let (words, mut tail) = remainder.as_chunks::<8>();
+    for bytes in words {
+        hash ^= round(0, u64::from_le_bytes(*bytes));
         hash = hash.rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
     }
-    let mut tail = words.remainder();
     if tail.len() >= 4 {
         let word = u32::from_le_bytes(tail[..4].try_into().expect("four bytes"));
         hash ^= u64::from(word).wrapping_mul(P1);
