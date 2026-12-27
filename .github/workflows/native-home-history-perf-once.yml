@@ -1,0 +1,303 @@
+# Exact witness-only one-shot. No release or main integration.
+name: One-shot Home history search native and physical component performance
+on:
+  push:
+    branches: [dot/proof-home-history-perf-native-r2-once]
+    paths: ['.github/workflows/native-home-history-perf-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-home-history-perf-r2-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-home-history-perf-native-r2-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'c808078fe01b7d18ae79ca5b9733c0620acf5651' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            mode: native
+          - os: ubuntu-24.04
+            mode: native
+          - os: ubuntu-24.04
+            mode: browser
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: 'c808078fe01b7d18ae79ca5b9733c0620acf5651'
+      BASE_SHA: '9b0d0f28662629e04640a2fb9f840e3b92ccd7eb'
+      OLD_SOURCE_SHA: '2d1903e80eff5b94f35f41e46add8bd3e390e960'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact source and only reviewed witness blobs
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git cat-file -p HEAD | awk 'BEGIN { header=1 } /^$/ { header=0 } header && /^parent / { print }')" = "parent $SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = be9809fdd39b307ec7a6cbca216de3e945bfce9e
+          test "$(git cat-file -p "$SOURCE_SHA" | awk 'BEGIN { header=1 } /^$/ { header=0 } header && /^parent / { print }')" = "$(printf 'parent %s\nparent %s' "$OLD_SOURCE_SHA" "$BASE_SHA")"
+          expected="$(printf '%s\n' $'A\t.github/scripts/history-perf-browser/history-perf-browser-receipt.mjs' $'A\t.github/scripts/history-perf-browser/history-perf-browser.mjs' $'A\t.github/scripts/history-perf-browser/history-perf-probe.tsx' $'A\t.github/scripts/history-perf-browser/history-perf.html' $'A\t.github/scripts/history-perf-browser/history-perf.vite.config.ts' $'A\t.github/scripts/native-smoke/history-perf-cap.mjs' $'A\t.github/scripts/native-smoke/history-perf-fixture.mjs' $'A\t.github/scripts/native-smoke/history-perf-host.mjs' $'A\t.github/scripts/native-smoke/history-perf-native.mjs' $'A\t.github/scripts/native-smoke/history-perf-observe.mjs' $'A\t.github/scripts/native-smoke/history-perf-receipt.mjs' $'A\t.github/scripts/native-smoke/history-perf-receiver.rs' $'A\t.github/scripts/native-smoke/workset-known-folder-probe.cs' $'A\t.github/workflows/native-home-history-perf-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          1d61e227430b747509c56d18dc9244e6cab1d84435842358121e266483e29f11  .github/scripts/history-perf-browser/history-perf-browser-receipt.mjs
+          46b8a23daf3e61fde2096ceb80ae75aca18d92c8b18335e2d453dfa4c9a11b74  .github/scripts/history-perf-browser/history-perf-browser.mjs
+          b6b2076ee712d9b72cb641a0f52e1afea7495476bd725d3483fbd3290941669a  .github/scripts/history-perf-browser/history-perf-probe.tsx
+          7d991bd0fd2537278086f805694e43ea8b78c95fecb85e811fc081e32b4167c9  .github/scripts/history-perf-browser/history-perf.html
+          fee1f95165d2057f4b0f9cfd45e7002c9ba408002403635e3e9747c133ff79a3  .github/scripts/history-perf-browser/history-perf.vite.config.ts
+          54af4411cbed0d3a3a3f705c1e399406daf2fa23066f19bf9d2f3b227bb5e640  .github/scripts/native-smoke/history-perf-cap.mjs
+          05b50da8176831e9043b20667c5a4efb6ba604e823d93476c05d47de0522b472  .github/scripts/native-smoke/history-perf-fixture.mjs
+          7e3661c42b62a5b5d431eba04711484b245a182ca13866bf55fbcd3f0e12361c  .github/scripts/native-smoke/history-perf-host.mjs
+          81c5fabf437d22f0f1c03dfb5debce4fb47757617e536e2b1df3590146441bd3  .github/scripts/native-smoke/history-perf-native.mjs
+          b7465dc6d3b6f4a49e04433da3b80aaf9b606b89219ce6eae29506d65cd5eb85  .github/scripts/native-smoke/history-perf-observe.mjs
+          7638f61bfe3a247538411d15b665a28aa479af83ccb4ff91bc8a06b08098d2f9  .github/scripts/native-smoke/history-perf-receipt.mjs
+          4f29c3d5100dee7264cff58baf2d3fa18cf0088b4e04f894a7177c5bd2ab8e0a  .github/scripts/native-smoke/history-perf-receiver.rs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/workset-known-folder-probe.cs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=1 origin refs/pull/627/head
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$BASE_SHA"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = cdb3dec219f398170def1c6b4514cf134ac232d0
+          git fetch --no-tags --depth=1 origin "$OLD_SOURCE_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$OLD_SOURCE_SHA"
+          test "$(git rev-parse "$OLD_SOURCE_SHA^{tree}")" = a999d383a1741bccd5de126611e0fc7b9a8c7fe1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tooling
+        if: matrix.mode == 'native' && runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool x11-utils imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop with only the previously proven narrowed test ACL
+        if: matrix.mode == 'native'
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/native-evidence"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = be9809fdd39b307ec7a6cbca216de3e945bfce9e
+          rustup toolchain install stable --profile minimal
+          case "$RUNNER_OS" in
+            Windows) receiver="$RUNNER_TEMP/receiver.exe" ;;
+            Linux) receiver="$RUNNER_TEMP/receiver" ;;
+            *) exit 1 ;;
+          esac
+          rustc +stable --edition 2021 -D warnings .github/scripts/native-smoke/history-perf-receiver.rs -o "$receiver"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          node ../.github/scripts/native-smoke/history-perf-cap.mjs
+          test "$(git diff --name-only)" = $'src-tauri/build.rs\nsrc-tauri/capabilities/default.json'
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          node ../.github/scripts/native-smoke/history-perf-cap.mjs --verify-built
+      - name: Native Windows witness with a pinned WebView2 runtime and effective outbound block
+        if: matrix.mode == 'native' && runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:GITHUB_REPOSITORY -cne 'Omnividente/omp-desktop' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/proof-home-history-perf-native-r2-once' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+            throw 'not the disposable Windows witness job'
+          }
+          # Use a private copy of the runner's installed Microsoft WebView2 files, never
+          # change the installed runtime, default firewall policy, or any user's profile.
+          $homePath=Join-Path "${env:ProgramFiles(x86)}" 'Microsoft\EdgeWebView\Application'
+          $source=Get-ChildItem -LiteralPath $homePath -Directory | Where-Object {
+            $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'msedgewebview2.exe') -PathType Leaf)
+          } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$source -or $source.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+              @(Get-ChildItem -LiteralPath $source.FullName -Recurse -Force -Attributes ReparsePoint).Count) {
+            throw 'no plain installed WebView2 directory'
+          }
+          $original=Join-Path $source.FullName 'msedgewebview2.exe'
+          $sig=Get-AuthenticodeSignature -LiteralPath $original
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+            throw 'unqualified Microsoft WebView2 executable'
+          }
+          $token=[guid]::NewGuid().ToString('N')
+          $runtime=Join-Path $env:RUNNER_TEMP "omp593-wv2-$token"
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          Copy-Item -LiteralPath @(Get-ChildItem -LiteralPath $source.FullName -Force | ForEach-Object FullName) -Destination $runtime -Recurse -Force
+          $browser=(Resolve-Path -LiteralPath (Join-Path $runtime 'msedgewebview2.exe')).Path
+          if ((Get-FileHash -LiteralPath $browser).Hash -cne (Get-FileHash -LiteralPath $original).Hash) {
+            throw 'WebView2 copy mismatch'
+          }
+          # Microsoft's Fixed Version AppContainer ACLs, on the newly created runtime
+          # directory only. These are read/execute grants, not sandbox or policy changes.
+          & "$env:SystemRoot\System32\icacls.exe" $runtime '/grant' '*S-1-15-2-2:(OI)(CI)(RX)' '*S-1-15-2-1:(OI)(CI)(RX)' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'sealed runtime ACL setup failed' }
+          $programs=@((Resolve-Path -LiteralPath 'product/src-tauri/target/debug/omp-desktop.exe').Path,
+            (Resolve-Path -LiteralPath "$env:RUNNER_TEMP/receiver.exe").Path) +
+            @(Get-ChildItem -LiteralPath $runtime -Recurse -File -Filter '*.exe' | ForEach-Object FullName)
+          if ($browser -notin $programs -or @($programs | Sort-Object -Unique).Count -ne $programs.Count) {
+            throw 'ambiguous executable scope'
+          }
+          $remote=@('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          function Normalize-IpRange([string]$value) {
+            $ends=@($value -split '-', 2)
+            if ($ends.Count -ne 2) { throw 'non-range firewall address' }
+            return (($ends | ForEach-Object { [IPAddress]::Parse($_).ToString() }) -join '-')
+          }
+          function Is-Any($value) { return @( $value ).Count -eq 1 -and [string]$value -eq 'Any' }
+          $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ((($profiles.Name | Sort-Object) -join ',') -ne 'Domain,Private,Public' -or
+              @($profiles | Where-Object {
+                $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' -or
+                @($_.DisabledInterfaceAliases | Where-Object { $_ -and $_ -notin @('None','NotConfigured') }).Count
+              }).Count) { throw 'unsuitable effective firewall profiles' }
+          $override=@(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Action Allow -Direction Outbound |
+            Get-NetFirewallSecurityFilter | Where-Object OverrideBlockRules -eq 'True')
+          if ($override.Count) { throw 'active outbound policy can override a block' }
+          $created=[System.Collections.Generic.List[string]]::new()
+          # Deliberately retain case-scoped block rules until the hosted VM is destroyed,
+          # on success, failure and cancellation. An orphan may outlive taskkill/Node.
+          # Removing a rule based on a parent exit or a process snapshot would race it.
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $id="OMP593-$env:GITHUB_RUN_ID-$token-$i"
+            $created.Add($id)
+            New-NetFirewallRule -Name $id -DisplayName $id -Direction Outbound -Program $programs[$i] `
+              -Action Block -Profile Any -Enabled True -Protocol Any -LocalAddress Any -RemoteAddress $remote | Out-Null
+          }
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $rules=@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $created[$i])
+            if ($rules.Count -ne 1) { throw 'ambiguous effective rule' }
+            $rule=$rules[0]
+            $app=$rule | Get-NetFirewallApplicationFilter
+            $addr=$rule | Get-NetFirewallAddressFilter
+            $port=$rule | Get-NetFirewallPortFilter
+            $iface=$rule | Get-NetFirewallInterfaceFilter
+            $net=$rule | Get-NetFirewallInterfaceTypeFilter
+            $service=$rule | Get-NetFirewallServiceFilter
+            $got=@($addr.RemoteAddress | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            $want=@($remote | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or
+                $rule.Profile -ne 'Any' -or $app.Program -ine $programs[$i] -or !(Is-Any $addr.LocalAddress) -or
+                $got.Count -ne $want.Count -or ($got -join '|') -cne ($want -join '|') -or
+                !(Is-Any $port.Protocol) -or !(Is-Any $port.LocalPort) -or !(Is-Any $port.RemotePort) -or
+                !(Is-Any $iface.InterfaceAlias) -or !(Is-Any $net.InterfaceType) -or !(Is-Any $service.Service)) {
+              throw 'incorrect effective firewall scope'
+            }
+          }
+          # The Node host uses only this runtime folder, then verifies the executable
+          # path of the actual descendant that owns the loopback CDP listener.
+          $env:NATIVE_593_WV2=$browser
+          & node .github/scripts/native-smoke/history-perf-native.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'native Windows witness failed' }
+      - name: Actual Linux witness in isolated loopback-only native display
+        if: matrix.mode == 'native' && runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" SOURCE_SHA="$SOURCE_SHA" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/history-perf-native.mjs
+          '
+      - name: Validate exact native results
+        if: matrix.mode == 'native'
+        timeout-minutes: 2
+        shell: bash
+        run: node .github/scripts/native-smoke/history-perf-receipt.mjs
+      - name: Retain isolated native result
+        if: always() && matrix.mode == 'native'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: home-history-perf-native-${{ matrix.os }}-1
+          path: |
+            ${{ runner.temp }}/native-evidence/history-perf-native.json
+            ${{ runner.temp }}/native-evidence/explicit-history-read.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build two exact production component probes with one locked npm install
+        if: matrix.mode == 'browser'
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/google-chrome
+          test -x /opt/google/chrome/chrome
+          mkdir "$RUNNER_TEMP/browser-evidence"
+          git worktree add --detach browser-baseline "$BASE_SHA"
+          git worktree add --detach browser-candidate "$SOURCE_SHA"
+          cmp browser-baseline/package-lock.json browser-candidate/package-lock.json
+          cmp browser-baseline/src/App.css browser-candidate/src/App.css
+          cmp browser-baseline/src/WorkspaceHome.css browser-candidate/src/WorkspaceHome.css
+          for d in browser-baseline browser-candidate; do
+            (cd "$d"; sha256sum --strict -c <<'EXPECTED_COMPARISON_INPUTS'
+          b3d7dbdc4b8b40044a4e26f440770e22647ec9dc44c3d9b1bbf7e1bb07ff09b4  package-lock.json
+          30463829bd73d176899e8c4a90950796000303d4c19bbb74f37d686229c03a0d  src/App.css
+          7d7b887df07a8e4149b4a481d7e26a9ec47e5d1865815b4f21ddf20bb5bc102d  src/WorkspaceHome.css
+          EXPECTED_COMPARISON_INPUTS
+            )
+          done
+          (cd browser-candidate; npm ci --no-audit --no-fund)
+          ln -s "$PWD/browser-candidate/node_modules" browser-baseline/node_modules
+          for d in browser-baseline browser-candidate; do
+            cp .github/scripts/history-perf-browser/history-perf.html .github/scripts/history-perf-browser/history-perf.vite.config.ts "$d/"
+            cp .github/scripts/history-perf-browser/history-perf-probe.tsx "$d/src/"
+            (cd "$d"; node_modules/.bin/tsc --noEmit; node_modules/.bin/vite build --config history-perf.vite.config.ts; test -z "$(git status --porcelain --untracked-files=no)")
+          done
+      - name: Actual isolated Chrome trusted physical-key event timing, balanced alternating trials
+        if: matrix.mode == 'browser'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            export HISTORY_PERF_LOOPBACK=1
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" node .github/scripts/history-perf-browser/history-perf-browser.mjs
+      - name: Validate exact physical component measurement
+        if: matrix.mode == 'browser'
+        timeout-minutes: 2
+        shell: bash
+        run: node .github/scripts/history-perf-browser/history-perf-browser-receipt.mjs
+      - name: Retain exact physical component measurement
+        if: always() && matrix.mode == 'browser'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: home-history-perf-browser-1
+          path: ${{ runner.temp }}/browser-evidence/typing.json
+          if-no-files-found: error
+          retention-days: 7
