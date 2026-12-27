@@ -1,6 +1,11 @@
 import { expect, test } from "vitest"
 import {
+  createOtherProjectHistorySearchContext,
+  isOtherProjectHistoryFuzzyQuery,
   matchesOtherProjectHistory,
+  OtherProjectHistorySearchContext,
+  OtherProjectHistorySearchRunner,
+  OTHER_PROJECT_HISTORY_CONTEXT_LIMITS,
   listOtherProjectHistory,
   OTHER_PROJECT_HISTORY_QUERY_LIMIT,
 } from "./otherProjectHistoryModel"
@@ -282,4 +287,314 @@ test("metadata discovery includes recorded model and project path without wideni
   expect(look("/store/old.jsonl", [target], [a, { ...a, path: "/projects/replacement" }])).toEqual(
     [],
   )
+})
+
+type RetainedContextState = {
+  scope: unknown
+  eligible: unknown[]
+  folds: Map<string, string>
+  units: number
+}
+
+function retained(context: OtherProjectHistorySearchContext): RetainedContextState {
+  // The actual cache and row-reference storage must be cleared, not just
+  // hidden behind a retired React memo reference.
+  return context as unknown as RetainedContextState
+}
+
+function expectReleased(context: OtherProjectHistorySearchContext) {
+  const state = retained(context)
+  expect(state.scope).toBeNull()
+  expect(state.eligible).toHaveLength(0)
+  expect(state.folds.size).toBe(0)
+  expect(state.units).toBe(0)
+}
+
+test("active fuzzy cache preserves literal ranks, repeated IDs and eligibility across locales", () => {
+  const a = { ...workspace("a"), path: "C:/Work/App", name: "Café project" }
+  const b = { ...workspace("b"), path: "C:/Work/APP", name: "中国项目" }
+  const target = {
+    ...saved("a", "C:/Store/Café.jsonl"),
+    cwd: a.path,
+    title: "СВОДКА exact-id",
+    id: "exact-id",
+    model: "provider/model",
+  }
+  const neighbor = { ...target, filePath: "C:/Store/Cafe\u0301.jsonl" }
+  const otherCase = {
+    ...target,
+    filePath: "C:/Store/café.jsonl",
+    id: "EXACT-ID",
+    cwd: b.path,
+    projectKey: b.key,
+  }
+  const crossField = {
+    ...target,
+    id: "cross",
+    filePath: "C:/Store/cross.jsonl",
+    title: "prefix",
+    model: "suffix",
+  }
+  const newer = Array.from({ length: 10 }, (_, i) => ({
+    ...target,
+    id: "new-" + i,
+    filePath: "C:/Store/new-" + i + ".jsonl",
+  }))
+  const duplicate = { ...target, filePath: "C:/Store/ambiguous.jsonl" }
+  const sessions = [
+    ...newer,
+    otherCase,
+    neighbor,
+    target,
+    crossField,
+    duplicate,
+    { ...duplicate, filePath: "c:\\Store\\ambiguous.jsonl", projectKey: "hidden" },
+    { ...target, projectKey: "hidden", filePath: "hidden.jsonl", title: "private" },
+    { ...target, projectKey: "current", filePath: "current.jsonl", title: "private" },
+    { ...target, filePath: "empty.jsonl", hasMessages: false },
+    { ...target, filePath: "wrong-cwd.jsonl", cwd: b.path },
+    { ...target, filePath: "undated.jsonl", createdAt: "" },
+  ]
+  const workspaces = [a, b, workspace("current")]
+  for (const lang of ["en", "ru", "zh"] as const) {
+    for (const platform of ["windows", "linux"]) {
+      const context = createOtherProjectHistorySearchContext(
+        sessions,
+        workspaces,
+        "current",
+        lang,
+        platform,
+      )!
+      for (const query of [
+        "exact-id",
+        "EXACT-ID",
+        "сводка",
+        "CAFE\u0301 project",
+        "中国项目",
+        "provider/model",
+        "prefix suffix",
+        "private",
+        "store\\new",
+        "ambiguous",
+        "C:/Store/Café.jsonl",
+        "C:/Store/Cafe\u0301.jsonl",
+        "C:/Store/café.jsonl",
+        "C:/Work/App",
+        "C:/Work/APP",
+        "",
+        "missing",
+        "x".repeat(4097),
+      ]) {
+        const original = listOtherProjectHistory(
+          sessions,
+          workspaces,
+          "current",
+          query,
+          lang,
+          platform,
+        )
+        const cached = listOtherProjectHistory(
+          sessions,
+          workspaces,
+          "current",
+          query,
+          lang,
+          platform,
+          context,
+        )
+        expect(cached).toEqual(original)
+        cached.rows.forEach((row, i) => {
+          expect(row.session).toBe(original.rows[i].session)
+          expect(row.workspace).toBe(original.rows[i].workspace)
+        })
+      }
+      expectReleased(context)
+    }
+  }
+})
+
+test("rebuilds changed snapshots and context scope, and clears retained metadata on non-fuzzy routes", () => {
+  const a = workspace("a")
+  const old = saved("a", "/store/old.jsonl")
+  const sessions = [old]
+  const workspaces = [a]
+  const context = new OtherProjectHistorySearchContext()
+  const lookup = (
+    query: string,
+    rows = sessions,
+    projects = workspaces,
+    current = "current",
+    lang: "en" | "ru" = "en",
+    platform = "linux",
+  ) => listOtherProjectHistory(rows, projects, current, query, lang, platform, context)
+  expect(lookup("missing").rows).toEqual([])
+  expect(retained(context).folds.size).toBeGreaterThan(0)
+  expect([...retained(context).folds.keys()]).not.toContain("missing")
+  expect(lookup("missing again").rows).toEqual([])
+  const changed = { ...old, title: "Changed title", createdAt: "2026-12-02T10:00:00Z" }
+  expect(lookup("changed", [changed]).rows[0].session).toBe(changed)
+  expect(lookup("same", sessions, [a, { ...a }]).rows).toEqual([])
+  expect(lookup("same", sessions, workspaces, "a").rows).toEqual([])
+  expect(lookup("same", sessions, workspaces, "current", "ru", "windows").rows[0].session).toBe(old)
+  for (const query of ["", "  ", "/store/old.jsonl", "x".repeat(4097)]) {
+    lookup("missing")
+    expect(retained(context).folds.size).toBeGreaterThan(0)
+    lookup(query)
+    expectReleased(context)
+  }
+  lookup("same")
+  context.clear()
+  context.clear()
+  expectReleased(context)
+  expect(lookup("same").rows[0].session).toBe(old)
+  expect(retained(context).eligible).toHaveLength(1)
+  expect(isOtherProjectHistoryFuzzyQuery("C:/Store/a.jsonl", "windows")).toBe(false)
+  expect(isOtherProjectHistoryFuzzyQuery("café", "windows")).toBe(true)
+})
+
+test("cache limits fall back to complete uncached matching rather than truncating results", () => {
+  const a = workspace("a")
+  const workspaces = [a]
+  const context = new OtherProjectHistorySearchContext()
+  const large = Array.from({ length: 3500 }, (_, i) => ({
+    ...saved("a", "/store/" + i + ".jsonl"),
+    id: "id-" + i,
+    title: "L".repeat(950) + i,
+    model: "M".repeat(950) + i,
+  }))
+  const look = (rows: SessionSummary[], query: string, projects = workspaces) => {
+    const expected = listOtherProjectHistory(rows, projects, "current", query, "ru", "linux")
+    const actual = listOtherProjectHistory(rows, projects, "current", query, "ru", "linux", context)
+    expect(actual).toEqual(expected)
+    return actual
+  }
+  look(large, "not found")
+  expect(retained(context).units).toBeGreaterThan(3_990_000)
+  expect(retained(context).units).toBeLessThanOrEqual(OTHER_PROJECT_HISTORY_CONTEXT_LIMITS.units)
+  expect(look(large, "m".repeat(950) + "3499").rows[0].session).toBe(large.at(-1))
+  const many = Array.from({ length: 17_000 }, (_, i) => ({
+    ...saved("a", "/store/" + i + ".jsonl"),
+    id: "id-" + i,
+    title: "title-" + i,
+    model: "model-" + i,
+  }))
+  look(many, "not found")
+  expect(retained(context).folds.size).toBe(OTHER_PROJECT_HISTORY_CONTEXT_LIMITS.entries)
+  expect(look(many, "model-16999").rows[0].session).toBe(many.at(-1))
+  const tooMany = Array.from(
+    { length: OTHER_PROJECT_HISTORY_CONTEXT_LIMITS.sessions + 1 },
+    (_, i) => saved("a", "/store/" + i + ".jsonl"),
+  )
+  expect(look(tooMany, "same title").more).toBe(true)
+  expectReleased(context)
+  expect(
+    createOtherProjectHistorySearchContext(tooMany, workspaces, "current", "ru", "linux"),
+  ).toBeNull()
+  const tooManyProjects = Array.from(
+    { length: OTHER_PROJECT_HISTORY_CONTEXT_LIMITS.workspaces + 1 },
+    (_, i) => workspace("w" + i),
+  )
+  look(large, "same title", tooManyProjects)
+  expectReleased(context)
+})
+
+test("source runner retains only committed results and allows an index only for committed active scope", () => {
+  const a = workspace("a")
+  const sessions = Array.from({ length: 12 }, (_, i) => saved("a", "/store/" + i + ".jsonl"))
+  const workspaces = [a]
+  const runner = new OtherProjectHistorySearchRunner(sessions, workspaces, "current", "en", "linux")
+  const state = runner as unknown as {
+    scope: unknown
+    committedActive: boolean
+    context: OtherProjectHistorySearchContext | null
+    last: { query: string; result: ReturnType<typeof listOtherProjectHistory> } | null
+  }
+  const lookup = (
+    query: string,
+    active: boolean,
+    rows = sessions,
+    projects = workspaces,
+    current = "current",
+    lang: "en" | "ru" = "en",
+    platform = "linux",
+  ) => runner.lookup(rows, projects, current, query, lang, platform, active)
+  const commit = (
+    query: string,
+    active: boolean,
+    rows = sessions,
+    projects = workspaces,
+    current = "current",
+    lang: "en" | "ru" = "en",
+    platform = "linux",
+  ) => {
+    const result = lookup(query, active, rows, projects, current, lang, platform)
+    runner.rememberCommitted(rows, projects, current, query, lang, platform, active, result)
+    return result
+  }
+
+  const first = lookup("same", true)
+  expect(first.rows).toHaveLength(8)
+  expect(state.context).toBeNull()
+  expect(state.last).toBeNull()
+  runner.rememberCommitted(sessions, workspaces, "current", "same", "en", "linux", true, first)
+  const indexed = commit("same title", true)
+  const context = state.context!
+  expect(retained(context).eligible).toHaveLength(12)
+  expect(lookup("same title", false)).toBe(indexed)
+  expect(commit("same title", false)).toBe(indexed)
+  expectReleased(context)
+  expect(state.context).toBeNull()
+  expect(state.committedActive).toBe(false)
+
+  // A speculative active render while closed cannot allocate an index or
+  // displace the committed result, even if it reads a different query.
+  expect(lookup("new missing", true).rows).toEqual([])
+  expect(state.context).toBeNull()
+  expect(state.last?.result).toBe(indexed)
+  expect(lookup("same title", true)).toBe(indexed)
+  expect(commit("same title", true)).toBe(indexed)
+  expect(state.context).toBeNull()
+
+  const second = commit("another miss", true)
+  expect(second.rows).toEqual([])
+  const previousContext = state.context!
+  expect(lookup("same", false)).toEqual(first)
+  const changed = [{ ...sessions[0], title: "Changed title" }]
+  expect(lookup("changed", true, changed).rows[0].session).toBe(changed[0])
+  expect(state.last?.result).toBe(second)
+  expect(state.context).toBe(previousContext)
+  expect(commit("changed", true, changed).rows[0].session).toBe(changed[0])
+  expectReleased(previousContext)
+  expect(state.context).toBeNull()
+  expect(lookup("same title", true, changed).rows).toEqual([])
+  expect(lookup("same", true, changed).rows[0].session).toBe(changed[0])
+  expect(commit("same", true, sessions, workspaces, "a").rows).toEqual([])
+  expect(commit("same", true, sessions, workspaces, "current", "ru", "windows")).toEqual(first)
+  expect(commit("x".repeat(4097), false)).toEqual({ rows: [], more: false })
+  expect(state.last).toBeNull()
+  expect(state.context).toBeNull()
+  expect(state.committedActive).toBe(false)
+  expect(commit("same", true)).toEqual(first)
+  expect(commit("same title", true).rows).toHaveLength(8)
+  const finalContext = state.context!
+  const finalResult = state.last!.result
+  runner.clear()
+  expectReleased(finalContext)
+  expect(state.scope).toBeNull()
+  expect(state.last).toBeNull()
+  expect(state.context).toBeNull()
+  expect(state.committedActive).toBe(false)
+  // StrictMode effect replay may remember the already committed result again.
+  runner.rememberCommitted(
+    sessions,
+    workspaces,
+    "current",
+    "same title",
+    "en",
+    "linux",
+    true,
+    finalResult,
+  )
+  expect(lookup("same title", true)).toBe(finalResult)
+  expect(state.context).toBeNull()
 })
