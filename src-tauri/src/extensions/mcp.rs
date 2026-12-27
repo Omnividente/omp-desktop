@@ -734,7 +734,7 @@ pub(super) fn list(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-// OMP v19.8.14 NativeFileLock names (packages/utils/src/file-lock.ts and
+// OMP v19.8.14/.15 NativeFileLock names (packages/utils/src/file-lock.ts and
 // crates/natives/src/file_lock/). These are path-based, NOT a directory or a
 // Desktop-local flock. Restrict writes to the reviewed contract.
 #[cfg(any(target_os = "linux", windows, test))]
@@ -805,7 +805,10 @@ fn memory_lock_name(path: &str) -> String {
 }
 
 fn reviewed_lock_version(version: &str) -> bool {
-    matches!(version, "19.8.14" | "omp/19.8.14" | "omp 19.8.14")
+    matches!(
+        version,
+        "19.8.14" | "omp/19.8.14" | "omp 19.8.14" | "19.8.15" | "omp/19.8.15" | "omp 19.8.15"
+    )
 }
 
 // Native uses Node path.resolve without realpath; the raw OMP agent path
@@ -843,6 +846,9 @@ fn direct_root(path: &Path) -> Result<PathBuf, String> {
 // can also contain a launcher shadowed by a project entry. Lock potential
 // higher/lower-priority sources as well as today's winning source.
 fn mutation_targets(ctx: &Context, scope: &str) -> Result<Vec<PathBuf>, String> {
+    if scope == "project" {
+        ctx.ensure_project_trusted()?;
+    }
     if !cfg!(any(target_os = "linux", windows)) || !reviewed_lock_version(&ctx.runtime_version) {
         return Err("unsupported".into());
     }
@@ -1846,13 +1852,36 @@ mod tests {
     }
 
     #[test]
+    fn lock_contract_accepts_only_reviewed_exact_versions() {
+        for version in [
+            "19.8.14",
+            "omp/19.8.14",
+            "omp 19.8.14",
+            "19.8.15",
+            "omp/19.8.15",
+            "omp 19.8.15",
+        ] {
+            assert!(reviewed_lock_version(version), "{version}");
+        }
+        for version in [
+            "19.8.13",
+            "19.8.16",
+            "19.8.150",
+            "19.8.15-beta.1",
+            "19.8.15+local",
+        ] {
+            assert!(!reviewed_lock_version(version), "{version}");
+        }
+    }
+
+    #[test]
     fn unknown_lock_contract_is_read_only() {
         let temp = tempfile::tempdir().unwrap();
         let agent = fixture_agent(temp.path());
         let ctx = Context {
             agent: agent.clone(),
             agent_raw: agent,
-            runtime_version: "omp/19.8.15".into(),
+            runtime_version: "omp/19.8.16".into(),
             project: None,
             project_raw: None,
             data: temp.path().join("data"),

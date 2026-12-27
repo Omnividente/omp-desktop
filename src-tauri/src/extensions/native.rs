@@ -50,7 +50,7 @@ fn below(base: &Path, relative: &Path) -> Result<PathBuf, String> {
 }
 
 fn skillshare_home(ctx: &Context) -> Result<&Path, String> {
-    // OMP 19.8.14 puts this store beside getAgentDir(). Plugins use the
+    // OMP 19.8.14/.15 put this store beside getAgentDir(). Plugins use the
     // separate config/data resolver, not the parent of a custom agent dir.
     ctx.agent.parent().ok_or_else(|| "invalid".into())
 }
@@ -123,7 +123,7 @@ fn plugin_data_home(
     override_agent: Option<&Path>,
     xdg: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), String> {
-    // OMP 19.8.14 dirs.ts: default configRoot is ~/.omp (or its
+    // OMP 19.8.14/.15 dirs.ts: default configRoot is ~/.omp (or its
     // profiles/<name>); PI_CODING_AGENT_DIR does NOT change configRoot.
     if !directory_chain(home)? || !directory_chain(agent)? {
         return Err("unsupported".into());
@@ -174,10 +174,17 @@ fn plugin_data_home(
     Ok((config, data))
 }
 
+fn reviewed_plugin_version(version: &str) -> bool {
+    matches!(
+        version,
+        "19.8.14" | "omp/19.8.14" | "19.8.15" | "omp/19.8.15"
+    )
+}
+
 fn plugin_home(ctx: &Context, scope: &str) -> Result<PathBuf, String> {
     // utils/env.ts refreshes dirs after loading .env. Do not parse credential
     // files or guess a different root. Refuse ambiguous launch environments.
-    if !matches!(ctx.runtime_version.as_str(), "19.8.14" | "omp/19.8.14")
+    if !reviewed_plugin_version(&ctx.runtime_version)
         || ctx.agent_raw.canonicalize().map_err(|_| "unsupported")? != ctx.agent
     {
         return Err("unsupported".into());
@@ -243,10 +250,7 @@ fn verify_plugin_root(ctx: &Context, r: &Request, item: &Item) -> Result<(), Str
     let scope = &r.scope;
     let data = plugin_home(ctx, scope)?;
     let version = ctx.cli(scope, &["--version"], false)?;
-    if !matches!(
-        version.trim_end_matches(['\r', '\n']),
-        "19.8.14" | "omp/19.8.14"
-    ) {
+    if !reviewed_plugin_version(version.trim_end_matches(['\r', '\n'])) {
         return Err("unsupported".into());
     }
     let raw = ctx.cli(scope, &["config", "path"], false)?;
@@ -892,7 +896,7 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
             "install" => {
                 validate_market_review(ctx, r)?;
                 // Even an exact current row cannot close the race between a
-                // dry-run and an OMP 19.8.14 install accepting only mutable ID.
+                // dry-run and the audited OMP install accepting only mutable ID.
                 return Err("unsupported".into());
             }
             "update" => return Err("unsupported".into()),
@@ -979,6 +983,23 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+        }
+    }
+
+    #[test]
+    fn plugin_contract_accepts_only_reviewed_exact_versions() {
+        for version in ["19.8.14", "omp/19.8.14", "19.8.15", "omp/19.8.15"] {
+            assert!(reviewed_plugin_version(version), "{version}");
+        }
+        for version in [
+            "19.8.13",
+            "omp/19.8.16",
+            "19.8.150",
+            "19.8.15-beta.1",
+            "19.8.15+local",
+            "omp 19.8.15",
+        ] {
+            assert!(!reviewed_plugin_version(version), "{version}");
         }
     }
 

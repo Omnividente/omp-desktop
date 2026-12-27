@@ -118,7 +118,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 [View the installed extensions panel with sample data (Russian UI)](media/omp-desktop-extensions.png)
 
-Settings → Extensions lists installations for the user and the selected pinned project separately, including names shared between scopes. Changes take effect independently of the settings form. Cancelling settings does not undo them. Start a new OMP session to pick up the changed configuration.
+Settings → Extensions lists installations for the user and the selected pinned project separately, including names shared between scopes. Changes take effect independently of the settings form. Cancelling settings does not undo them. Start a new OMP session to pick up the changed configuration. The list describes on-disk installations, not the live session. If the OMP environment explicitly withdraws project trust (`OMP_UNTRUSTED_PROJECT=1`), Desktop does not list or manage project extensions; user-scope management remains separate even if the selected directory is unavailable. Local MCP executable lookup is refused when the selected directory cannot be verified for path exclusion.
 
 - Install skills from the OMP registry, a local directory containing `SKILL.md`, or a public GitHub repository. Use `https://github.com/owner/repo/tree/main/path` for a subdirectory. Link a copied skill to its repository explicitly. Desktop never guesses a source by name or automatically replaces local edits.
 - Desktop uses OMP and its configured Marketplace catalogs for plugins. Actions depend on the source and installed OMP version. Installation can execute third-party code. Check the publisher, scope and version before confirming.

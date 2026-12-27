@@ -169,6 +169,11 @@ const labels = {
     "Installation and updates from this catalog are temporarily unavailable. Browsing and searching remain available.",
     "暂时无法从此目录安装或更新；仍可浏览和搜索。",
   ],
+  untrustedProject: [
+    "В окружении OMP отключено доверие к проектам. Управление расширениями проекта недоступно.",
+    "Project trust is withdrawn in the OMP environment. Project extension management is unavailable.",
+    "OMP 环境已撤销项目的信任，无法管理项目扩展。",
+  ],
   lockContract: [
     "Только просмотр и безопасные проверки: совместимость блокировки записи настроек OMP не подтверждена.",
     "Read-only access and safe checks: compatibility with OMP's configuration-write lock has not been established.",

@@ -137,6 +137,27 @@
   scroll-margin-block: 16px;
 }
 
+/* Single-row actions report beside the affected row rather than off-screen
+   above the inventory. Keep the existing theme tokens and live semantics. */
+.ext-feedback-inline {
+  min-width: 0;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--chrome-border);
+  border-inline-start: 2px solid var(--chrome-accent-border);
+  border-radius: var(--radius-control);
+  background: var(--panel-soft);
+  scroll-margin-block: 16px;
+}
+
+.ext-feedback-inline.has-alert {
+  border-inline-start-color: var(--chrome-danger-border);
+}
+
+.ext-feedback-inline > :not(:empty) + :not(:empty) {
+  margin-top: 4px;
+}
+
 .extensions [role="alert"],
 .extensions .ext-error,
 .extensions .button[data-action="remove"] {

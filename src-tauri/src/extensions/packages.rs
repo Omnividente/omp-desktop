@@ -205,7 +205,22 @@ fn paths(ctx: &Context) -> Vec<PathBuf> {
         .or_else(|| env::var_os("PATH"))
         .unwrap_or_default();
     env::split_paths(&path)
-        .filter(|p| local(p) && !ctx.project.as_ref().is_some_and(|root| p.starts_with(root)))
+        .filter(|p| {
+            local(p)
+                && !ctx
+                    .project
+                    .as_ref()
+                    .is_some_and(|root| under_project(p, root))
+                && !ctx
+                    .project_raw
+                    .as_ref()
+                    .is_some_and(|root| under_project(p, root))
+                // With untrusted selection, the raw path is an exclude-only
+                // boundary; exclude aliases before offline package discovery too.
+                && (ctx.project.is_some()
+                    || ctx.project_raw.is_none()
+                    || trusted_path(ctx, p).is_some())
+        })
         .collect()
 }
 
@@ -236,8 +251,10 @@ fn under_project(path: &Path, project: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        // Both paths are handle-canonicalized. Account also for Windows'
-        // case-insensitive spelling without a lexical prefix false match.
+        // Include ordinary/verbatim spellings of the raw exclude-only
+        // directory as well as case-insensitive canonical components.
+        let path = crate::sessions::normalize_windows_verbatim_path(path.to_path_buf());
+        let project = crate::sessions::normalize_windows_verbatim_path(project.to_path_buf());
         let mut path = path.components();
         project.components().all(|component| {
             path.next().is_some_and(|other| {
@@ -256,23 +273,33 @@ fn trusted_path(ctx: &Context, path: &Path) -> Option<PathBuf> {
     if !local(path) {
         return None;
     }
-    let canonical = fs::canonicalize(path).ok()?;
-    if !local(&canonical) {
-        return None;
-    }
-    if let Some(original_project) = &ctx.project {
-        let project = fs::canonicalize(original_project).ok()?;
-        if !local(&project)
-            || under_project(path, original_project)
+    let project = if let Some(original) = ctx.project.as_deref().or(ctx.project_raw.as_deref()) {
+        // Do not access a network/nonlocal project or execute an external
+        // launcher if the selected project's alias boundary cannot be proved.
+        if !local(original)
+            || under_project(path, original)
             || ctx
                 .project_raw
                 .as_deref()
                 .is_some_and(|raw| under_project(path, raw))
-            || under_project(path, &project)
-            || under_project(&canonical, &project)
         {
             return None;
         }
+        let project = fs::canonicalize(original).ok()?;
+        if !local(&project) || under_project(path, &project) {
+            return None;
+        }
+        Some(project)
+    } else {
+        None
+    };
+    let canonical = fs::canonicalize(path).ok()?;
+    if !local(&canonical)
+        || project
+            .as_ref()
+            .is_some_and(|project| under_project(&canonical, project))
+    {
+        return None;
     }
     Some(canonical)
 }
@@ -1030,6 +1057,33 @@ mod tests {
             trusted_search_paths(&ctx),
             [fs::canonicalize(&external).unwrap()]
         );
+
+        // An explicitly untrusted selection has no usable project context.
+        // Its raw path still excludes both itself and canonical aliases.
+        ctx.project = None;
+        ctx.env
+            .insert(super::super::PROJECT_TRUST_ENV.into(), "1".into());
+        assert!(!trusted_file(&ctx, &inside));
+        assert!(!trusted_file(&ctx, &canonical_inside));
+        assert!(trusted_file(&ctx, &outside));
+        assert_eq!(
+            trusted_search_paths(&ctx),
+            [fs::canonicalize(&external).unwrap()]
+        );
+        #[cfg(unix)]
+        {
+            assert!(!trusted_file(&ctx, &temp.path().join("alias").join(&tool)));
+            assert!(!trusted_file(&ctx, &external.join("alias-node")));
+            assert!(!trusted_file(&ctx, &project.join("outward-node")));
+        }
+        #[cfg(windows)]
+        assert!(under_project(&canonical_inside, &project));
+
+        // Missing raw project: user list/history still run, but executable
+        // lookup has no verified exclude boundary and must refuse.
+        ctx.project_raw = Some(temp.path().join("missing-project"));
+        assert!(!trusted_file(&ctx, &outside));
+        assert!(trusted_search_paths(&ctx).is_empty());
     }
 
     #[test]

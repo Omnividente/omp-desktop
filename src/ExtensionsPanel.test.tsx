@@ -582,7 +582,97 @@ describe("ExtensionsPanel", () => {
     expect(alerts).not.toContain("The change was applied")
     expect(alerts).not.toContain("Could not load part")
     expect(host.querySelector('[role="status"]')?.textContent).toContain("Completed: 1/1")
+    const row = host.querySelector("article")!
+    expect(row.querySelector(".ext-feedback-inline [role=status]")?.textContent).toContain(
+      "Completed: 1/1",
+    )
+    expect(row.querySelector(".ext-feedback-inline [role=alert]")?.textContent).toContain(
+      "The update check completed, but Desktop could not save",
+    )
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1)
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
+    await click("Collapse", row)
+    expect(row.querySelector(".ext-feedback-inline [role=alert]")?.textContent).toContain(
+      "The update check completed, but Desktop could not save",
+    )
     expect(request.mock.calls.some(([r]) => r.op === "update")).toBe(false)
+  })
+
+  it("puts the current refusal beside only its exact row, leaving prior warnings common", async () => {
+    const local = { ...server, scope: "project", revision: "second", latest: "" }
+    await show([server, local])
+    const [user, projectRow] = host.querySelectorAll("article")
+    await click("Actions", user)
+    request.mockResolvedValueOnce({
+      items: [{ ...server, latest: "1.5.0" }],
+      checkedAt: 9,
+      history: [],
+      warnings: [{ kind: "mcp", scope: "user", status: "check-state-failed" }],
+    })
+    await click("Check for updates", user)
+    await click("Actions", projectRow)
+    request.mockRejectedValueOnce(new Error("unsafe"))
+    await click("Check for updates", projectRow)
+    expect(user.querySelector(".ext-feedback-inline")).toBeNull()
+    expect(projectRow.querySelector(".ext-feedback-inline [role=status]")?.textContent).toContain(
+      "Completed: 0/1",
+    )
+    expect(projectRow.querySelector(".ext-feedback-inline [role=alert]")?.textContent).toContain(
+      "search (Project): Action blocked",
+    )
+    expect(projectRow.querySelector(".ext-feedback-inline")?.textContent).not.toContain(
+      "could not save",
+    )
+    expect(host.querySelector(".ext-feedback [role=alert]")?.textContent).toContain(
+      "The update check completed, but Desktop could not save",
+    )
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1)
+    expect(request.mock.calls.filter(([r]) => r.op === "check").map(([r]) => r.scope)).toEqual([
+      "user",
+      "project",
+    ])
+  })
+
+  it("falls back to the common result if the selected row is filtered or removed", async () => {
+    await show([server])
+    const row = host.querySelector("article")!
+    await click("Actions", row)
+    request.mockResolvedValueOnce({
+      items: [{ ...server, latest: "1.5.0" }],
+      checkedAt: 9,
+      history: [],
+      warnings: [{ kind: "mcp", scope: "user", status: "check-state-failed" }],
+    })
+    await click("Check for updates", row)
+    await change(host.querySelector('input[type="search"]')!, "hidden")
+    expect(host.querySelector("article")).toBeNull()
+    expect(host.querySelector(".ext-feedback [role=status]")?.textContent).toContain(
+      "Completed: 1/1",
+    )
+    expect(host.querySelector(".ext-feedback [role=alert]")?.textContent).toContain(
+      "The update check completed, but Desktop could not save",
+    )
+    await change(host.querySelector('input[type="search"]')!, "")
+    expect(host.querySelector("article .ext-feedback-inline [role=alert]")).not.toBeNull()
+
+    request.mockResolvedValueOnce({
+      items: [{ ...server, actions: ["remove"] }],
+      checkedAt: 0,
+      history: [],
+    })
+    await click("Refresh list")
+    const installed = host.querySelector("article")!
+    await click("Actions", installed)
+    vi.mocked(confirm).mockResolvedValue(true)
+    request
+      .mockResolvedValueOnce({ items: [server], checkedAt: 0, history: [] })
+      .mockResolvedValueOnce({ items: [], checkedAt: 0, history: [] })
+    await click("Remove", installed)
+    expect(host.querySelector("article")).toBeNull()
+    expect(host.querySelector(".ext-feedback [role=status]")?.textContent).toContain(
+      "Confirmed: 1/1",
+    )
+    expect(request.mock.calls.filter(([r]) => r.op === "remove")).toHaveLength(1)
   })
 
   it("does not retain an old auto-paused operation warning after a manual policy readback", async () => {

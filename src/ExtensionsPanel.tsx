@@ -11,6 +11,34 @@ import {
 import "./ExtensionsPanel.css"
 
 type Props = { language: Lang; project: string | null }
+type Warnings = NonNullable<ExtensionResult["warnings"]>
+const warningKey = (warning: Warnings[number]) =>
+  `${warning.scope}:${warning.kind}:${warning.status}`
+const uniqueWarnings = (warnings: Warnings) =>
+  Array.from(new Map(warnings.map((w) => [warningKey(w), w])).values())
+
+// Reveal the result and its initiating control together, when possible,
+// within the existing Settings scroller only. Never scroll the app/window.
+function revealFeedback(scroller: HTMLElement, block: HTMLElement, anchor: HTMLElement | null) {
+  const viewTop = scroller.getBoundingClientRect().top + scroller.clientTop
+  const viewBottom = viewTop + scroller.clientHeight
+  const rect = block.getBoundingClientRect()
+  let top = rect.top
+  let bottom = rect.bottom
+  if (anchor?.isConnected && anchor.closest("article") === block.closest("article")) {
+    const control = anchor.getBoundingClientRect()
+    if (Math.max(bottom, control.bottom) - Math.min(top, control.top) <= scroller.clientHeight) {
+      top = Math.min(top, control.top)
+      bottom = Math.max(bottom, control.bottom)
+    }
+  }
+  if (bottom - top > scroller.clientHeight || top < viewTop) {
+    scroller.scrollTop += top - viewTop
+  } else if (bottom > viewBottom) {
+    scroller.scrollTop += bottom - viewBottom
+  }
+}
+
 const pages = ["installed", "catalog", "updates", "history"] as const
 type Page = (typeof pages)[number]
 const kinds = ["skill", "mcp", "plugin"] as const
@@ -289,12 +317,16 @@ function Manager({ language, project }: Props) {
   const [busy, setBusy] = useState("loading")
   const [status, setStatus] = useState("")
   const [errors, setErrors] = useState<string[]>([])
-  const [operationWarnings, setOperationWarnings] = useState<
-    NonNullable<ExtensionResult["warnings"]>
-  >([])
+  const [operationWarnings, setOperationWarnings] = useState<Warnings>([])
+  // A single row owns only feedback from its current action. Historical
+  // warnings remain in the common summary and may concern a different row.
+  const [feedbackTarget, setFeedbackTarget] = useState<{ key: string; language: Lang }>()
+  const [actionWarnings, setActionWarnings] = useState<Warnings>([])
   const [inventoryStale, setInventoryStale] = useState(false)
   const alive = useRef(false)
   const feedback = useRef<HTMLDivElement>(null)
+  const inlineFeedback = useRef<HTMLDivElement>(null)
+  const feedbackRun = useRef(0)
   const destination = scope || "user"
   const catalog = page === "catalog"
   const updates = page === "updates"
@@ -320,6 +352,21 @@ function Manager({ language, project }: Props) {
           [e.name, t(e.op), t(e.status)].some((v) => v.toLowerCase().includes(search)),
       )
     : undefined
+  const inlineKey =
+    !editor &&
+    !catalog &&
+    !history &&
+    feedbackTarget?.language === language &&
+    visible.some((item) => keyOf(item) === feedbackTarget.key) &&
+    (status || busy || errors.length || actionWarnings.length)
+      ? feedbackTarget.key
+      : undefined
+  const inlineWarnings = inlineKey ? uniqueWarnings(actionWarnings) : []
+  const inlineWarningKeys = new Set(inlineWarnings.map(warningKey))
+  const commonWarnings = uniqueWarnings([
+    ...operationWarnings,
+    ...(!catalog && !history && !editor ? (data?.warnings ?? []) : []),
+  ]).filter((warning) => !inlineWarningKeys.has(warningKey(warning)))
   const checkable = visible.filter((i) => i.actions.includes("check"))
   const updatable = visible.filter(canUpdate)
   const needsQuery = source === "registry" && !search
@@ -350,6 +397,8 @@ function Manager({ language, project }: Props) {
   }, [project, language])
 
   function clear() {
+    setFeedbackTarget(undefined)
+    setActionWarnings([])
     setErrors([])
     setStatus("")
     setExpanded(undefined)
@@ -364,8 +413,31 @@ function Manager({ language, project }: Props) {
     setEditor(undefined)
     if (next === "history") void load({ op: "history" })
   }
-  async function run(task: () => Promise<void>) {
+  async function run(task: () => Promise<void>, row?: string) {
     const focus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const runId = ++feedbackRun.current
+    const scroller = row ? feedback.current?.closest<HTMLElement>(".settings-scroll") : null
+    let interacted = false
+    const markInteraction = () => {
+      interacted = true
+    }
+    const markNavigation = (event: KeyboardEvent) => {
+      if (
+        ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", "Tab", " "].includes(
+          event.key,
+        )
+      ) {
+        markInteraction()
+      }
+    }
+    // A long-running check must not pull the reader back after they deliberately
+    // scroll, click elsewhere or navigate while waiting for its result.
+    const interactions = ["wheel", "touchstart", "pointerdown"] as const
+    for (const event of interactions)
+      scroller?.addEventListener(event, markInteraction, { capture: true, passive: true })
+    scroller?.addEventListener("keydown", markNavigation, true)
+    setFeedbackTarget(row ? { key: row, language } : undefined)
+    setActionWarnings([])
     setBusy("loading")
     setErrors([])
     setStatus("")
@@ -376,9 +448,26 @@ function Manager({ language, project }: Props) {
     } finally {
       setBusy("")
       requestAnimationFrame(() => {
-        if (!alive.current || document.activeElement !== document.body) return
-        if (focus?.isConnected && !focus.matches(":disabled")) focus.focus()
-        else feedback.current?.focus()
+        for (const event of interactions)
+          scroller?.removeEventListener(event, markInteraction, true)
+        scroller?.removeEventListener("keydown", markNavigation, true)
+        if (!alive.current || feedbackRun.current !== runId) return
+        const active = document.activeElement
+        if (active === document.body) {
+          if (focus?.isConnected && !focus.matches(":disabled"))
+            focus.focus({ preventScroll: interacted })
+          else (inlineFeedback.current ?? feedback.current)?.focus({ preventScroll: interacted })
+        }
+        const block = inlineFeedback.current
+        if (
+          !interacted &&
+          (active === document.body || active === focus) &&
+          scroller &&
+          block &&
+          scroller.contains(block)
+        ) {
+          revealFeedback(scroller, block, focus)
+        }
       })
     }
   }
@@ -416,9 +505,9 @@ function Manager({ language, project }: Props) {
       if (!items[0]) throw new Error("missing")
       if (configure) openEditor({ ...target(item, "configure"), value: items[0].detail })
       else setExpanded({ ...item, detail: items[0].detail, tools: items[0].tools })
-    })
+    }, keyOf(item))
   }
-  function execute(requests: ExtensionRequest[]) {
+  function execute(requests: ExtensionRequest[], row?: string) {
     if (!requests.length) return
     const { op, policy } = requests[0]
     const mutating = op !== "check" && op !== "probe"
@@ -563,9 +652,10 @@ function Manager({ language, project }: Props) {
                 ) === index,
             ),
       )
+      if (row) setActionWarnings(warnings)
       setStatus(`${t(mutating ? "confirmed" : "done")}: ${count}/${requests.length}`)
       setErrors(failures)
-    })
+    }, row)
   }
   function act(item: ExtensionItem, op: string) {
     const req = target(item, op)
@@ -574,10 +664,10 @@ function Manager({ language, project }: Props) {
     else if (op === "install" && item.source === "mcp-registry")
       openEditor({ ...req, source: "manual", scope: destination, value: item.detail })
     else if (op === "install" && !isPausedSource(item.source))
-      execute([{ ...req, scope: destination, version: item.version }])
+      execute([{ ...req, scope: destination, version: item.version }], keyOf(item))
     else if (op === "install") return
-    else if (op === "update") execute([updateRequest(item)])
-    else execute([req])
+    else if (op === "update") execute([updateRequest(item)], keyOf(item))
+    else execute([req], keyOf(item))
   }
   const batch = (items: ExtensionItem[], op: string) =>
     execute(items.map((i) => (op === "update" ? updateRequest(i) : target(i, op))))
@@ -608,6 +698,24 @@ function Manager({ language, project }: Props) {
         : updates && data?.items.length
           ? t("noChecks")
           : t("empty")
+
+  const statusMessage = () => <div role="status">{status || (busy ? t(busy) : "")}</div>
+  const errorMessages = () =>
+    !!errors.length && (
+      <div role="alert">
+        {errors.map((error, index) => (
+          <div key={index}>{error}</div>
+        ))}
+      </div>
+    )
+  const warningMessages = (warnings: Warnings) =>
+    warnings.map((w) => (
+      <div role="alert" key={warningKey(w)}>
+        {!["metadata-failed", "auto-paused", "check-state-failed"].includes(w.status) &&
+          `${t("incomplete")}. `}
+        {t(w.kind)}, {t(w.scope)}: {t(w.status)}
+      </div>
+    ))
 
   return (
     <div className="extensions">
@@ -764,7 +872,7 @@ function Manager({ language, project }: Props) {
           </>
         )}
         <div ref={feedback} tabIndex={-1} className="ext-feedback">
-          <div role="status">{status || (busy ? t(busy) : "")}</div>
+          {!inlineKey && statusMessage()}
           {inventoryStale && (
             <div role="alert">
               {t("refreshRequired")}{" "}
@@ -779,27 +887,8 @@ function Manager({ language, project }: Props) {
               )}
             </div>
           )}
-          {!!errors.length && (
-            <div role="alert">
-              {errors.map((error, index) => (
-                <div key={index}>{error}</div>
-              ))}
-            </div>
-          )}
-          {Array.from(
-            new Map(
-              [
-                ...operationWarnings,
-                ...(!catalog && !history && !editor ? (data?.warnings ?? []) : []),
-              ].map((w) => [`${w.scope}:${w.kind}:${w.status}`, w]),
-            ).values(),
-          ).map((w) => (
-            <div role="alert" key={`${w.scope}:${w.kind}:${w.status}`}>
-              {!["metadata-failed", "auto-paused", "check-state-failed"].includes(w.status) &&
-                `${t("incomplete")}. `}
-              {t(w.kind)}, {t(w.scope)}: {t(w.status)}
-            </div>
-          ))}
+          {!inlineKey && errorMessages()}
+          {warningMessages(commonWarnings)}
         </div>
         {editor ? (
           <Editor
@@ -972,6 +1061,17 @@ function Manager({ language, project }: Props) {
                           )}
                         </div>
                       </div>
+                      {inlineKey === key && (
+                        <div
+                          ref={inlineFeedback}
+                          tabIndex={-1}
+                          className={`ext-feedback-inline${errors.length || inlineWarnings.length ? " has-alert" : ""}`}
+                        >
+                          {statusMessage()}
+                          {errorMessages()}
+                          {warningMessages(inlineWarnings)}
+                        </div>
+                      )}
                       {open && (
                         <div className="ext-detail">
                           <div className="ext-controls">
@@ -1000,7 +1100,10 @@ function Manager({ language, project }: Props) {
                                   value={item.policy || "manual"}
                                   disabled={inventoryStale}
                                   onChange={(e) =>
-                                    execute([{ ...target(item, "policy"), policy: e.target.value }])
+                                    execute(
+                                      [{ ...target(item, "policy"), policy: e.target.value }],
+                                      keyOf(item),
+                                    )
                                   }
                                 >
                                   {policies.map((p) => (

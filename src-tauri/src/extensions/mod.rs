@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
@@ -82,11 +83,38 @@ pub(super) struct Context {
     pub env: HashMap<String, String>,
 }
 
+const PROJECT_TRUST_ENV: &str = "OMP_UNTRUSTED_PROJECT";
+
+fn is_project_trust_key(key: &str) -> bool {
+    key == PROJECT_TRUST_ENV || (cfg!(windows) && key.eq_ignore_ascii_case(PROJECT_TRUST_ENV))
+}
+
+// Trust withdrawn by OMP 19.8.15 is inherited; a saved environment override
+// must not restore it. Canonicalize only this one flag, not other settings.
+fn preserve_project_distrust(env: &mut HashMap<String, String>, inherited: Option<&OsStr>) {
+    let withdrawn = inherited == Some(OsStr::new("1"))
+        || env
+            .iter()
+            .any(|(key, value)| is_project_trust_key(key) && value == "1");
+    env.retain(|key, _| !is_project_trust_key(key));
+    if withdrawn {
+        env.insert(PROJECT_TRUST_ENV.into(), "1".into());
+    }
+}
+
 impl Context {
+    fn ensure_project_trusted(&self) -> Result<(), String> {
+        if self.env.get(PROJECT_TRUST_ENV).is_some_and(|v| v == "1") {
+            return Err("untrustedProject".into());
+        }
+        Ok(())
+    }
+
     pub fn root(&self, scope: &str) -> Result<PathBuf, String> {
         match scope {
             "user" => Ok(self.agent.clone()),
             "project" => {
+                self.ensure_project_trusted()?;
                 let root = self.project.as_ref().ok_or("missing")?.join(".omp");
                 validate_path(&root, true)?;
                 Ok(root)
@@ -98,7 +126,10 @@ impl Context {
     pub fn cli_dir(&self, scope: &str) -> Result<&Path, String> {
         match scope {
             "user" => Ok(&self.data),
-            "project" => Ok(self.project.as_ref().ok_or("missing")?),
+            "project" => {
+                self.ensure_project_trusted()?;
+                Ok(self.project.as_ref().ok_or("missing")?)
+            }
             _ => Err("invalid".into()),
         }
     }
@@ -364,20 +395,55 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
         return Ok(Response::default());
     }
     let snapshot = settings::settings_snapshot(app, &app.state()).map_err(|_| "unavailable")?;
-    let runtime = settings::resolve_omp(app, &snapshot);
-    let runtime_version = runtime.version.clone().ok_or("unavailable")?;
-    let project = req
-        .project
-        .as_deref()
-        .map(|p| crate::registered_instruction_root(&snapshot, p, &crate::path_key(p)))
-        .transpose()
-        .map_err(|_| "missing")?;
-    // Keep the registered request spelling for exact OMP lock identity;
-    // project itself remains the verified canonical directory.
+    execute_request(
+        &req,
+        &base,
+        snapshot.provider_env.clone(),
+        std::env::var_os(PROJECT_TRUST_ENV).as_deref(),
+        |p| crate::registered_instruction_root(&snapshot, p, &crate::path_key(p)),
+        |env| {
+            let runtime = settings::resolve_omp(app, &snapshot);
+            let version = runtime.version.clone().ok_or("unavailable")?;
+            let agent = omp_command::resolve_omp_agent_directory(&runtime.executable, env)
+                .map_err(|_| "unavailable")?;
+            Ok((runtime.executable, version, agent))
+        },
+        || app.state::<TerminalState>().has_live_terminals(),
+    )
+}
+
+// Shared request entry point: resolution is injected so tests exercise the
+// same admission, scope loop and adapters without a real profile or CLI.
+fn execute_request(
+    req: &Request,
+    base: &Path,
+    mut env: HashMap<String, String>,
+    inherited_trust: Option<&OsStr>,
+    resolve_project: impl FnOnce(&str) -> Result<PathBuf, String>,
+    resolve_runtime: impl FnOnce(
+        &HashMap<String, String>,
+    ) -> Result<(String, String, PathBuf), String>,
+    has_terminals: impl Fn() -> bool,
+) -> Result<Response, String> {
+    preserve_project_distrust(&mut env, inherited_trust);
+    let untrusted = env.get(PROJECT_TRUST_ENV).is_some_and(|v| v == "1");
+    let grouped = matches!(req.op.as_str(), "list" | "background" | "history");
+    if untrusted && req.scope == "project" && !grouped {
+        return Err("untrustedProject".into());
+    }
+    // A withdrawn project is not resolved/registered, even if its raw path
+    // is missing. Keep only the selected spelling for launcher exclusions.
     let project_raw = req.project.as_deref().map(PathBuf::from);
-    let mut env = snapshot.provider_env;
-    let agent_raw = omp_command::resolve_omp_agent_directory(&runtime.executable, &env)
-        .map_err(|_| "unavailable")?;
+    let project = if untrusted {
+        None
+    } else {
+        req.project
+            .as_deref()
+            .map(resolve_project)
+            .transpose()
+            .map_err(|_| "missing")?
+    };
+    let (executable, runtime_version, agent_raw) = resolve_runtime(&env)?;
     let agent = agent_raw.canonicalize().map_err(|_| "missing")?;
     // Do not explicitly copy Desktop's saved provider credentials into
     // package commands. Keep directory/profile keys used by the same OMP
@@ -396,16 +462,16 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
                 | "XDG_DATA_HOME"
                 | "XDG_STATE_HOME"
                 | "XDG_CACHE_HOME"
+                | PROJECT_TRUST_ENV
                 | "PATH"
         )
     });
     let mut response = Response::default();
-    let scopes: &[&str] =
-        if matches!(req.op.as_str(), "list" | "background" | "history") && project.is_some() {
-            &["user", "project"]
-        } else {
-            &[req.scope.as_str()]
-        };
+    let scopes: &[&str] = if grouped && req.project.is_some() {
+        &["user", "project"]
+    } else {
+        &[req.scope.as_str()]
+    };
     for &scope in scopes {
         let mut ctx = Context {
             agent: agent.clone(),
@@ -413,13 +479,18 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
             runtime_version: runtime_version.clone(),
             project: project.clone(),
             project_raw: project_raw.clone(),
-            data: base.clone(),
-            executable: runtime.executable.clone(),
+            data: base.to_path_buf(),
+            executable: executable.clone(),
             env: env.clone(),
         };
         let root = match ctx.root(scope) {
             Ok(root) => root,
-            Err(status) if scope == "project" && req.op == "list" => {
+            Err(status)
+                if scope == "project"
+                    && (req.op == "list"
+                        || (status == "untrustedProject"
+                            && matches!(req.op.as_str(), "background" | "history"))) =>
+            {
                 for kind in ["skill", "mcp", "plugin"] {
                     response.warnings.push(Warning {
                         kind,
@@ -435,19 +506,18 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
         if req.op == "background" && !ctx.data.join("state.json").exists() {
             continue;
         }
-        fs::create_dir_all(&base).map_err(|_| "permission")?;
-        checked_dir(&base, &ctx.data)?;
+        fs::create_dir_all(base).map_err(|_| "permission")?;
+        checked_dir(base, &ctx.data)?;
         if req.op == "catalog" {
             response.items = if req.kind == "mcp" {
                 mcp::catalog(&req.value)?
             } else {
-                native::catalog(&ctx, &req)?
+                native::catalog(&ctx, req)?
             };
             return Ok(response);
         }
         let mut state = state::State::load(&ctx)?;
-        let has_terminals = || app.state::<TerminalState>().has_live_terminals();
-        state.handle(&ctx, scope, &req, &mut response, has_terminals)?;
+        state.handle(&ctx, scope, req, &mut response, &has_terminals)?;
     }
     response
         .history
@@ -468,6 +538,193 @@ pub(crate) async fn extension_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_distrust_cannot_be_overridden_by_saved_environment() {
+        for (inherited, configured, expected) in [
+            (Some("1"), Some("0"), true),
+            (Some("1"), None, true),
+            (Some("0"), Some("1"), true),
+            (None, Some("1"), true),
+            (None, Some("0"), false),
+            (None, None, false),
+        ] {
+            let mut env = HashMap::from([("HOME".into(), "fixture".into())]);
+            if let Some(value) = configured {
+                env.insert(PROJECT_TRUST_ENV.into(), value.into());
+            }
+            preserve_project_distrust(&mut env, inherited.map(OsStr::new));
+            assert_eq!(
+                env.get(PROJECT_TRUST_ENV).map(String::as_str),
+                expected.then_some("1")
+            );
+            assert_eq!(env.get("HOME").map(String::as_str), Some("fixture"));
+        }
+        if cfg!(windows) {
+            let mut env = HashMap::from([
+                (PROJECT_TRUST_ENV.into(), "0".into()),
+                ("omp_untrusted_project".into(), "1".into()),
+            ]);
+            preserve_project_distrust(&mut env, None);
+            assert_eq!(env, HashMap::from([(PROJECT_TRUST_ENV.into(), "1".into())]));
+        }
+    }
+
+    #[test]
+    fn request_with_missing_untrusted_selection_preserves_user_scope() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let agent = home.join("custom/agent");
+        let project = home.join("missing-project");
+        let data = home.join("data");
+        fs::create_dir_all(&agent).unwrap();
+        let mcp_path = agent.join("mcp.json");
+        let original = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
+        fs::write(&mcp_path, original).unwrap();
+        let user_data = data.join(digest(
+            agent.canonicalize().unwrap().as_os_str().as_encoded_bytes(),
+        ));
+        fs::create_dir_all(&user_data).unwrap();
+        fs::write(
+            user_data.join("state.json"),
+            r#"{"entries":{},"history":[{"time":1,"op":"check","name":"demo","scope":"user","status":"ok"}]}"#,
+        )
+        .unwrap();
+        let env = HashMap::from([
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
+            ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().into_owned()),
+            ("XDG_DATA_HOME".into(), String::new()),
+            ("OMP_PROFILE".into(), "default".into()),
+            ("PI_PROFILE".into(), "default".into()),
+            ("PI_CONFIG_DIR".into(), ".omp".into()),
+            (PROJECT_TRUST_ENV.into(), "0".into()),
+        ]);
+        let request = |op: &str, scope: &str, revision: &str| Request {
+            op: op.into(),
+            kind: if op == "list" || op == "history" {
+                String::new()
+            } else {
+                "mcp".into()
+            },
+            scope: scope.into(),
+            name: "demo".into(),
+            revision: revision.into(),
+            project: Some(project.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let run = |op: &Request| {
+            execute_request(
+                op,
+                &data,
+                env.clone(),
+                Some(OsStr::new("1")),
+                |_| panic!("untrusted selection must never be resolved"),
+                |effective| {
+                    assert_eq!(
+                        effective.get(PROJECT_TRUST_ENV).map(String::as_str),
+                        Some("1")
+                    );
+                    // No executable exists: this fixture uses only on-disk user data.
+                    Ok((String::new(), "omp/19.8.15".into(), agent.clone()))
+                },
+                || false,
+            )
+        };
+        let list = run(&request("list", "user", "")).unwrap();
+        let row = list.items.iter().find(|r| r.name == "demo").unwrap();
+        assert_eq!(row.scope, "user");
+        assert!(list.items.iter().all(|r| r.scope == "user"));
+        assert_eq!(
+            list.warnings
+                .iter()
+                .filter(|w| w.scope == "project" && w.status == "untrustedProject")
+                .count(),
+            3
+        );
+        assert_eq!(list.history.len(), 1);
+        let history = run(&request("history", "user", "")).unwrap();
+        assert_eq!(history.history.len(), 1);
+        assert_eq!(
+            history
+                .warnings
+                .iter()
+                .filter(|w| w.status == "untrustedProject")
+                .count(),
+            3
+        );
+        let detail = run(&request("detail", "user", &row.revision)).unwrap();
+        assert_eq!(detail.items.len(), 1);
+        assert_eq!(detail.items[0].scope, "user");
+        assert!(!detail.items[0].detail.is_empty());
+        for op in ["detail", "probe", "disable", "install", "catalog"] {
+            let result = execute_request(
+                &request(op, "project", &row.revision),
+                &data,
+                env.clone(),
+                Some(OsStr::new("1")),
+                |_| panic!("project resolution was attempted"),
+                |_| panic!("runtime/config path was resolved for a denied project action"),
+                || false,
+            );
+            assert_eq!(result.err().as_deref(), Some("untrustedProject"));
+        }
+        assert_eq!(fs::read(mcp_path).unwrap(), original.to_vec());
+        assert!(!project.exists());
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn explicit_distrust_blocks_project_inventory_and_operations_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let agent = base.join("agent");
+        let project = base.join("project");
+        fs::create_dir_all(&agent).unwrap();
+        fs::create_dir_all(project.join(".omp")).unwrap();
+        let file = project.join(".omp/mcp.json");
+        let bytes = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
+        fs::write(&file, bytes).unwrap();
+        let mut ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent.clone(),
+            runtime_version: "omp/19.8.15".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: base.join("data"),
+            executable: String::new(),
+            env: HashMap::new(),
+        };
+        // Trusted baseline, using the same installed row.
+        let row = mcp::list(&ctx, "project").unwrap().pop().unwrap();
+        assert_eq!(row.name, "demo");
+        ctx.env.insert(PROJECT_TRUST_ENV.into(), "1".into());
+        assert_eq!(ctx.root("user").unwrap(), agent);
+        assert!(ctx.cli_dir("user").is_ok());
+        assert_eq!(ctx.root("project").unwrap_err(), "untrustedProject");
+        assert_eq!(ctx.cli_dir("project").unwrap_err(), "untrustedProject");
+        let mut out = Response::default();
+        assert_eq!(
+            inventory(&ctx, "project", "", &mut out).err().as_deref(),
+            Some("untrustedProject")
+        );
+        assert!(out.items.is_empty());
+        let req = Request {
+            op: "disable".into(),
+            kind: "mcp".into(),
+            name: row.name.clone(),
+            scope: "project".into(),
+            revision: row.revision.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            mcp::act(&ctx, &req, Some(&row)).err().as_deref(),
+            Some("untrustedProject")
+        );
+        assert_eq!(fs::read(&file).unwrap(), bytes.to_vec());
+        assert!(!ctx.data.exists());
+        assert!(!project.join(".omp/mcp.json.lock").exists());
+    }
 
     #[test]
     fn broken_project_registry_does_not_hide_skills_or_modify_user_files() {
