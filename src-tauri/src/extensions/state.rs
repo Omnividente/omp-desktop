@@ -1,4 +1,6 @@
-use super::{inventory, perform, read_limited, write_atomic, Context, Item, Request, Response};
+use super::{
+    inventory, perform, read_limited, write_atomic, Context, Item, Request, Response, Warning,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::SystemTime};
 
@@ -58,6 +60,7 @@ fn can_auto(item: &Item) -> bool {
         }
 }
 
+#[cfg(test)]
 fn compatible(item: &Item) -> bool {
     if !can_auto(item) || item.latest.is_empty() || item.latest == item.version {
         return false;
@@ -75,6 +78,51 @@ fn compatible(item: &Item) -> bool {
         && new > old
         && old.major == new.major
         && (old.major != 0 || old.minor == new.minor)
+}
+
+fn warn_once(out: &mut Response, kind: &str, scope: &str, status: &str) {
+    let kind = match kind {
+        "skill" => "skill",
+        "plugin" => "plugin",
+        "mcp" => "mcp",
+        _ => return,
+    };
+    if !out
+        .warnings
+        .iter()
+        .any(|w| w.kind == kind && w.scope == scope && w.status == status)
+    {
+        out.warnings.push(Warning {
+            kind,
+            scope: scope.into(),
+            status: status.into(),
+        });
+    }
+}
+
+fn warn_paused_auto(item: &Item, out: &mut Response) {
+    if item.policy == "auto" {
+        warn_once(out, &item.kind, &item.scope, "auto-paused");
+    }
+}
+
+fn finish_metadata(
+    result: Result<Item, String>,
+    saved: Result<(), String>,
+    op: &Request,
+    out: &mut Response,
+) -> Result<Item, String> {
+    let item = result?;
+    if let Err(error) = saved {
+        if matches!(op.op.as_str(), "policy" | "check" | "probe" | "detail") {
+            return Err(error);
+        }
+        // The adapter already returned its committed installation. A history
+        // or preference write failure must not imply that it is safe to retry
+        // the package/filesystem mutation. Return the actual item for refresh.
+        warn_once(out, &op.kind, &op.scope, "metadata-failed");
+    }
+    Ok(item)
 }
 
 impl State {
@@ -123,8 +171,11 @@ impl State {
             .entries
             .get(&identity(item))
             .filter(|entry| entry.revision == item.revision);
-        if item.source == "registry" && entry.is_none_or(|e| e.previous.is_empty()) {
-            item.actions.retain(|a| a != "rollback");
+        // Skillshare operations may prune versions used by other projects.
+        // Old Desktop recovery metadata is not authorization to re-enable them.
+        if item.source == "registry" {
+            item.actions
+                .retain(|a| matches!(a.as_str(), "detail" | "check"));
         }
         let Some(entry) = entry else { return };
         item.latest.clone_from(&entry.latest);
@@ -272,7 +323,13 @@ impl State {
         Ok(result)
     }
 
-    fn run(&mut self, ctx: &Context, op: &Request, item: Option<&Item>) -> Result<Item, String> {
+    fn run(
+        &mut self,
+        ctx: &Context,
+        op: &Request,
+        item: Option<&Item>,
+        out: &mut Response,
+    ) -> Result<Item, String> {
         let result = self.apply(ctx, op, item);
         if op.op != "detail" {
             let mut event = op.clone();
@@ -282,7 +339,7 @@ impl State {
                 }
             }
             self.record(&event, result.as_ref().err().map_or("ok", String::as_str));
-            self.save(ctx)?;
+            return finish_metadata(result, self.save(ctx), op, out);
         }
         result
     }
@@ -293,13 +350,13 @@ impl State {
         scope: &str,
         req: &Request,
         out: &mut Response,
-        busy: impl Fn() -> bool,
+        _busy: impl Fn() -> bool,
     ) -> Result<(), String> {
         let background = req.op == "background";
         let time = now();
         let due = |e: &Installation| {
             matches!(e.policy.as_str(), "notify" | "auto")
-                && (time.saturating_sub(e.checked) >= 86400 || (e.deferred && !busy()))
+                && time.saturating_sub(e.checked) >= 86400
         };
         if background && !self.entries.values().any(due) {
             return Ok(());
@@ -332,6 +389,7 @@ impl State {
         for item in &mut items {
             self.reconcile_registry(item);
             self.decorate(item);
+            warn_paused_auto(item, out);
         }
         if req.op == "list" {
             out.items.extend(items);
@@ -345,7 +403,7 @@ impl State {
                 {
                     continue;
                 }
-                let mut op = Request {
+                let op = Request {
                     op: "check".into(),
                     kind: item.kind.clone(),
                     name: item.name.clone(),
@@ -358,25 +416,15 @@ impl State {
                     entry.checked = time;
                     entry.deferred = false;
                 }
-                let check = self.run(ctx, &op, Some(&item));
+                let check = self.run(ctx, &op, Some(&item), out);
                 out.history.push(self.history[0].clone());
                 if let Ok(checked) = check {
                     item.latest = checked.latest;
-                    if item.policy == "auto" && compatible(&item) {
-                        if busy() {
-                            self.entries.get_mut(&identity(&item)).unwrap().deferred = true;
-                            self.save(ctx)?;
-                            out.items.push(item);
-                            continue;
-                        }
-                        op.op = "update".into();
-                        op.version.clone_from(&item.latest);
-                        let updated = self.run(ctx, &op, Some(&item));
-                        out.history.push(self.history[0].clone());
-                        if let Ok(new) = updated {
-                            item = new;
-                        }
-                    }
+                    // An idle check before a network fetch cannot reserve
+                    // against a concurrent terminal launch. Auto remains a
+                    // saved preference, but background execution is notify-only
+                    // until a shared session-start/commit admission exists.
+                    warn_paused_auto(&item, out);
                     out.items.push(item);
                 }
             }
@@ -392,7 +440,8 @@ impl State {
         } else if current.is_none() {
             return Err("missing".into());
         }
-        let result = self.run(ctx, req, current)?;
+        let result = self.run(ctx, req, current, out)?;
+        warn_paused_auto(&result, out);
         out.checked_at = self.entries.values().map(|e| e.checked).max().unwrap_or(0);
         out.items.push(result);
         out.history.extend_from_slice(&self.history);
@@ -464,6 +513,52 @@ mod tests {
         state.reconcile_registry(&item);
         assert_eq!(state.entries[&key].previous, "1.0.0");
         assert_eq!(state.entries[&key].revision, "new");
+    }
+
+    #[test]
+    fn paused_auto_is_reported_without_rewriting_preference() {
+        let mut state = State::default();
+        let mut item = server();
+        state.entries.insert(
+            identity(&item),
+            Installation {
+                revision: item.revision.clone(),
+                policy: "auto".into(),
+                deferred: true,
+                ..Default::default()
+            },
+        );
+        state.decorate(&mut item);
+        let mut out = Response::default();
+        warn_paused_auto(&item, &mut out);
+        warn_paused_auto(&item, &mut out);
+        assert_eq!(item.policy, "auto");
+        assert_eq!(state.entries[&identity(&item)].policy, "auto");
+        assert_eq!(out.warnings.len(), 1);
+        assert_eq!(out.warnings[0].status, "auto-paused");
+    }
+
+    #[test]
+    fn successful_mutation_with_metadata_failure_returns_actual_item_and_warning() {
+        let mut out = Response::default();
+        let req = Request {
+            kind: "mcp".into(),
+            scope: "user".into(),
+            op: "update".into(),
+            ..Default::default()
+        };
+        let mut item = server();
+        item.version = "1.3.0".into();
+        let committed = finish_metadata(Ok(item), Err("permission".into()), &req, &mut out)
+            .unwrap();
+        assert_eq!(committed.version, "1.3.0");
+        assert_eq!(out.warnings[0].status, "metadata-failed");
+        let req = Request { op: "policy".into(), ..req };
+        assert_eq!(
+            finish_metadata(Ok(committed), Err("permission".into()), &req, &mut out)
+                .err().as_deref(),
+            Some("permission")
+        );
     }
 
     #[test]

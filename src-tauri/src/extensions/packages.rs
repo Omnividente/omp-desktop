@@ -179,52 +179,17 @@ fn read_receipt(dir: &Path) -> Option<Receipt> {
     bound.then_some(rec)
 }
 
-fn referenced(ctx: &Context, store: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut result = Vec::new();
-    for scope in ["user", "project"] {
-        if scope == "project" && ctx.project.is_none() {
-            continue;
-        }
-        for item in mcp::list(ctx, scope)? {
-            let config = mcp::raw_checked(ctx, &item)?;
-            for value in std::iter::once(&config["command"])
-                .chain(config["args"].as_array().into_iter().flatten())
-            {
-                if let Some(path) = value
-                    .as_str()
-                    .map(Path::new)
-                    .filter(|p| p.starts_with(store))
-                {
-                    result.push(path.to_path_buf());
-                }
-            }
-        }
-    }
-    Ok(result)
-}
-
-// Collect only verifiable Desktop releases of this exact server. A successful
-// switch replaces its one rollback snapshot with the previous launcher.
-fn prune(store: &Path, owner: &str, current: &Path, protected: &[PathBuf]) {
-    let Ok(dirs) = fs::read_dir(store) else {
-        return;
-    };
-    for entry in dirs.flatten() {
-        let dir = entry.path();
-        if dir == current || protected.iter().any(|path| path.starts_with(&dir)) {
-            continue;
-        }
-        if !super::validate_path(&dir, true).unwrap_or(false) {
-            continue;
-        }
-        let Some(old) = read_receipt(&dir) else {
-            continue;
-        };
-        let prefix = format!("{}-{}-", old.package.source, old.package.version);
-        if old.owner == owner && entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = fs::remove_dir_all(dir);
-        }
-    }
+// A configured launcher is not the lifetime of an MCP server. An already
+// running session (including an external OMP process) may still import files
+// from any older release. Once a switch is attempted, retain the verified
+// directory even on an uncertain error: an on-disk config could already refer
+// to it. Only a staging failure before this point is cleaned by TempDir.
+fn commit_release<T>(
+    release: tempfile::TempDir,
+    switch: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _ = release.keep();
+    switch()
 }
 
 pub(super) fn managed(ctx: &Context, v: &Value) -> bool {
@@ -244,23 +209,97 @@ fn paths(ctx: &Context) -> Vec<PathBuf> {
         .collect()
 }
 
-fn installer_paths(ctx: &Context) -> Vec<PathBuf> {
-    let mut list = paths(ctx);
-    if let Some(root) = ctx.project.as_ref() {
-        let Ok(project) = fs::canonicalize(root) else {
-            return Vec::new();
-        };
-        list.retain(|p| fs::canonicalize(p).is_ok_and(|dir| !dir.starts_with(&project)));
+fn local(path: &Path) -> bool {
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
     }
-    list
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        // canonicalize returns verbatim drive paths on Windows. Reject
+        // network shares and device namespaces, not the local drive prefix.
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        !path.to_string_lossy().starts_with("//")
+    }
 }
 
-fn local(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    path.is_absolute()
-        && !s.starts_with("//")
-        && !s.starts_with(r"\\")
-        && !path.components().any(|c| matches!(c, Component::ParentDir))
+fn under_project(path: &Path, project: &Path) -> bool {
+    if path.starts_with(project) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // Both paths are handle-canonicalized. Account also for Windows'
+        // case-insensitive spelling without a lexical prefix false match.
+        let mut path = path.components();
+        project.components().all(|component| {
+            path.next().is_some_and(|other| {
+                component.as_os_str().to_string_lossy().to_lowercase()
+                    == other.as_os_str().to_string_lossy().to_lowercase()
+            })
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn trusted_path(ctx: &Context, path: &Path) -> Option<PathBuf> {
+    if !local(path) {
+        return None;
+    }
+    let canonical = fs::canonicalize(path).ok()?;
+    if !local(&canonical) {
+        return None;
+    }
+    if let Some(original_project) = &ctx.project {
+        let project = fs::canonicalize(original_project).ok()?;
+        if !local(&project)
+            || under_project(path, original_project)
+            || ctx.project_raw.as_deref().is_some_and(|raw| under_project(path, raw))
+            || under_project(path, &project)
+            || under_project(&canonical, &project)
+        {
+            return None;
+        }
+    }
+    Some(canonical)
+}
+
+pub(super) fn trusted_search_paths(ctx: &Context) -> Vec<PathBuf> {
+    paths(ctx)
+        .into_iter()
+        .filter_map(|path| trusted_path(ctx, &path).filter(|p| p.is_dir()))
+        .collect()
+}
+
+pub(super) fn trusted_file(ctx: &Context, path: &Path) -> bool {
+    trusted_path(ctx, path).is_some_and(|p| p.is_file())
+}
+
+// Only the receipt-bound prefix is launcher metadata. Additional arguments
+// are opaque and could contain a destination and credentials.
+pub(super) fn managed_prefix_only(ctx: &Context, config: &Value) -> bool {
+    receipt(ctx, config).is_some_and(|rec| {
+        config["args"].as_array().is_some_and(|args| args.len() == rec.prefix.len())
+    })
+}
+
+pub(super) fn managed_probe_launcher(ctx: &Context, config: &Value) -> bool {
+    let Some(rec) = receipt(ctx, config) else {
+        return false;
+    };
+    trusted_file(ctx, Path::new(&rec.command))
+        && (rec.package.source != "npm"
+            || rec.prefix.first().is_some_and(|p| trusted_file(ctx, Path::new(p))))
 }
 
 fn binary(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -554,10 +593,22 @@ struct Installer<'a> {
     root: &'a Path,
     home: &'a Path,
     dirs: Vec<PathBuf>,
+    ctx: &'a Context,
 }
 
 impl Installer<'_> {
+    fn binary(&self, name: &str) -> Option<PathBuf> {
+        let file = format!("{name}{}", env::consts::EXE_SUFFIX);
+        self.dirs
+            .iter()
+            .map(|p| p.join(&file))
+            .find(|p| trusted_file(self.ctx, p))
+    }
+
     fn command(&self, exe: &Path) -> Result<Command, String> {
+        if !trusted_file(self.ctx, exe) {
+            return Err("unsafe".into());
+        }
         let mut cmd = Command::new(exe);
         cmd.env_clear()
             .current_dir(self.home)
@@ -577,7 +628,7 @@ impl Installer<'_> {
     }
 
     fn npm(&self, mut package: Package) -> Result<Receipt, String> {
-        let node = binary(&self.dirs, "node").ok_or("missing")?;
+        let node = self.binary("node").ok_or("missing")?;
         #[cfg(windows)]
         let mut cmd = {
             // No cmd.exe or .cmd expansion, including when a prefix contains spaces.
@@ -585,14 +636,14 @@ impl Installer<'_> {
                 .dirs
                 .iter()
                 .map(|p| p.join("node_modules/npm/bin/npm-cli.js"))
-                .find(|p| p.is_file())
+                .find(|p| trusted_file(self.ctx, p))
                 .ok_or("missing")?;
             let mut cmd = self.command(&node)?;
             cmd.arg(cli);
             cmd
         };
         #[cfg(not(windows))]
-        let mut cmd = self.command(&binary(&self.dirs, "npm").ok_or("missing")?)?;
+        let mut cmd = self.command(&self.binary("npm").ok_or("missing")?)?;
         let prefix = self.root.join("app");
         fs::create_dir(&prefix).map_err(|_| "permission")?;
         cmd.env("NPM_CONFIG_USERCONFIG", self.home.join("user.npmrc"))
@@ -661,7 +712,7 @@ impl Installer<'_> {
         let venv = self.root.join("venv");
         let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
         let python = bin.join(format!("python{}", env::consts::EXE_SUFFIX));
-        let mut install = if let Some(uv) = binary(&self.dirs, "uv") {
+        let mut install = if let Some(uv) = self.binary("uv") {
             let mut create = self.command(&uv)?;
             create
                 .args(["venv", "--no-config", "--no-python-downloads", "--no-cache"])
@@ -679,8 +730,8 @@ impl Installer<'_> {
             .arg(&python);
             cmd
         } else {
-            let base = binary(&self.dirs, "python3")
-                .or_else(|| binary(&self.dirs, "python"))
+            let base = self.binary("python3")
+                .or_else(|| self.binary("python"))
                 .ok_or("missing")?;
             let mut create = self.command(&base)?;
             create.args(["-I", "-m", "venv"]).arg(&venv);
@@ -756,6 +807,7 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
             if item.is_some() {
                 return Err("conflict".into());
             }
+            mcp::check_installable(ctx, &r.scope, &r.name)?;
             (
                 Package::new(&r.source, &r.value, "").ok_or("invalid")?,
                 json!({}),
@@ -781,6 +833,9 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
         }
         _ => return Err("unsupported".into()),
     };
+    // Validate the request and perform read-only checks before acquiring any
+    // sidecar or creating any staging data. The check branch already returned.
+    mcp::preflight_write(ctx, &r.scope)?;
     pkg.version = pkg.resolve(&r.version)?;
     let store = ctx.data.join(STORE);
     checked_dir(&ctx.data, &store)?;
@@ -797,14 +852,14 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
         owner: &owner,
         root: release.path(),
         home: home.path(),
-        dirs: installer_paths(ctx),
+        dirs: trusted_search_paths(ctx),
+        ctx,
     };
     let receipt = if pkg.source == "npm" {
         installer.npm(pkg)?
     } else {
         installer.python(pkg)?
     };
-    let protected = referenced(ctx, &store);
     switch_launcher(&mut config, skip, &receipt)?;
     write_atomic(
         &release.path().join("receipt.json"),
@@ -813,12 +868,7 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
     if !managed(ctx, &config) {
         return Err("unsafe".into());
     }
-    let result = mcp::switch(ctx, r, item, config)?;
-    let current = release.keep();
-    if let Ok(protected) = protected {
-        prune(&store, &owner, &current, &protected);
-    }
-    Ok(result)
+    commit_release(release, || mcp::switch(ctx, r, item, config))
 }
 
 #[cfg(test)]
@@ -872,31 +922,138 @@ mod tests {
     }
 
     #[test]
-    fn prune_only_unreferenced_releases_from_the_same_slot() {
-        let tmp = tempfile::tempdir().unwrap();
-        let release = |suffix: &str, owner: &str| {
-            let dir = tmp.path().join(format!("pypi-1.0-{suffix}"));
-            fs::create_dir(&dir).unwrap();
-            let rec = Receipt {
-                owner: owner.into(),
-                package: Package::new("pypi", "tool", "1.0").unwrap(),
-                command: dir.join("venv/bin/tool").to_str().unwrap().into(),
-                prefix: vec![],
-            };
-            fs::write(dir.join("receipt.json"), serde_json::to_vec(&rec).unwrap()).unwrap();
-            dir
-        };
-        let old = release("old", "a");
-        let rollback = release("previous", "a");
-        let other = release("other", "b");
-        let current = release("current", "a");
-        let unknown = tmp.path().join("pypi-1.0-unknown");
-        fs::create_dir(&unknown).unwrap();
-        prune(tmp.path(), "a", &current, &[rollback.join("venv/bin/tool")]);
-        assert!(!old.exists());
-        for path in [current, rollback, other, unknown] {
-            assert!(path.is_dir());
+    fn successful_switches_do_not_remove_any_installed_release() {
+        let store = tempfile::tempdir().unwrap();
+        let mut current = None;
+        let mut previous = None;
+        let mut releases = Vec::new();
+        for version in ["1.0", "2.0", "3.0"] {
+            let release = tempfile::Builder::new()
+                .prefix(version)
+                .tempdir_in(store.path())
+                .unwrap();
+            let root = release.path().to_path_buf();
+            fs::write(root.join("active-module"), version).unwrap();
+            commit_release(release, || {
+                previous = current.replace(root.clone());
+                Ok(())
+            })
+            .unwrap();
+            releases.push(root);
         }
+        // Real sessions can still load V1 data after V3 commits; V2 remains
+        // available for rollback. Neither dependency is represented by the
+        // current config's V3 package path.
+        assert_eq!(current.as_ref(), releases.get(2));
+        assert_eq!(previous.as_ref(), releases.get(1));
+        for (root, version) in releases.iter().zip(["1.0", "2.0", "3.0"]) {
+            assert_eq!(fs::read_to_string(root.join("active-module")).unwrap(), version);
+        }
+        let failed = tempfile::tempdir_in(store.path()).unwrap();
+        let failed_path = failed.path().to_path_buf();
+        assert_eq!(
+            commit_release::<()>(failed, || Err("permission".into())).unwrap_err(),
+            "permission"
+        );
+        assert!(failed_path.is_dir());
+        let unfinished = tempfile::tempdir_in(store.path()).unwrap();
+        let unfinished_path = unfinished.path().to_path_buf();
+        drop(unfinished);
+        assert!(!unfinished_path.exists());
+        assert!(releases.iter().all(|root| root.is_dir()));
+    }
+
+    #[test]
+    fn launcher_checks_canonical_project_and_search_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let external = temp.path().join("external");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&external).unwrap();
+        let tool = format!("node{}", env::consts::EXE_SUFFIX);
+        let inside = project.join(&tool);
+        let outside = external.join(&tool);
+        fs::write(&inside, "not executable").unwrap();
+        fs::write(&outside, "not executable").unwrap();
+        let mut ctx = Context {
+            agent: temp.path().join("agent"),
+            agent_raw: temp.path().join("agent"),
+            runtime_version: "19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let mut search = vec![project.clone(), external.clone()];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let directory_alias = temp.path().join("alias");
+            symlink(&project, &directory_alias).unwrap();
+            search.push(directory_alias.clone());
+            assert!(!trusted_file(&ctx, &directory_alias.join(&tool)));
+            let executable_alias = external.join("alias-node");
+            symlink(&inside, &executable_alias).unwrap();
+            assert!(!trusted_file(&ctx, &executable_alias));
+            let outward_alias = project.join("outward-node");
+            symlink(&outside, &outward_alias).unwrap();
+            assert!(!trusted_file(&ctx, &outward_alias));
+        }
+        // The accepted Windows path returned by canonicalize has a verbatim
+        // drive prefix; it must compare correctly with a normal project path.
+        let canonical_inside = fs::canonicalize(&inside).unwrap();
+        let canonical_outside = fs::canonicalize(&outside).unwrap();
+        assert!(!trusted_file(&ctx, &inside));
+        assert!(!trusted_file(&ctx, &canonical_inside));
+        assert!(trusted_file(&ctx, &outside));
+        assert!(trusted_file(&ctx, &canonical_outside));
+        #[cfg(windows)]
+        search.push(fs::canonicalize(&project).unwrap());
+        ctx.env.insert(
+            "PATH".into(),
+            env::join_paths(search).unwrap().into_string().unwrap(),
+        );
+        assert_eq!(
+            trusted_search_paths(&ctx),
+            [fs::canonicalize(&external).unwrap()]
+        );
+    }
+
+    #[test]
+    fn managed_probe_distinguishes_receipt_prefix_from_private_arguments() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Context {
+            agent: temp.path().join("agent"),
+            agent_raw: temp.path().join("agent"),
+            runtime_version: "19.8.14".into(),
+            project: None,
+            project_raw: None,
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let dir = ctx.data.join(STORE).join("npm-1.0.0-fixture");
+        let mut package = Package::new("npm", "test-server", "1.0.0").unwrap();
+        package.script = PathBuf::from("index.js");
+        let script = dir.join("app/node_modules/test-server/index.js");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "not executable").unwrap();
+        let node = temp.path().join(format!("node{}", env::consts::EXE_SUFFIX));
+        fs::write(&node, "not executable").unwrap();
+        let receipt = Receipt {
+            owner: "fixture".into(),
+            package,
+            command: node.to_str().unwrap().into(),
+            prefix: vec![script.to_str().unwrap().into()],
+        };
+        fs::write(dir.join("receipt.json"), serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let mut config = json!({"command":node,"args":[script]});
+        assert!(managed(&ctx, &config));
+        assert!(managed_prefix_only(&ctx, &config));
+        config["args"].as_array_mut().unwrap().push(json!("private"));
+        assert!(managed(&ctx, &config));
+        assert!(!managed_prefix_only(&ctx, &config));
     }
 
     #[test]

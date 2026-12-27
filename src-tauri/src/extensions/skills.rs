@@ -19,6 +19,10 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_DEPTH: usize = 16;
 const LOCAL: &str = "local";
+// The replacement transaction below only handles ordinary unwinding. It
+// cannot recover a process kill/power loss between moving live and backup.
+// Keep it unavailable until a tested durable journal and recovery exist.
+const DURABLE_REPLACE_SUPPORTED: bool = false;
 type Result<T, E = String> = std::result::Result<T, E>;
 
 fn io(error: std::io::Error) -> String {
@@ -518,12 +522,15 @@ impl Store {
             actions.push("check");
         }
         if !modified {
-            actions.extend(["remove", "track"]);
-            if source != LOCAL {
-                actions.push("update");
-            }
-            if state.previous.is_some() && current.is_some() {
-                actions.push("rollback");
+            actions.push("track");
+            if DURABLE_REPLACE_SUPPORTED {
+                actions.push("remove");
+                if source != LOCAL {
+                    actions.push("update");
+                }
+                if state.previous.is_some() && current.is_some() {
+                    actions.push("rollback");
+                }
             }
         }
         let revision = digest(
@@ -738,6 +745,16 @@ fn install(store: &Store, r: &Request) -> Result<Item> {
         }
     }
     let mut state = store.state(name)?;
+    // A prior removed installation is a separate generation. Its backup or
+    // orphaned origin is recovery material, not a rollback target for an
+    // unrelated new skill with the same name. Do not overwrite or adopt it.
+    let backups = store.root.join("skills-backup");
+    if state.current.is_some()
+        || state.previous.is_some()
+        || (directory(&backups)? && metadata(&backups.join(name))?.is_some())
+    {
+        return Err("conflict".into());
+    }
     state.current = Some(snapshot);
     let folder = store.folder(true);
     checked_dir(&store.root, &folder)?;
@@ -749,6 +766,9 @@ fn install(store: &Store, r: &Request) -> Result<Item> {
 }
 
 fn replace(store: &Store, r: &Request, item: &Item, tree: &Tree, mut state: State) -> Result<Item> {
+    if !DURABLE_REPLACE_SUPPORTED {
+        return Err("unsupported".into());
+    }
     let name = &item.name;
     let mut tx = Transaction::new(store)?;
     let live = store.folder(item.enabled).join(name);
@@ -901,7 +921,10 @@ mod tests {
         create_file(&source.join("tool"), b"content", true).unwrap();
         let ctx = Context {
             agent: root.join("agent"),
+            agent_raw: root.join("agent"),
+            runtime_version: "omp/19.8.14".into(),
             project: None,
+            project_raw: None,
             data: root.join("data"),
             env: Default::default(),
             executable: String::new(),
@@ -950,31 +973,65 @@ mod tests {
     }
 
     #[test]
-    fn rollback_swaps_versions_and_rejects_tampered_backup() {
-        let (_tmp, ctx, mut r) = fixture();
-        let installed = act(&ctx, &r, None).unwrap();
-        let mut action = Request {
-            op: "remove".into(),
-            name: installed.name.clone(),
-            scope: r.scope.clone(),
-            ..Request::default()
-        };
-        act(&ctx, &action, Some(&installed)).unwrap();
-        fs::write(Path::new(&r.value).join("tool"), "new").unwrap();
-        r.name = installed.name;
-        let newer = act(&ctx, &r, None).unwrap();
-        action.op = "rollback".into();
-        let old = act(&ctx, &action, Some(&newer)).unwrap();
-        let live = ctx.agent.join("skills/example/tool");
-        assert_eq!(fs::read_to_string(&live).unwrap(), "content");
-        let backup = ctx.agent.join("skills-backup/example/tool");
-        fs::write(&backup, "tampered").unwrap();
+    fn multi_move_actions_are_not_admitted_without_durable_recovery() {
+        let (_tmp, ctx, r) = fixture();
+        let mut installed = act(&ctx, &r, None).unwrap();
+        let original = fs::read(ctx.agent.join("skills/example/tool")).unwrap();
+        for op in ["remove", "update", "rollback"] {
+            assert!(!installed.actions.iter().any(|a| a == op));
+            // Even a forged or stale row advertising the action cannot make
+            // the filesystem adapter move the live directory.
+            installed.actions.push(op.into());
+            let action = Request {
+                op: op.into(),
+                name: installed.name.clone(),
+                scope: r.scope.clone(),
+                ..Request::default()
+            };
+            assert_eq!(
+                act(&ctx, &action, Some(&installed)).err().as_deref(),
+                Some("unsupported")
+            );
+            assert_eq!(
+                fs::read(ctx.agent.join("skills/example/tool")).unwrap(),
+                original
+            );
+            assert!(!ctx.agent.join("skills-backup").exists());
+        }
+    }
+
+    #[test]
+    fn removed_generation_and_orphan_backup_are_preserved() {
+        let (_tmp, ctx, mut request) = fixture();
+        let installed = act(&ctx, &request, None).unwrap();
+        let store = Store::new(&ctx, "user").unwrap();
+        let mut state = store.state(&installed.name).unwrap();
+        let original = store.folder(true).join(&installed.name);
+        let backups = store.root.join("skills-backup");
+        fs::create_dir(&backups).unwrap();
+        let backup = backups.join(&installed.name);
+        fs::rename(&original, &backup).unwrap(); // fixture: pre-fix removal
+        state.previous = state.current.take();
+        store.save(&installed.name, &state).unwrap();
+        let origin = fs::read(store.state_file(&installed.name)).unwrap();
+        fs::write(Path::new(&request.value).join("tool"), "unrelated replacement").unwrap();
+        request.name = installed.name.clone();
         assert_eq!(
-            act(&ctx, &action, Some(&old)).err().as_deref(),
-            Some("modified")
+            act(&ctx, &request, None).err().as_deref(),
+            Some("conflict")
         );
-        assert_eq!(fs::read_to_string(live).unwrap(), "content");
-        assert_eq!(fs::read_to_string(backup).unwrap(), "tampered");
+        assert!(!original.exists());
+        assert_eq!(fs::read(backup.join("tool")).unwrap(), b"content");
+        assert_eq!(fs::read(store.state_file(&installed.name)).unwrap(), origin);
+
+        // A backup without Desktop state is recovery material too.
+        fs::remove_file(store.state_file(&installed.name)).unwrap();
+        assert_eq!(
+            act(&ctx, &request, None).err().as_deref(),
+            Some("conflict")
+        );
+        assert!(!original.exists());
+        assert_eq!(fs::read(backup.join("tool")).unwrap(), b"content");
     }
 
     #[test]

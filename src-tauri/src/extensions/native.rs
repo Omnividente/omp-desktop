@@ -1,7 +1,7 @@
 //! OMP owns the registries, package stores and runtime links. Never synthesize
 //! entries in its files or pass a WebView-supplied command line to the CLI.
 use super::{
-    checked_dir, digest, fetch, read_limited, safe_name, validate_path, Context, Item, Request,
+    digest, fetch, read_limited, safe_name, validate_path, Context, Item, Request,
 };
 use serde_json::Value;
 use std::{
@@ -51,8 +51,258 @@ fn below(base: &Path, relative: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn home(ctx: &Context) -> Result<&Path, String> {
+fn skillshare_home(ctx: &Context) -> Result<&Path, String> {
+    // OMP 19.8.14 puts this store beside getAgentDir(). Plugins use the
+    // separate config/data resolver, not the parent of a custom agent dir.
     ctx.agent.parent().ok_or_else(|| "invalid".into())
+}
+
+fn env_value(ctx: &Context, key: &str) -> Result<Option<String>, String> {
+    if let Some(value) = ctx.env.get(key) {
+        return Ok(Some(value.clone()));
+    }
+    std::env::var_os(key)
+        .map(|value| value.into_string().map_err(|_| "unsupported".into()))
+        .transpose()
+}
+
+fn directory_chain(path: &Path) -> Result<bool, String> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("unsupported".into());
+    }
+    #[cfg(windows)]
+    if !matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))
+    ) {
+        return Err("unsupported".into());
+    }
+    for parent in path.ancestors().skip(1).filter(|p| p.is_absolute()) {
+        validate_path(parent, true)?;
+    }
+    validate_path(path, true)
+}
+
+fn selected_profile(canonical: Option<&str>, legacy: Option<&str>) -> Result<Option<String>, String> {
+    let parse = |value: &str| {
+        let name = value.trim();
+        if name.is_empty() || name == "default" {
+            return Ok(None);
+        }
+        // Strict portable subset of OMP's named-profile grammar.
+        if !safe_name(name)
+            || name.len() > 64
+            || !name.as_bytes()[0].is_ascii_alphanumeric()
+            || !name.bytes().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
+            })
+            || matches!(name.split('.').next().unwrap_or_default(), "com0" | "lpt0")
+        {
+            return Err("unsupported".to_string());
+        }
+        Ok(Some(name.to_string()))
+    };
+    let chosen = parse(canonical.or(legacy).unwrap_or_default())?;
+    // The upstream pre-profile agent baseline also consults PI_PROFILE.
+    if canonical.is_some() && legacy.is_some() && chosen != parse(legacy.unwrap_or_default())? {
+        return Err("unsupported".into());
+    }
+    Ok(chosen)
+}
+
+fn plugin_data_home(
+    home: &Path,
+    agent: &Path,
+    profile: Option<&str>,
+    override_agent: Option<&Path>,
+    xdg: Option<&Path>,
+) -> Result<(PathBuf, PathBuf), String> {
+    // OMP 19.8.14 dirs.ts: default configRoot is ~/.omp (or its
+    // profiles/<name>); PI_CODING_AGENT_DIR does NOT change configRoot.
+    if !directory_chain(home)? || !directory_chain(agent)? {
+        return Err("unsupported".into());
+    }
+    let mut config = home.join(".omp");
+    if let Some(profile) = profile {
+        config = config.join("profiles").join(profile);
+    }
+    directory_chain(&config)?;
+    let default_agent = config.join("agent");
+    let is_default = match (profile, override_agent) {
+        (Some(_), _) | (None, None) => {
+            if !same_path(&agent.to_string_lossy(), &default_agent) {
+                return Err("unsupported".into());
+            }
+            true
+        }
+        (None, Some(value)) => {
+            if !value.is_absolute()
+                || !same_path(&value.to_string_lossy(), agent)
+                || !directory_chain(value)?
+            {
+                return Err("unsupported".into());
+            }
+            // Upstream's default-agent check is a string equality. Refuse
+            // ambiguous alias/case spellings rather than choosing wrong XDG.
+            if same_path(&value.to_string_lossy(), &default_agent) && value != default_agent.as_path() {
+                return Err("unsupported".into());
+            }
+            value == default_agent.as_path()
+        }
+    };
+    let mut data = config.clone();
+    if is_default && cfg!(any(target_os = "linux", target_os = "macos")) {
+        if let Some(xdg) = xdg {
+            directory_chain(xdg)?;
+            let mut candidate = xdg.join("omp");
+            if let Some(profile) = profile {
+                candidate = candidate.join("profiles").join(profile);
+            }
+            if directory_chain(&candidate)? {
+                data = candidate;
+            }
+        }
+    }
+    Ok((config, data))
+}
+
+fn plugin_home(ctx: &Context, scope: &str) -> Result<PathBuf, String> {
+    // utils/env.ts refreshes dirs after loading .env. Do not parse credential
+    // files or guess a different root. Refuse ambiguous launch environments.
+    if !matches!(ctx.runtime_version.as_str(), "19.8.14" | "omp/19.8.14")
+        || ctx.agent_raw.canonicalize().map_err(|_| "unsupported")? != ctx.agent
+    {
+        return Err("unsupported".into());
+    }
+    let config_name = env_value(ctx, "PI_CONFIG_DIR")?.unwrap_or_default();
+    if !config_name.is_empty() && config_name != ".omp" {
+        return Err("unsupported".into());
+    }
+    let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = PathBuf::from(env_value(ctx, home_key)?.ok_or("unsupported")?);
+    let canonical = env_value(ctx, "OMP_PROFILE")?;
+    let legacy = env_value(ctx, "PI_PROFILE")?;
+    let profile = selected_profile(canonical.as_deref(), legacy.as_deref())?;
+    let agent_override = env_value(ctx, "PI_CODING_AGENT_DIR")?
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let xdg = env_value(ctx, "XDG_DATA_HOME")?
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let (config, data) = plugin_data_home(
+        &home,
+        &ctx.agent_raw,
+        profile.as_deref(),
+        agent_override.as_deref(),
+        xdg.as_deref(),
+    )?;
+    let cwd = ctx.cli_dir(scope)?;
+    for dir in [home.as_path(), config.as_path(), ctx.agent.as_path(), cwd] {
+        directory_chain(dir)?;
+        if validate_path(&dir.join(".env"), false)? {
+            return Err("unsupported".into());
+        }
+    }
+    let mode = env_value(ctx, "NODE_ENV")?.unwrap_or_default();
+    if !mode.is_empty() && !matches!(mode.as_str(), "development" | "production" | "test") {
+        return Err("unsupported".into());
+    }
+    for name in [
+        ".env.local",
+        ".env.development",
+        ".env.development.local",
+        ".env.production",
+        ".env.production.local",
+        ".env.test",
+        ".env.test.local",
+    ] {
+        if validate_path(&cwd.join(name), false)? {
+            return Err("unsupported".into());
+        }
+    }
+    // getMarketplacesRegistryPath adopts a legacy file under XDG; don't
+    // trigger a migration as a side effect of a Desktop action.
+    if data != config
+        && validate_path(&config.join("marketplaces.json"), false)?
+        && !validate_path(&data.join("marketplaces.json"), false)?
+    {
+        return Err("unsupported".into());
+    }
+    Ok(data)
+}
+
+fn verify_plugin_root(ctx: &Context, r: &Request, item: &Item) -> Result<(), String> {
+    let scope = &r.scope;
+    let data = plugin_home(ctx, scope)?;
+    let version = ctx.cli(scope, &["--version"], false)?;
+    if !matches!(
+        version.trim_end_matches(['\r', '\n']),
+        "19.8.14" | "omp/19.8.14"
+    ) {
+        return Err("unsupported".into());
+    }
+    let raw = ctx.cli(scope, &["config", "path"], false)?;
+    let agent = raw
+        .strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(&raw);
+    if agent.chars().any(char::is_control)
+        || Path::new(agent) != ctx.agent_raw.as_path()
+        || plugin_home(ctx, scope)? != data
+    {
+        return Err("conflict".into());
+    }
+    // A launcher could keep the same agent path but alter the plugin root.
+    // Compare the actual CLI's installed rows/paths before a mutation, not
+    // just the guessed directory. An empty npm list cannot witness a root.
+    let actual = json(ctx.cli(scope, &["plugin", "list", "--json"], false)?.as_bytes())?;
+    if r.source == "marketplace" {
+        let mut rows = actual["marketplace"]
+            .as_array()
+            .ok_or("unsupported")?
+            .iter()
+            .filter(|row| row["id"] == r.name && row["scope"] == r.scope);
+        let row = rows.next().ok_or("conflict")?;
+        if rows.next().is_some()
+            || row["entries"].as_array().map(Vec::len) != Some(1)
+            || digest(row["entries"][0].to_string().as_bytes()) != item.revision
+        {
+            return Err("conflict".into());
+        }
+    } else {
+        let root = data.join("plugins");
+        let npm = actual["npm"].as_array().ok_or("unsupported")?;
+        if npm.is_empty()
+            || npm.iter().any(|row| {
+                let name = text(&row["name"]);
+                !valid_npm(name)
+                    || !same_path(text(&row["path"]), &root.join("node_modules").join(name))
+            })
+        {
+            return Err("unsupported".into());
+        }
+        let mut rows = npm.iter().filter(|row| row["name"] == r.name);
+        if r.op == "install" {
+            if rows.next().is_some() {
+                return Err("conflict".into());
+            }
+        } else {
+            let row = rows.next().ok_or("conflict")?;
+            let package = optional_json(&root.join("package.json"))?;
+            let dep = text(&package["dependencies"][&r.name]);
+            if rows.next().is_some()
+                || digest(format!("{row}\0{dep}").as_bytes()) != item.revision
+            {
+                return Err("conflict".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn valid_skill(id: &str) -> bool {
@@ -102,7 +352,7 @@ fn package_dir(ctx: &Context, id: &str, ver: &str) -> Result<PathBuf, String> {
     if !valid_skill(id) || !version(ver) {
         return Err("invalid".into());
     }
-    below(home(ctx)?, &Path::new("skillshare").join(id).join(ver))
+    below(skillshare_home(ctx)?, &Path::new("skillshare").join(id).join(ver))
 }
 
 pub(super) fn skills(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
@@ -139,12 +389,11 @@ pub(super) fn skills(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
                 && validate_path(&dir.join("SKILL.md"), false)?
                 && String::from_utf8_lossy(&read_limited(&marker, 512)?).trim() == integrity;
         }
-        let mut actions = vec!["check".into(), "remove".into()];
-        if !range.is_empty() {
-            actions.push("update".into());
-        }
+        // Uninstall/update may prune a shared old version; even first
+        // install can replace an existing store directory.
+        let mut actions = vec!["check".into()];
         if stored {
-            actions.extend(["detail".into(), "rollback".into()]);
+            actions.push("detail".into());
         }
         result.push(Item {
             kind: "skill".into(),
@@ -168,11 +417,11 @@ pub(super) fn skills(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
 
 fn plugin_root(ctx: &Context, scope: &str) -> Result<PathBuf, String> {
     let base = if scope == "user" {
-        home(ctx)?.to_owned()
+        plugin_home(ctx, scope)?
     } else {
         ctx.root(scope)?
     };
-    validate_path(&base, true)?;
+    directory_chain(&base)?;
     below(&base, Path::new("plugins"))
 }
 
@@ -212,13 +461,14 @@ pub(super) fn plugins(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
                 return Err("invalid".into());
             }
             let expected = below(
-                home(ctx)?,
+                &plugin_home(ctx, scope)?,
                 &Path::new("plugins/cache/plugins").join(format!("{market}___{pkg}___{ver}")),
             )?;
             let enabled = entry["enabled"].as_bool().unwrap_or(true);
             let mut actions = toggles(enabled);
             let issue = if same_path(text(&entry["installPath"]), &expected) {
-                actions.extend(["remove".into(), "check".into(), "update".into()]);
+                // An upgrade cannot bind the reviewed marketplace source.
+                actions.extend(["remove".into(), "check".into()]);
                 String::new()
             } else {
                 actions.truncate(1);
@@ -269,6 +519,13 @@ pub(super) fn plugins(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
                 actions.push("update".into());
             }
         }
+        let expected = root.join("node_modules").join(name);
+        let issue = if same_path(text(&row["path"]), &expected) {
+            String::new()
+        } else {
+            actions.truncate(1);
+            "unsafe".into()
+        };
         out.push(Item {
             kind: "plugin".into(),
             scope: scope.into(),
@@ -277,6 +534,7 @@ pub(super) fn plugins(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
             enabled,
             version: text(&row["version"]).into(),
             actions,
+            issue,
             description: text(&row["manifest"]["description"])
                 .chars()
                 .take(1000)
@@ -340,7 +598,7 @@ fn markets(
     query: &str,
     exact: Option<&str>,
 ) -> Result<Vec<Item>, String> {
-    let home = home(ctx)?;
+    let home = plugin_home(ctx, scope)?;
     let reg = optional_json(&home.join("marketplaces.json"))?;
     if reg.is_null() {
         return Ok(vec![]);
@@ -353,7 +611,7 @@ fn markets(
         {
             continue;
         }
-        let path = below(home, &Path::new("plugins/cache/marketplaces").join(market))?
+        let path = below(&home, &Path::new("plugins/cache/marketplaces").join(market))?
             .join("marketplace.json");
         if !same_path(text(&entry["catalogPath"]), &path) {
             continue;
@@ -386,17 +644,11 @@ fn markets(
                 version: ver.into(),
                 description: desc.chars().take(1000).collect(),
                 author: text(&plugin["author"]["name"]).chars().take(128).collect(),
-                actions: if allowed {
-                    vec!["install".into()]
-                } else {
-                    vec![]
-                },
-                issue: if allowed {
-                    String::new()
-                } else {
-                    "unsafe".into()
-                },
-                revision: digest(plugin.to_string().as_bytes()),
+                // A preview of a mutable marketplace row is not a pin
+                // accepted by OMP's real install command.
+                actions: vec![],
+                issue: if allowed { "unsupported" } else { "unsafe" }.into(),
+                revision: marketplace_revision(scope, entry, plugin),
                 ..Item::default()
             });
             if out.len() == 100 {
@@ -442,7 +694,8 @@ pub(super) fn catalog(ctx: &Context, r: &Request) -> Result<Vec<Item>, String> {
                             .take(128)
                             .collect(),
                         version: ver.into(),
-                        actions: vec!["install".into()],
+                        actions: vec![],
+                        issue: "unsupported".into(),
                         ..Item::default()
                     })
                 })
@@ -453,11 +706,38 @@ pub(super) fn catalog(ctx: &Context, r: &Request) -> Result<Vec<Item>, String> {
     }
 }
 
+fn marketplace_revision(scope: &str, market: &Value, plugin: &Value) -> String {
+    // Bind both the catalog's source and marketplace origin, not merely ID
+    // and version (which stay equal when a repository is replaced).
+    digest(
+        serde_json::json!([scope, market, plugin])
+            .to_string()
+            .as_bytes(),
+    )
+}
+
 fn market_entry(ctx: &Context, item: &Item) -> Result<Item, String> {
-    markets(ctx, &item.scope, "", Some(&item.name))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "missing".into())
+    let mut matches = markets(ctx, &item.scope, "", Some(&item.name))?.into_iter();
+    let first = matches.next().ok_or("missing")?;
+    if matches.next().is_some() {
+        return Err("conflict".into());
+    }
+    Ok(first)
+}
+
+fn validate_market_review(ctx: &Context, r: &Request) -> Result<(), String> {
+    let target = Item {
+        name: r.name.clone(),
+        source: r.source.clone(),
+        kind: r.kind.clone(),
+        scope: r.scope.clone(),
+        ..Item::default()
+    };
+    let entry = market_entry(ctx, &target)?;
+    if r.revision.is_empty() || r.revision != entry.revision || r.version != entry.version {
+        return Err("conflict".into());
+    }
+    Ok(())
 }
 
 fn inspect(ctx: &Context, item: &Item, check: bool) -> Result<Item, String> {
@@ -533,39 +813,6 @@ fn inspect(ctx: &Context, item: &Item, check: bool) -> Result<Item, String> {
     Ok(updated)
 }
 
-fn change_skill(ctx: &Context, r: &Request) -> Result<(), String> {
-    let root = ctx.root(&r.scope)?;
-    for file in ["skills.json", "skills.lock.json"] {
-        validate_path(&root.join(file), false)?;
-    }
-    below(home(ctx)?, &Path::new("skillshare").join(&r.name))?;
-    let mut args = vec!["skill"];
-    let spec;
-    match r.op.as_str() {
-        "remove" => args.extend(["uninstall", &r.name]),
-        "update" if r.version.is_empty() => args.extend(["update", &r.name, "--yes"]),
-        "install" | "update" | "rollback" => {
-            spec = if version(&r.version) {
-                format!("{}@{}", r.name, r.version)
-            } else if r.version.is_empty() && r.op == "install" {
-                r.name.clone()
-            } else {
-                return Err("invalid".into());
-            };
-            args.extend(["install", &spec, "--yes"]);
-        }
-        _ => return Err("unsupported".into()),
-    }
-    if r.scope == "user" {
-        args.push("--global");
-    }
-    if r.op != "remove" {
-        check_registry(ctx, &r.scope)?;
-    }
-    ctx.cli(&r.scope, &args, true)?;
-    Ok(())
-}
-
 fn change_plugin(ctx: &Context, r: &Request, item: &Item) -> Result<(), String> {
     let root = plugin_root(ctx, &r.scope)?;
     for path in [
@@ -598,40 +845,7 @@ fn change_plugin(ctx: &Context, r: &Request, item: &Item) -> Result<(), String> 
     };
     if r.source == "marketplace" {
         if matches!(cmd, "install" | "upgrade") {
-            let entry = market_entry(ctx, item)?;
-            if !entry.issue.is_empty() {
-                return Err(entry.issue);
-            }
-            if !r.version.is_empty() && r.version != entry.version {
-                return Err("conflict".into());
-            }
-            below(home(ctx)?, Path::new("plugins/cache/plugins"))?;
-            if cmd == "install" {
-                // OMP reclassifies unknown shops and npm dist-tags as npm specs.
-                let preview = json(
-                    ctx.cli(
-                        &r.scope,
-                        &[
-                            "plugin",
-                            "install",
-                            &r.name,
-                            "--scope",
-                            &r.scope,
-                            "--dry-run",
-                            "--json",
-                        ],
-                        false,
-                    )?
-                    .as_bytes(),
-                )?;
-                let (name, shop) = market_id(&r.name).ok_or("invalid")?;
-                if preview["plugin"] != name
-                    || preview["marketplace"] != shop
-                    || preview["dryRun"] != true
-                {
-                    return Err("unsafe".into());
-                }
-            }
+            return Err("unsupported".into());
         }
         ctx.cli(
             &r.scope,
@@ -660,6 +874,23 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
         ("plugin", "plugin") if r.scope == "user" && valid_npm(&r.name) => false,
         _ => return Err("invalid".into()),
     };
+    // Reject registry and unpinned marketplace writes before creating a
+    // project registry or starting any mutating CLI command.
+    if skill && !matches!(r.op.as_str(), "detail" | "check") {
+        return Err("unsupported".into());
+    }
+    if r.source == "marketplace" {
+        match r.op.as_str() {
+            "install" => {
+                validate_market_review(ctx, r)?;
+                // Even an exact current row cannot close the race between a
+                // dry-run and an OMP 19.8.14 install accepting only mutable ID.
+                return Err("unsupported".into());
+            }
+            "update" => return Err("unsupported".into()),
+            _ => {}
+        }
+    }
     let target;
     let current = if r.op == "install" {
         if item.is_some() {
@@ -690,17 +921,14 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
         }
         current
     };
-    // Ensure OMP cannot fall through to an ancestor .omp on first install.
-    if r.scope == "project" {
-        checked_dir(ctx.project.as_deref().ok_or("missing")?, &root)?;
+    // No implicit project registry creation. Existing .omp and scoped
+    // registry must have been observed before passing a write to the CLI.
+    if r.scope == "project" && !validate_path(&root, true)? {
+        return Err("missing".into());
     }
-    let after = if skill {
-        change_skill(ctx, r)?;
-        skills(ctx, &r.scope)?
-    } else {
-        change_plugin(ctx, r, current)?;
-        plugins(ctx, &r.scope)?
-    };
+    verify_plugin_root(ctx, r, current)?;
+    change_plugin(ctx, r, current)?;
+    let after = plugins(ctx, &r.scope)?;
     let found = after
         .into_iter()
         .find(|i| i.name == r.name && i.source == r.source);
@@ -709,11 +937,6 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
         ("remove", _) | (_, None) => Err("failed".into()),
         ("enable", Some(i)) if !i.enabled => Err("failed".into()),
         ("disable", Some(i)) if i.enabled => Err("failed".into()),
-        (_, Some(i))
-            if skill && (!i.enabled || (!r.version.is_empty() && r.version != i.version)) =>
-        {
-            Err("failed".into())
-        }
         (_, Some(i)) => Ok(i),
     }
 }
@@ -721,6 +944,167 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Explicit isolated path inputs; no process-global environment mutation.
+    fn context(home: &Path, agent: &Path, project: Option<PathBuf>) -> Context {
+        let home_string = home.to_string_lossy().into_owned();
+        Context {
+            agent: agent.to_owned(),
+            agent_raw: agent.to_owned(),
+            runtime_version: "omp/19.8.14".into(),
+            project_raw: project.clone(),
+            project,
+            data: home.to_owned(),
+            executable: String::new(),
+            env: [
+                ("HOME".into(), home_string.clone()),
+                ("USERPROFILE".into(), home_string),
+                ("PI_CONFIG_DIR".into(), ".omp".into()),
+                ("OMP_PROFILE".into(), "default".into()),
+                ("PI_PROFILE".into(), "default".into()),
+                ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().into_owned()),
+                ("XDG_DATA_HOME".into(), String::new()),
+                ("NODE_ENV".into(), String::new()),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    #[test]
+    fn custom_agent_does_not_redirect_plugin_cache_and_project_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let agent = home.join("custom/agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let xdg = home.join("xdg");
+        std::fs::create_dir_all(xdg.join("omp")).unwrap();
+        let ctx = context(&home, &agent, Some(home.join("project")));
+        let mut ctx = ctx;
+        ctx.env.insert("XDG_DATA_HOME".into(), xdg.to_string_lossy().into_owned());
+        assert_eq!(plugin_home(&ctx, "user").unwrap(), home.join(".omp"));
+        assert_eq!(plugin_root(&ctx, "user").unwrap(), home.join(".omp/plugins"));
+        assert_eq!(
+            plugin_root(&ctx, "project").unwrap(),
+            home.join("project/.omp/plugins")
+        );
+        assert_eq!(skillshare_home(&ctx).unwrap(), home.join("custom"));
+        std::fs::write(home.join(".env"), b"PI_CONFIG_DIR=.other").unwrap();
+        assert_eq!(plugin_home(&ctx, "user").unwrap_err(), "unsupported");
+        assert!(!home.join(".other").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_is_selected_only_for_migrated_default_or_named_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let agent = home.join(".omp/agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let xdg = home.join("xdg");
+        std::fs::create_dir_all(&xdg).unwrap();
+        assert_eq!(
+            plugin_data_home(&home, &agent, None, None, Some(&xdg)).unwrap().1,
+            home.join(".omp")
+        );
+        std::fs::create_dir(xdg.join("omp")).unwrap();
+        assert_eq!(
+            plugin_data_home(&home, &agent, None, None, Some(&xdg)).unwrap().1,
+            xdg.join("omp")
+        );
+        let profile_agent = home.join(".omp/profiles/work/agent");
+        std::fs::create_dir_all(&profile_agent).unwrap();
+        assert_eq!(
+            plugin_data_home(&home, &profile_agent, Some("work"), None, Some(&xdg)).unwrap().1,
+            home.join(".omp/profiles/work")
+        );
+        std::fs::create_dir_all(xdg.join("omp/profiles/work")).unwrap();
+        assert_eq!(
+            plugin_data_home(&home, &profile_agent, Some("work"), None, Some(&xdg)).unwrap().1,
+            xdg.join("omp/profiles/work")
+        );
+        assert!(selected_profile(Some("default"), Some("work")).is_err());
+    }
+
+    #[test]
+    fn registry_writes_refused_even_for_new_project_and_forged_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let agent = home.join(".omp/agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let package = home.join(".omp/skillshare/@bob/pdf/1.0.0");
+        std::fs::create_dir_all(&package).unwrap();
+        let original = b"locally edited shared bytes";
+        std::fs::write(package.join("SKILL.md"), original).unwrap();
+        let lock = br#"{"version":1,"skills":{"@bob/pdf":{"version":"1.0.0","integrity":"sha512-old","resolved":""}}}"#;
+        for project in [home.join("one/.omp"), home.join("two/.omp"), agent.clone()] {
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join("skills.lock.json"), lock).unwrap();
+        }
+        let project = home.join("new");
+        std::fs::create_dir(&project).unwrap();
+        let ctx = context(&home, &agent, Some(project.clone()));
+        let mut row = Item {
+            name: "@bob/pdf".into(), kind: "skill".into(), source: "registry".into(),
+            scope: "project".into(), actions: vec!["remove".into(), "update".into(), "rollback".into()],
+            ..Default::default()
+        };
+        for scope in ["user", "project"] {
+            row.scope = scope.into();
+            for op in ["install", "remove", "update", "rollback"] {
+                let r = Request {
+                    name: row.name.clone(), kind: row.kind.clone(), source: row.source.clone(),
+                    scope: scope.into(), op: op.into(), version: "2.0.0".into(),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    act(&ctx, &r, (op != "install").then_some(&row)).err().as_deref(),
+                    Some("unsupported")
+                );
+            }
+        }
+        assert!(!project.join(".omp").exists());
+        assert_eq!(std::fs::read(package.join("SKILL.md")).unwrap().as_slice(), original);
+        for project in [home.join("one/.omp"), home.join("two/.omp"), agent] {
+            assert_eq!(std::fs::read(project.join("skills.lock.json")).unwrap().as_slice(), lock);
+        }
+    }
+
+    #[test]
+    fn market_same_version_replaced_source_never_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let agent = home.join(".omp/agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let ctx = context(&home, &agent, None);
+        let catalog = home.join(".omp/plugins/cache/marketplaces/shop/marketplace.json");
+        std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        std::fs::write(
+            home.join(".omp/marketplaces.json"),
+            serde_json::json!({"marketplaces":[{"name":"shop","catalogPath":catalog}]}).to_string(),
+        ).unwrap();
+        let write_catalog = |repo: &str| {
+            std::fs::write(
+                &catalog,
+                serde_json::json!({"name":"shop","plugins":[{"name":"demo","version":"1.0.0",
+                    "source":{"source":"github","repo":repo}}]}).to_string(),
+            ).unwrap()
+        };
+        write_catalog("team/one");
+        let row = markets(&ctx, "user", "", None).unwrap().pop().unwrap();
+        assert_eq!(row.issue, "unsupported");
+        assert!(row.actions.is_empty());
+        let mut req = Request {
+            op: "install".into(), source: row.source, kind: row.kind,
+            name: row.name, version: row.version, scope: row.scope, revision: row.revision,
+            ..Default::default()
+        };
+        write_catalog("team/two");
+        assert_eq!(act(&ctx, &req, None).err().as_deref(), Some("conflict"));
+        req.revision = markets(&ctx, "user", "", None).unwrap().pop().unwrap().revision;
+        assert_eq!(act(&ctx, &req, None).err().as_deref(), Some("unsupported"));
+        assert!(!home.join(".omp/plugins/installed_plugins.json").exists());
+    }
 
     #[test]
     fn commands_accept_one_qualified_target_only() {
@@ -760,13 +1144,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
-        let ctx = Context {
-            agent: dir.path().join(".omp/agent"),
-            project: Some(project.clone()),
-            executable: String::new(),
-            env: Default::default(),
-            data: dir.path().to_owned(),
-        };
+        let home = dir.path().canonicalize().unwrap();
+        let agent = home.join(".omp/agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let ctx = context(&home, &agent, Some(project.clone()));
         let registry = dir.path().join(".omp/plugins");
         std::fs::create_dir_all(&registry).unwrap();
         let doc = br#"{"version":2,"plugins":{"demo@shop":[{"scope":"project","version":"1.0.0","installPath":"../untrusted"}]}}"#;
@@ -786,7 +1167,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Context {
             agent: dir.path().join("agent"),
+            agent_raw: dir.path().join("agent"),
+            runtime_version: "omp/19.8.14".into(),
             project: None,
+            project_raw: None,
             executable: String::new(),
             env: Default::default(),
             data: dir.path().to_owned(),

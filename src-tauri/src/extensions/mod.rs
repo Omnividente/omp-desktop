@@ -73,7 +73,10 @@ pub struct Response {
 
 pub(super) struct Context {
     pub agent: PathBuf,
+    pub agent_raw: PathBuf,
+    pub runtime_version: String,
     pub project: Option<PathBuf>,
+    pub project_raw: Option<PathBuf>,
     pub data: PathBuf,
     pub executable: String,
     pub env: HashMap<String, String>,
@@ -92,14 +95,17 @@ impl Context {
         }
     }
 
+    pub fn cli_dir(&self, scope: &str) -> Result<&Path, String> {
+        match scope {
+            "user" => Ok(&self.data),
+            "project" => Ok(self.project.as_ref().ok_or("missing")?),
+            _ => Err("invalid".into()),
+        }
+    }
+
     pub fn cli(&self, scope: &str, args: &[&str], write: bool) -> Result<String, String> {
-        let dir = match scope {
-            "user" => &self.data,
-            "project" => self.project.as_ref().ok_or("missing")?,
-            _ => return Err("invalid".into()),
-        };
         let mut command = Command::new(&self.executable);
-        command.args(args).current_dir(dir).envs(&self.env);
+        command.args(args).current_dir(self.cli_dir(scope)?).envs(&self.env);
         omp_command::run_extension_command(command, write)
     }
 }
@@ -356,25 +362,38 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
     }
     let snapshot = settings::settings_snapshot(app, &app.state()).map_err(|_| "unavailable")?;
     let runtime = settings::resolve_omp(app, &snapshot);
-    if runtime.version.is_none() {
-        return Err("unavailable".into());
-    }
+    let runtime_version = runtime.version.clone().ok_or("unavailable")?;
     let project = req
         .project
         .as_deref()
         .map(|p| crate::registered_instruction_root(&snapshot, p, &crate::path_key(p)))
         .transpose()
         .map_err(|_| "missing")?;
+    // Keep the registered request spelling for exact OMP lock identity;
+    // project itself remains the verified canonical directory.
+    let project_raw = req.project.as_deref().map(PathBuf::from);
     let mut env = snapshot.provider_env;
-    let agent = omp_command::resolve_omp_agent_directory(&runtime.executable, &env)
-        .map_err(|_| "unavailable")?
-        .canonicalize()
-        .map_err(|_| "missing")?;
-    // Do not forward Desktop's provider credentials to package managers or plugin hooks.
+    let agent_raw = omp_command::resolve_omp_agent_directory(&runtime.executable, &env)
+        .map_err(|_| "unavailable")?;
+    let agent = agent_raw.canonicalize().map_err(|_| "missing")?;
+    // Do not explicitly copy Desktop's saved provider credentials into
+    // package commands. Keep directory/profile keys used by the same OMP
+    // resolver above; dropping them would select a different plugin registry.
+    // The child process still inherits its launcher environment.
     env.retain(|key, _| {
         matches!(
             key.as_str(),
-            "PI_CODING_AGENT_DIR" | "OMP_AGENT_DIR" | "PATH"
+            "PI_CODING_AGENT_DIR"
+                | "OMP_AGENT_DIR"
+                | "PI_CONFIG_DIR"
+                | "OMP_PROFILE"
+                | "PI_PROFILE"
+                | "HOME"
+                | "USERPROFILE"
+                | "XDG_DATA_HOME"
+                | "XDG_STATE_HOME"
+                | "XDG_CACHE_HOME"
+                | "PATH"
         )
     });
     let mut response = Response::default();
@@ -387,7 +406,10 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
     for &scope in scopes {
         let mut ctx = Context {
             agent: agent.clone(),
+            agent_raw: agent_raw.clone(),
+            runtime_version: runtime_version.clone(),
             project: project.clone(),
+            project_raw: project_raw.clone(),
             data: base.clone(),
             executable: runtime.executable.clone(),
             env: env.clone(),
@@ -449,7 +471,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let ctx = Context {
             agent: temp.path().join("agent"),
+            agent_raw: temp.path().join("agent"),
+            runtime_version: "omp/19.8.14".into(),
             project: Some(temp.path().join("project")),
+            project_raw: Some(temp.path().join("project")),
             data: temp.path().join("data"),
             executable: String::new(),
             env: HashMap::new(),

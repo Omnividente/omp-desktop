@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { useEffect } from "react"
 import { t, type Lang } from "./i18n"
+import { extensionLabel } from "./extensionLabels"
 
 export interface ExtensionItem {
   kind: string
@@ -49,6 +50,35 @@ export async function extensionRequest(request: ExtensionRequest): Promise<Exten
   }
 }
 
+export function extensionBackgroundNotice(
+  language: Lang,
+  result: ExtensionResult,
+): string | undefined {
+  const { history, items, warnings = [] } = result
+  const metadataFailed =
+    warnings.some((warning) => warning.status === "metadata-failed") ||
+    history.some((entry) => entry.status === "metadata-failed")
+  const otherFailures =
+    warnings.some((warning) => !["metadata-failed", "auto-paused"].includes(warning.status)) ||
+    history.some((entry) => !["ok", "metadata-failed", "auto-paused"].includes(entry.status))
+  const updatesAvailable = items.some((item) => item.latest && item.latest !== item.version)
+  const notices: string[] = []
+  if (metadataFailed) notices.push(extensionLabel(language, "metadata-failed"))
+  if (otherFailures) notices.push(t(language, "extensionFailed"))
+  if (updatesAvailable) {
+    notices.push(t(language, "extensionUpdates"))
+    if (warnings.some((warning) => warning.status === "auto-paused"))
+      notices.push(extensionLabel(language, "auto-paused"))
+  } else if (
+    !metadataFailed &&
+    !otherFailures &&
+    history.some((entry) => entry.op === "update" && entry.status === "ok")
+  ) {
+    notices.push(t(language, "extensionUpdated"))
+  }
+  return notices.length ? notices.join(" ") : undefined
+}
+
 // The native side owns the persisted per-installation schedule. Timing the first
 // tick here keeps workspace startup independent of OMP and remote registries.
 export function useExtensionUpdates(
@@ -63,14 +93,10 @@ export function useExtensionUpdates(
     let timer: number
     const check = async () => {
       try {
-        const { history, items, warnings } = await extensionRequest({ op: "background", project })
+        const result = await extensionRequest({ op: "background", project })
         if (stopped) return
-        if (warnings?.length || history.some((entry) => entry.status !== "ok"))
-          notify(t(language, "extensionFailed"))
-        else if (items.some((item) => item.latest && item.latest !== item.version))
-          notify(t(language, "extensionUpdates"))
-        else if (history.some((entry) => entry.op === "update"))
-          notify(t(language, "extensionUpdated"))
+        const notice = extensionBackgroundNotice(language, result)
+        if (notice) notify(notice)
       } catch (error) {
         if (!stopped && error instanceof Error && error.message !== "busy")
           notify(t(language, "extensionFailed"))

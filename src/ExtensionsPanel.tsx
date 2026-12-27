@@ -17,10 +17,11 @@ const kinds = ["skill", "mcp", "plugin"] as const
 const sources = {
   skill: ["github", "local", "registry"],
   mcp: ["manual", "npm", "pypi"],
-  plugin: ["marketplace", "plugin"],
+  plugin: ["plugin", "marketplace"],
 }
-const catalogs = { registry: "skill", "mcp-registry": "mcp", marketplace: "plugin" }
+const catalogs = { registry: "skill", "mcp-registry": "mcp", marketplace: "plugin" } as const
 type Catalog = keyof typeof catalogs
+const isPausedSource = (source?: string) => source === "registry" || source === "marketplace"
 const sha = /^[a-f\d]{40}$/i
 const version = (v: string) => (sha.test(v) ? v.slice(0, 10) : v)
 const keyOf = (item: ExtensionItem) =>
@@ -44,6 +45,7 @@ function canUpdate(item: ExtensionItem) {
   return (
     available(item) &&
     item.actions.includes("update") &&
+    !isPausedSource(item.source) &&
     !item.modified &&
     !["pinned", "ignore"].includes(item.policy)
   )
@@ -94,6 +96,7 @@ function Editor({
     op,
   } = draft
   const edit = op !== "install"
+  const sourcePaused = !edit && isPausedSource(source)
   const config = op === "configure" || source === "manual"
   const pkg = source === "npm" || source === "pypi"
   const needsName = kind !== "skill" || source === "registry"
@@ -131,7 +134,12 @@ function Editor({
               value={kind}
               onChange={(e) => {
                 const next = e.target.value as keyof typeof sources
-                setDraft({ op, kind: next, source: sources[next][0], scope })
+                setDraft({
+                  op,
+                  kind: next,
+                  source: sources[next][0],
+                  scope: next === "plugin" ? "user" : scope,
+                })
               }}
             >
               {kinds.map((k) => (
@@ -155,8 +163,9 @@ function Editor({
               }
             >
               {sources[kind as keyof typeof sources].map((s) => (
-                <option key={s} value={s}>
+                <option key={s} value={s} disabled={isPausedSource(s)}>
                   {t(s === "plugin" ? "pluginPackage" : s)}
+                  {isPausedSource(s) ? " (" + t("paused") + ")" : ""}
                 </option>
               ))}
             </select>
@@ -170,6 +179,7 @@ function Editor({
           </label>
         </div>
       )}
+      {sourcePaused && <p className="ext-muted">{t("sourcePaused")}</p>}
       {scope === "project" && <code>{project}</code>}
       {needsName && !edit && (
         <label>
@@ -231,7 +241,9 @@ function Editor({
         <button
           type="button"
           className="button primary"
-          disabled={invalid || (needsName && !name.trim()) || (needsValue && !value.trim())}
+          disabled={
+            sourcePaused || invalid || (needsName && !name.trim()) || (needsValue && !value.trim())
+          }
           onClick={() =>
             onSave({ ...draft, name: name.trim(), value: value.trim(), version: version.trim() })
           }
@@ -274,6 +286,10 @@ function Manager({ language, project }: Props) {
   const [busy, setBusy] = useState("loading")
   const [status, setStatus] = useState("")
   const [errors, setErrors] = useState<string[]>([])
+  const [operationWarnings, setOperationWarnings] = useState<
+    NonNullable<ExtensionResult["warnings"]>
+  >([])
+  const [inventoryStale, setInventoryStale] = useState(false)
   const alive = useRef(false)
   const feedback = useRef<HTMLDivElement>(null)
   const destination = scope || "user"
@@ -313,7 +329,10 @@ function Manager({ language, project }: Props) {
       if (ignore) return
       try {
         const list = await extensionRequest({ op: "list", project })
-        if (!ignore) setData(list)
+        if (!ignore) {
+          setData(list)
+          setInventoryStale(false)
+        }
       } catch (error) {
         if (!ignore)
           setErrors([extensionLabel(language, error instanceof Error ? error.message : "failed")])
@@ -366,7 +385,10 @@ function Manager({ language, project }: Props) {
       const result = await extensionRequest({ ...request, project })
       if (request.op === "catalog") setResults(result.items)
       else if (request.op === "history") setEvents(result.history)
-      else setData(result)
+      else {
+        setData(result)
+        setInventoryStale(false)
+      }
     })
   }
   function find() {
@@ -394,7 +416,16 @@ function Manager({ language, project }: Props) {
     })
   }
   function execute(requests: ExtensionRequest[]) {
+    if (!requests.length) return
     const { op, policy } = requests[0]
+    const mutating = op !== "check" && op !== "probe"
+    if (mutating && inventoryStale) return
+    if (
+      requests.some(
+        (request) => ["install", "update"].includes(op) && isPausedSource(request.source),
+      )
+    )
+      return
     void run(async () => {
       if (op !== "check") {
         const warning =
@@ -440,7 +471,7 @@ function Manager({ language, project }: Props) {
             warning,
             unmanaged ? t("unmanaged") : "",
             op === "update" && requests.some((r) => r.kind === "plugin") ? t("pluginUpgrade") : "",
-            policy === "auto" && requests[0].kind === "mcp" ? t("compatible") : "",
+            policy === "auto" ? t("autoPausedChoice") : "",
             ...rows,
           ]
             .filter(Boolean)
@@ -455,15 +486,18 @@ function Manager({ language, project }: Props) {
         if (!accepted || !alive.current) return
       }
       let count = 0
+      let attempted = 0
       const failures: string[] = []
+      const warnings: NonNullable<ExtensionResult["warnings"]> = []
       for (const request of requests) {
         if (!alive.current) return
         setStatus(
-          `${t(op)}: ${request.name || t(request.kind!)} (${count + failures.length + 1}/${requests.length})`,
+          `${t(op)}: ${request.name || t(request.kind!)} (${++attempted}/${requests.length})`,
         )
         try {
           const result = await extensionRequest({ ...request, project })
           const item = result.items[0]
+          if (result.warnings) warnings.push(...result.warnings)
           if (op === "probe") setExpanded(item)
           if (op === "check" && item)
             setData(
@@ -477,21 +511,51 @@ function Manager({ language, project }: Props) {
                 },
             )
           count++
+          // A committed change with unsaved Desktop metadata must not be retried.
+          // Reconcile before making additional changes in this batch.
+          if (mutating && result.warnings?.some((w) => w.status === "metadata-failed")) break
         } catch (error) {
+          // A bare error code does not establish whether the native write
+          // occurred. It may also describe a failed post-command readback.
+          const uncertain = mutating
           failures.push(
-            `${request.name || t(request.kind!)} (${t(request.scope!)}): ${errorText(error)}`,
+            `${request.name || t(request.kind!)} (${t(request.scope!)}): ${uncertain ? t("mutationUncertain") : errorText(error)}`,
           )
+          if (uncertain) break
         }
       }
-      setStatus(`${t("done")}: ${count}/${requests.length}`)
-      setErrors(failures)
-      if (count && op !== "check" && op !== "probe") {
+      if (!alive.current) return
+      if (mutating && attempted) {
+        // Even a rejected command may have changed native state. Never leave a
+        // stale editor or old revisions available for a blind retry.
         if (op === "install") go("installed")
         setEditor(undefined)
         setExpanded(undefined)
-        setStatus(`${t(op)}. ${t("done")}: ${count}/${requests.length}`)
-        setData(await extensionRequest({ op: "list", project }))
+        try {
+          const fresh = await extensionRequest({ op: "list", project })
+          if (!alive.current) return
+          setData(fresh)
+          setInventoryStale(false)
+        } catch {
+          if (!alive.current) return
+          setInventoryStale(true)
+          setData(undefined)
+          setEditor(undefined)
+        }
       }
+      setOperationWarnings((previous) =>
+        mutating
+          ? warnings
+          : [...previous, ...warnings].filter(
+              (w, index, all) =>
+                all.findIndex(
+                  (other) =>
+                    other.kind === w.kind && other.scope === w.scope && other.status === w.status,
+                ) === index,
+            ),
+      )
+      setStatus(`${t(mutating ? "confirmed" : "done")}: ${count}/${requests.length}`)
+      setErrors(failures)
     })
   }
   function act(item: ExtensionItem, op: string) {
@@ -500,7 +564,9 @@ function Manager({ language, project }: Props) {
     else if (op === "track") openEditor(req)
     else if (op === "install" && item.source === "mcp-registry")
       openEditor({ ...req, source: "manual", scope: destination, value: item.detail })
-    else if (op === "install") execute([{ ...req, scope: destination, version: item.version }])
+    else if (op === "install" && !isPausedSource(item.source))
+      execute([{ ...req, scope: destination, version: item.version }])
+    else if (op === "install") return
     else if (op === "update") execute([updateRequest(item)])
     else execute([req])
   }
@@ -509,12 +575,13 @@ function Manager({ language, project }: Props) {
   const add = () =>
     openEditor({
       op: "install",
-      scope: destination,
+      scope:
+        (catalog && source === "marketplace") || (!catalog && kind === "plugin")
+          ? "user"
+          : destination,
       kind: catalog ? catalogs[source] : kind || "skill",
       source: catalog
-        ? source === "mcp-registry"
-          ? "manual"
-          : source
+        ? sources[catalogs[source]][0]
         : sources[(kind || "skill") as keyof typeof sources][0],
     })
   const empty = catalog
@@ -646,6 +713,7 @@ function Manager({ language, project }: Props) {
               )}
             </div>
             {scope === "project" && <code>{project}</code>}
+            {catalog && isPausedSource(source) && <p className="ext-muted">{t("sourcePaused")}</p>}
             {!history && (
               <div className="ext-controls">
                 {updates ? (
@@ -661,7 +729,7 @@ function Manager({ language, project }: Props) {
                     <button
                       type="button"
                       className="button primary"
-                      disabled={!updatable.length}
+                      disabled={inventoryStale || !updatable.length}
                       onClick={() => batch(updatable, "update")}
                     >
                       {t("updateAll")} ({updatable.length})
@@ -673,7 +741,12 @@ function Manager({ language, project }: Props) {
                     )}
                   </>
                 ) : (
-                  <button type="button" className="button secondary" onClick={add}>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={inventoryStale}
+                    onClick={add}
+                  >
                     {t("add")}
                   </button>
                 )}
@@ -683,6 +756,20 @@ function Manager({ language, project }: Props) {
         )}
         <div ref={feedback} tabIndex={-1} className="ext-feedback">
           <div role="status">{status || (busy ? t(busy) : "")}</div>
+          {inventoryStale && (
+            <div role="alert">
+              {t("refreshRequired")}{" "}
+              {(catalog || history || editor) && (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => void load({ op: "list" })}
+                >
+                  {t("reload")}
+                </button>
+              )}
+            </div>
+          )}
           {!!errors.length && (
             <div role="alert">
               {errors.map((error, index) => (
@@ -690,14 +777,19 @@ function Manager({ language, project }: Props) {
               ))}
             </div>
           )}
-          {!catalog &&
-            !history &&
-            !editor &&
-            data?.warnings?.map((w) => (
-              <div role="alert" key={`${w.scope}:${w.kind}`}>
-                {t("incomplete")} ({t(w.kind)}, {t(w.scope)}). {t(w.status)}
-              </div>
-            ))}
+          {Array.from(
+            new Map(
+              [
+                ...operationWarnings,
+                ...(!catalog && !history && !editor ? (data?.warnings ?? []) : []),
+              ].map((w) => [`${w.scope}:${w.kind}:${w.status}`, w]),
+            ).values(),
+          ).map((w) => (
+            <div role="alert" key={`${w.scope}:${w.kind}:${w.status}`}>
+              {!["metadata-failed", "auto-paused"].includes(w.status) && `${t("incomplete")}. `}
+              {t(w.kind)}, {t(w.scope)}: {t(w.status)}
+            </div>
+          ))}
         </div>
         {editor ? (
           <Editor
@@ -714,6 +806,7 @@ function Manager({ language, project }: Props) {
           <>
             {!busy &&
               !errors.length &&
+              !inventoryStale &&
               !(history ? log?.length : visible.length) &&
               !(!catalog && !history && data?.warnings?.length) && (
                 <p className="ext-muted">{empty}</p>
@@ -757,6 +850,7 @@ function Manager({ language, project }: Props) {
                   ]
                   const manualUpgrade =
                     item.kind === "plugin" &&
+                    !isPausedSource(item.source) &&
                     item.actions.includes("update") &&
                     !item.actions.includes("check") &&
                     !item.modified &&
@@ -789,11 +883,28 @@ function Manager({ language, project }: Props) {
                             {!catalog && <span>{t(item.enabled ? "enabled" : "disabled")}</span>}
                           </div>
                           {item.description && <p>{item.description}</p>}
+                          {!catalog && item.policy === "auto" && (
+                            <p className="ext-muted">{t("auto-paused")}</p>
+                          )}
                           {item.modified && item.issue !== "modified" && (
                             <p className="ext-error">{t("modified")}</p>
                           )}
                           {item.issue && (
-                            <p className={item.issue === "unmanaged" ? "ext-muted" : "ext-error"}>
+                            <p
+                              className={
+                                [
+                                  "unmanaged",
+                                  "unsupported",
+                                  "globalOverride",
+                                  "shadowedRemoval",
+                                  "globalFlagsUnknown",
+                                  "lockContract",
+                                  "probeCredentials",
+                                ].includes(item.issue)
+                                  ? "ext-muted"
+                                  : "ext-error"
+                              }
+                            >
                               {t(item.issue)}
                             </p>
                           )}
@@ -803,6 +914,7 @@ function Manager({ language, project }: Props) {
                             <button
                               type="button"
                               className="button primary"
+                              disabled={inventoryStale}
                               onClick={() => act(item, "update")}
                             >
                               {t("update")}
@@ -821,7 +933,11 @@ function Manager({ language, project }: Props) {
                           {catalog && item.actions.includes("install") && (
                             <button
                               type="button"
-                              disabled={installed && item.kind !== "mcp"}
+                              disabled={
+                                inventoryStale ||
+                                isPausedSource(item.source) ||
+                                (installed && item.kind !== "mcp")
+                              }
                               className="button secondary"
                               onClick={() => act(item, "install")}
                             >
@@ -847,6 +963,9 @@ function Manager({ language, project }: Props) {
                                   className="button secondary"
                                   key={op}
                                   data-action={op}
+                                  disabled={
+                                    inventoryStale && !["detail", "check", "probe"].includes(op)
+                                  }
                                   onClick={() => act(item, op)}
                                 >
                                   {t(op)}
@@ -859,6 +978,7 @@ function Manager({ language, project }: Props) {
                                 {t("policy")}
                                 <select
                                   value={item.policy || "manual"}
+                                  disabled={inventoryStale}
                                   onChange={(e) =>
                                     execute([{ ...target(item, "policy"), policy: e.target.value }])
                                   }
@@ -870,8 +990,8 @@ function Manager({ language, project }: Props) {
                                   ))}
                                 </select>
                               </label>
-                              {item.kind === "mcp" && canAuto(item) && (
-                                <span className="ext-muted">{t("compatible")}</span>
+                              {policies.includes("auto") && item.policy !== "auto" && (
+                                <span className="ext-muted">{t("autoPausedChoice")}</span>
                               )}
                             </div>
                           )}

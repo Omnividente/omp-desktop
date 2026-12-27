@@ -48,11 +48,7 @@ fn load(path: &Path) -> Result<Value, String> {
     }
     let mut doc: Value =
         serde_json::from_slice(&read_limited(path, CONFIG_LIMIT)?).map_err(|_| "invalid")?;
-    if !doc.is_object()
-        || ["disabledServers", "enabledServers"]
-            .iter()
-            .any(|k| doc.get(*k).is_some_and(|v| !v.is_array()))
-    {
+    if !doc.is_object() {
         return Err("invalid".into());
     }
     if doc.get("mcpServers").is_none() {
@@ -72,7 +68,7 @@ fn files(ctx: &Context, scope: &str) -> Result<Vec<PathBuf>, String> {
     let mut paths = vec![root.join("mcp.json"), root.join(".mcp.json")];
     if scope == "project" {
         let project = ctx.project.as_ref().ok_or("missing")?;
-        paths.extend([project.join(".mcp.json"), project.join("mcp.json")]);
+        paths.extend([project.join("mcp.json"), project.join(".mcp.json")]);
     }
     Ok(paths)
 }
@@ -93,7 +89,8 @@ fn locate(ctx: &Context, scope: &str, name: &str) -> Result<(PathBuf, Value), St
 
 pub(super) fn raw_checked(ctx: &Context, item: &Item) -> Result<Value, String> {
     let (path, mut doc) = locate(ctx, &item.scope, &item.name)?;
-    if item.revision != revision(&path, &item.name, &doc) {
+    let flags = global_flags(ctx, &path, &item.name, &doc)?;
+    if item.revision != revision(&path, &item.name, &doc, flags) {
         return Err("modified".into());
     }
     doc["mcpServers"]
@@ -352,6 +349,13 @@ fn validate_server(v: &Value, is_managed: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn opaque_arguments(v: &Value) -> bool {
+    // Match the exact editable projection: everything after the known package
+    // operand is private. No assumption that an argv token is harmless.
+    let visible = package(v).and_then(|_| operand(v)).map_or(0, |i| i + 1);
+    v["args"].as_array().is_some_and(|args| args.len() > visible)
+}
+
 fn merge(old: Option<&Value>, input: &str, is_managed: bool) -> Result<Value, String> {
     if input.len() > SERVER_LIMIT {
         return Err("invalid".into());
@@ -382,11 +386,7 @@ fn merge(old: Option<&Value>, input: &str, is_managed: bool) -> Result<Value, St
                         // OMP resolves bare names through its environment; never manufacture a
                         // reference to a Desktop credential from a WebView-supplied value.
                         let text = v.as_str().ok_or("invalid")?;
-                        if text.contains('_')
-                            && text
-                                .bytes()
-                                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                        {
+                        if ambiguous_env_name(text) {
                             return Err("unsafe".into());
                         }
                         map.insert(key.clone(), v.clone());
@@ -409,21 +409,20 @@ fn merge(old: Option<&Value>, input: &str, is_managed: bool) -> Result<Value, St
             _ => return Err("unsafe".into()),
         }
     }
-    // Never redirect preserved credentials to another server, including opaque OAuth data.
+    // A package can accept credentials and the destination in argv itself
+    // (for example mcp-remote). A matching package name does not bind the
+    // destination. Never redirect a private configuration through this
+    // redacted editor. Exact masked round trips and non-launcher edits remain
+    // possible; a replacement of private launch arguments belongs in OMP.
     if let Some(old) = old {
-        if old.get("url") != next.get("url")
-            && ["headers", "auth", "oauth"]
+        let private = opaque_arguments(old)
+            || ["headers", "env", "auth", "oauth"]
                 .iter()
-                .any(|k| old.get(*k).is_some())
-        {
-            return Err("unsafe".into());
-        }
-        if package(old).map(|(k, id, _)| (k, id)) != package(&next).map(|(k, id, _)| (k, id))
-            && (old.get("env").is_some()
-                || old.get("auth").is_some()
-                || old["args"]
-                    .as_array()
-                    .is_some_and(|a| a.len() > operand(old).unwrap_or(0) + 1))
+                .any(|key| old.get(*key).is_some());
+        if private
+            && ["url", "command", "args", "type"]
+                .iter()
+                .any(|key| old.get(*key) != next.get(*key))
         {
             return Err("unsafe".into());
         }
@@ -437,13 +436,63 @@ fn merge(old: Option<&Value>, input: &str, is_managed: bool) -> Result<Value, St
     Ok(next)
 }
 
-fn revision(path: &Path, name: &str, doc: &Value) -> String {
+// Native OMP resolves an exact environment name even without "$" or "_".
+// Never introduce a common bare reference through the editable projection.
+fn ambiguous_env_name(value: &str) -> bool {
+    value.is_empty()
+        || value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || std::env::vars_os().any(|(key, _)| key.as_os_str() == std::ffi::OsStr::new(value))
+}
+
+// Probe has no access to the effective OMP credential environment (intentionally).
+// Do not send a possible symbolic name as a literal or execute a secret helper.
+// A non-leading '=' cannot occur in an environment name on either supported OS.
+fn probe_credentials(v: &Value) -> Result<(), String> {
+    if ["auth", "oauth"]
+        .iter()
+        .any(|key| v.get(*key).is_some_and(|value| !value.is_null()))
+    {
+        return Err("unsupported".into());
+    }
+    for field in ["env", "headers"] {
+        if let Some(values) = v.get(field) {
+            let values = values.as_object().ok_or("invalid")?;
+            for value in values.values() {
+                let value = value.as_str().ok_or("invalid")?;
+                if value.find('=').is_none_or(|i| i == 0)
+                    || value.trim_start().starts_with('!')
+                    || value.contains("${")
+                {
+                    return Err("unsupported".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn probe_ready(ctx: &Context, v: &Value) -> Result<(), String> {
+    probe_credentials(v)?;
+    if v.get("command").is_some() {
+        let launcher_only = if managed(ctx, v) {
+            super::packages::managed_prefix_only(ctx, v)
+        } else {
+            !opaque_arguments(v)
+        };
+        if !launcher_only {
+            return Err("unsupported".into());
+        }
+    }
+    Ok(())
+}
+
+fn revision(path: &Path, name: &str, doc: &Value, flags: [bool; 2]) -> String {
     digest(
         &serde_json::to_vec(&(
             path.to_string_lossy(),
             name,
             &doc["mcpServers"][name],
-            overrides(doc, name),
+            flags,
         ))
         .unwrap(),
     )
@@ -455,31 +504,124 @@ fn overrides(doc: &Value, name: &str) -> [bool; 2] {
             .is_some_and(|a| a.iter().any(|n| n == name))
     })
 }
+// OMP takes both lists from the native user mcp.json regardless of the
+// source of the server definition. Lists in other documents are opaque data.
+fn global_flags(
+    ctx: &Context,
+    path: &Path,
+    name: &str,
+    doc: &Value,
+) -> Result<[bool; 2], String> {
+    let user_path = ctx.agent.join("mcp.json");
+    if path == user_path.as_path() {
+        Ok(overrides(doc, name))
+    } else {
+        Ok(overrides(&load(&user_path)?, name))
+    }
+}
+
+// Prevent a package install from executing or downloading anything if the
+// name is already claimed or subject to a global override.
+pub(super) fn check_installable(ctx: &Context, scope: &str, name: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("invalid".into());
+    }
+    ensure_write_contract(ctx, scope)?;
+    let (path, doc) = locate(ctx, scope, name)?;
+    let flags = global_flags(ctx, &path, name, &doc)?;
+    if doc["mcpServers"].get(name).is_some() || flags[0] || flags[1] {
+        return Err("conflict".into());
+    }
+    Ok(())
+}
+
+fn platform_allowed(v: &Value) -> bool {
+    let Some(platforms) = v["platforms"].as_array() else {
+        return true;
+    };
+    // OMP ignores the entire array when it contains an unknown platform.
+    if !platforms.iter().all(|p| {
+        matches!(
+            p.as_str(),
+            Some("aix" | "android" | "cygwin" | "darwin" | "freebsd" | "haiku" |
+                 "linux" | "netbsd" | "openbsd" | "sunos" | "win32")
+        )
+    }) {
+        return true;
+    }
+    let platform = match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        os => os,
+    };
+    platforms.iter().any(|p| p.as_str() == Some(platform))
+}
+
+fn entry_enabled(ctx: &Context, path: &Path, v: &Value) -> bool {
+    // The standalone mcp-json provider accepts real booleans only. The native
+    // provider also recognizes the strings "false" and "0".
+    let standalone = ctx.project.as_deref().is_some_and(|p| path.parent() == Some(p));
+    v["enabled"] != false
+        && (standalone
+            || !v["enabled"]
+                .as_str()
+                .is_some_and(|s| s == "0" || s.eq_ignore_ascii_case("false")))
+        && platform_allowed(v)
+}
+
+// Removing a winning entry can activate a different launcher that the
+// scoped inventory does not show. Refuse rather than reveal it silently.
+fn may_remove(ctx: &Context, scope: &str, path: &Path, name: &str) -> bool {
+    let Ok(paths) = files(ctx, scope) else {
+        return false;
+    };
+    let Some(winner) = paths.iter().position(|candidate| candidate.as_path() == path) else {
+        return false;
+    };
+    paths[winner + 1..].iter().all(|candidate| {
+        load(candidate).is_ok_and(|doc| doc["mcpServers"].get(name).is_none())
+    })
+}
+
 fn backup_path(ctx: &Context, revision: &str) -> PathBuf {
     // The revision already binds the config path, server name and exact settings.
     ctx.data.join("mcp").join(revision)
 }
-fn describe(ctx: &Context, path: &Path, scope: &str, name: &str, doc: &Value) -> Item {
+fn describe(
+    ctx: &Context,
+    path: &Path,
+    scope: &str,
+    name: &str,
+    doc: &Value,
+    flags: [bool; 2],
+    remove_safe: bool,
+) -> Item {
     let v = &doc["mcpServers"][name];
-    let [deny, allow] = overrides(doc, name);
-    let enabled = !deny
-        && (allow
-            || !(v["enabled"] == false
-                || v["enabled"] == "0"
-                || v["enabled"]
-                    .as_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("false"))));
-    let mut actions = vec!["detail", "remove"];
+    let [deny, allow] = flags;
+    let enabled = !deny && (allow || entry_enabled(ctx, path, v));
+    let globally_overridden = deny || allow;
+    let mut actions = vec!["detail"];
     let supported = validate_server(v, managed(ctx, v)).is_ok();
+    let probe_supported = supported && probe_ready(ctx, v).is_ok();
     if supported {
-        actions.extend(["configure", "probe"])
+        actions.push("configure");
+        if probe_supported {
+            actions.push("probe");
+        }
     }
-    if enabled {
-        actions.push("disable")
-    } else if supported {
-        actions.push("enable")
+    // A scoped entry edit must not change the global state of servers with the
+    // same name. The owner can change a global override through native OMP.
+    if !globally_overridden {
+        if remove_safe {
+            actions.push("remove");
+        }
+        if enabled {
+            actions.push("disable")
+        } else if supported && platform_allowed(v) {
+            actions.push("enable")
+        }
     }
-    let revision = revision(path, name, doc);
+    let revision = revision(path, name, doc, flags);
     if backup_path(ctx, &revision).is_file() {
         actions.push("rollback")
     }
@@ -506,37 +648,390 @@ fn describe(ctx: &Context, path: &Path, scope: &str, name: &str, doc: &Value) ->
         ..Item::default()
     };
     super::packages::enrich(ctx, &mut item, v);
+    if mutation_targets(ctx, scope).is_err() {
+        item.actions.retain(|action| matches!(action.as_str(), "detail" | "probe" | "check"));
+        item.issue = "lockContract".into();
+    } else if item.issue.is_empty() {
+        if globally_overridden {
+            item.issue = "globalOverride".into();
+        } else if !remove_safe {
+            item.issue = "shadowedRemoval".into();
+        } else if supported && !probe_supported {
+            item.issue = "probeCredentials".into();
+        }
+    }
     item
 }
 
 pub(super) fn list(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
     let mut items = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let user_path = ctx.agent.join("mcp.json");
+    let user_doc = load(&user_path);
+    let mut docs = Vec::new();
     for path in files(ctx, scope)? {
-        let doc = load(&path)?;
+        let doc = if path == user_path {
+            // A malformed native user file contributes no entries in OMP.
+            // Still expose independent project rows, not their write actions.
+            let Ok(doc) = &user_doc else {
+                continue;
+            };
+            doc.clone()
+        } else {
+            load(&path)?
+        };
+        docs.push((path, doc));
+    }
+    for (index, (path, doc)) in docs.iter().enumerate() {
         for (name, v) in doc["mcpServers"].as_object().unwrap() {
             if valid_name(name) && v.is_object() && seen.insert(name.clone()) {
-                items.push(describe(ctx, &path, scope, name, &doc));
+                let flags = user_doc.as_ref().map_or([false, false], |user_doc| overrides(user_doc, name));
+                let remove_safe = docs[index + 1..].iter().all(|(_, below)| {
+                    below["mcpServers"].get(name).is_none()
+                });
+                let mut item = describe(ctx, path, scope, name, doc, flags, remove_safe);
+                if user_doc.is_err() {
+                    item.actions.retain(|action| action == "detail");
+                    item.issue = "globalFlagsUnknown".into();
+                }
+                items.push(item);
             }
         }
+    }
+    if scope == "user" && items.is_empty() {
+        // Preserve the category warning when there are no rows on which to
+        // show the reason.
+        let _ = user_doc?;
     }
     Ok(items)
 }
 
-fn config_lock(ctx: &Context) -> Result<fs::File, String> {
-    use fs2::FileExt;
-    checked_dir(&ctx.data, &ctx.data)?;
-    let path = ctx.data.join("mcp.lock");
-    validate_path(&path, false)?;
+// OMP v19.8.14 NativeFileLock names (packages/utils/src/file-lock.ts and
+// crates/natives/src/file_lock/). These are path-based, NOT a directory or a
+// Desktop-local flock. Restrict writes to the reviewed contract.
+#[cfg(any(target_os = "linux", windows, test))]
+fn xxh64(input: &[u8], seed: u64) -> u64 {
+    const P1: u64 = 11_400_714_785_074_694_791;
+    const P2: u64 = 14_029_467_366_897_019_727;
+    const P3: u64 = 1_609_587_929_392_839_161;
+    const P4: u64 = 9_650_029_242_287_828_579;
+    const P5: u64 = 2_870_177_450_012_600_261;
+    let round = |acc: u64, lane: u64| {
+        acc.wrapping_add(lane.wrapping_mul(P2))
+            .rotate_left(31)
+            .wrapping_mul(P1)
+    };
+    let mut blocks = input.chunks_exact(32);
+    let mut hash = if input.len() >= 32 {
+        let mut acc = [
+            seed.wrapping_add(P1).wrapping_add(P2),
+            seed.wrapping_add(P2),
+            seed,
+            seed.wrapping_sub(P1),
+        ];
+        for block in &mut blocks {
+            for (lane, bytes) in acc.iter_mut().zip(block.chunks_exact(8)) {
+                *lane = round(*lane, u64::from_le_bytes(bytes.try_into().expect("eight bytes")));
+            }
+        }
+        let mut hash = acc[0].rotate_left(1)
+            .wrapping_add(acc[1].rotate_left(7))
+            .wrapping_add(acc[2].rotate_left(12))
+            .wrapping_add(acc[3].rotate_left(18));
+        for lane in acc {
+            hash = (hash ^ round(0, lane)).wrapping_mul(P1).wrapping_add(P4);
+        }
+        hash
+    } else {
+        seed.wrapping_add(P5)
+    };
+    hash = hash.wrapping_add(input.len() as u64);
+    let mut words = blocks.remainder().chunks_exact(8);
+    for bytes in &mut words {
+        hash ^= round(0, u64::from_le_bytes(bytes.try_into().expect("eight bytes")));
+        hash = hash.rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
+    }
+    let mut tail = words.remainder();
+    if tail.len() >= 4 {
+        let word = u32::from_le_bytes(tail[..4].try_into().expect("four bytes"));
+        hash ^= u64::from(word).wrapping_mul(P1);
+        hash = hash.rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
+        tail = &tail[4..];
+    }
+    for byte in tail {
+        hash ^= u64::from(*byte).wrapping_mul(P5);
+        hash = hash.rotate_left(11).wrapping_mul(P1);
+    }
+    hash ^= hash >> 33;
+    hash = hash.wrapping_mul(P2);
+    hash ^= hash >> 29;
+    hash = hash.wrapping_mul(P3);
+    hash ^ (hash >> 32)
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+fn memory_lock_name(path: &str) -> String {
+    let high = xxh64(path.as_bytes(), 0x4f4d_502d_4c4f_434b);
+    let low = xxh64(path.as_bytes(), 0x5049_2d46_494c_454c);
+    format!("omp-file-lock-{high:016x}{low:016x}")
+}
+
+fn reviewed_lock_version(version: &str) -> bool {
+    matches!(version, "19.8.14" | "omp/19.8.14" | "omp 19.8.14")
+}
+
+// Native uses Node path.resolve without realpath; the raw OMP agent path
+// matters on Windows and for legacy abstract locks. Accept only established,
+// direct spellings of a real local directory, not arbitrary alias paths.
+// This cannot arbitrate a separate OMP process deliberately using an unknown
+// alias; that remains outside the validated contract.
+fn direct_root(path: &Path) -> Result<PathBuf, String> {
+    let canonical = fs::canonicalize(path).map_err(|_| "unsupported")?;
+    let raw = path.to_str().ok_or("unsupported")?;
+    let resolved = canonical.to_str().ok_or("unsupported")?;
+    if raw.chars().any(char::is_control) || !canonical.is_dir() {
+        return Err("unsupported".into());
+    }
+    #[cfg(windows)]
+    {
+        let local = resolved.strip_prefix(r"\\?\").ok_or("unsupported")?;
+        if !matches!(canonical.components().next(),
+            Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)))
+            || (raw != resolved && raw != local)
+        {
+            return Err("unsupported".into());
+        }
+    }
+    #[cfg(not(windows))]
+    if raw != resolved || !canonical.is_absolute() {
+        return Err("unsupported".into());
+    }
+    Ok(canonical)
+}
+
+// Build the complete precedence set before acquiring any lease. Native user
+// flags come from mcp.json even for a project. Lock potential higher-priority
+// sources that do not yet exist as well as today's winning source.
+fn mutation_targets(ctx: &Context, scope: &str) -> Result<Vec<PathBuf>, String> {
+    if !cfg!(any(target_os = "linux", windows)) || !reviewed_lock_version(&ctx.runtime_version) {
+        return Err("unsupported".into());
+    }
+    let actual_agent = direct_root(&ctx.agent_raw)?;
+    if fs::canonicalize(&ctx.agent).map_err(|_| "unsupported")? != actual_agent {
+        return Err("unsupported".into());
+    }
+    let mut targets = vec![ctx.agent_raw.join("mcp.json")];
+    match scope {
+        "user" => targets.push(ctx.agent_raw.join(".mcp.json")),
+        "project" => {
+            let project = ctx.project.as_deref().ok_or("missing")?;
+            let raw = ctx.project_raw.as_deref().ok_or("unsupported")?;
+            let actual_project = direct_root(raw)?;
+            if fs::canonicalize(project).map_err(|_| "unsupported")? != actual_project {
+                return Err("unsupported".into());
+            }
+            // Use OMP's verified raw spelling for its path-based lease,
+            // not the canonical registered path used to read the document.
+            let project = raw;
+            let native = project.join(".omp");
+            // Acquiring potential native-source leases must not implicitly
+            // create a discovery directory merely to edit a standalone file.
+            if !validate_path(&native, true)? {
+                return Err("unsupported".into());
+            }
+            direct_root(&native)?;
+            targets.extend([
+                native.join("mcp.json"),
+                native.join(".mcp.json"),
+                project.join("mcp.json"),
+                project.join(".mcp.json"),
+            ]);
+        }
+        _ => return Err("invalid".into()),
+    }
+    for target in &targets {
+        validate_path(target, false)?;
+        if target.to_str().is_none() {
+            return Err("unsupported".into());
+        }
+    }
+    targets.sort();
+    targets.dedup();
+    Ok(targets)
+}
+
+pub(super) fn ensure_write_contract(ctx: &Context, scope: &str) -> Result<(), String> {
+    mutation_targets(ctx, scope).map(drop)
+}
+
+#[cfg(target_os = "linux")]
+struct OfdLease(fs::File);
+
+#[cfg(target_os = "linux")]
+fn ofd(file: &fs::File, lock_type: libc::c_short) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // Whole file, SEEK_SET, pid zero: NativeFileLock's exact record lock.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = lock_type;
+    // SAFETY: the live file owns the fd and lock is a valid initialized flock.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &mut lock) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for OfdLease {
+    fn drop(&mut self) {
+        let _ = ofd(&self.0, libc::F_UNLCK as libc::c_short);
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct NativeLease {
+    _legacy: std::os::unix::net::UnixDatagram,
+    _ofd: OfdLease,
+}
+
+#[cfg(target_os = "linux")]
+fn acquire_native(path: &str) -> Result<NativeLease, String> {
+    use std::os::{
+        linux::net::SocketAddrExt,
+        unix::{fs::{MetadataExt, OpenOptionsExt}, net::{SocketAddr, UnixDatagram}},
+    };
+    // OMP leaves persistent sidecars. Do not remove/recreate the inode while
+    // other processes might still have an open file description of it.
     let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
         .read(true)
         .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| "permission")?;
-    file.try_lock_exclusive().map_err(|_| "busy")?;
-    Ok(file)
+    let metadata = file.metadata().map_err(|_| "permission")?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err("unsafe".into());
+    }
+    ofd(&file, libc::F_WRLCK as libc::c_short).map_err(|error| {
+        if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EAGAIN)) {
+            "busy"
+        } else {
+            "permission"
+        }
+    })?;
+    let lease = OfdLease(file);
+    // Current OMP additionally checks for older abstract datagram holders.
+    // Bind that same name rather than merely probing it so a legacy process
+    // cannot acquire it between our check and the write.
+    let address = SocketAddr::from_abstract_name(memory_lock_name(path).as_bytes())
+        .map_err(|_| "unsupported")?;
+    let legacy = UnixDatagram::bind_addr(&address).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            "busy"
+        } else {
+            "permission"
+        }
+    })?;
+    let linked = fs::symlink_metadata(path).map_err(|_| "permission")?;
+    if !linked.is_file() || linked.dev() != metadata.dev() || linked.ino() != metadata.ino() {
+        return Err("unsafe".into());
+    }
+    Ok(NativeLease {
+        _legacy: legacy,
+        _ofd: lease,
+    })
+}
+
+#[cfg(windows)]
+struct NativeLease {
+    _handle: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+fn acquire_native(path: &str) -> Result<NativeLease, String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, SetLastError},
+        System::Threading::{CreateMutexExW, SYNCHRONIZATION_SYNCHRONIZE},
+    };
+    let name: Vec<u16> = format!(r"Global\{}", memory_lock_name(path))
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // NativeFileLock uses object existence, not WaitForSingleObject or
+    // ownership by the calling thread. Holding a handle retains the lease.
+    unsafe { SetLastError(0) };
+    // SAFETY: null attributes and a live NUL-terminated UTF-16 name.
+    let raw = unsafe {
+        CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, SYNCHRONIZATION_SYNCHRONIZE)
+    };
+    let last = unsafe { GetLastError() };
+    if raw.is_null() {
+        return Err("permission".into());
+    }
+    // SAFETY: raw is a newly returned owned handle, closed exactly once.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if last == ERROR_ALREADY_EXISTS {
+        return Err("busy".into());
+    }
+    Ok(NativeLease { _handle: handle })
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+struct NativeLease;
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn acquire_native(_path: &str) -> Result<NativeLease, String> {
+    Err("unsupported".into())
+}
+
+fn config_lock(ctx: &Context, scope: &str) -> Result<Vec<NativeLease>, String> {
+    let targets = mutation_targets(ctx, scope)?;
+    let mut names = Vec::new();
+    for target in &targets {
+        let raw = target.to_str().ok_or("unsupported")?;
+        names.push(format!("{raw}.lock"));
+        #[cfg(windows)]
+        {
+            // Cover the two established direct drive spellings of this same
+            // file. Native itself treats these as different mutex names.
+            if let Some(ordinary) = raw.strip_prefix(r"\\?\") {
+                names.push(format!("{ordinary}.lock"));
+            } else {
+                names.push(format!(r"\\?\{raw}.lock"));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let parent = target.parent().ok_or("unsafe")?;
+            if !validate_path(parent, true)? {
+                return Err("unsupported".into());
+            }
+            direct_root(parent)?;
+        }
+    }
+    names.sort();
+    names.dedup();
+    let mut leases = Vec::with_capacity(names.len());
+    for name in names {
+        leases.push(acquire_native(&name)?);
+    }
+    // Revalidate all possible source paths (including any newly created
+    // winning source) under the full, deterministically ordered lease set.
+    if mutation_targets(ctx, scope)? != targets {
+        return Err("modified".into());
+    }
+    Ok(leases)
+}
+
+// Check the actual OS lease before a package manager runs. Do not hold it
+// over downloads or installation; switch() reacquires all leases and
+// revalidates the target after staging.
+pub(super) fn preflight_write(ctx: &Context, scope: &str) -> Result<(), String> {
+    config_lock(ctx, scope).map(drop)
 }
 
 pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Item, String> {
@@ -563,15 +1058,28 @@ fn apply(
     replacement: Option<Value>,
 ) -> Result<Item, String> {
     let name = r.name.as_str();
+    if !matches!(
+        r.op.as_str(),
+        "install" | "configure" | "update" | "enable" | "disable" | "remove" | "rollback" | "probe" | "detail"
+    ) {
+        return Err("unsupported".into());
+    }
     if !valid_name(name) {
         return Err("invalid".into());
     }
     let _lock = if matches!(r.op.as_str(), "probe" | "detail") {
         None
     } else {
-        Some(config_lock(ctx)?)
+        Some(config_lock(ctx, &r.scope)?)
     };
     let (path, mut doc) = locate(ctx, &r.scope, name)?;
+    let flags = match global_flags(ctx, &path, name, &doc) {
+        Ok(flags) => flags,
+        Err(_) if r.op == "detail" => [false, false],
+        Err(error) => return Err(error),
+    };
+    let globally_overridden = flags[0] || flags[1];
+    let remove_safe = may_remove(ctx, &r.scope, &path, name);
     let current = doc["mcpServers"].get(name);
     if r.op == "install" {
         if current.is_some() || item.is_some() {
@@ -580,16 +1088,21 @@ fn apply(
     } else {
         let installed = item.ok_or("missing")?;
         if current.is_none()
-            || installed.revision != revision(&path, name, &doc)
+            || installed.revision != revision(&path, name, &doc, flags)
             || (r.op != "detail" && r.revision != installed.revision)
         {
             return Err("modified".into());
         }
     }
-    let before = revision(&path, name, &doc);
+    if (!remove_safe && r.op == "remove")
+        || (globally_overridden
+            && matches!(r.op.as_str(), "install" | "enable" | "disable" | "remove"))
+    {
+        return Err("conflict".into());
+    }
+    let before = revision(&path, name, &doc, flags);
     let backup = backup_path(ctx, &before);
     validate_path(backup.parent().ok_or("unsafe")?, true)?;
-    let mut overrides_after = [false, false];
     let switched = replacement.is_some();
     let next = match r.op.as_str() {
         "detail" | "probe" => {
@@ -599,6 +1112,7 @@ fn apply(
                 out.detail = serde_json::to_string_pretty(&editable(v)).map_err(|_| "invalid")?;
             } else {
                 validate_server(v, managed(ctx, v))?;
+                probe_ready(ctx, v)?;
                 out.tools = if v["type"] == "http" {
                     tauri::async_runtime::block_on(http_probe(v))?
                 } else {
@@ -613,8 +1127,10 @@ fn apply(
                 None if r.op == "update" => return Err("unsupported".into()),
                 None => merge(current, &r.value, current.is_some_and(|v| managed(ctx, v)))?,
             };
-            if current.is_some() && current.and_then(|v| v.get("enabled")) == value.get("enabled") {
-                overrides_after = overrides(&doc, name)
+            if globally_overridden
+                && current.and_then(|v| v.get("enabled")) != value.get("enabled")
+            {
+                return Err("conflict".into());
             }
             Some(value)
         }
@@ -624,14 +1140,17 @@ fn apply(
                 return Err("invalid".into());
             }
             if r.op == "enable" {
-                validate_server(&value, managed(ctx, &value))?
+                validate_server(&value, managed(ctx, &value))?;
+                if !platform_allowed(&value) {
+                    return Err("unsupported".into());
+                }
             }
             value["enabled"] = json!(r.op == "enable");
             Some(value)
         }
         "remove" => None,
         "rollback" => {
-            let (expected, value, flags, from_switch): (String, Value, [bool; 2], bool) =
+            let (expected, value, saved_flags, from_switch): (String, Value, [bool; 2], bool) =
                 serde_json::from_slice(&read_limited(&backup, CONFIG_LIMIT)?)
                     .map_err(|_| "invalid")?;
             if expected != r.revision {
@@ -642,27 +1161,19 @@ fn apply(
             if !from_switch {
                 validate_server(&value, managed(ctx, &value))?;
             }
-            overrides_after = flags;
+            if saved_flags != flags
+                || (globally_overridden
+                    && current.and_then(|v| v.get("enabled")) != value.get("enabled"))
+            {
+                return Err("conflict".into());
+            }
             Some(value)
         }
         _ => return Err("unsupported".into()),
     };
-    let flags = overrides(&doc, name);
     let old = doc["mcpServers"].as_object_mut().unwrap().remove(name);
-    for (key, include) in ["disabledServers", "enabledServers"]
-        .into_iter()
-        .zip(overrides_after)
-    {
-        if let Some(a) = doc.get_mut(key).and_then(Value::as_array_mut) {
-            a.retain(|n| n != name)
-        }
-        if include {
-            if doc.get(key).is_none() {
-                doc[key] = json!([])
-            }
-            doc[key].as_array_mut().unwrap().push(json!(name));
-        }
-    }
+    // Keep every override list untouched. A scoped operation neither edits
+    // global overrides nor normalizes lists in files OMP does not consult.
     if let Some(value) = next {
         doc["mcpServers"][name] = value;
     }
@@ -670,9 +1181,9 @@ fn apply(
     if bytes.len() > CONFIG_LIMIT as usize {
         return Err("invalid".into());
     }
-    let after = revision(&path, name, &doc);
+    let after = revision(&path, name, &doc, flags);
     if before == after {
-        return Ok(describe(ctx, &path, &r.scope, name, &doc));
+        return Ok(describe(ctx, &path, &r.scope, name, &doc, flags, remove_safe));
     }
     let pending = backup_path(ctx, &after);
     if let Some(old) = old.filter(|_| r.op != "remove") {
@@ -697,7 +1208,7 @@ fn apply(
     if r.op == "remove" {
         return Ok(item.unwrap().clone());
     }
-    Ok(describe(ctx, &path, &r.scope, name, &doc))
+    Ok(describe(ctx, &path, &r.scope, name, &doc, flags, remove_safe))
 }
 
 fn template(server: &Value) -> Option<Value> {
@@ -872,27 +1383,20 @@ fn exchange(
 
 fn stdio_probe(ctx: &Context, v: &Value) -> Result<Vec<String>, String> {
     // Never use the workspace as cwd or search relative PATH entries. No shell, no CLI session.
+    probe_ready(ctx, v)?;
     let temp = tempfile::tempdir().map_err(|_| "failed")?;
-    let path = ctx
-        .env
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| v.into())
-        .or_else(|| std::env::var_os("PATH"))
-        .ok_or("missing")?;
-    let paths: Vec<_> = std::env::split_paths(&path)
-        .filter(|p| {
-            p.is_absolute() && !ctx.project.as_ref().is_some_and(|root| p.starts_with(root))
-        })
-        .collect();
+    let paths = super::packages::trusted_search_paths(ctx);
     let command = v["command"].as_str().ok_or("invalid")?;
     let binary = if Path::new(command).is_absolute() {
+        if !super::packages::managed_probe_launcher(ctx, v) {
+            return Err("unsafe".into());
+        }
         Some(PathBuf::from(command))
     } else {
         paths
             .iter()
             .map(|p| p.join(format!("{command}{}", std::env::consts::EXE_SUFFIX)))
-            .find(|p| p.is_file())
+            .find(|p| super::packages::trusted_file(ctx, p))
     };
     #[cfg(windows)]
     let mut cmd = if command == "npx" && binary.is_none() {
@@ -900,7 +1404,8 @@ fn stdio_probe(ctx: &Context, v: &Value) -> Result<Vec<String>, String> {
         let dir = paths
             .iter()
             .find(|p| {
-                p.join("node.exe").is_file() && p.join("node_modules/npm/bin/npx-cli.js").is_file()
+                super::packages::trusted_file(ctx, &p.join("node.exe"))
+                    && super::packages::trusted_file(ctx, &p.join("node_modules/npm/bin/npx-cli.js"))
             })
             .ok_or("missing")?;
         let mut cmd = Command::new(dir.join("node.exe"));
@@ -1032,6 +1537,7 @@ async fn http_result(mut res: reqwest::Response, id: &Value) -> Result<Value, St
 }
 
 async fn http_probe(v: &Value) -> Result<Vec<String>, String> {
+    probe_credentials(v)?;
     crate::desktop_updater::ensure_tls_provider();
     let url = endpoint(v["url"].as_str().ok_or("invalid")?)?;
     let client = reqwest::Client::builder()
@@ -1089,17 +1595,33 @@ async fn http_probe(v: &Value) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
 
+    fn fixture_agent(root: &Path) -> PathBuf {
+        let agent = root.join("agent");
+        fs::create_dir_all(&agent).unwrap();
+        fs::canonicalize(agent).unwrap()
+    }
+
+    fn fixture_project(root: &Path) -> PathBuf {
+        let project = root.join("project");
+        fs::create_dir_all(project.join(".omp")).unwrap();
+        fs::canonicalize(project).unwrap()
+    }
+
     #[test]
     fn stale_probe_and_package_reads_fail_before_launch_and_rollback_preserves_other_servers() {
         let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
         let ctx = Context {
-            agent: temp.path().join("agent"),
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "omp/19.8.14".into(),
             project: None,
+            project_raw: None,
             data: temp.path().join("data"),
             env: Default::default(),
             executable: String::new(),
         };
-        let mut r=Request{scope:"user".into(),name:"demo".into(),op:"install".into(),value:json!({"type":"http","url":"https://example.org/mcp","headers":{"Authorization":"hidden"}}).to_string(),..Default::default()};
+        let mut r=Request{scope:"user".into(),name:"demo".into(),op:"install".into(),value:json!({"type":"http","url":"https://example.org/mcp","headers":{"Authorization":"Bearer hidden"}}).to_string(),..Default::default()};
         let installed = act(&ctx, &r, None).unwrap();
         let path = ctx.agent.join("mcp.json");
         let mut doc = load(&path).unwrap();
@@ -1139,25 +1661,286 @@ mod tests {
     #[test]
     fn lock_is_reusable_after_release_even_when_the_file_exists() {
         let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
         let ctx = Context {
-            agent: temp.path().join("agent"),
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "omp/19.8.14".into(),
             project: None,
+            project_raw: None,
             data: temp.path().join("data"),
             env: Default::default(),
             executable: String::new(),
         };
-        let held = config_lock(&ctx).unwrap();
-        assert_eq!(config_lock(&ctx).unwrap_err(), "busy");
+        let held = config_lock(&ctx, "user").unwrap();
+        assert_eq!(config_lock(&ctx, "user").err().as_deref(), Some("busy"));
         drop(held);
-        assert!(config_lock(&ctx).is_ok());
+        assert!(config_lock(&ctx, "user").is_ok());
+    }
+
+    #[test]
+    fn upstream_memory_lock_identity_vectors() {
+        // Independent libxxhash XXH64 reference vectors, not derived from
+        // this implementation.
+        assert_eq!(xxh64(b"", 0), 0xef46_db37_51d8_e999);
+        assert_eq!(xxh64(b"a", 0), 0xd24e_c4f1_a98c_6e5b);
+        assert_eq!(xxh64(b"abcdefgh", 0), 0x3ad3_5177_5b46_34b7);
+        assert_eq!(xxh64(b"abcdefghijklmnoq", 0), 0xab2f_177a_efb4_537c);
+        assert_eq!(xxh64(&[b'a'; 32], 0), 0x856e_8432_98f9_9ad7);
+        assert_eq!(xxh64(&[b'a'; 33], 0), 0x18f3_ff0c_21e3_b24b);
+        for (path, hash) in [
+            ("/tmp/omp-test/.omp/mcp.json.lock", "49f76b8b49a388cde8faf3865e0d4d6d"),
+            (r"C:\Users\Example\.omp\agent\mcp.json.lock", "1ad39429564f706674045d2d4b4b5bf0"),
+            (r"\\?\C:\Users\Example\.omp\agent\mcp.json.lock", "ea0c2e26bc91a633155359259a933b83"),
+            (r"c:\users\example\.omp\agent\mcp.json.lock", "99c495bec4692f5f83de313afc15d87f"),
+            ("/tmp/пример/.omp/mcp.json.lock", "d2c2f24d6d4c1e45759148e49a236545"),
+        ] {
+            assert_eq!(memory_lock_name(path), format!("omp-file-lock-{hash}"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_lease_contends_with_kernel_ofd_and_legacy_socket() {
+        use std::os::{
+            linux::net::SocketAddrExt,
+            unix::net::{SocketAddr, UnixDatagram},
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let lock_path = temp.path().join("mcp.json.lock");
+        let text = lock_path.to_str().unwrap();
+        // An independent open file description with the same kernel OFD
+        // record lock used by NativeFileLock must block Desktop.
+        let other = fs::OpenOptions::new()
+            .read(true).write(true).create_new(true).open(&lock_path).unwrap();
+        ofd(&other, libc::F_WRLCK as libc::c_short).unwrap();
+        assert_eq!(acquire_native(text).err().as_deref(), Some("busy"));
+        drop(other);
+        // Old OMP used the same seeded abstract name.
+        let address = SocketAddr::from_abstract_name(memory_lock_name(text).as_bytes()).unwrap();
+        let legacy = UnixDatagram::bind_addr(&address).unwrap();
+        assert_eq!(acquire_native(text).err().as_deref(), Some("busy"));
+        drop(legacy);
+        let held = acquire_native(text).unwrap();
+        let other = fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
+        assert!(ofd(&other, libc::F_WRLCK as libc::c_short).is_err());
+        assert!(UnixDatagram::bind_addr(&address).is_err());
+        drop(held);
+        assert!(ofd(&other, libc::F_WRLCK as libc::c_short).is_ok());
+        assert!(UnixDatagram::bind_addr(&address).is_ok());
+        assert!(lock_path.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lease_holds_both_established_drive_spellings() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let ordinary = PathBuf::from(agent.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: ordinary.clone(),
+            runtime_version: "19.8.14".into(),
+            project: None,
+            project_raw: None,
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let held = config_lock(&ctx, "user").unwrap();
+        for path in [ordinary.join("mcp.json"), agent.join("mcp.json")] {
+            let name = format!("{}.lock", path.to_str().unwrap());
+            assert_eq!(acquire_native(&name).err().as_deref(), Some("busy"));
+        }
+        drop(held);
+        assert!(config_lock(&ctx, "user").is_ok());
+    }
+
+    #[test]
+    fn unknown_lock_contract_is_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "omp/19.8.15".into(),
+            project: None,
+            project_raw: None,
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let path = ctx.agent.join("mcp.json");
+        let bytes = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
+        fs::write(&path, bytes).unwrap();
+        let item = list(&ctx, "user").unwrap().pop().unwrap();
+        assert_eq!(item.issue, "lockContract");
+        assert!(item.actions.iter().any(|a| a == "detail"));
+        assert!(!item.actions.iter().any(|a| a == "disable"));
+        let request = Request {
+            op: "disable".into(),
+            scope: "user".into(),
+            name: "demo".into(),
+            revision: item.revision.clone(),
+            ..Default::default()
+        };
+        assert_eq!(act(&ctx, &request, Some(&item)).err().as_deref(), Some("unsupported"));
+        assert_eq!(check_installable(&ctx, "user", "new").err().as_deref(), Some("unsupported"));
+        assert_eq!(fs::read(path).unwrap(), bytes.to_vec());
+        assert!(!ctx.agent.join("mcp.json.lock").exists());
+    }
+
+    #[test]
+    fn project_leases_cover_global_lists_and_every_precedence_candidate() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let project = fixture_project(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent.clone(),
+            runtime_version: "19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let candidates = mutation_targets(&ctx, "project").unwrap();
+        assert_eq!(candidates.len(), 5);
+        for candidate in [
+            agent.join("mcp.json"),
+            project.join(".omp/mcp.json"),
+            project.join(".omp/.mcp.json"),
+            project.join("mcp.json"),
+            project.join(".mcp.json"),
+        ] {
+            assert!(candidates.contains(&candidate));
+        }
+        let held = config_lock(&ctx, "project").unwrap();
+        // User-scope operations share at least the global document and
+        // cannot race the selected project row's flags.
+        assert_eq!(config_lock(&ctx, "user").err().as_deref(), Some("busy"));
+        drop(held);
+        assert!(config_lock(&ctx, "user").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ambiguous_agent_alias_refuses_write_before_creating_sidecar() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let raw = temp.path().join("agent-alias");
+        symlink(&agent, &raw).unwrap();
+        let ctx = Context {
+            agent,
+            agent_raw: raw,
+            runtime_version: "19.8.14".into(),
+            project: None,
+            project_raw: None,
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        assert_eq!(ensure_write_contract(&ctx, "user").err().as_deref(), Some("unsupported"));
+        assert!(!ctx.agent.join("mcp.json.lock").exists());
+    }
+
+    #[test]
+    fn absent_native_project_directory_stays_absent_on_standalone_mutation() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let project = temp.path().join("standalone");
+        fs::create_dir_all(&project).unwrap();
+        let project = fs::canonicalize(project).unwrap();
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent.clone(),
+            runtime_version: "19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let path = project.join("mcp.json");
+        let bytes = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
+        fs::write(&path, bytes).unwrap();
+        let row = list(&ctx, "project").unwrap().pop().unwrap();
+        assert_eq!(row.issue, "lockContract");
+        let request = Request {
+            op: "disable".into(),
+            scope: "project".into(),
+            name: "demo".into(),
+            revision: row.revision.clone(),
+            ..Default::default()
+        };
+        assert_eq!(act(&ctx, &request, Some(&row)).err().as_deref(), Some("unsupported"));
+        assert_eq!(check_installable(&ctx, "project", "new").err().as_deref(), Some("unsupported"));
+        assert_eq!(preflight_write(&ctx, "project").err().as_deref(), Some("unsupported"));
+        assert_eq!(fs::read(path).unwrap(), bytes.to_vec());
+        assert!(!project.join(".omp").exists());
+        assert!(!project.join("mcp.json.lock").exists());
+        assert!(!agent.join("mcp.json.lock").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn original_project_alias_cannot_be_hidden_by_registered_canonical_path() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let project = fixture_project(temp.path());
+        let raw = temp.path().join("project-alias");
+        symlink(&project, &raw).unwrap();
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(raw),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        assert_eq!(ensure_write_contract(&ctx, "project").err().as_deref(), Some("unsupported"));
+        assert!(!project.join(".omp/mcp.json.lock").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn non_direct_raw_project_spelling_cannot_be_hidden_by_canonical_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let project = fixture_project(temp.path());
+        let ordinary = project.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        // Node path.resolve accepts slash variants, but this adapter only
+        // attests exact ordinary/verbatim direct strings. Reject any others.
+        let raw = PathBuf::from(ordinary.replace('\\', "/"));
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(raw),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        assert_eq!(ensure_write_contract(&ctx, "project").err().as_deref(), Some("unsupported"));
+        assert!(!project.join(".omp/mcp.json.lock").exists());
     }
 
     #[test]
     fn package_migration_restores_original_unmanaged_entry() {
         let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
         let ctx = Context {
-            agent: temp.path().join("agent"),
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "omp/19.8.14".into(),
             project: None,
+            project_raw: None,
             data: temp.path().join("data"),
             env: Default::default(),
             executable: String::new(),
@@ -1191,6 +1974,245 @@ mod tests {
     }
 
     #[test]
+    fn scoped_discovery_prefers_native_and_then_plain_standalone_mcp() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = fixture_project(temp.path());
+        let agent = fixture_agent(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "omp/19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            env: Default::default(),
+            executable: String::new(),
+        };
+        let winners = [
+            project.join(".omp/mcp.json"),
+            project.join(".omp/.mcp.json"),
+            project.join("mcp.json"),
+            project.join(".mcp.json"),
+        ];
+        for (i, path) in winners.iter().enumerate() {
+            write_atomic(
+                path,
+                &serde_json::to_vec(&json!({
+                    "mcpServers":{"demo":{"type":"http","url":format!("https://example.org/{i}")}}
+                })).unwrap(),
+            ).unwrap();
+        }
+        for (i, path) in winners.iter().enumerate() {
+            let rows = list(&ctx, "project").unwrap();
+            assert_eq!(rows.len(), 1);
+            let (winner, _) = locate(&ctx, "project", "demo").unwrap();
+            assert_eq!(&winner, path);
+            assert_eq!(
+                raw_checked(&ctx, &rows[0]).unwrap()["url"].as_str(),
+                Some(format!("https://example.org/{i}").as_str())
+            );
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn removing_winner_cannot_silently_activate_hidden_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let project = fixture_project(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let winner = project.join(".omp/mcp.json");
+        let hidden = project.join(".omp/.mcp.json");
+        let winner_bytes = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
+        let hidden_bytes = br#"{"mcpServers":{"demo":{"command":"npx","args":["hidden-launcher"]}}}"#;
+        write_atomic(&winner, winner_bytes).unwrap();
+        write_atomic(&hidden, hidden_bytes).unwrap();
+        let rows = list(&ctx, "project").unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.issue, "shadowedRemoval");
+        assert!(!row.actions.iter().any(|action| action == "remove"));
+        let request = Request {
+            op: "remove".into(),
+            scope: "project".into(),
+            name: "demo".into(),
+            revision: row.revision.clone(),
+            ..Default::default()
+        };
+        assert_eq!(act(&ctx, &request, Some(row)).err().as_deref(), Some("conflict"));
+        assert_eq!(fs::read(winner).unwrap(), winner_bytes.to_vec());
+        assert_eq!(fs::read(hidden).unwrap(), hidden_bytes.to_vec());
+    }
+
+    #[test]
+    fn malformed_user_flags_do_not_hide_independent_project_inventory() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let project = fixture_project(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let user = ctx.agent.join("mcp.json");
+        fs::write(&user, b"not-json").unwrap();
+        let path = project.join(".omp/mcp.json");
+        let bytes = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
+        write_atomic(&path, bytes).unwrap();
+        let rows = list(&ctx, "project").unwrap();
+        let row = &rows[0];
+        assert_eq!(row.issue, "globalFlagsUnknown");
+        assert_eq!(row.actions, ["detail"]);
+        let mut request = Request {
+            op: "detail".into(),
+            scope: "project".into(),
+            name: "demo".into(),
+            revision: row.revision.clone(),
+            ..Default::default()
+        };
+        assert!(act(&ctx, &request, Some(row)).is_ok());
+        request.op = "disable".into();
+        assert!(act(&ctx, &request, Some(row)).is_err());
+        assert!(raw_checked(&ctx, row).is_err());
+        assert!(check_installable(&ctx, "project", "new").is_err());
+        assert_eq!(fs::read(path).unwrap(), bytes.to_vec());
+        assert_eq!(fs::read(user).unwrap(), b"not-json".to_vec());
+    }
+
+    #[test]
+    fn global_flags_apply_to_project_rows_and_are_revision_bound() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = fixture_project(temp.path());
+        let agent = fixture_agent(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "omp/19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            env: Default::default(),
+            executable: String::new(),
+        };
+        let project_file = project.join("mcp.json");
+        let project_doc = json!({
+            "mcpServers":{
+                "demo":{"type":"http","url":"https://example.org/mcp","enabled":false},
+                "other":{"type":"http","url":"https://example.org/mcp"}
+            },
+            "disabledServers":["other"],
+            "enabledServers":["demo"]
+        });
+        let bytes = serde_json::to_vec(&project_doc).unwrap();
+        write_atomic(&project_file, &bytes).unwrap();
+        let user_file = ctx.agent.join("mcp.json");
+        let user_doc = json!({"mcpServers":{}, "enabledServers":["demo"], "disabledServers":["demo"]});
+        write_atomic(&user_file, &serde_json::to_vec(&user_doc).unwrap()).unwrap();
+        let rows = list(&ctx, "project").unwrap();
+        let denied = rows.iter().find(|row| row.name == "demo").unwrap();
+        assert!(!denied.enabled);
+        assert!(rows.iter().find(|row| row.name == "other").unwrap().enabled);
+        for action in ["enable", "disable", "remove"] {
+            assert!(!denied.actions.iter().any(|a| a == action));
+        }
+        assert_eq!(denied.issue, "globalOverride");
+        let user_doc = json!({"mcpServers":{}, "enabledServers":["demo"]});
+        write_atomic(&user_file, &serde_json::to_vec(&user_doc).unwrap()).unwrap();
+        assert_eq!(raw_checked(&ctx, denied).unwrap_err(), "modified");
+        let rows = list(&ctx, "project").unwrap();
+        let allowed = rows.iter().find(|row| row.name == "demo").unwrap();
+        assert!(allowed.enabled);
+        let request = Request {
+            op: "disable".into(),
+            scope: "project".into(),
+            name: "demo".into(),
+            revision: allowed.revision.clone(),
+            ..Default::default()
+        };
+        assert_eq!(act(&ctx, &request, Some(allowed)).err().as_deref(), Some("conflict"));
+        assert_eq!(fs::read(&project_file).unwrap(), bytes);
+        assert_eq!(load(&user_file).unwrap(), user_doc);
+        // Only project-local lists now remain. They do not affect OMP's flags.
+        write_atomic(&user_file, br#"{"mcpServers":{}}"#).unwrap();
+        let rows = list(&ctx, "project").unwrap();
+        assert!(!rows.iter().find(|row| row.name == "demo").unwrap().enabled);
+        let other = rows.iter().find(|row| row.name == "other").unwrap();
+        let request = Request {
+            op: "disable".into(),
+            scope: "project".into(),
+            name: "other".into(),
+            revision: other.revision.clone(),
+            ..Default::default()
+        };
+        act(&ctx, &request, Some(other)).unwrap();
+        let after = load(&project_file).unwrap();
+        assert_eq!(after["disabledServers"], project_doc["disabledServers"]);
+        assert_eq!(after["enabledServers"], project_doc["enabledServers"]);
+        assert_eq!(after["mcpServers"]["other"]["enabled"], false);
+    }
+
+    #[test]
+    fn probe_refuses_unresolved_credentials_before_any_transport() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "omp/19.8.14".into(),
+            project: None,
+            project_raw: None,
+            data: temp.path().join("data"),
+            env: Default::default(),
+            executable: String::new(),
+        };
+        for config in [
+            json!({"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"TOKEN"}}),
+            json!({"type":"http","url":"http://127.0.0.1:1/mcp","auth":{"type":"oauth"}}),
+            json!({"command":"npx","args":["server"],"env":{"API_KEY":"TOKEN"}}),
+            json!({"command":"npx","args":["server"],"env":{"API_KEY":"!fetch-secret"}}),
+            json!({"command":"npx","args":["server"],"env":{"API_KEY":"${TOKEN}"}}),
+        ] {
+            assert!(probe_credentials(&config).is_err());
+        }
+        let config = json!({"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"TOKEN"}});
+        write_atomic(
+            &ctx.agent.join("mcp.json"),
+            &serde_json::to_vec(&json!({"mcpServers":{"demo":config}})).unwrap()
+        ).unwrap();
+        let row = list(&ctx, "user").unwrap().pop().unwrap();
+        assert_eq!(row.issue, "probeCredentials");
+        assert!(!row.actions.iter().any(|a| a == "probe"));
+        let request = Request {
+            op: "probe".into(),
+            scope: "user".into(),
+            name: "demo".into(),
+            revision: row.revision.clone(),
+            ..Default::default()
+        };
+        assert_eq!(act(&ctx, &request, Some(&row)).err().as_deref(), Some("unsupported"));
+        assert!(merge(None, &config.to_string(), false).is_err());
+        let redacted = editable(&config).to_string();
+        assert!(!redacted.contains("TOKEN"));
+        assert_eq!(merge(Some(&config), &redacted, false).unwrap(), config);
+        assert!(probe_credentials(&json!({"type":"http","url":"https://example.org/mcp"})).is_ok());
+        assert!(probe_credentials(&json!({"headers":{"Authorization":"Bearer dummy="}})).is_ok());
+    }
+
+    #[test]
     fn edits_keep_opaque_credentials_on_the_same_endpoint() {
         let old = json!({"type":"http","url":"https://example.org/mcp?token=hidden","headers":{"Authorization":"hidden"},"oauth":{"clientSecret":"hidden"}});
         let mut edit = editable(&old);
@@ -1202,6 +2224,60 @@ mod tests {
         assert_eq!(new["url"], old["url"]);
         edit["url"] = json!("https://other.example/mcp");
         assert!(merge(Some(&old), &edit.to_string(), false).is_err());
+    }
+
+    #[test]
+    fn private_launcher_arguments_cannot_redirect_credentials_or_be_probed() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "19.8.14".into(),
+            project: None,
+            project_raw: None,
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let old = json!({
+            "command":"npx",
+            "args":["mcp-remote","https://example.org/mcp","--header","Authorization: hidden"]
+        });
+        let mut edit = editable(&old);
+        assert!(!edit.to_string().contains("hidden"));
+        assert!(!edit.to_string().contains("example.org"));
+        assert_eq!(merge(Some(&old), &edit.to_string(), false).unwrap(), old);
+        edit["timeout"] = json!(1000);
+        let unchanged_launcher = merge(Some(&old), &edit.to_string(), false).unwrap();
+        assert_eq!(unchanged_launcher["args"], old["args"]);
+        edit["args"][1] = json!("https://other.example/mcp");
+        assert_eq!(merge(Some(&old), &edit.to_string(), false).unwrap_err(), "unsafe");
+        edit = editable(&old);
+        edit["command"] = json!("bunx");
+        assert_eq!(merge(Some(&old), &edit.to_string(), false).unwrap_err(), "unsafe");
+        let path = ctx.agent.join("mcp.json");
+        let bytes = serde_json::to_vec(&json!({"mcpServers":{"demo":old}})).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let row = list(&ctx, "user").unwrap().pop().unwrap();
+        assert_eq!(row.issue, "probeCredentials");
+        assert!(!row.actions.iter().any(|action| action == "probe"));
+        let mut request = Request {
+            op: "configure".into(),
+            scope: "user".into(),
+            name: "demo".into(),
+            revision: row.revision.clone(),
+            value: edit.to_string(),
+            ..Default::default()
+        };
+        assert_eq!(act(&ctx, &request, Some(&row)).err().as_deref(), Some("unsafe"));
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        request.op = "probe".into();
+        assert_eq!(act(&ctx, &request, Some(&row)).err().as_deref(), Some("unsupported"));
+        // Direct stdio probe also fails before path resolution or process start.
+        assert_eq!(stdio_probe(&ctx, &old).unwrap_err(), "unsupported");
+        let package_only = json!({"command":"npx","args":["-y","mcp-remote"]});
+        assert!(probe_ready(&ctx, &package_only).is_ok());
     }
 
     #[test]

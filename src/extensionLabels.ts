@@ -133,6 +133,63 @@ const labels = {
     "Enter a query to search the skill registry.",
     "请输入技能注册表的搜索词。",
   ],
+  "metadata-failed": [
+    "Изменение выполнено, но не удалось сохранить служебные данные Desktop. Проверьте текущий список перед дальнейшими действиями.",
+    "The change was applied, but Desktop could not save its metadata. Check the current inventory before taking further action.",
+    "更改已生效，但 Desktop 未能保存元数据。请在继续操作前检查当前列表。",
+  ],
+  "auto-paused": [
+    "Автоматическая установка приостановлена: настройка сохранена, выполняются только проверки и уведомления.",
+    "Automatic installation is paused: the preference is saved; only checks and notifications run.",
+    "自动安装已暂停：偏好设置已保留，目前仅检查并通知。",
+  ],
+  paused: ["Временно недоступно", "Temporarily unavailable", "暂时不可用"],
+  autoPausedChoice: [
+    "Пока автоматическая установка приостановлена: эта настройка будет сохранена, но действуют только проверки и уведомления.",
+    "While automatic installation is paused, this preference can be saved but only checks and notifications will run.",
+    "自动安装暂停期间可以保存此偏好设置，但仅执行检查和通知。",
+  ],
+  sourcePaused: [
+    "Установка и обновление из этого каталога временно недоступны. Просмотр и поиск доступны.",
+    "Installation and updates from this catalog are temporarily unavailable. Browsing and searching remain available.",
+    "暂时无法从此目录安装或更新；仍可浏览和搜索。",
+  ],
+  lockContract: [
+    "Только просмотр и безопасные проверки: совместимость блокировки записи настроек OMP не подтверждена.",
+    "Read-only access and safe checks: compatibility with OMP's configuration-write lock has not been established.",
+    "目前仅允许读取和安全检查：尚未确认与 OMP 配置写入锁的兼容性。",
+  ],
+  shadowedRemoval: [
+    "Удаление недоступно: за этой записью скрыт другой MCP-сервер с тем же именем, который может активироваться после удаления.",
+    "Removal is unavailable: another MCP server with the same name is shadowed and could be activated by removal.",
+    "无法移除：另一个同名 MCP 服务器被隐藏，移除当前项可能会激活它。",
+  ],
+  globalFlagsUnknown: [
+    "Не удалось прочитать глобальные правила MCP в OMP. Доступен только просмотр со скрытыми чувствительными значениями.",
+    "OMP's global MCP rules could not be read. Only redacted details can be viewed.",
+    "无法读取 OMP 的全局 MCP 规则。仅可查看已隐藏敏感值的详细信息。",
+  ],
+  globalOverride: [
+    "Состоянием сервера управляет глобальное правило OMP. Измените его в OMP.",
+    "A global OMP rule controls this server's enabled state. Change the rule in OMP.",
+    "此服务器的启用状态由 OMP 全局规则控制。请在 OMP 中修改该规则。",
+  ],
+  probeCredentials: [
+    "Проверка соединения недоступна с текущими настройками авторизации OMP.",
+    "Connection testing is unavailable with the current OMP authentication settings.",
+    "当前 OMP 身份验证设置不支持连接测试。",
+  ],
+  mutationUncertain: [
+    "Результат изменения не подтверждён. Проверьте текущее состояние; не повторяйте действие вслепую.",
+    "The change was not confirmed. Check the current state; do not repeat it blindly.",
+    "更改结果未得到确认。请检查当前状态，不要盲目重复操作。",
+  ],
+  refreshRequired: [
+    "Не удалось обновить список. Перед следующими изменениями загрузите его заново.",
+    "Inventory refresh failed. Reload the list before making further changes.",
+    "刷新清单失败。请重新加载列表后再进行更改。",
+  ],
+  confirmed: ["Подтверждено", "Confirmed", "已确认"],
   incomplete: [
     "Не удалось загрузить часть списка",
     "Could not load part of the list",

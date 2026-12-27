@@ -65,7 +65,10 @@ async function click(text: string, container: Element = host) {
   if (!button) throw new Error(`Missing button: ${text}`)
   await act(async () => button.click())
 }
-async function change(field: HTMLSelectElement | HTMLTextAreaElement, value: string) {
+async function change(
+  field: HTMLSelectElement | HTMLTextAreaElement | HTMLInputElement,
+  value: string,
+) {
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!
     setter.call(field, value)
@@ -222,6 +225,7 @@ describe("ExtensionsPanel", () => {
     expect(request.mock.calls.some(([r]) => r.op === "policy")).toBe(false)
     expect(policy.value).toBe("manual")
     await change(policy, "auto")
+    expect(vi.mocked(confirm).mock.calls[1][0]).toContain("only checks and notifications will run")
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({
         op: "policy",
@@ -233,7 +237,7 @@ describe("ExtensionsPanel", () => {
     )
   })
 
-  it("skips pinned and modified entries in batch updates and continues after one failure", async () => {
+  it("skips pinned and modified entries and stops the batch on an unconfirmed mutation", async () => {
     await show([
       server,
       { ...server, name: "pinned", policy: "pinned" },
@@ -246,28 +250,279 @@ describe("ExtensionsPanel", () => {
     await click("Update shown (2)")
     expect(request.mock.calls.filter(([r]) => r.op === "update").map(([r]) => r.name)).toEqual([
       "search",
-      "next",
     ])
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Data changed")
-    expect(host.textContent).toContain("1/2")
+    expect(request).toHaveBeenLastCalledWith({ op: "list", project })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "The change was not confirmed",
+    )
+    expect(host.textContent).toContain("Confirmed: 0/2")
   })
 
   it("discloses a runtime-resolved upgrade instead of promising the checked plugin version", async () => {
-    await show([{ ...server, kind: "plugin", source: "marketplace" }])
+    await show([{ ...server, kind: "plugin", source: "plugin" }])
     vi.mocked(confirm).mockResolvedValue(true)
     await click("Update")
     expect(vi.mocked(confirm).mock.calls[0][0]).toContain("OMP selects the plugin version")
     expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({ op: "update", source: "marketplace", version: undefined }),
+      expect.objectContaining({ op: "update", source: "plugin", version: undefined }),
     )
   })
 
   it("allows explicit upgrades for plugins without a version check", async () => {
-    await show([{ ...server, kind: "plugin", source: "git", actions: ["update"], latest: "" }])
+    await show([{ ...server, kind: "plugin", source: "plugin", actions: ["update"], latest: "" }])
     vi.mocked(confirm).mockResolvedValue(true)
     await click("Update")
     expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({ op: "update", source: "git", version: undefined }),
+      expect.objectContaining({ op: "update", source: "plugin", version: undefined }),
     )
+  })
+  it("reports a committed update when metadata cannot be saved and refreshes the inventory", async () => {
+    await show([server, { ...server, name: "next" }])
+    await click("Updates")
+    vi.mocked(confirm).mockResolvedValue(true)
+    const changed = { ...server, version: "1.2.0", revision: "changed" }
+    request
+      .mockResolvedValueOnce({
+        items: [changed],
+        checkedAt: 0,
+        history: [],
+        warnings: [{ kind: "mcp", scope: "user", status: "metadata-failed" }],
+      })
+      .mockResolvedValueOnce({ items: [changed], checkedAt: 1, history: [] })
+    await click("Update shown (2)")
+    expect(request.mock.calls.filter(([r]) => r.op === "update").map(([r]) => r.name)).toEqual([
+      "search",
+    ])
+    expect(request).toHaveBeenLastCalledWith({ op: "list", project })
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Confirmed: 1/2")
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("The change was applied")
+    expect(host.querySelector('[role="alert"]')?.textContent).not.toContain("Try again")
+    expect(host.querySelector("article")?.textContent).toContain("Up to date")
+    expect(host.querySelectorAll("article")).toHaveLength(1)
+    request.mockResolvedValueOnce({ items: [changed], checkedAt: 2, history: [] })
+    await click("Refresh list")
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "could not save its metadata",
+    )
+  })
+
+  it("reconciles an unconfirmed mutation even when zero commands were acknowledged", async () => {
+    await show([server, { ...server, name: "next" }])
+    await click("Updates")
+    vi.mocked(confirm).mockResolvedValue(true)
+    request.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce({
+      items: [{ ...server, version: "1.2.0", revision: "after-timeout" }],
+      checkedAt: 3,
+      history: [],
+    })
+    await click("Update shown (2)")
+    expect(request.mock.calls.filter(([r]) => r.op === "update").map(([r]) => r.name)).toEqual([
+      "search",
+    ])
+    expect(request).toHaveBeenLastCalledWith({ op: "list", project })
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Confirmed: 0/2")
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "The change was not confirmed",
+    )
+    expect(host.querySelector('[role="alert"]')?.textContent).not.toContain("Try again")
+    expect(host.querySelector("article")?.textContent).toContain("Up to date")
+  })
+
+  it.each(["invalid", "conflict", "busy", "unsupported"])(
+    "stops after %s without assuming the native command did not mutate",
+    async (code) => {
+      const next = { ...server, name: "next" }
+      await show([server, next])
+      await click("Updates")
+      vi.mocked(confirm).mockResolvedValue(true)
+      request.mockRejectedValueOnce(new Error(code)).mockResolvedValueOnce({
+        items: [
+          { ...server, version: "1.2.0", revision: "committed-before-error" },
+          { ...next, revision: "fresh-second" },
+        ],
+        checkedAt: 4,
+        history: [],
+        warnings: [{ kind: "skill", scope: "project", status: "permission" }],
+      })
+      await click("Update shown (2)")
+      expect(request.mock.calls.filter(([r]) => r.op === "update").map(([r]) => r.name)).toEqual([
+        "search",
+      ])
+      expect(request).toHaveBeenLastCalledWith({ op: "list", project })
+      expect(host.querySelector('[role="status"]')?.textContent).toContain("Confirmed: 0/2")
+      const alerts = Array.from(host.querySelectorAll('[role="alert"]'))
+        .map((element) => element.textContent)
+        .join(" ")
+      expect(alerts).toContain("The change was not confirmed")
+      expect(alerts).toContain("Permission denied")
+      expect(alerts).not.toContain("Try again")
+      const [changed, remaining] = host.querySelectorAll("article")
+      expect(changed.textContent).toContain("Up to date")
+      const update = Array.from(remaining.querySelectorAll("button")).find(
+        (button) => button.textContent === "Update",
+      )!
+      expect(update.disabled).toBe(false)
+      expect(request.mock.calls.filter(([r]) => r.op === "update")).toHaveLength(1)
+      // A subsequent, explicit request must use the readback's new revision.
+      request.mockResolvedValueOnce({ items: [next], checkedAt: 5, history: [] })
+      await click("Update", remaining)
+      expect(request.mock.calls.filter(([r]) => r.op === "update")[1][0]).toMatchObject({
+        name: "next",
+        revision: "fresh-second",
+      })
+    },
+  )
+
+  it("continues independent read-only update checks after a check error", async () => {
+    const next = { ...server, name: "next" }
+    await show([server, next])
+    await click("Updates")
+    request.mockRejectedValueOnce(new Error("invalid")).mockResolvedValueOnce({
+      items: [{ ...next, latest: "1.4.0" }],
+      checkedAt: 7,
+      history: [],
+    })
+    await click("Check shown (2)")
+    expect(request.mock.calls.filter(([r]) => r.op === "check").map(([r]) => r.name)).toEqual([
+      "search",
+      "next",
+    ])
+    expect(request.mock.calls.filter(([r]) => r.op === "list")).toHaveLength(1)
+    expect(request.mock.calls.some(([r]) => r.op === "update")).toBe(false)
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Completed: 1/2")
+    expect(host.querySelectorAll("article")[1].textContent).toContain("1.4.0")
+  })
+
+  it("blocks further modifications if post-mutation reconciliation cannot load the list", async () => {
+    await show([server])
+    vi.mocked(confirm).mockResolvedValue(true)
+    request.mockRejectedValueOnce(new Error("failed")).mockRejectedValueOnce(new Error("network"))
+    await click("Update")
+    expect(request).toHaveBeenLastCalledWith({ op: "list", project })
+    expect(host.querySelectorAll("article")).toHaveLength(0)
+    expect(host.textContent).toContain("Reload the list before making further changes")
+    expect(host.textContent).not.toContain("No extensions installed")
+    await click("Catalog")
+    const add = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Install manually",
+    )!
+    expect(add.disabled).toBe(true)
+    await click("Refresh list")
+    expect(add.disabled).toBe(false)
+    expect(host.textContent).not.toContain("Reload the list before making further changes")
+  })
+
+  it("keeps registry and marketplace browsing read-only and manual sources visible", async () => {
+    await show([])
+    await click("Catalog")
+    await change(host.querySelector('input[type="search"]')!, "demo")
+    request.mockResolvedValueOnce({
+      items: [
+        {
+          ...server,
+          kind: "skill",
+          name: "demo",
+          source: "registry",
+          actions: [],
+          issue: "unsupported",
+        },
+      ],
+      checkedAt: 0,
+      history: [],
+    })
+    await click("Search catalog")
+    expect(host.querySelector("article")?.textContent).toContain(
+      "This source does not support this action",
+    )
+    expect(host.textContent).toContain("Browsing and searching remain available")
+    expect(host.querySelector("article button")).toBeNull()
+    await click("Install manually")
+    const source = Array.from(host.querySelectorAll("select")).find(
+      (select) => select.value === "github",
+    )!
+    expect(source.querySelector<HTMLOptionElement>('option[value="registry"]')?.disabled).toBe(true)
+    await click("Cancel")
+    await change(host.querySelector("select")!, "marketplace")
+    request.mockResolvedValueOnce({
+      items: [
+        { ...server, kind: "plugin", source: "marketplace", actions: [], issue: "unsupported" },
+      ],
+      checkedAt: 0,
+      history: [],
+    })
+    await click("Search catalog")
+    expect(host.querySelector("article button")).toBeNull()
+    await click("Install manually")
+    expect(host.querySelector<HTMLOptionElement>('option[value="marketplace"]')?.disabled).toBe(
+      true,
+    )
+    expect(request.mock.calls.some(([r]) => r.op === "install")).toBe(false)
+  })
+
+  it("does not offer an update for marketplace plugins from an older catalog response", async () => {
+    await show([{ ...server, kind: "plugin", source: "marketplace" }])
+    expect(
+      Array.from(host.querySelectorAll("button")).some((b) => b.textContent === "Update"),
+    ).toBe(false)
+    await click("Updates")
+    const updateAll = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Update shown (0)",
+    )!
+    expect(updateAll.disabled).toBe(true)
+    expect(request.mock.calls.some(([r]) => r.op === "update")).toBe(false)
+  })
+
+  it("preserves the saved auto preference while showing the effective notify-only status", async () => {
+    await show(
+      [{ ...server, policy: "auto" }],
+      [{ kind: "mcp", scope: "user", status: "auto-paused" }],
+    )
+    expect(host.querySelector("article")?.textContent).toContain("Automatic installation is paused")
+    expect(host.querySelector('[role="alert"]')?.textContent).not.toContain("Could not load")
+    await click("Actions")
+    expect(host.querySelector<HTMLSelectElement>("article select")?.value).toBe("auto")
+    expect(request.mock.calls.some(([r]) => r.op === "policy")).toBe(false)
+  })
+
+  it("explains MCP restrictions without exposing blocked actions", async () => {
+    await show([
+      { ...server, issue: "globalOverride", actions: ["check", "detail", "configure"] },
+      {
+        ...server,
+        name: "private",
+        issue: "probeCredentials",
+        actions: ["check", "detail", "configure"],
+      },
+      { ...server, name: "locked", issue: "lockContract", actions: ["check", "detail", "probe"] },
+      {
+        ...server,
+        name: "shadowed",
+        issue: "shadowedRemoval",
+        actions: ["check", "detail", "configure"],
+      },
+      { ...server, name: "global", issue: "globalFlagsUnknown", actions: ["detail"] },
+    ])
+    const [forced, credentials, locked, shadowed, unknown] = host.querySelectorAll("article")
+    await click("Actions", forced)
+    expect(forced.textContent).toContain("A global OMP rule controls this server")
+    expect(
+      forced.querySelector('[data-action="enable"],[data-action="disable"],[data-action="remove"]'),
+    ).toBeNull()
+    await click("Actions", credentials)
+    expect(credentials.textContent).toContain("Connection testing is unavailable")
+    expect(credentials.querySelector('[data-action="probe"]')).toBeNull()
+    expect(credentials.querySelector('[data-action="configure"]')).not.toBeNull()
+    await click("Actions", locked)
+    expect(locked.textContent).toContain("configuration-write lock has not been established")
+    expect(locked.querySelector('[data-action="configure"],[data-action="remove"]')).toBeNull()
+    expect(locked.querySelector('[data-action="check"]')).not.toBeNull()
+    await click("Actions", shadowed)
+    expect(shadowed.textContent).toContain("could be activated by removal")
+    expect(shadowed.querySelector('[data-action="remove"]')).toBeNull()
+    await click("Actions", unknown)
+    expect(unknown.textContent).toContain("Only redacted details can be viewed")
+    expect(unknown.querySelectorAll("[data-action]")).toHaveLength(1)
+    expect(unknown.querySelector('[data-action="detail"]')).not.toBeNull()
+    expect(unknown.querySelector("select")).toBeNull()
   })
 })
