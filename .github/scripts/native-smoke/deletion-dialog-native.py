@@ -1,0 +1,489 @@
+"""Fail-closed, read-only inspection and CANCEL of one owned synthetic native dialog.
+Uses the same UIA / EWMH + AT-SPI transports as production-native-ui.py.
+Only synthetic dialog screenshots and compact geometry are returned; no UI dump.
+"""
+import ctypes
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import hashlib
+
+TITLE = "Delete session"
+
+def check(ok, code):
+    if not ok:
+        raise RuntimeError(code)
+
+def wait(probe):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        result = probe()
+        if result:
+            return result
+        time.sleep(.08)
+    raise RuntimeError("dialog-readiness")
+
+def run(*args):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=5).decode("utf-8").strip()
+
+def norm(text):
+    return text.replace("\r\n", "\n")
+
+def inside(inner, outer):
+    a,b,c,d = inner
+    x,y,z,w = outer
+    return a >= x and b >= y and c <= z and d <= w and c > a and d > b
+
+def wrapping_static(style):
+    # SS_TYPEMASK = 0x1f. Only the three wrapping text types; the
+    # SS_SIMPLE and SS_LEFTNOWORDWRAP controls cannot use a hypothetical wrap.
+    # SS_CENTERIMAGE and any ellipsis style also need an actual visible range.
+    return (style & 0x1f) in (0x0, 0x1, 0x2) and not (style & (0xc000 | 0x0200))
+
+def overlaps(first, second):
+    a,b,c,d=first
+    x,y,z,w=second
+    return max(a,x)<min(c,z) and max(b,y)<min(d,w)
+
+def dimensions(bounds):
+    a,b,c,d=bounds
+    width,height=c-a,d-b
+    check(120<=width<=2500 and 80<=height<=2000,"dialog-image-size")
+    return width,height
+
+def png_bytes(image, capture_bounds, label_bounds):
+    from PIL import Image
+    width,height=dimensions(capture_bounds)
+    check(image.size==(width,height),"dialog-image-size-mismatch")
+    check(inside(label_bounds,capture_bounds),"label-off-screen")
+    image=image.convert("RGB")
+    a,b,_,_=capture_bounds
+    x,y,z,w=label_bounds
+    label=image.crop((x-a,y-b,z-a,w-b))
+    lo,hi=label.convert("L").getextrema()
+    # Pixel checks are only blank/failed-capture guards. The actual path and
+    # ellipsis placement must be inspected on the owned dialog PNG by a reviewer.
+    check(hi-lo>=32,"dialog-label-image-empty")
+    reduced=image.resize((64,48))
+    check(len(reduced.getcolors(3072) or [])>=8,"dialog-image-empty")
+    out=io.BytesIO()
+    image.save(out,format="PNG")
+    return out.getvalue(),[width,height]
+
+def windows_owned_image(handle, bounds):
+    # PrintWindow renders this HWND into a private, pre-cleared DIB. No screen
+    # DC pixels, ImageGrab bbox, desktop corners, BitBlt or clipboard capture.
+    from ctypes import wintypes
+    from PIL import Image
+    import win32gui
+    width,height=dimensions(bounds)
+    u=ctypes.WinDLL("user32",use_last_error=True)
+    g=ctypes.WinDLL("gdi32",use_last_error=True)
+    class BitmapHeader(ctypes.Structure):
+        _fields_=[("size",wintypes.DWORD),("width",wintypes.LONG),("height",wintypes.LONG),
+                  ("planes",wintypes.WORD),("bits",wintypes.WORD),("compression",wintypes.DWORD),
+                  ("size_image",wintypes.DWORD),("x_ppm",wintypes.LONG),("y_ppm",wintypes.LONG),
+                  ("used",wintypes.DWORD),("important",wintypes.DWORD)]
+    class BitmapInfo(ctypes.Structure):
+        _fields_=[("header",BitmapHeader),("colors",wintypes.DWORD*1)]
+    u.PrintWindow.argtypes=[wintypes.HWND,wintypes.HDC,wintypes.UINT]
+    u.PrintWindow.restype=wintypes.BOOL
+    g.CreateCompatibleDC.argtypes=[wintypes.HDC]
+    g.CreateCompatibleDC.restype=wintypes.HDC
+    g.CreateDIBSection.argtypes=[wintypes.HDC,ctypes.POINTER(BitmapInfo),wintypes.UINT,
+                                  ctypes.POINTER(ctypes.c_void_p),wintypes.HANDLE,wintypes.DWORD]
+    g.CreateDIBSection.restype=wintypes.HANDLE
+    g.SelectObject.argtypes=[wintypes.HDC,wintypes.HANDLE]
+    g.SelectObject.restype=wintypes.HANDLE
+    g.DeleteObject.argtypes=[wintypes.HANDLE]
+    g.DeleteObject.restype=wintypes.BOOL
+    g.DeleteDC.argtypes=[wintypes.HDC]
+    g.DeleteDC.restype=wintypes.BOOL
+    g.GdiFlush.argtypes=[]
+    g.GdiFlush.restype=wintypes.BOOL
+    # A compatible memory DC can use the screen format without copying pixels
+    # from any displayed window. The actual render source is only handle.
+    dc=g.CreateCompatibleDC(None)
+    check(dc,"capture-memory-dc")
+    bitmap=old=None
+    try:
+        info=BitmapInfo()
+        info.header=BitmapHeader(ctypes.sizeof(BitmapHeader),width,-height,1,32,0,width*height*4,0,0,0,0)
+        bits=ctypes.c_void_p()
+        bitmap=g.CreateDIBSection(dc,ctypes.byref(info),0,ctypes.byref(bits),None,0)
+        check(bitmap and bits.value,"capture-memory-bitmap")
+        old=g.SelectObject(dc,bitmap)
+        check(old not in (None,0,ctypes.c_void_p(-1).value),"capture-select-bitmap")
+        # A failed/partially painted corner reveals only this neutral fill.
+        ctypes.memset(bits,0xCC,width*height*4)
+        check(win32gui.GetWindowRect(handle)==bounds,"dialog-geometry-changed")
+        check(u.PrintWindow(handle,dc,2),"printwindow-unsupported")
+        check(g.GdiFlush(),"capture-gdi-flush")
+        check(win32gui.GetWindowRect(handle)==bounds,"dialog-geometry-changed")
+        pixels=ctypes.string_at(bits,width*height*4)
+        return Image.frombytes("RGB",(width,height),pixels,"raw","BGRX",width*4,1)
+    finally:
+        if old not in (None,0,ctypes.c_void_p(-1).value):g.SelectObject(dc,old)
+        if bitmap:g.DeleteObject(bitmap)
+        g.DeleteDC(dc)
+
+def decode_x11_pixels(data, width, height, depth, label_relative):
+    from PIL import Image
+    check(depth in (24,32) and len(data)==width*height*4,"x11-image-format")
+    if depth==24:
+        return Image.frombytes("RGB",(width,height),data,"raw","BGRX",width*4,1)
+    # ARGB backing surfaces may contain arbitrary RGB in transparent corners.
+    # Require opaque text area, replace transparent pixels with neutral fill.
+    rgba=Image.frombytes("RGBA",(width,height),data,"raw","BGRA",width*4,1)
+    check(rgba.getchannel("A").crop(label_relative).getextrema()==(255,255),"x11-label-translucent")
+    base=Image.new("RGBA",(width,height),(204,204,204,255))
+    return Image.alpha_composite(base,rgba).convert("RGB")
+
+def linux_owned_image(handle, label_bounds, cancel_bounds, guard):
+    # Use a named Composite backing pixmap of the already verified dialog, not
+    # XGetImage(root), ImageMagick screen import or a crop of the desktop.
+    from Xlib import X, display
+    from Xlib.ext import composite
+    conn=display.Display()
+    try:
+        check(conn.has_extension("Composite"),"x11-composite-unavailable")
+        version=conn.composite_query_version()
+        check((version.major_version,version.minor_version)>=(0,2),"x11-composite-unavailable")
+        screen=conn.screen()
+        root=screen.root
+        win=conn.create_resource_object("window",handle)
+        def rect(window,include_border=False):
+            geo=window.get_geometry()
+            pos=root.translate_coords(window,0,0)
+            check(pos.same_screen,"x11-window-screen")
+            edge=geo.border_width if include_border else 0
+            return (pos.x-edge,pos.y-edge,pos.x+geo.width+edge,pos.y+geo.height+edge)
+        def unoccluded(target):
+            # XQueryTree lists bottom-to-top siblings; include override-redirect
+            # windows and every ancestor of the reparented GTK client.
+            current=win
+            for _ in range(8):
+                if current.id==root.id:return
+                parent=current.query_tree().parent
+                check(hasattr(parent,"id"),"x11-window-ancestry")
+                siblings=parent.query_tree().children
+                check(len(siblings)<=256,"x11-window-count")
+                indexes=[i for i,sibling in enumerate(siblings) if sibling.id==current.id]
+                check(len(indexes)==1,"x11-window-ancestry")
+                for sibling in siblings[indexes[0]+1:]:
+                    a=sibling.get_attributes()
+                    if a.win_class==X.InputOutput and a.map_state==X.IsViewable:
+                        check(not overlaps(rect(sibling,True),target),"x11-dialog-occluded")
+                current=parent
+            raise RuntimeError("x11-window-ancestry")
+        attrs=win.get_attributes()
+        geo=win.get_geometry()
+        check(attrs.win_class==X.InputOutput and attrs.map_state==X.IsViewable and geo.border_width==0,
+              "x11-dialog-not-viewable")
+        bounds=rect(win)
+        width,height=dimensions(bounds)
+        check((width,height)==(geo.width,geo.height) and inside(label_bounds,bounds) and
+              inside(cancel_bounds,bounds) and inside(bounds,(0,0,screen.width_in_pixels,screen.height_in_pixels)),
+              "x11-dialog-geometry")
+        unoccluded(bounds)
+        # Accept only the standard 32bpp, little-endian Xvfb pixmap format and
+        # exact TrueColor channel masks; otherwise fail instead of guessing.
+        formats=[p for p in conn.display.info.pixmap_formats if p.depth==geo.depth]
+        visuals=[v for d in screen.allowed_depths if d.depth==geo.depth for v in d.visuals
+                 if v.visual_id==attrs.visual]
+        check(len(formats)==len(visuals)==1 and formats[0].bits_per_pixel==32 and formats[0].scanline_pad==32
+              and conn.display.info.image_byte_order==X.LSBFirst and geo.depth in (24,32),
+              "x11-image-format")
+        v=visuals[0]
+        check((v.red_mask,v.green_mask,v.blue_mask)==(0xff0000,0xff00,0xff),"x11-image-format")
+        guard()
+        errors=[]
+        win.composite_redirect_window(composite.RedirectAutomatic,onerror=lambda *args:errors.append(True))
+        conn.sync()
+        check(not errors,"x11-redirect-failed")
+        pixmap=None
+        try:
+            # Give the mapped dialog a bounded paint opportunity. Do not retry
+            # a failed/blank screenshot from another capture method.
+            time.sleep(.15)
+            guard()
+            check(rect(win)==bounds and win.get_attributes().map_state==X.IsViewable,"dialog-geometry-changed")
+            unoccluded(bounds)
+            pixmap=win.composite_name_window_pixmap(onerror=lambda *args:errors.append(True))
+            conn.sync()
+            check(not errors,"x11-pixmap-unavailable")
+            pgeo=pixmap.get_geometry()
+            check((pgeo.width,pgeo.height,pgeo.depth)==(width,height,geo.depth),"dialog-image-size-mismatch")
+            raw=pixmap.get_image(0,0,width,height,X.ZPixmap,0xffffffff)
+            check(raw is not None and raw.depth==geo.depth,"x11-pixmap-unavailable")
+            check(rect(win)==bounds and win.get_attributes().map_state==X.IsViewable,"dialog-geometry-changed")
+            unoccluded(bounds)
+            guard()
+            a,b,_,_=bounds
+            x,y,z,w=label_bounds
+            image=decode_x11_pixels(raw.data,width,height,geo.depth,(x-a,y-b,z-a,w-b))
+        finally:
+            try:
+                if pixmap is not None:pixmap.free()
+            finally:
+                win.composite_unredirect_window(composite.RedirectAutomatic,onerror=lambda *args:errors.append(True))
+                conn.sync()
+        check(not errors,"x11-capture-cleanup")
+        guard()
+        return image,bounds
+    finally:
+        conn.close()
+
+def windows_probe(pid, exe, expected):
+    import psutil
+    import win32gui, win32api, win32con, win32process
+    from pywinauto import Desktop
+    from ctypes import wintypes
+    check(Path(psutil.Process(pid).exe()).resolve() == exe, "desktop-executable")
+    main = [w for w in Desktop(backend="uia").windows(title="OMP Desktop", visible_only=True)
+            if w.process_id() == pid]
+    check(len(main) == 1, "desktop-window")
+    main = main[0].handle
+    def owned():
+        h = win32gui.GetForegroundWindow()
+        if h and h != main and win32gui.IsWindowVisible(h) and win32gui.GetWindowText(h) == TITLE:
+            if win32process.GetWindowThreadProcessId(h)[1] == pid:
+                check(win32gui.GetClassName(h) == "#32770" and
+                      win32gui.GetAncestor(h, win32con.GA_ROOTOWNER) == main, "dialog-owner")
+                return h
+        return None
+    h = wait(owned)
+    def guard():
+        check(owned() == h and Path(psutil.Process(pid).exe()).resolve() == exe, "dialog-owner-changed")
+    guard()
+    bounds = win32gui.GetWindowRect(h)
+    screen = (0,0,win32api.GetSystemMetrics(0),win32api.GetSystemMetrics(1))
+    check(inside(bounds, screen), "dialog-off-screen")
+    dialog = Desktop(backend="uia").window(handle=h).wrapper_object()
+    cancels = [n for n in dialog.descendants(control_type="Button")
+               if n.element_info.name == "Cancel" and n.is_visible() and n.is_enabled()
+               and n.element_info.automation_id == "2"]
+    check(len(cancels)==1, "cancel-not-unique")
+    cancel = cancels[0]
+    rb = cancel.rectangle()
+    cancel_bounds = (rb.left,rb.top,rb.right,rb.bottom)
+    check(inside(cancel_bounds,bounds), "cancel-off-screen")
+
+    # Win32 MessageBox labels can expose no UIA TextPattern. Read only visible
+    # Static children owned by this exact dialog, then measure its actual font
+    # and word wrapping rather than considering raw accessibility text proof of fit.
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    g = ctypes.WinDLL("gdi32", use_last_error=True)
+    u.SendMessageTimeoutW.argtypes = [wintypes.HWND,wintypes.UINT,ctypes.c_size_t,ctypes.c_ssize_t,
+                                     wintypes.UINT,wintypes.UINT,ctypes.POINTER(ctypes.c_size_t)]
+    u.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+    u.DrawTextW.argtypes = [wintypes.HDC,wintypes.LPCWSTR,ctypes.c_int,ctypes.POINTER(wintypes.RECT),wintypes.UINT]
+    u.DrawTextW.restype = ctypes.c_int
+    g.SelectObject.argtypes = [wintypes.HDC,wintypes.HANDLE]
+    g.SelectObject.restype = wintypes.HANDLE
+    def native_static_text(child):
+        buffer = ctypes.create_unicode_buffer(1801)
+        result = ctypes.c_size_t()
+        if not u.SendMessageTimeoutW(child, win32con.WM_GETTEXT, len(buffer), ctypes.addressof(buffer),
+                                     2, 1000, ctypes.byref(result)):
+            return None
+        return norm(buffer.value)
+    children = []
+    win32gui.EnumChildWindows(h, lambda child, _: children.append(child) or True, None)
+    matching = [c for c in children if win32gui.GetClassName(c)=="Static" and win32gui.IsWindowVisible(c)
+                and win32process.GetWindowThreadProcessId(c)[1]==pid and native_static_text(c)==expected]
+    check(len(matching)<=1, "duplicate-native-label")
+    style=win32gui.GetWindowLong(matching[0],win32con.GWL_STYLE) if matching else 0
+    if matching and wrapping_static(style):
+        label = matching[0]
+        label_bounds = win32gui.GetWindowRect(label)
+        check(inside(label_bounds,bounds), "label-off-screen")
+        left,top,right,bottom = win32gui.GetClientRect(label)
+        width,height = right-left,bottom-top
+        font = win32gui.SendMessage(label,win32con.WM_GETFONT,0,0)
+        check(font and width>0 and height>0, "label-font-or-size")
+        dc=win32gui.GetDC(label)
+        check(dc,"label-device-context")
+        old=g.SelectObject(dc,font)
+        check(old,"label-font")
+        try:
+            rect=wintypes.RECT(0,0,width,0)
+            # DT_CALCRECT|DT_WORDBREAK, actual alignment, prefix and edit-control semantics.
+            flags=0x400|0x10|(style&0x1f)|(0x800 if style&0x80 else 0)|(0x2000 if style&0x2000 else 0)
+            check("&" not in expected or style&0x80,"label-prefix-style")
+            measured=u.DrawTextW(dc,expected,len(expected.encode("utf-16-le"))//2,ctypes.byref(rect),flags)
+            check(measured>0 and rect.bottom<=height and rect.right<=width, "dialog-text-clipped")
+        finally:
+            g.SelectObject(dc,old)
+            win32gui.ReleaseDC(label,dc)
+        geometry="win32-static/full-text/actual-font-fit"
+    else:
+        # Non-wrapping Static types, unsupported styles and newer task dialogs
+        # need an actual UIA visible range, not a hypothetical DrawText wrap.
+        texts=[n for n in dialog.descendants(control_type="Text") if n.is_visible()
+               and norm(n.element_info.name or "")==expected]
+        check(len(texts)==1, "native-label-unavailable")
+        n=texts[0]
+        rect=n.rectangle()
+        label_bounds=(rect.left,rect.top,rect.right,rect.bottom)
+        check(inside(label_bounds,bounds),"label-off-screen")
+        txt=n.iface_text
+        full=txt.DocumentRange
+        check(norm(full.GetText(-1))==expected,"native-text-range")
+        visible_ranges=txt.GetVisibleRanges()
+        check(visible_ranges.Length==1,"native-text-range-visible")
+        visible=visible_ranges.GetElement(0)
+        check(norm(visible.GetText(-1))==expected,"dialog-text-clipped")
+        rectangles=list(visible.GetBoundingRectangles())
+        check(rectangles and len(rectangles)%4==0,"native-text-range-bounds")
+        for i in range(0,len(rectangles),4):
+            x,y,w,rh=rectangles[i:i+4]
+            check(w>0 and rh>0 and inside((x,y,x+w,y+rh),bounds),"dialog-text-clipped")
+        geometry="uia-text/full-visible-range"
+    for r in [label_bounds,cancel_bounds]:
+        a,b,c,d=r
+        hit=win32gui.WindowFromPoint(((a+c)//2,(b+d)//2))
+        check(hit and win32gui.GetAncestor(hit,win32con.GA_ROOT)==h,"dialog-hit-owner")
+    guard()
+    png,size=png_bytes(windows_owned_image(h,bounds),bounds,label_bounds)
+    guard()
+    check(win32gui.GetWindowRect(h)==bounds,"dialog-geometry-changed")
+    # Invoke exactly the validated native IDCANCEL button. Never click OK,
+    # press Enter, issue a keyboard shortcut or call the product deletion IPC.
+    cancel.iface_invoke.Invoke()
+    wait(lambda: not win32gui.IsWindow(h) or not win32gui.IsWindowVisible(h))
+    return png,{"backend":"Windows UIA / Win32","geometry":geometry,"size":size,
+                "cancel":"IDCANCEL","exactText":True,"labelBounds":list(label_bounds),
+                "capture":"win32-printwindow-owned-dib","captureBounds":list(bounds),"visualReviewRequired":True}
+
+def linux_probe(pid,exe,expected):
+    import pyatspi
+    from gi.repository import GLib
+    check(Path(f"/proc/{pid}/exe").resolve()==exe,"desktop-executable")
+    def clients(title):
+        rows=[]
+        for line in run("wmctrl","-lp").splitlines():
+            p=line.split(None,4)
+            if len(p)==5 and p[4]==title and int(p[2])==pid:
+                rows.append(int(p[0],16))
+        check(len(rows)<=1,"window-not-unique")
+        return rows[0] if rows else None
+    main=wait(lambda:clients("OMP Desktop"))
+    handle=wait(lambda:clients(TITLE))
+    check(handle!=main,"dialog-owner")
+    desktop=pyatspi.Registry.getDesktop(0)
+    apps=[a for a in desktop if a.get_process_id()==pid]
+    check(len(apps)==1,"desktop-application")
+    app=apps[0]
+    state=lambda n,flag:n.getState().contains(flag)
+    visible=lambda n:state(n,pyatspi.STATE_SHOWING) and state(n,pyatspi.STATE_VISIBLE)
+    def nodes(root):
+        result,pending=[],[root]
+        while pending:
+            n=pending.pop()
+            result.append(n)
+            check(len(result)<500,"native-tree-bound")
+            pending.extend(list(n))
+        return result
+    def discover():
+        try:
+            app.clear_cache()
+            alerts=[]
+            for n in app:
+                if n.getRoleName() in ("alert","dialog") and visible(n) and state(n,pyatspi.STATE_MODAL):
+                    descendants=nodes(n)
+                    if any(c.getRoleName()=="label" and c.name==TITLE and visible(c) for c in descendants):
+                        alerts.append((n,descendants))
+            check(len(alerts)<=1,"dialog-accessibility-count")
+            if not alerts:return None
+            return alerts[0]
+        except (GLib.Error,ValueError):
+            return None
+    alert,desc=wait(discover)
+    def text(node):
+        try:
+            txt=node.queryText()
+            check(txt.characterCount<=1800,"native-label-bound")
+            return norm(txt.getText(0,txt.characterCount)),txt
+        except NotImplementedError:return None,None
+    labels=[]
+    for n in desc:
+        if n.getRoleName()=="label" and visible(n):
+            value,txt=text(n)
+            if value==expected: labels.append((n,txt))
+    check(len(labels)==1,"native-label-unavailable")
+    label,txt=labels[0]
+    buttons=[n for n in desc if n.getRoleName()=="push button" and n.name=="Cancel" and
+             visible(n) and state(n,pyatspi.STATE_SENSITIVE) and state(n,pyatspi.STATE_ENABLED)]
+    check(len(buttons)==1,"cancel-not-unique")
+    cancel=buttons[0]
+    def edges(node):
+        r=node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        return (r.x,r.y,r.x+r.width,r.y+r.height)
+    bounds=edges(alert)
+    label_bounds=edges(label)
+    width,height=map(int,run("xdotool","getdisplaygeometry").split())
+    check(inside(bounds,(0,0,width,height)) and inside(label_bounds,bounds) and
+          inside(edges(cancel),bounds),"dialog-off-screen")
+    # Verify the actual text layout, including wraps of the complete first path
+    # line. Visible AT-SPI character extents must lie inside the shown label.
+    # Fixture message is BMP-only, so Python and AT-SPI offsets agree.
+    for offset,character in enumerate(expected):
+        if character.isspace():continue
+        x,y,w,h=txt.getCharacterExtents(offset,pyatspi.DESKTOP_COORDS)
+        check(w>0 and h>0 and inside((x,y,x+w,y+h),label_bounds),"dialog-text-clipped")
+    def foreground():
+        return int(run("xdotool","getactivewindow"))
+    if foreground()==main:
+        # Same parentless rfd GTK behavior as production-native-ui.py; activate
+        # only a dialog already matched by PID, distinct XID and modal AT-SPI.
+        run("wmctrl","-ia",hex(handle))
+    wait(lambda:foreground()==handle)
+    def guard():
+        check(clients(TITLE)==handle and foreground()==handle and Path(f"/proc/{pid}/exe").resolve()==exe,
+              "dialog-owner-changed")
+    guard()
+    image,capture_bounds=linux_owned_image(handle,label_bounds,edges(cancel),guard)
+    png,size=png_bytes(image,capture_bounds,label_bounds)
+    guard()
+    check(edges(label)==label_bounds,"dialog-geometry-changed")
+    action=cancel.queryAction()
+    check(action.nActions==1 and action.getName(0)=="click","cancel-action")
+    check(action.doAction(0),"cancel-action")
+    wait(lambda:clients(TITLE) is None)
+    return png,{"backend":"AT-SPI2 / X11","geometry":"full-label/per-character-extents","size":size,
+                "cancel":"Cancel","exactText":True,"labelBounds":list(label_bounds),
+                "capture":"x11-composite-owned-pixmap","captureBounds":list(capture_bounds),"visualReviewRequired":True}
+
+def main(q):
+    check(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted","hosted-only")
+    temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    evidence=Path(q["evidence"]).resolve(strict=True)
+    check(evidence==temp/"native-evidence","evidence-boundary")
+    exe=Path(q["executable"]).resolve(strict=True)
+    check(exe.name in ("omp-desktop","omp-desktop.exe") and exe.parent.name=="debug","executable-boundary")
+    expected=q["message"]
+    check(isinstance(expected,str) and 0<len(expected)<1700 and
+          expected.startswith(("History file: ","History file (escaped): ")),"fixture-message")
+    name=q["name"]
+    check(name in ("regular","escaped") and isinstance(q["pid"],int) and q["pid"]>0,"fixture-case")
+    png,receipt=(windows_probe if sys.platform=="win32" else linux_probe)(q["pid"],exe,expected)
+    path=evidence/("deletion-dialog-"+name+".png")
+    with path.open("xb") as f:f.write(png)
+    receipt.update(sha256=hashlib.sha256(png).hexdigest(),messageSha256=hashlib.sha256(expected.encode("utf-8")).hexdigest())
+    return receipt
+
+if __name__=="__main__":
+    try:
+        # Only pass a bounded synthetic request; never print actual native text.
+        request=json.loads(sys.stdin.buffer.read(16384).decode("utf-8"))
+        print(json.dumps(main(request)))
+    except Exception as error:
+        code=(str(error) if (isinstance(error,RuntimeError) and str(error).isascii() and
+            len(str(error))<80 and all(c.islower() or c.isdigit() or c=="-" for c in str(error))) else "native-api")
+        print(json.dumps({"failure":code}))
+        sys.exit(1)

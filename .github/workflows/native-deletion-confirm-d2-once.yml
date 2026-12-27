@@ -1,0 +1,119 @@
+# Private activation template. Build exact product parent, never the witness as product.
+name: One-shot saved history deletion dialog native witness
+on:
+  push:
+    branches: [dot/proof-deletion-confirm-d2-once]
+    paths: ['.github/workflows/native-deletion-confirm-d2-once.yml']
+permissions: { contents: read }
+concurrency: { group: native-deletion-confirm-d2-once, cancel-in-progress: false }
+jobs:
+  confirmation:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-deletion-confirm-d2-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced && github.event.after == github.sha &&
+          github.event.before == '7bf7b20b8737feb1d1d9880ae44e5ff2c5c5acb5' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: '7bf7b20b8737feb1d1d9880ae44e5ff2c5c5acb5'
+      SOURCE_TREE: 'c4fbde0d5cc6c9f18430dc93131c8482be4512f1'
+      BASE_SHA: 'f807f2c212c5dd182e9ccf68d4ffc62dfc3e1fa4'
+      BASE_TREE: 'f9dbb2fcbce8bef2120b893862a07be657c45753'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact product and witness-only delta
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$BASE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$(printf '%s\n' $'A\t.github/scripts/native-smoke/deletion-confirm-witness.mjs' $'A\t.github/scripts/native-smoke/deletion-dialog-guards.test.py' $'A\t.github/scripts/native-smoke/deletion-dialog-native.py' $'A\t.github/workflows/native-deletion-confirm-d2-once.yml')"
+          sha256sum --strict -c <<'EXPECTED'
+          079bd4c0da8c9c52461e651da79d481cfd0f02824db64a31609e1450e42eebdc  .github/scripts/native-smoke/deletion-confirm-witness.mjs
+          16951a96bff89ae4ccf8ff03b62c6fd5c38ee9468298f44e62710673a0b70a22  .github/scripts/native-smoke/deletion-dialog-guards.test.py
+          5c41e4c74620a9f1707cc6e3d926917327ddfae168818d344908172d14376c6c  .github/scripts/native-smoke/deletion-dialog-native.py
+          EXPECTED
+          git worktree add --detach product "$SOURCE_SHA"
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and native dialog accessibility tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk \
+            at-spi2-core libatk-adaptor python3-pyatspi python3-pil python3-xlib wmctrl x11-utils
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Install existing Windows accessibility witness dependencies
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        run: python -m pip install pywinauto==0.6.9 psutil==6.1.1 Pillow==11.1.0
+      - name: Check native capture guard behavior
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -B .github/scripts/native-smoke/deletion-dialog-guards.test.py
+          else
+            /usr/bin/python3 -B .github/scripts/native-smoke/deletion-dialog-guards.test.py
+          fi
+      - name: Build exact locked Desktop and existing synthetic offline receiver
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual native confirmation with two cancellations only
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/deletion-confirm-witness.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/deletion-confirm-witness.mjs
+            '
+          fi
+      - name: Preserve bounded receipt and owned synthetic dialogs for independent visual review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: deletion-confirmation-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/deletion-confirmation-result.json
+            ${{ runner.temp }}/native-evidence/deletion-dialog-regular.png
+            ${{ runner.temp }}/native-evidence/deletion-dialog-escaped.png
+          retention-days: 7
+          if-no-files-found: error
