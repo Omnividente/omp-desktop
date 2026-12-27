@@ -63,5 +63,10 @@
     "kind": "opt-in-prerelease",
     "releaseId": 498466802,
     "reason": "Keep v0.11.12 as an immutable preview. The v0.11.13 candidate adds whole-block copying for long Markdown blocks and qualifies directly from Stable v0.11.11."
+  },
+  {
+    "tag": "v0.11.14",
+    "kind": "orphan-tag",
+    "reason": "Publication run 52069480025 failed before draft creation: the Windows Rust project declaration test failed with AlreadyExists (OS error 183). Retain the immutable signed tag without a release or assets; published v0.11.15 supersedes the failed candidate."
   }
 ]
