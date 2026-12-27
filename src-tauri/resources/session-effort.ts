@@ -234,14 +234,16 @@ export default function (pi) {
     const session = owner
     const candidate = exactTarget(session, req.target)
     if (!candidate || (nextProvider === req.target.provider && nextModelId === req.target.modelId)) return null
+    const selector = modelSelector(candidate)
     const revision = modelRevision
     writing = true
     try {
       const model = await session.modelRegistry.refreshSelectedModelMetadata(candidate)
       // Comparing IDs alone misses A → C → A while the probe is pending.
       if (revision !== modelRevision || owner !== session || mainSession() !== session ||
-          model?.provider !== nextProvider || model.id !== nextModelId ||
-          modelSelector(model) !== modelSelector(candidate) || !exactTarget(session, req.target)) return null
+          model?.provider !== nextProvider || model.id !== nextModelId || modelSelector(model) !== selector) return null
+      const available = exactTarget(session, req.target)
+      if (!available || modelSelector(available) !== selector) return null
       const fresh = snapshot(true)
       if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req)) return null
       // 19.8.14: bypass pattern resolution and its second, asynchronous probe.
@@ -258,8 +260,10 @@ export default function (pi) {
     if (stopped || owner !== session || mainSession() !== session || !liveDeadline(req)) return null
     const after = snapshot()
     // Compaction can block the NEXT write without invalidating this receipt.
-    return matches(after, req.target, nextProvider, nextModelId) &&
-      session.model === ctx.models.current() && (after.canSetModel || modelSettled(session, session.model)) ? after : null
+    // A competing B@west can have its own valid receipt while B@north
+    // is still reconciling. Never acknowledge one route as the other.
+    return matches(after, req.target, nextProvider, nextModelId) && session.model === ctx.models.current() &&
+      modelSelector(session.model) === selector && (after.canSetModel || modelSettled(session, session.model)) ? after : null
   }
   async function request(raw) {
     let req
@@ -318,30 +322,46 @@ export default function (pi) {
     advance(c, false)
     connect()
   })
+  // OMP stops waiting for an extension after 30 s. Cancel the command
+  // before that limit, without releasing the setter or retrying the write.
+  async function waitForCommit() {
+    let timer
+    try {
+      return await Promise.race([
+        committing.promise,
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), 12000) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  const bareCommands = { segments: ["input", "bareSlashCommands"], definition: {} }
+  pi.on("input", async (event, c) => {
+    // In 19.8.14 /clear runs in place. session_clear is AFTER the reset
+    // boundary, but Enter and follow-up both await input before dispatch.
+    if (!writing || !active(c) || event.source !== "interactive" || c.sessionManager !== owner?.sessionManager) return
+    if (!/^\/clear:?$/.test(event.text) &&
+        !(/^clear$/i.test(event.text) && !event.images?.length && owner.settings?.rawValue?.(bareCommands) === true)) return
+    const epoch = ++generation // invalidate any probe still awaiting metadata
+    if (!committing) return
+    const id = c.sessionManager.getSessionId()
+    const complete = await waitForCommit()
+    if (complete && generation === epoch && c.sessionManager.getSessionId() === id && mainSession() === owner) return
+    c.ui.notify("Context not cleared. Check the active session and retry /clear after the model switch.", "warning")
+    return { handled: true }
+  })
   for (const event of ["session_before_switch", "session_before_branch", "session_before_tree"]) {
     pi.on(event, async (_event, c) => {
       if (!active(c)) return
       advance(c, true)
       if (!committing) return // Metadata probes are invalidated, not awaited.
-      // Never let OMP's 30 s handler timeout silently admit a transition
-      // while the setter can still write to the outgoing session manager.
       const epoch = generation
-      let timer
-      try {
-        const complete = await Promise.race([
-          committing.promise,
-          new Promise(resolve => { timer = setTimeout(() => resolve(false), 12000) }),
-        ])
-        if (!complete) {
-          if (generation === epoch) {
-            changing = false
-            transitionOrigin = null
-          }
-          return { cancel: true }
-        }
-      } finally {
-        clearTimeout(timer)
+      if (await waitForCommit()) return
+      if (generation === epoch) {
+        changing = false
+        transitionOrigin = null
       }
+      return { cancel: true }
     })
   }
   pi.on("session_switch", (event, c) => {

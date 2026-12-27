@@ -222,6 +222,123 @@ test.each(['session_before_switch', 'session_before_branch', 'session_before_tre
   },
 )
 
+async function pendingSelection(channel) {
+  const { session, context, hooks, send } = channel
+  const published = Promise.withResolvers()
+  const reconcile = Promise.withResolvers()
+  session.isStreaming = false
+  session.setModelTemporary.mockImplementationOnce(async model => {
+    session.startSwap(model)
+    published.resolve()
+    await reconcile.promise
+    session.commitSwap()
+    session.sessionManager.getEntriesView().push({ type: 'thinking_level_change', level: 'medium' })
+  })
+  const response = send('model', change)
+  await published.promise
+  const input = text => hooks.get('input')({ source: 'interactive', text }, context)
+  return { response, reconcile, input }
+}
+
+test.each(['/clear', '/clear:', 'clear'])('%s keeps delayed writes before the in-place reset', async text => {
+  const channel = await openChannel()
+  const { session, context, hooks, send } = channel
+  session.settings.rawValue = setting => setting.segments.join('.') === 'input.bareSlashCommands'
+  const entries = session.sessionManager.getEntriesView()
+  const { response, reconcile, input } = await pendingSelection(channel)
+  const reset = (async () => {
+    if ((await input(text))?.handled) return false
+    entries.push({ type: 'reset_boundary' })
+    hooks.get('session_clear')({}, context)
+    return true
+  })()
+  await new Promise(resolve => setImmediate(resolve))
+  reconcile.resolve()
+  expect(await reset).toBe(true)
+  expect((await response).ok).toBe(false)
+  expect(entries.slice(-3)).toEqual([
+    { type: 'model_change', model: 'local/beta', resolvedModelIsFallback: false },
+    { type: 'thinking_level_change', level: 'medium' },
+    { type: 'reset_boundary' },
+  ])
+  expect((await send()).state).toMatchObject({ sessionId: 'root', modelId: 'beta', canSet: true, canSetModel: true })
+})
+
+test('ordinary input is not held or consumed by a pending model switch', async () => {
+  const channel = await openChannel()
+  const { response, reconcile, input } = await pendingSelection(channel)
+  try {
+    for (const text of ['clear', '/clear my draft', '/clearance', 'please /clear']) {
+      expect(await input(text)).toBeUndefined()
+    }
+  } finally {
+    reconcile.resolve()
+  }
+  expect((await response).ok).toBe(true)
+})
+
+test.each(['timeout', 'different session'])('/clear is not dispatched after %s', async reason => {
+  const channel = await openChannel()
+  const { context, session, send } = channel
+  context.ui = { notify: vi.fn() }
+  const { response, reconcile, input } = await pendingSelection(channel)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const decision = input('/clear')
+    if (reason === 'timeout') await vi.advanceTimersByTimeAsync(29000)
+    else {
+      session.sessionManager.getSessionId = () => 'new'
+      reconcile.resolve()
+    }
+    expect(await decision).toEqual({ handled: true })
+    expect(context.ui.notify).toHaveBeenCalledWith(expect.stringContaining('/clear'), 'warning')
+  } finally {
+    vi.useRealTimers()
+    reconcile.resolve()
+  }
+  expect((await response).ok).toBe(false)
+  expect((await send()).state.canSetModel).toBe(true)
+})
+
+test('/clear invalidates a probe without waiting for metadata', async () => {
+  const { hooks, context, session, send } = await openChannel()
+  const started = Promise.withResolvers()
+  const metadata = Promise.withResolvers()
+  session.modelRegistry.refreshSelectedModelMetadata.mockImplementationOnce(() => {
+    started.resolve()
+    return metadata.promise
+  })
+  const response = send('model', change)
+  await started.promise
+  expect(await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)).toBeUndefined()
+  metadata.resolve(b)
+  expect((await response).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect(session.model).toBe(a)
+})
+
+test.each(['north', 'west'])('B@north receipt requires the actual final route, not just B (%s)', async finalRoute => {
+  const { session, context, send } = await openChannel()
+  const routed = pin => ({ ...b, provider: 'openrouter', compat: { openRouterRouting: { only: [pin] } } })
+  const north = routed('north')
+  context.models.list = () => [a, north]
+  const entries = session.sessionManager.getEntriesView()
+  session.setModelTemporary.mockImplementationOnce(async model => {
+    session.startSwap(model)
+    entries.push({ type: 'model_change', model: 'openrouter/beta@north' })
+    if (finalRoute !== 'north') {
+      session.startSwap(routed(finalRoute))
+      entries.push({ type: 'model_change', model: 'openrouter/beta@west' })
+    }
+  })
+  const reply = await send('model', { ...change, nextProvider: 'openrouter' })
+  expect(reply.ok).toBe(finalRoute === 'north')
+  if (!reply.ok) expect(reply.state).toBeNull()
+  expect(session.model.compat.openRouterRouting.only).toEqual([finalRoute])
+  expect(session.setModelTemporary).toHaveBeenCalledTimes(1)
+  expect((await send()).state).toMatchObject({ provider: 'openrouter', modelId: 'beta', canSetModel: true, canSet: true })
+})
+
 test('a stuck setter cancels /new before the host timeout; completion restores control', async () => {
   const { send, session, hooks, context } = await openChannel()
   const published = Promise.withResolvers()
