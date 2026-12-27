@@ -1,6 +1,16 @@
 import { useSessionEffort, effortIdentity, nativeEffortKey } from "./useSessionEffort"
 import { projectPresetEvidence } from "./ProjectLaunchPresetDialog"
-import { type ChangeEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import {
+  type ChangeEvent,
+  type MouseEvent,
+  type SelectHTMLAttributes,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 import { Icon } from "./Icon"
 import { normalizeThinkingLevel, thinkingOptionsForModel } from "./ModelPicker"
 import { t, thinkingLevelLabel, type Lang } from "./i18n"
@@ -8,6 +18,7 @@ import { sessionControlSelection } from "./sessionModelSelection"
 import { isWaitingForToolApproval } from "./runtimeEvents"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { OmpConfigSnapshot, TerminalTab } from "./types"
+import type { SessionEffortState } from "./api"
 
 interface SessionControlsProps {
   tab: TerminalTab
@@ -23,6 +34,142 @@ interface SessionControlsProps {
   onSendSwitchRecovery: (tabId: string) => void
   onSwitch: (tabId: string, model: string, thinking: string | null) => void
   onTogglePrimaryProviderPin: (tabId: string, pinned: boolean) => void
+}
+
+type RuntimeSelect = "model" | "effort"
+type FocusOwner = { identity: string; runtimeGeneration: number }
+
+// Keep the native select replacement (and its stale-menu fence), but do not
+// abandon keyboard focus when a confirmed reload refreshes the same owner.
+function useRuntimeSelectFocus(
+  processId: number | null,
+  state: SessionEffortState | null,
+  ready: boolean,
+) {
+  const nodes = useRef<Record<RuntimeSelect, HTMLSelectElement | null>>({
+    model: null,
+    effort: null,
+  })
+  const committed = useRef<FocusOwner | null>(null)
+  const lost = useRef<{ kind: RuntimeSelect; node: HTMLSelectElement; owner: FocusOwner } | null>(
+    null,
+  )
+  const leaving = useRef<HTMLSelectElement | null>(null)
+
+  // A stable callback ref detaches before the keyed DOM node is removed.
+  // Read the previous committed owner, never a speculative render's state.
+  const attach = useCallback((kind: RuntimeSelect, node: HTMLSelectElement | null) => {
+    const old = nodes.current[kind]
+    if (!node && old) {
+      const doc = old.ownerDocument
+      if (
+        committed.current &&
+        old.isConnected &&
+        doc.hasFocus() &&
+        !doc.hidden &&
+        doc.activeElement === old &&
+        leaving.current !== old
+      )
+        lost.current = { kind, node: old, owner: committed.current }
+      if (leaving.current === old) leaving.current = null
+    }
+    nodes.current[kind] = node
+  }, [])
+  const model = useCallback((node: HTMLSelectElement | null) => attach("model", node), [attach])
+  const effort = useCallback((node: HTMLSelectElement | null) => attach("effort", node), [attach])
+
+  useLayoutEffect(() => {
+    // A transfer can start before the browser updates activeElement.
+    const activeSelect = () => {
+      const active = document.activeElement
+      return active === nodes.current.model
+        ? nodes.current.model
+        : active === nodes.current.effort
+          ? nodes.current.effort
+          : null
+    }
+    const pointer = (event: Event) => {
+      const active = activeSelect()
+      if (active)
+        leaving.current =
+          event.target instanceof Node && active.contains(event.target) ? null : active
+    }
+    const key = (event: KeyboardEvent) => {
+      const active = activeSelect()
+      if (active && event.target === active) {
+        if (event.key === "Tab") leaving.current = active
+        else if (event.isTrusted && !event.repeat) leaving.current = null
+      }
+    }
+    const focused = (event: FocusEvent) => {
+      if (event.target === nodes.current.model || event.target === nodes.current.effort)
+        leaving.current = null
+    }
+    document.addEventListener("pointerdown", pointer, true)
+    document.addEventListener("keydown", key, true)
+    document.addEventListener("focusin", focused, true)
+    return () => {
+      document.removeEventListener("pointerdown", pointer, true)
+      document.removeEventListener("keydown", key, true)
+      document.removeEventListener("focusin", focused, true)
+      lost.current = null
+      leaving.current = null
+      committed.current = null
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const previous = lost.current
+    lost.current = null
+    const owner =
+      processId && state
+        ? {
+            identity: JSON.stringify([
+              processId,
+              state.terminalId,
+              state.scope,
+              state.generation,
+              state.sessionId,
+              state.sessionPath,
+              state.boundSessionPath,
+              state.provider,
+              state.modelId,
+            ]),
+            runtimeGeneration: state.runtimeGeneration,
+          }
+        : null
+    committed.current = owner
+    if (
+      !previous ||
+      !owner ||
+      !state ||
+      !ready ||
+      owner.identity !== previous.owner.identity ||
+      owner.runtimeGeneration <= previous.owner.runtimeGeneration ||
+      previous.node.isConnected ||
+      !(previous.kind === "model" ? state.canSetModel : state.canSet)
+    )
+      return
+
+    const next = nodes.current[previous.kind]
+    if (
+      !next ||
+      !next.isConnected ||
+      next.disabled ||
+      next.getAttribute("aria-disabled") === "true"
+    )
+      return
+    const doc = next.ownerDocument
+    if (
+      doc === previous.node.ownerDocument &&
+      doc.hasFocus() &&
+      !doc.hidden &&
+      (doc.activeElement === doc.body || doc.activeElement === doc.documentElement)
+    )
+      next.focus({ preventScroll: true })
+  })
+
+  return { model, effort }
 }
 
 export function SessionControls({
@@ -94,48 +241,65 @@ export function SessionControls({
     }
   })
   const bridge = tab.effortBridge === true
-  const effortBusy =
+  const readBlocked =
     effortLaunchBlocked ||
     installingDesktopUpdate ||
     !!otherProfile ||
-    tab.activity !== "idle" ||
-    runtimeStatus !== "normal" ||
+    tab.activity === "error" ||
+    runtimeStatus === "error" ||
     tab.switching ||
     !!tab.switchRecovery ||
     tab.primaryProviderPinPending ||
+    tab.selection?.phase === "changing"
+  const effortBusy =
+    readBlocked ||
+    runtimeStatus !== "normal" ||
     isWaitingForToolApproval(tab) ||
     tab.currentModelRole === "fallback" ||
-    tab.selection?.phase === "changing" ||
     tab.selection?.phase === "temporary"
   const effort = useSessionEffort(
     tab,
-    bridge && !effortBusy && !!ompConfig && tab.status === "running" && tab.kind === "agent",
+    bridge && !readBlocked && !!ompConfig && tab.status === "running" && tab.kind === "agent",
   )
-  const live = effort.view?.state ?? null
+  const live = effort.view?.state ?? effort.view?.preview ?? null
   const settingEffort = effort.view?.status === "setting"
+  const settingModel = effort.view?.status === "settingModel"
+  const writing = settingEffort || settingModel
   const refreshingEffort = effort.view?.status === "refreshing"
-  const liveModel = live && `${live.provider}/${live.modelId}`
-  const pendingModelChange = !!(
-    live &&
-    tab.selection?.phase === "requested" &&
-    tab.selection.requested &&
-    tab.selection.requested.selector !== liveModel
+  const runtimeFocus = useRuntimeSelectFocus(
+    tab.processId,
+    bridge && (effort.view?.status === "ready" || effort.view?.status === "refreshing")
+      ? effort.view.state
+      : null,
+    effort.view?.status === "ready",
   )
+  const liveModel = live && `${live.provider}/${live.modelId}`
   const liveHintId = useId()
+  const modelHintId = useId()
   // The queued native choice must check the current UI authority again after
   // its focus-return read, not only the props from the original DOM event.
-  const effortWriteGuard = useRef<() => boolean>(() => false)
+  const writeGuard = useRef<(selector?: string) => boolean>(() => false)
   useLayoutEffect(() => {
-    effortWriteGuard.current = () =>
-      bridge &&
-      !effortBusy &&
-      !pendingModelChange &&
-      !!ompConfig &&
-      tab.status === "running" &&
-      tab.kind === "agent" &&
-      (!canSetEffortNow || canSetEffortNow(tab))
+    writeGuard.current = (selector) => {
+      if (
+        !bridge ||
+        effortBusy ||
+        !ompConfig ||
+        tab.status !== "running" ||
+        tab.kind !== "agent" ||
+        (canSetEffortNow && !canSetEffortNow(tab))
+      )
+        return false
+      if (!selector) return true
+      const rows = ompConfig.models.filter(
+        (model) => (model.kind ?? "chat") === "chat" && model.selector === selector,
+      )
+      return (
+        rows.length === 1 && rows[0].available && selector === rows[0].provider + "/" + rows[0].id
+      )
+    }
     return () => {
-      effortWriteGuard.current = () => false
+      writeGuard.current = () => false
     }
   })
   if (!ompConfig || tab.status !== "running" || tab.kind !== "agent") return null
@@ -160,7 +324,15 @@ export function SessionControls({
     resumeUnconfirmed,
     awaitingLiveSelection,
   } = sessionControlSelection(tab, ompConfig)
-  const displayModel = liveModel ?? baseModel
+  const displayModel = bridge ? (liveModel ?? "") : baseModel
+  const liveCatalogModel = live
+    ? chatModels.find(
+        (model) =>
+          model.selector === liveModel &&
+          model.provider === live.provider &&
+          model.id === live.modelId,
+      )
+    : undefined
   const saved = tab.selection?.saved
   const savedModel =
     saved && (chatModels.find((model) => model.selector === saved.model)?.name ?? saved.model)
@@ -170,12 +342,12 @@ export function SessionControls({
     unconfirmedStartupPersistent ||
     ((requested || tab.selection?.requested) && !tab.currentModel)
   const modelLabel = (name: string) =>
-    !live && modelUnconfirmed
+    !bridge && modelUnconfirmed
       ? t(lang, "requestedSessionModel").replace("{model}", () => name)
       : name
   const modelTitle = t(
     lang,
-    live
+    bridge
       ? "sessionModel"
       : modelUnconfirmed
         ? "requestedSessionModelHint"
@@ -183,11 +355,10 @@ export function SessionControls({
           ? "sessionDetailsModel"
           : "sessionModel",
   )
-  // A grouped native select hides the provider in its closed value. Reveal
-  // only an exact stamped model whose display name collides across providers,
-  // never a default, requested model or ambiguous bare selector.
+  // A grouped native select hides the provider in its closed value. Only a
+  // live snapshot or a stamped journal observation can disambiguate it.
   const modelEvidence = tab.selection?.modelEvidence
-  const confirmedModel =
+  const stampedModel =
     tab.selection?.phase === "bound" &&
     modelEvidence?.selector === tab.currentModel &&
     modelEvidence?.scope === tab.toolApprovalScope &&
@@ -206,9 +377,9 @@ export function SessionControls({
     selectedModel.selector.startsWith(`${selectedModel.provider}/`)
       ? selectedModel
       : undefined
+  const confirmedModel = bridge ? liveCatalogModel : stampedModel
   const sharedName = confirmedModel?.name.normalize("NFC")
   const disambiguatedModel =
-    !live &&
     confirmedModel &&
     chatModels.some(
       (model) =>
@@ -243,38 +414,46 @@ export function SessionControls({
   )
 
   const recoveryPending = tab.switchRecovery !== null
-  const modelControlsDisabled =
-    settingEffort ||
-    refreshingEffort ||
-    tab.selection?.phase === "changing" ||
-    tab.switching ||
-    tab.primaryProviderPinPending ||
-    recoveryPending ||
-    unconfirmedStartupPersistent
+  const modelControlsDisabled = bridge
+    ? effortBusy || !live?.canSetModel || settingEffort
+    : tab.selection?.phase === "changing" ||
+      tab.switching ||
+      tab.primaryProviderPinPending ||
+      recoveryPending ||
+      unconfirmedStartupPersistent
+  const searchDisabled = modelControlsDisabled || settingModel || refreshingEffort
   const closeModelSearch = () => {
     setModelQuery("")
     setModelSearchOpen(false)
   }
   const switchSelection = (model: string, thinking: string | null) => {
-    if (!model || modelControlsDisabled) return
+    if (bridge || !model || modelControlsDisabled) return
     onSwitch(tab.id, model, thinking)
   }
 
   const handleModelChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const nextBase = event.target.value
-    if (nextBase === displayModel) return
+    if (modelControlsDisabled || writing || nextBase === displayModel) return
     // The select supplies an exact catalog value, never a bare-ID alias.
     const candidates = chatModels.filter((model) => model.selector === nextBase)
     if (candidates.length !== 1 || !candidates[0].available) return
     const nextModel = candidates[0]
+    if (bridge) {
+      if (live && nextModel.provider && nextModel.id)
+        effort.set(
+          live,
+          { kind: "model", provider: nextModel.provider, modelId: nextModel.id },
+          {
+            element: event.currentTarget,
+            trusted: event.nativeEvent.isTrusted,
+            canSet: () => writeGuard.current(nextBase),
+          },
+        )
+      return
+    }
     const nextOptions = thinkingOptionsForModel(nextModel)
-    // An unsupported opt-in must not turn into a different explicit effort.
     if (
       thinkingUnconfirmed ||
-      (live &&
-        (baseModel !== liveModel ||
-          !live.configuredLevel ||
-          live.configuredLevel !== currentThinking)) ||
       (preferredThinking === "persistent" && !nextOptions.includes("persistent"))
     ) {
       switchSelection(nextModel.selector, null)
@@ -291,18 +470,16 @@ export function SessionControls({
   const handleThinkingChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const nextThinking = event.target.value
     if (bridge) {
-      if (
-        live &&
-        !effortBusy &&
-        !pendingModelChange &&
-        !settingEffort &&
-        effortWriteGuard.current()
-      )
-        effort.set(live, nextThinking, {
-          element: event.currentTarget,
-          trusted: event.nativeEvent.isTrusted,
-          canSet: () => effortWriteGuard.current(),
-        })
+      if (live && !effortBusy && !writing)
+        effort.set(
+          live,
+          { kind: "effort", level: nextThinking },
+          {
+            element: event.currentTarget,
+            trusted: event.nativeEvent.isTrusted,
+            canSet: () => writeGuard.current(),
+          },
+        )
       return
     }
     if (
@@ -313,6 +490,46 @@ export function SessionControls({
       return
     }
     switchSelection(baseModel, nextThinking)
+  }
+
+  // Native dropdowns can temporarily take window focus. Keep their exact
+  // node enabled during revalidation; suppress new input, not a held choice.
+  const nativeEvents = (kind: "model" | "effort"): SelectHTMLAttributes<HTMLSelectElement> => {
+    const press = (event: MouseEvent<HTMLSelectElement>) => {
+      if (writing || refreshingEffort) event.preventDefault()
+      else if (live && event.button === 0 && event.nativeEvent.isTrusted && writeGuard.current())
+        effort.beginNative(live, event.currentTarget, true, kind)
+    }
+    return {
+      "aria-disabled": writing || undefined,
+      onKeyDown(event) {
+        if (event.key === "Escape" || event.key === "Tab") effort.cancelNative(event.currentTarget)
+        if (
+          event.key !== "Tab" &&
+          (writing || event.repeat || (refreshingEffort && event.key !== "Escape"))
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        if (live && !refreshingEffort && event.nativeEvent.isTrusted && writeGuard.current()) {
+          const opens = nativeEffortKey(event.nativeEvent, event.currentTarget)
+          if (opens !== null) effort.beginNative(live, event.currentTarget, opens, kind)
+        }
+      },
+      onPointerDown: press,
+      onMouseDown: press,
+      onPointerUp: (event) => effort.endNative(event.currentTarget),
+      onMouseUp: (event) => effort.endNative(event.currentTarget),
+      onKeyUp: (event) => effort.endNative(event.currentTarget),
+      onBlur(event) {
+        if (
+          event.relatedTarget !== null ||
+          (document.hasFocus() && document.activeElement !== event.currentTarget)
+        )
+          effort.cancelNative(event.currentTarget)
+      },
+    }
   }
 
   const providerPinAction = t(
@@ -414,7 +631,7 @@ export function SessionControls({
     runtimeStatus === "normal" &&
     tab.activity !== "error"
   const savedPreview =
-    !live && saved?.model && !tab.currentModel && !startupMessage
+    !bridge && saved?.model && !tab.currentModel && !startupMessage
       ? `${t(lang, "sessionDetailsModel")}: ${saved.model}${savedLevel ? ` · ${thinkingLevelLabel(lang, savedLevel)}` : ""}`
       : ""
   const statusMessage = tab.primaryProviderPinPending
@@ -429,9 +646,14 @@ export function SessionControls({
             ? ""
             : startupMessage || savedPreview
   const showRequestedPair = requestedPairPending && statusMessage === startupMessage
+  const clearEffortHint =
+    live?.clearPending && !live.canSet && live.supportedLevels.length
+      ? t(lang, "liveClearEffortPending")
+      : ""
   const liveHint =
-    effortBusy || pendingModelChange
-      ? t(lang, "liveEffortBusy")
+    clearEffortHint ||
+    (effortBusy || settingModel
+      ? t(lang, settingModel ? "liveModelSetting" : "liveEffortBusy")
       : settingEffort
         ? t(lang, "liveEffortSetting")
         : refreshingEffort
@@ -446,32 +668,57 @@ export function SessionControls({
             : !live.supportedLevels.length
               ? t(lang, "thinkingUnavailable")
               : !live.canSet
-                ? t(lang, "liveEffortBusy")
+                ? t(lang, "liveEffortBusy") +
+                  (effort.view?.status === "ready"
+                    ? " " + t(lang, "liveEffortStillUnavailable")
+                    : "")
                 : t(lang, "liveEffortEffective").replace("{level}", () =>
                     live.effectiveLevel
                       ? thinkingLevelLabel(lang, live.effectiveLevel)
                       : t(lang, "thinkingUnconfirmed"),
-                  )
+                  ))
+  const clearHint = live?.clearPending ? t(lang, "liveClearPending") : ""
+  const modelRejected = effort.view?.rejected === "model"
+  const modelStatus = modelRejected
+    ? t(lang, "liveModelRejected")
+    : writing
+      ? t(lang, settingModel ? "liveModelSetting" : "liveEffortSetting")
+      : effortBusy || (live && !live.canSetModel)
+        ? t(lang, "liveModelBusy") +
+          (!effortBusy && effort.view?.status === "ready"
+            ? " " + t(lang, "liveModelStillUnavailable")
+            : "")
+        : !live || refreshingEffort
+          ? t(
+              lang,
+              effort.view?.status === "unavailable" ? "liveModelUnavailable" : "liveEffortLoading",
+            )
+          : ""
+  const modelHint = clearHint || modelStatus
   const liveDescription =
-    (effort.view?.rejected ? t(lang, "liveEffortRejected") + " " : "") + liveHint
+    (effort.view?.rejected === "effort" ? t(lang, "liveEffortRejected") + " " : "") + liveHint
   const liveEffortDisabled =
-    effortBusy || pendingModelChange || !live?.canSet || !live.supportedLevels.length
-  const liveEffortLabel = live?.configuredLevel
-    ? thinkingLevelLabel(lang, live.configuredLevel)
-    : t(
-        lang,
-        live?.supportedLevels.length
-          ? "liveEffortChoose"
-          : live
-            ? "thinkingUnavailable"
-            : "thinkingUnconfirmed",
-      )
+    effortBusy || settingModel || !live?.canSet || !live.supportedLevels.length
+  // A concrete depth may be the result of Auto. Keep the empty option so
+  // choosing that same depth still explicitly sets it for the session.
+  const liveEffortLabel = !live
+    ? t(lang, "thinkingUnconfirmed")
+    : live.configuredLevel
+      ? thinkingLevelLabel(lang, live.configuredLevel)
+      : !live.supportedLevels.length
+        ? t(lang, "thinkingUnavailable")
+        : live.effectiveLevel
+          ? t(lang, "liveEffortCurrent").replace(
+              "{level}",
+              thinkingLevelLabel(lang, live.effectiveLevel),
+            )
+          : t(lang, "liveEffortChoose")
 
   return (
     <>
       <div
         aria-busy={
-          settingEffort ||
+          writing ||
           refreshingEffort ||
           tab.switching ||
           tab.primaryProviderPinPending ||
@@ -507,7 +754,7 @@ export function SessionControls({
               <input
                 aria-label={t(lang, "searchModels")}
                 className="session-model-search"
-                disabled={modelControlsDisabled}
+                disabled={searchDisabled}
                 onChange={(event) => setModelQuery(event.target.value)}
                 placeholder={t(lang, "searchModelsPlaceholder")}
                 ref={modelSearchRef}
@@ -523,33 +770,43 @@ export function SessionControls({
           )}
           <div className="session-model-choice">
             <select
+              key={bridge ? (effort.view?.modelKey ?? "unbound") : "journal"}
+              ref={bridge ? runtimeFocus.model : undefined}
+              {...(bridge ? nativeEvents("model") : undefined)}
               aria-describedby={
-                startupPending ? startupPendingId : disambiguatedModel ? modelIdentityId : undefined
+                [
+                  startupPending && startupPendingId,
+                  disambiguatedModel && modelIdentityId,
+                  bridge && modelHint && modelHintId,
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
               }
               aria-label={modelTitle}
               className="session-model-select"
               disabled={modelControlsDisabled}
               onChange={handleModelChange}
-              title={
-                liveModel
-                  ? `${modelTitle}: ${liveModel}`
-                  : disambiguatedModel
-                    ? `${modelTitle}: ${disambiguatedModel.selector}`
-                    : modelTitle
-              }
+              title={[
+                liveModel || disambiguatedModel
+                  ? modelTitle + ": " + (liveModel || disambiguatedModel?.selector)
+                  : modelTitle,
+                bridge && modelHint,
+              ]
+                .filter(Boolean)
+                .join(". ")}
               value={displayModel}
             >
-              {tab.selection && !displayModel && (
+              {(bridge || tab.selection) && !displayModel && (
                 <option disabled value="">
-                  {savedModel
+                  {!bridge && savedModel
                     ? t(lang, "savedSessionModelPreview").replace("{model}", () => savedModel)
                     : t(lang, "awaitingSessionModel")}
                 </option>
               )}
               {liveModel && !matchingModels.some((model) => model.selector === liveModel) && (
-                <option value={liveModel}>{liveModel}</option>
+                <option value={liveModel}>{liveCatalogModel?.name ?? liveModel}</option>
               )}
-              {!live &&
+              {!bridge &&
                 baseModel &&
                 (!selectedModel || !matchingModels.includes(selectedModel)) && (
                   <option value={baseModel}>
@@ -567,11 +824,7 @@ export function SessionControls({
                     const selector = model.selector
                     return (
                       <option disabled={!model.available} key={model.selector} value={selector}>
-                        {selector === liveModel
-                          ? liveModel
-                          : selector === baseModel
-                            ? modelLabel(model.name)
-                            : model.name}
+                        {selector === baseModel ? modelLabel(model.name) : model.name}
                       </option>
                     )
                   })}
@@ -583,7 +836,7 @@ export function SessionControls({
               aria-expanded={modelSearchOpen}
               aria-label={t(lang, modelSearchOpen ? "closeModelSearch" : "searchModels")}
               className="session-model-search-toggle"
-              disabled={modelControlsDisabled}
+              disabled={searchDisabled}
               onClick={() => {
                 if (modelSearchOpen) closeModelSearch()
                 else setModelSearchOpen(true)
@@ -613,70 +866,14 @@ export function SessionControls({
               data-disabled={liveEffortDisabled || settingEffort}
             >
               <select
-                key={live ? effortIdentity(live) : "unbound"}
+                key={effort.view?.state ? effortIdentity(effort.view.state) : "unbound"}
+                ref={runtimeFocus.effort}
                 aria-describedby={liveHintId}
                 aria-label={t(lang, "sessionThinking")}
                 className="session-thinking-select"
-                aria-disabled={settingEffort || undefined}
+                {...nativeEvents("effort")}
                 disabled={liveEffortDisabled}
                 onChange={handleThinkingChange}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" || event.key === "Tab")
-                    effort.cancelNative(event.currentTarget)
-                  // Native dropdowns can transfer window focus before delivering
-                  // a choice. Keep the node enabled during revalidation; suppress
-                  // new activation, not the already-open native menu's change.
-                  if (
-                    event.key !== "Tab" &&
-                    (settingEffort || event.repeat || (refreshingEffort && event.key !== "Escape"))
-                  ) {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    return
-                  }
-                  if (
-                    live &&
-                    !refreshingEffort &&
-                    event.nativeEvent.isTrusted &&
-                    event.key !== "Escape" &&
-                    event.key !== "Tab" &&
-                    effortWriteGuard.current()
-                  ) {
-                    const opens = nativeEffortKey(event.nativeEvent, event.currentTarget)
-                    if (opens !== null) effort.beginNative(live, event.currentTarget, opens)
-                  }
-                }}
-                onPointerDown={(event) => {
-                  if (settingEffort || refreshingEffort) event.preventDefault()
-                  else if (
-                    live &&
-                    event.button === 0 &&
-                    event.nativeEvent.isTrusted &&
-                    effortWriteGuard.current()
-                  )
-                    effort.beginNative(live, event.currentTarget, true)
-                }}
-                onMouseDown={(event) => {
-                  // Some native WebViews open selects on mousedown.
-                  if (settingEffort || refreshingEffort) event.preventDefault()
-                  else if (
-                    live &&
-                    event.button === 0 &&
-                    event.nativeEvent.isTrusted &&
-                    effortWriteGuard.current()
-                  )
-                    effort.beginNative(live, event.currentTarget, true)
-                }}
-                onPointerUp={(event) => effort.endNative(event.currentTarget)}
-                onMouseUp={(event) => effort.endNative(event.currentTarget)}
-                onKeyUp={(event) => effort.endNative(event.currentTarget)}
-                onBlur={(event) => {
-                  if (
-                    event.relatedTarget !== null ||
-                    (document.hasFocus() && document.activeElement !== event.currentTarget)
-                  )
-                    effort.cancelNative(event.currentTarget)
-                }}
                 title={liveDescription}
                 value={live?.configuredLevel ?? ""}
               >
@@ -705,9 +902,33 @@ export function SessionControls({
                 <Icon name="chevron" size={13} />
               </span>
             </div>
-            <span className="session-live-effort-hint" id={liveHintId} role="status">
-              {liveDescription}
+            <span
+              className={modelRejected || clearHint ? "session-live-effort-hint" : "sr-only"}
+              id={clearEffortHint ? undefined : modelHintId}
+              role="status"
+            >
+              {clearEffortHint ? (
+                <>
+                  <span id={modelHintId}>{modelHint}</span>{" "}
+                  <span id={liveHintId}>{liveDescription}</span>
+                </>
+              ) : (
+                modelHint
+              )}
             </span>
+            {!clearEffortHint && (
+              <span
+                className={
+                  !modelRejected && (effort.view?.rejected || effort.view?.status === "unavailable")
+                    ? "session-live-effort-hint"
+                    : "sr-only"
+                }
+                id={liveHintId}
+                role="status"
+              >
+                {liveDescription}
+              </span>
+            )}
           </>
         ) : (
           <select
@@ -806,7 +1027,7 @@ export function SessionControls({
           aria-label={`${t(lang, "primaryProvider")}: ${providerPinState}. ${providerPinTitle}`}
           className={`primary-provider-pin${tab.primaryProviderPinned ? " is-active" : ""}${tab.primaryProviderPinPending ? " is-pending" : ""}`}
           disabled={
-            settingEffort ||
+            writing ||
             refreshingEffort ||
             installingDesktopUpdate ||
             tab.selection?.phase === "changing" ||
