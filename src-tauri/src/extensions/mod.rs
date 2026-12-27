@@ -420,9 +420,7 @@ fn execute_request(
     mut env: HashMap<String, String>,
     inherited_trust: Option<&OsStr>,
     resolve_project: impl FnOnce(&str) -> Result<PathBuf, String>,
-    resolve_runtime: impl FnOnce(
-        &HashMap<String, String>,
-    ) -> Result<(String, String, PathBuf), String>,
+    resolve_runtime: impl FnOnce(&HashMap<String, String>) -> Result<(String, String, PathBuf), String>,
     has_terminals: impl Fn() -> bool,
 ) -> Result<Response, String> {
     preserve_project_distrust(&mut env, inherited_trust);
@@ -579,7 +577,8 @@ mod tests {
         let data = home.join("data");
         fs::create_dir_all(&agent).unwrap();
         let mcp_path = agent.join("mcp.json");
-        let original = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
+        let original =
+            br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
         fs::write(&mcp_path, original).unwrap();
         let user_data = data.join(digest(
             agent.canonicalize().unwrap().as_os_str().as_encoded_bytes(),
@@ -593,7 +592,10 @@ mod tests {
         let env = HashMap::from([
             ("HOME".into(), home.to_string_lossy().into_owned()),
             ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-            ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().into_owned()),
+            (
+                "PI_CODING_AGENT_DIR".into(),
+                agent.to_string_lossy().into_owned(),
+            ),
             ("XDG_DATA_HOME".into(), String::new()),
             ("OMP_PROFILE".into(), "default".into()),
             ("PI_PROFILE".into(), "default".into()),
