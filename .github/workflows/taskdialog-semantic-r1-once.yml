@@ -1,0 +1,82 @@
+name: Synthetic TaskDialog semantic Cancel preflight
+on:
+  push:
+    branches: [dot/proof-d2-taskdialog-semantic-r1-once]
+    paths: ['.github/workflows/taskdialog-semantic-r1-once.yml']
+permissions: { contents: read }
+concurrency: { group: taskdialog-semantic-r1-once, cancel-in-progress: false }
+jobs:
+  synthetic:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-d2-taskdialog-semantic-r1-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced && github.event.after == github.sha &&
+          github.event.before == 'a6713fee9221a4116b179e9243fcbe378c444644' }}
+    runs-on: windows-2022
+    timeout-minutes: 7
+    env:
+      PROOF_BASE: a6713fee9221a4116b179e9243fcbe378c444644
+      EXPECTED_H: 4d9729a08b0abc77810c650c5262ccc43dfc6885
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/scripts/native-smoke/deletion-dialog-native.py
+            /.github/scripts/native-smoke/taskdialog-semantic-preflight.py
+            /.github/workflows/taskdialog-semantic-r1-once.yml
+      - name: Admit exact preflight and synthetic fixture
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/Windows/X64
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$PROOF_BASE"
+          test "$(git show -s --format=%P "$PROOF_BASE")" = "$EXPECTED_H"
+          test "$(git rev-parse "$PROOF_BASE^{tree}")" = 983d54e78ab7640d9e0100ee68b67a63671c475a
+          test "$(git rev-parse "$EXPECTED_H^{tree}")" = a5ed771f86025167e17109f2a323f24d2e185591
+          a=.github/scripts/native-smoke/taskdialog-semantic-preflight.py
+          b=.github/workflows/taskdialog-semantic-r1-once.yml
+          test "$(git diff --no-renames --name-status "$PROOF_BASE" HEAD)" = "$(printf 'A\t%s\nA\t%s\n' "$a" "$b")"
+          for f in "$a" "$b" .github/scripts/native-smoke/deletion-dialog-native.py; do
+            test "$(git ls-tree HEAD -- "$f" | cut -d' ' -f1)" = 100644
+          done
+          sha256sum --strict -c <<'HASHES'
+          c21d7b115727db00858020208d4889ccb6c02262f22119e197bf9897799d0888  .github/scripts/native-smoke/taskdialog-semantic-preflight.py
+          9a5f3950135f6a4021eb404484c5e734acc0a97536b6bff6df142758fbe4f6bf  .github/scripts/native-smoke/deletion-dialog-native.py
+          HASHES
+          python -B -c "import struct,sys; assert sys.platform=='win32' and sys.version_info[:2]==(3,12) and struct.calcsize('P')==8 and sys.prefix==sys.base_prefix"
+          mkdir "$RUNNER_TEMP/td-semantic-r1"
+      - name: Install only the pinned Wd6 Windows wheels
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/td-semantic-r1/requirements.txt" <<'WHEELS'
+          pywin32==312 --hash=sha256:b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc
+          pywinauto==0.6.9 --hash=sha256:5924b3072864a1d730c5546bbeb17cf4063ba518b618dbc5e43c18276c7c9356
+          psutil==6.1.1 --hash=sha256:f35cfccb065fff93529d2afb4a2e89e363fe63ca1e4a5da22b603a85833c2649
+          comtypes==1.5.1 --hash=sha256:364728c248bab2e5306739b008cebd203fc4d8293c5e3fc70d418e72a6c51be7
+          six==1.17.0 --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+          Pillow==11.1.0 --hash=sha256:a697cd8ba0383bba3d2d3ada02b34ed268cb548b369943cd349007730c92bddf
+          WHEELS
+          python -m pip --isolated --disable-pip-version-check install --index-url https://pypi.org/simple --no-cache-dir --retries 0 --timeout 15 --only-binary=:all: --require-hashes --no-deps --force-reinstall -r "$RUNNER_TEMP/td-semantic-r1/requirements.txt"
+      - name: Exercise one owned synthetic TaskDialog
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          python -B .github/scripts/native-smoke/taskdialog-semantic-preflight.py .github/scripts/native-smoke/deletion-dialog-native.py > "$RUNNER_TEMP/td-semantic-r1/windows-semantic.json"
+      - name: Preserve only the bounded receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: taskdialog-semantic-r1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/td-semantic-r1/windows-semantic.json
+          retention-days: 7
+          if-no-files-found: error
