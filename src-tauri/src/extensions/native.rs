@@ -589,10 +589,8 @@ fn verify_plugin_root(
     {
         return Err("conflict".into());
     }
-    let actual = json(
-        plugin_cli(ctx, scope, executable, &["plugin", "list", "--json"], false)?
-            .as_bytes(),
-    )?;
+    let actual =
+        json(plugin_cli(ctx, scope, executable, &["plugin", "list", "--json"], false)?.as_bytes())?;
     let package = if r.source == "marketplace" {
         Value::Null
     } else {
@@ -701,13 +699,12 @@ fn open_plugin_image(executable: &Path) -> Result<(std::fs::File, PluginImageSta
         (id, (metadata.ctime(), metadata.ctime_nsec()))
     };
     #[cfg(not(unix))]
-    let file_id =
-        crate::terminal::saved_work_file_stamp(&file, &metadata).ok_or("unsupported")?;
+    let file_id = crate::terminal::saved_work_file_stamp(&file, &metadata).ok_or("unsupported")?;
     #[cfg(windows)]
     let changed = {
         use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
         use windows_sys::Win32::Storage::FileSystem::{
-            GetFileInformationByHandleEx, FileBasicInfo, FILE_BASIC_INFO,
+            FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
         };
         let mut info = MaybeUninit::<FILE_BASIC_INFO>::uninit();
         // SAFETY: the live file owns the handle, and FileBasicInfo writes
@@ -836,8 +833,7 @@ struct ScopeFixture {
 fn fixture_json(path: &Path, value: &Value) -> Result<(), String> {
     use std::fs;
     fs::create_dir_all(path.parent().ok_or("failed")?).map_err(|_| "failed")?;
-    fs::write(path, serde_json::to_vec(value).map_err(|_| "failed")?)
-        .map_err(|_| "failed".into())
+    fs::write(path, serde_json::to_vec(value).map_err(|_| "failed")?).map_err(|_| "failed".into())
 }
 
 fn fixture_agent_matches(fixture: &ScopeFixture, output: &str) -> Result<(), String> {
@@ -897,7 +893,10 @@ fn fixture_inventory_matches(
         if !names.insert(name)
             || row["version"] != "1.0.0"
             || row["enabled"] != expected_user["plugins"][id][0]["enabled"]
-            || !npm_paths_match(std::slice::from_ref(row), &fixture.user.join("node_modules"))
+            || !npm_paths_match(
+                std::slice::from_ref(row),
+                &fixture.user.join("node_modules"),
+            )
         {
             return Err("unsupported".into());
         }
@@ -968,7 +967,15 @@ fn scope_fixture(
         market,
     };
     let ScopeFixture {
-        user, project_root, ancestor, name, id, sentinel_name, sentinel_id, market, ..
+        user,
+        project_root,
+        ancestor,
+        name,
+        id,
+        sentinel_name,
+        sentinel_id,
+        market,
+        ..
     } = &fixture;
     fs::create_dir_all(&fixture.agent).map_err(|_| "failed")?;
     let cache = user.join(format!("cache/plugins/{market}___{name}___1.0.0"));
@@ -1002,7 +1009,11 @@ fn scope_fixture(
     });
     fixture_json(&cache.join("package.json"), &package)?;
     fixture_json(&sentinel_cache.join("package.json"), &sentinel_package)?;
-    for (root, scope) in [(user, "user"), (project_root, "project"), (ancestor, "project")] {
+    for (root, scope) in [
+        (user, "user"),
+        (project_root, "project"),
+        (ancestor, "project"),
+    ] {
         let mut document = registry(scope);
         if root == ancestor {
             // Same IDs at the ancestor, but distinguishable receipts.
@@ -1013,9 +1024,15 @@ fn scope_fixture(
         }
         fixture_json(&root.join("installed_plugins.json"), &document)?;
         fixture_json(&root.join("omp-plugins.lock.json"), &runtime)?;
-        fixture_json(&root.join("node_modules").join(name).join("package.json"), &package)?;
         fixture_json(
-            &root.join("node_modules").join(sentinel_name).join("package.json"),
+            &root.join("node_modules").join(name).join("package.json"),
+            &package,
+        )?;
+        fixture_json(
+            &root
+                .join("node_modules")
+                .join(sentinel_name)
+                .join("package.json"),
             &sentinel_package,
         )?;
     }
@@ -1029,14 +1046,26 @@ fn scope_fixture(
         other.join("installed_plugins.json"),
         other.join("omp-plugins.lock.json"),
         other.join("node_modules").join(name).join("package.json"),
-        other.join("node_modules").join(sentinel_name).join("package.json"),
-        target.join("node_modules").join(sentinel_name).join("package.json"),
+        other
+            .join("node_modules")
+            .join(sentinel_name)
+            .join("package.json"),
+        target
+            .join("node_modules")
+            .join(sentinel_name)
+            .join("package.json"),
         cache.join("package.json"),
         sentinel_cache.join("package.json"),
         ancestor.join("installed_plugins.json"),
         ancestor.join("omp-plugins.lock.json"),
-        ancestor.join("node_modules").join(name).join("package.json"),
-        ancestor.join("node_modules").join(sentinel_name).join("package.json"),
+        ancestor
+            .join("node_modules")
+            .join(name)
+            .join("package.json"),
+        ancestor
+            .join("node_modules")
+            .join(sentinel_name)
+            .join("package.json"),
     ];
     let changed = [
         target.join("installed_plugins.json"),
@@ -1074,7 +1103,10 @@ fn scope_fixture(
     let mut expected_runtime = runtime;
     if command == "uninstall" {
         expected["plugins"].as_object_mut().unwrap().remove(id);
-        expected_runtime["plugins"].as_object_mut().unwrap().remove(name);
+        expected_runtime["plugins"]
+            .as_object_mut()
+            .unwrap()
+            .remove(name);
     } else {
         expected["plugins"][id][0]["enabled"] = json!(command == "enable");
         expected_runtime["plugins"][name]["enabled"] = json!(command == "enable");
@@ -1086,9 +1118,7 @@ fn scope_fixture(
             return Err("unsupported".into());
         }
     }
-    if json(&read(&changed[0])?)? != expected
-        || json(&read(&changed[1])?)? != expected_runtime
-    {
+    if json(&read(&changed[0])?)? != expected || json(&read(&changed[1])?)? != expected_runtime {
         return Err("unsupported".into());
     }
     let target_package = target.join("node_modules").join(name);
@@ -1112,7 +1142,11 @@ fn probe_marketplace_scope(
     #[cfg(windows)]
     let system = std::env::var_os("SystemRoot").ok_or("unsupported")?;
     scope_fixture(scope, command, shape, |fixture, args| {
-        let profile = if shape.named { "desktop-proof" } else { "default" };
+        let profile = if shape.named {
+            "desktop-proof"
+        } else {
+            "default"
+        };
         let mut cmd = std::process::Command::new(executable);
         cmd.args(args)
             .current_dir(&fixture.project)
@@ -1447,9 +1481,8 @@ fn plugins_with_list(
     };
     let market_rows = list["marketplace"].as_array();
     let market_shape = market_rows.is_some_and(|rows| {
-        rows.iter().all(|row| {
-            valid_marketplace_row(row) && row["scope"] == "user"
-        })
+        rows.iter()
+            .all(|row| valid_marketplace_row(row) && row["scope"] == "user")
     });
     for item in &mut out {
         // A discovered registry may be an old copy left at a prior root.
@@ -1561,12 +1594,11 @@ pub(super) fn install_capability(
         return Err("unsupported".into());
     }
     plugin_home(ctx, scope)?;
-    let mut npm = items.iter().filter(|item| {
-        item.kind == "plugin" && item.source == "plugin" && item.scope == scope
-    });
-    let witnessed = |item: &Item| {
-        valid_npm(&item.name) && item.issue.is_empty() && !item.revision.is_empty()
-    };
+    let mut npm = items
+        .iter()
+        .filter(|item| item.kind == "plugin" && item.source == "plugin" && item.scope == scope);
+    let witnessed =
+        |item: &Item| valid_npm(&item.name) && item.issue.is_empty() && !item.revision.is_empty();
     if npm.next().is_some_and(witnessed) && npm.all(witnessed) {
         Ok(())
     } else {
@@ -1973,8 +2005,14 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
     change_plugin(ctx, r, &executable)?;
     ensure_plugin_image(&executable, &identity)?;
     let actual = json(
-        plugin_cli(ctx, &r.scope, &executable, &["plugin", "list", "--json"], false)?
-            .as_bytes(),
+        plugin_cli(
+            ctx,
+            &r.scope,
+            &executable,
+            &["plugin", "list", "--json"],
+            false,
+        )?
+        .as_bytes(),
     )?;
     if plugin_location(ctx, &r.scope)? != (admission.data.clone(), admission.shape) {
         return Err("conflict".into());
@@ -2039,7 +2077,13 @@ mod tests {
         let agent = home.join(".omp/agent");
         std::fs::create_dir_all(&agent).unwrap();
         let mut ctx = context(&home, &agent, None);
-        for label in ["omp/19.8.14", "19.8.15", "19.8.16", "20.0.0-beta.1", "unknown"] {
+        for label in [
+            "omp/19.8.14",
+            "19.8.15",
+            "19.8.16",
+            "20.0.0-beta.1",
+            "unknown",
+        ] {
             ctx.runtime_version = label.into();
             assert_eq!(plugin_home(&ctx, "user").unwrap(), home.join(".omp"));
         }
@@ -2059,7 +2103,11 @@ mod tests {
         assert!(plugin_help_supports(&no_scope, "enable", false));
         let feature_only = help.replace("|enable|", "|");
         assert!(!plugin_help_supports(&feature_only, "enable", false));
-        assert!(!plugin_help_supports("enable disable --scope=<value>", "enable", true));
+        assert!(!plugin_help_supports(
+            "enable disable --scope=<value>",
+            "enable",
+            true
+        ));
     }
 
     #[test]
@@ -2143,9 +2191,7 @@ mod tests {
         actual["npm"] = json!([]);
         assert!(verify_plugin_result(&r, Some(&item), data, &actual, &package).is_err());
         assert!(verify_plugin_result(&r, None, data, &actual, &package).is_err());
-        assert!(
-            verify_plugin_result(&r, None, data, &actual, &json!({"dependencies":{}})).is_ok()
-        );
+        assert!(verify_plugin_result(&r, None, data, &actual, &json!({"dependencies":{}})).is_ok());
     }
 
     // Test the witness checker independently of the real CLI. The stock
@@ -2196,11 +2242,15 @@ mod tests {
         let runtime = optional_json(&fixture.user.join("omp-plugins.lock.json"))?;
         let npm: Vec<_> = [&fixture.name, &fixture.sentinel_name]
             .into_iter()
-            .map(|name| json!({"name":name, "version":"1.0.0",
+            .map(|name| {
+                json!({"name":name, "version":"1.0.0",
                 "enabled":runtime["plugins"][name]["enabled"],
-                "path":fixture.user.join("node_modules").join(name)}))
+                "path":fixture.user.join("node_modules").join(name)})
+            })
             .collect();
-        Ok(Some(json!({"marketplace":marketplace,"npm":npm}).to_string()))
+        Ok(Some(
+            json!({"marketplace":marketplace,"npm":npm}).to_string(),
+        ))
     }
 
     fn simulated_user_root(base: &Path, home: &Path, shape: PluginRootShape) -> PathBuf {
@@ -2285,35 +2335,38 @@ mod tests {
         // and deletion of the still-shared cache all fail the same checker.
         let shape = PluginRootShape::default();
         for failure in ["no-op", "wrong", "both", "ancestor", "cache"] {
-            assert!(scope_fixture("project", "uninstall", shape, |fixture, args| {
-                if let Some(output) = simulated_fixture_read(fixture, args)? {
-                    return Ok(output);
-                }
-                let target = &fixture.project_root;
-                let user = &fixture.user;
-                match failure {
-                    "no-op" => {}
-                    "wrong" => simulated_fixture_action(fixture, user, "uninstall")?,
-                    "both" => {
-                        simulated_fixture_action(fixture, target, "uninstall")?;
-                        simulated_fixture_action(fixture, user, "uninstall")?;
+            assert!(
+                scope_fixture("project", "uninstall", shape, |fixture, args| {
+                    if let Some(output) = simulated_fixture_read(fixture, args)? {
+                        return Ok(output);
                     }
-                    "ancestor" => {
-                        simulated_fixture_action(fixture, target, "uninstall")?;
-                        simulated_fixture_action(fixture, &fixture.ancestor, "uninstall")?;
+                    let target = &fixture.project_root;
+                    let user = &fixture.user;
+                    match failure {
+                        "no-op" => {}
+                        "wrong" => simulated_fixture_action(fixture, user, "uninstall")?,
+                        "both" => {
+                            simulated_fixture_action(fixture, target, "uninstall")?;
+                            simulated_fixture_action(fixture, user, "uninstall")?;
+                        }
+                        "ancestor" => {
+                            simulated_fixture_action(fixture, target, "uninstall")?;
+                            simulated_fixture_action(fixture, &fixture.ancestor, "uninstall")?;
+                        }
+                        "cache" => {
+                            simulated_fixture_action(fixture, target, "uninstall")?;
+                            std::fs::remove_dir_all(user.join(format!(
+                                "cache/plugins/{}___{}___1.0.0",
+                                fixture.market, fixture.name
+                            )))
+                            .unwrap();
+                        }
+                        _ => unreachable!(),
                     }
-                    "cache" => {
-                        simulated_fixture_action(fixture, target, "uninstall")?;
-                        std::fs::remove_dir_all(user.join(format!(
-                            "cache/plugins/{}___{}___1.0.0", fixture.market, fixture.name
-                        )))
-                        .unwrap();
-                    }
-                    _ => unreachable!(),
-                }
-                Ok(String::new())
-            })
-            .is_err());
+                    Ok(String::new())
+                })
+                .is_err()
+            );
         }
     }
 
@@ -2321,12 +2374,22 @@ mod tests {
     fn wrong_fixture_root_or_inventory_never_invokes_mutation() {
         use serde_json::json;
         for failure in [
-            "agent", "duplicate", "missing", "foreign", "cache", "npm", "ancestor", "changed",
+            "agent",
+            "duplicate",
+            "missing",
+            "foreign",
+            "cache",
+            "npm",
+            "ancestor",
+            "changed",
         ] {
             let mut reads = 0;
             let mut writes = 0;
             let result = scope_fixture(
-                "project", "disable", PluginRootShape::default(), |fixture, args| {
+                "project",
+                "disable",
+                PluginRootShape::default(),
+                |fixture, args| {
                     let Some(output) = simulated_fixture_read(fixture, args)? else {
                         writes += 1;
                         return Ok(String::new());
@@ -2334,7 +2397,11 @@ mod tests {
                     reads += 1;
                     if args == ["config", "path"] {
                         return Ok(if failure == "agent" {
-                            fixture.base.join("wrong-agent").to_string_lossy().into_owned()
+                            fixture
+                                .base
+                                .join("wrong-agent")
+                                .to_string_lossy()
+                                .into_owned()
                         } else {
                             output
                         });
@@ -2525,10 +2592,12 @@ mod tests {
         assert!(
             admit_scope_proof(&mut cache, key("a", "project", "enable", shape), || Ok(())).unwrap()
         );
-        assert!(!admit_scope_proof(&mut cache, key("a", "project", "enable", shape), || {
-            panic!("identical capability must not re-probe")
-        })
-        .unwrap());
+        assert!(
+            !admit_scope_proof(&mut cache, key("a", "project", "enable", shape), || {
+                panic!("identical capability must not re-probe")
+            })
+            .unwrap()
+        );
         for (identity, scope, command, shape) in [
             ("b", "project", "enable", shape),
             ("a", "user", "enable", shape),
