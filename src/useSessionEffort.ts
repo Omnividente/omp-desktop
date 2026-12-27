@@ -116,7 +116,7 @@ function matches(state: SessionEffortState | null, b: Binding): state is Session
     typeof state.canSet === "boolean" &&
     typeof state.canSetModel === "boolean" &&
     typeof state.clearPending === "boolean" &&
-    (!state.clearPending || (!state.canSet && !state.canSetModel)) &&
+    (!state.clearPending || !state.canSetModel) &&
     isKnown(state.effectiveLevel) &&
     isKnown(state.configuredLevel)
   )

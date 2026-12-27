@@ -501,8 +501,13 @@ export function SessionControls({
             ? ""
             : startupMessage || savedPreview
   const showRequestedPair = requestedPairPending && statusMessage === startupMessage
+  const clearEffortHint =
+    live?.clearPending && !live.canSet && live.supportedLevels.length
+      ? t(lang, "liveClearEffortPending")
+      : ""
   const liveHint =
-    effortBusy || settingModel
+    clearEffortHint ||
+    (effortBusy || settingModel
       ? t(lang, settingModel ? "liveModelSetting" : "liveEffortBusy")
       : settingEffort
         ? t(lang, "liveEffortSetting")
@@ -523,7 +528,7 @@ export function SessionControls({
                     live.effectiveLevel
                       ? thinkingLevelLabel(lang, live.effectiveLevel)
                       : t(lang, "thinkingUnconfirmed"),
-                  )
+                  ))
   const clearHint = live?.clearPending ? t(lang, "liveClearPending") : ""
   const modelRejected = effort.view?.rejected === "model"
   const modelStatus = modelRejected
@@ -540,7 +545,6 @@ export function SessionControls({
           : ""
   const modelHint = clearHint || modelStatus
   const liveDescription =
-    clearHint ||
     (effort.view?.rejected === "effort" ? t(lang, "liveEffortRejected") + " " : "") + liveHint
   const liveEffortDisabled =
     effortBusy || settingModel || !live?.canSet || !live.supportedLevels.length
@@ -711,7 +715,7 @@ export function SessionControls({
             >
               <select
                 key={effort.view?.state ? effortIdentity(effort.view.state) : "unbound"}
-                aria-describedby={clearHint ? modelHintId : liveHintId}
+                aria-describedby={liveHintId}
                 aria-label={t(lang, "sessionThinking")}
                 className="session-thinking-select"
                 {...nativeEvents("effort")}
@@ -747,22 +751,31 @@ export function SessionControls({
             </div>
             <span
               className={modelRejected || clearHint ? "session-live-effort-hint" : "sr-only"}
-              id={modelHintId}
+              id={clearEffortHint ? undefined : modelHintId}
               role="status"
             >
-              {modelHint}
+              {clearEffortHint ? (
+                <>
+                  <span id={modelHintId}>{modelHint}</span>{" "}
+                  <span id={liveHintId}>{liveDescription}</span>
+                </>
+              ) : (
+                modelHint
+              )}
             </span>
-            <span
-              className={
-                !modelRejected && (effort.view?.rejected || effort.view?.status === "unavailable")
-                  ? "session-live-effort-hint"
-                  : "sr-only"
-              }
-              id={liveHintId}
-              role="status"
-            >
-              {!clearHint && liveDescription}
-            </span>
+            {!clearEffortHint && (
+              <span
+                className={
+                  !modelRejected && (effort.view?.rejected || effort.view?.status === "unavailable")
+                    ? "session-live-effort-hint"
+                    : "sr-only"
+                }
+                id={liveHintId}
+                role="status"
+              >
+                {liveDescription}
+              </span>
+            )}
           </>
         ) : (
           <select

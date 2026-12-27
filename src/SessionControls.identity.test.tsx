@@ -656,21 +656,106 @@ describe("running-session catalog identity", () => {
         expect(props.onSwitch).not.toHaveBeenCalled()
       },
     )
-    it("explains an unconfirmed reset once and keeps both terminal commands discoverable", async () => {
-      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
-        ...snap,
-        canSet: false,
-        canSetModel: false,
-        clearPending: true,
-      })
-      await draw()
-      expect(select().disabled).toBe(true)
-      expect(thinking().disabled).toBe(true)
-      expect(select().title).toContain("/switch")
-      expect(thinking().title).toContain("/effort")
-      expect(hint()).toContain("/clear")
-      expect(document.querySelectorAll(".session-live-effort-hint")).toHaveLength(1)
-    })
+    it.each(["admitted reset", "native transition readback"] as const)(
+      "keeps live effort usable and explains only the model restriction after %s",
+      async (kind) => {
+        let held = { ...snap, canSet: true, canSetModel: false, clearPending: true }
+        vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(held)
+        await draw()
+        if (kind === "native transition readback") {
+          vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+            ...held,
+            runtimeGeneration: held.runtimeGeneration + 1,
+            canSet: false,
+          })
+          await tick(2500)
+          expect(select().disabled).toBe(true)
+          expect(thinking().disabled).toBe(true)
+          held = { ...held, runtimeGeneration: held.runtimeGeneration + 2 }
+          vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(held)
+          await tick(2500)
+        }
+        expect(select().disabled).toBe(true)
+        expect(thinking().disabled).toBe(false)
+        expect(select().title).toContain("/switch")
+        expect(thinking().title).not.toContain("/clear")
+        expect(hint()).not.toContain("/clear")
+        expect(document.querySelector(".session-live-effort-hint")?.textContent).toContain("/clear")
+        expect(document.querySelectorAll(".session-live-effort-hint")).toHaveLength(1)
+        vi.mocked(effortApi.setSessionEffort).mockResolvedValueOnce({
+          ...held,
+          configuredLevel: "low",
+          effectiveLevel: "low",
+        })
+        await act(async () => choose("low", thinking()))
+        expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(held, "low")
+        expect(thinking().value).toBe("low")
+        expect(select().disabled).toBe(true)
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+    it.each(["en", "ru", "zh"] as const)(
+      "shows one conditional manual effort fallback only when a pending clear blocks fixed effort (%s)",
+      async (lang) => {
+        props.lang = lang
+        const held = { ...snap, canSet: false, canSetModel: false, clearPending: true }
+        const read = vi.mocked(effortApi.getSessionEffortState)
+        read.mockResolvedValue(held)
+        await draw()
+        const manual = t(lang, "liveClearEffortPending")
+        const modelMessage = t(lang, "liveClearPending")
+        const visible = () => container.querySelectorAll(".session-live-effort-hint")
+        expect(thinking().disabled).toBe(true)
+        expect(select().disabled).toBe(true)
+        expect(thinking().title).toBe(manual)
+        expect(hint()).toBe(manual)
+        expect(select().title).toContain(modelMessage)
+        expect(select().title).not.toContain(manual)
+        expect(visible()).toHaveLength(1)
+        expect(visible()[0].textContent).toBe(modelMessage + " " + manual)
+        // The visible status is the sole announcement containing the fallback.
+        expect(
+          [...container.querySelectorAll('[role="status"]')].filter((node) =>
+            node.textContent?.includes(manual),
+          ),
+        ).toEqual([visible()[0]])
+        expect(manual).toContain("/effort")
+        expect(manual).not.toContain("/switch")
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+
+        // Stock audited fixed effort still works independently with the same
+        // pending clear; the manual hint and generic model warning stay separate.
+        const ready = { ...held, canSet: true }
+        read.mockResolvedValue(ready)
+        await tick(2500)
+        expect(thinking().disabled).toBe(false)
+        expect(select().disabled).toBe(true)
+        expect(thinking().title).toBe(
+          t(lang, "liveEffortEffective").replace("{level}", thinkingLevelLabel(lang, "high")),
+        )
+        expect(hint()).toBe(thinking().title)
+        expect(visible()).toHaveLength(1)
+        expect(visible()[0].textContent).toBe(modelMessage)
+        vi.mocked(effortApi.setSessionEffort).mockResolvedValueOnce({
+          ...ready,
+          configuredLevel: "low",
+          effectiveLevel: "low",
+        })
+        await act(async () => choose("low", thinking()))
+        expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(ready, "low")
+        expect(thinking().value).toBe("low")
+        expect(props.onSwitch).not.toHaveBeenCalled()
+
+        // Do not suggest a fixed effort fallback for a model with no fixed levels.
+        read.mockResolvedValue({ ...held, supportedLevels: [] })
+        await tick(2500)
+        expect(thinking().disabled).toBe(true)
+        expect(thinking().title).toBe(t(lang, "thinkingUnavailable"))
+        expect(hint()).toBe(thinking().title)
+        expect(visible()).toHaveLength(1)
+        expect(visible()[0].textContent).toBe(modelMessage)
+      },
+    )
     it("keeps reading a busy session and respects independent model permission", async () => {
       vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({ ...snap, canSetModel: false })
       await draw()

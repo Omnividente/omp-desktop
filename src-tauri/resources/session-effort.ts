@@ -14,12 +14,21 @@ if (endpoint && token) {
 
 export default function (pi) {
   if (!endpoint || !token || !/^[0-9a-f]{32}$/.test(token)) return
+  // The audited OMP host resolves this literal import to its bundled agent
+  // core. It is optional and never delays startup or loads on other versions.
+  let agentCore = null
+  try {
+    if (pi.pi.VERSION === "19.8.14") {
+      void import("@oh-my-pi/pi-agent-core").then(core => { agentCore = core }, () => {})
+    }
+  } catch { /* Keep the pre-existing conservative clear fence. */ }
   let ctx = null
   let socket = null
   let generation = 0
   let changing = true
   let transitionOrigin = null
   let pendingResume = null
+  let handoffReadback = null
   let owner = null
   let unsubscribe = null
   let settledModel = null
@@ -36,6 +45,7 @@ export default function (pi) {
   function advance(c, inTransition) {
     if (!active(c)) return
     ++generation
+    handoffReadback = null
     // A before-event may be cancelled by a later extension. Keep the actual
     // outgoing logical binding, invalidating the old epoch immediately. No
     // timer guesses whether a transition completed.
@@ -64,6 +74,21 @@ export default function (pi) {
     const session = pi.pi.AgentRegistry?.global().get(ctx.agent.id)?.session
     return session && !session.isDisposed && session.sessionManager === ctx.sessionManager
       ? session : null
+  }
+  // Live project relocation holds the process pause gate before freezing the
+  // journal and releases it after thaw. Agent.isPaused only describes a
+  // parked run; an idle agent can have a frozen journal. Reject a duplicate
+  // agent-core package or an unavailable/malformed singleton.
+  function hostPauseState(session) {
+    try {
+      if (pi.pi.VERSION !== "19.8.14" || !agentCore || !session?.agent ||
+          typeof agentCore.Agent !== "function" || session.agent.constructor !== agentCore.Agent ||
+          !(session.agent instanceof agentCore.Agent) || typeof agentCore.AgentPauseGate !== "function") return null
+      const gate = agentCore.agentPauseGate
+      if (!(gate instanceof agentCore.AgentPauseGate)) return null
+      const paused = gate.paused
+      return typeof paused === "boolean" ? paused : null
+    } catch { return null }
   }
   // Match OMP's formatModelStringWithRouting. An @ in a literal catalog ID
   // is part of that ID, not permission to accept an arbitrary route suffix.
@@ -122,11 +147,44 @@ export default function (pi) {
     settledModel = model
     return true
   }
+  // These before-hooks run INSIDE OMP's native transition. Its drain includes
+  // veto, rollback and nested requests. Never wait inline (we are one of the
+  // hooks it must finish), nor use this as a receipt for pre-dispatch /clear.
+  async function observeOutgoingHandoff(c) {
+    const session = owner
+    if (pi.pi.VERSION !== "19.8.14" || !session || mainSession() !== session ||
+        session.isSessionTransitioning !== true || typeof session.waitForSessionTransition !== "function") return
+    const origin = transitionOrigin
+    const model = session.model
+    const manager = session.sessionManager
+    if (!origin || manager !== c.sessionManager || manager.getSessionId() !== origin.id ||
+        (manager.getSessionFile() ?? null) !== origin.path || !model || !modelSettled(session, model)) return
+    const ticket = { epoch: generation }
+    handoffReadback = ticket
+    try {
+      await session.waitForSessionTransition()
+      if (handoffReadback !== ticket || generation !== ticket.epoch || stopped || !changing ||
+          session.isSessionTransitioning !== false || owner !== session || mainSession() !== session ||
+          ctx?.sessionManager !== manager || manager.getSessionId() !== origin.id ||
+          (manager.getSessionFile() ?? null) !== origin.path || session.model !== model ||
+          settledModel !== model || pendingModel || session.retryFallbackPrimary()) return
+      // Only recover the already verified outgoing binding. The incoming file
+      // keeps its normal activation proof. Do not rebind the model subscriber,
+      // forget a fallback receipt, release a clear, or retry a user's write.
+      ++generation
+      changing = false
+      transitionOrigin = null
+      pendingResume = null
+    } finally {
+      if (handoffReadback === ticket) handoffReadback = null
+    }
+  }
   function beginResume(c) {
     if (!active(c)) return
     // OMP 19.8.14 emits this hook before installing the target model and
     // restoring its configured effort. Its candidate is NOT a live selection.
     ++generation
+    if (handoffReadback?.epoch === generation - 1) handoffReadback.epoch = generation
     changing = true
     ctx = c
     pendingResume = {
@@ -157,10 +215,9 @@ export default function (pi) {
     const sessionPath = ctx.sessionManager.getSessionFile() ?? null
     if (pendingResume) {
       // No new or old binding may use an early resume hook as a completion.
-      // Same-file reload has no activation marker; keep the channel unavailable
-      // until a genuine subsequent admission/lifecycle event. Manual /effort
-      // in the actual TUI remains available.
-      if (!pendingResume.different || pendingResume.id !== sessionId || pendingResume.path !== sessionPath ||
+      // A same-file reload has no activation marker: only the observed native
+      // handoff drain or a subsequent genuine lifecycle can recover it.
+      if (handoffReadback || !pendingResume.different || pendingResume.id !== sessionId || pendingResume.path !== sessionPath ||
           !activationAfter(pendingResume.cursor)) return null
       advance(ctx, false)
     }
@@ -177,12 +234,13 @@ export default function (pi) {
     const configured = session?.configuredThinkingLevel()
     // Streaming and queued user messages are not transitions. Neither setter
     // touches the composer, the approval dialog or the input queue.
-    const writable = !!session && (!writing || ownWrite) && !pendingClear && !changing && !stopped && session.model === m &&
+    const writable = !!session && (!writing || ownWrite) && !changing && !stopped && session.model === m &&
       session.isSessionTransitioning === false &&
       session.isCompacting === false && session.isBackgroundCompacting === false &&
       session.isRetrying === false && session.isAborting === false && modelSettled(session, m) &&
       ctx.getPendingToolApprovals?.()?.length === 0 && typeof ctx.getPendingPlanReview === "function" &&
       !ctx.getPendingPlanReview()
+    const paused = hostPauseState(session)
     return {
       runtimeGeneration: generation,
       sessionId,
@@ -193,10 +251,14 @@ export default function (pi) {
       configuredLevel: configured === "auto" || configured === effectiveLevel ? configured : null,
       supportedLevels,
       clearPending: pendingClear !== null,
-      canSet: writable && supportedLevels.length > 0,
+      // The fixed effort setter and its transcript append finish on this stack.
+      // A pending /clear blocks the async model setter. Relax its effort
+      // fence only with a verified unpaused host; a move can hold reset
+      // admission outside isSessionTransitioning while its writer is frozen.
+      canSet: writable && paused !== true && (!pendingClear || paused === false) && supportedLevels.length > 0,
       // Only this audited runtime forwards metadataResolved and publishes
       // synchronously. An unknown implementation must not get a stale write.
-      canSetModel: writable && pi.pi.VERSION === "19.8.14" &&
+      canSetModel: writable && paused !== true && !pendingClear && pi.pi.VERSION === "19.8.14" &&
         typeof session.setModelTemporary === "function" &&
         typeof session.modelRegistry?.refreshSelectedModelMetadata === "function",
     }
@@ -247,7 +309,8 @@ export default function (pi) {
       const available = exactTarget(session, req.target)
       if (!available || modelSelector(available) !== selector) return null
       const fresh = snapshot(true)
-      if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req)) return null
+      if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req) ||
+          hostPauseState(session) === true) return null
       // 19.8.14: bypass pattern resolution and its second, asynchronous probe.
       // No yield between the live binding check and publication of this object.
       // The setter publishes synchronously but appends the model and effort
@@ -294,6 +357,11 @@ export default function (pi) {
       // The public ExtensionAPI's synchronous setter is session-only. Even a
       // request equal to the effective level matters if Auto was configured.
       // No await or terminal/editor access between validation and mutation.
+      const paused = hostPauseState(owner)
+      if (paused === true || (pendingClear && paused !== false)) {
+        respond(req, false)
+        return
+      }
       pi.setThinkingLevel(target.level)
       const after = snapshot()
       const confirmed = matches(after, target) && after.canSet && after.effectiveLevel === target.level &&
@@ -365,7 +433,7 @@ export default function (pi) {
     const blocked = clearBlocked(session)
     if (blocked) return refuseClear(c, blocked)
     if (pendingClear) {
-      return refuseClear(c, "A previous /clear is unconfirmed. Use /switch or /effort in the terminal. If cancelled, restart the OMP process to restore the controls.")
+      return refuseClear(c, "A previous /clear is unconfirmed. To change the model without restarting, use /switch in this session.")
     }
     const epoch = ++generation
     // Only session_clear or our own pre-dispatch veto may release this epoch.
@@ -382,6 +450,7 @@ export default function (pi) {
     pi.on(event, async (_event, c) => {
       if (!active(c)) return
       advance(c, true)
+      void observeOutgoingHandoff(c).catch(() => {})
       if (!committing) return // Metadata probes are invalidated, not awaited.
       const epoch = generation
       if (await waitForCommit()) return
@@ -406,7 +475,7 @@ export default function (pi) {
   }
   // A new admitted turn also settles a handoff cancelled by another extension.
   pi.on("agent_start", (_event, c) => {
-    if (active(c) && changing) advance(c, false)
+    if (active(c) && changing && !handoffReadback) advance(c, false)
   })
   pi.on("session_shutdown", (_event, c) => {
     if (!active(c)) return

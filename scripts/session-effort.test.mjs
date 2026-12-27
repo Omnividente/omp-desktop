@@ -6,6 +6,36 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { afterEach, expect, test, vi } from 'vitest'
 
+// Model the public agent-core namespace supplied by OMP's host resolver.
+// A pause is process-wide even though an idle Agent reports isPaused=false.
+const coreFixture = vi.hoisted(() => {
+  class Agent { get isPaused() { return false } }
+  class AgentPauseGate {
+    #holds = 0
+    get paused() { return this.#holds > 0 }
+    hold() {
+      ++this.#holds
+      let held = true
+      return () => { if (held) { held = false; --this.#holds } }
+    }
+  }
+  return { Agent, AgentPauseGate, gate: new AgentPauseGate(), mode: 'verified' }
+})
+vi.mock('@oh-my-pi/pi-agent-core', () => ({
+  Agent: coreFixture.Agent,
+  AgentPauseGate: coreFixture.AgentPauseGate,
+  get agentPauseGate() {
+    if (coreFixture.mode === 'missing-export') return undefined
+    if (coreFixture.mode === 'throwing-export') throw new Error('unavailable host export')
+    if (coreFixture.mode === 'wrong-gate-class') return { paused: false }
+    if (coreFixture.mode === 'non-boolean') {
+      const bad = new coreFixture.AgentPauseGate()
+      return Object.defineProperty(bad, 'paused', { value: 'false' })
+    }
+    return coreFixture.gate
+  },
+}))
+
 const a = { provider: 'local', id: 'alpha', reasoning: true, thinking: { efforts: ['medium', 'high'] } }
 const b = { ...a, id: 'beta' }
 const basic = { provider: 'other', id: 'lite', reasoning: false }
@@ -23,7 +53,9 @@ afterEach(async () => {
 
 // Exercise the bundled file, including its framing, through a real local pipe.
 // Only the host session is controlled so transitions can stop between events.
-async function openChannel() {
+async function openChannel({ version = '19.8.14', coreMode = 'verified' } = {}) {
+  coreFixture.gate = new coreFixture.AgentPauseGate()
+  coreFixture.mode = coreMode
   const name = `effort-${randomUUID()}`
   const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : join(tmpdir(), name)
   const token = randomUUID().replaceAll('-', '')
@@ -37,7 +69,8 @@ async function openChannel() {
     getEntriesView: () => entries,
   }
   const session = {
-    sessionManager, model: a, level: 'high', isStreaming: true, isAborting: false,
+    sessionManager, agent: coreMode === 'wrong-agent-class' ? { isPaused: false } : new coreFixture.Agent(),
+    model: a, level: 'high', isStreaming: true, isAborting: false,
     isCompacting: false, isBackgroundCompacting: false, isRetrying: false, isSessionTransitioning: false,
     settings: { rawValue: ({ segments }) => segments.join('.') === 'models.offline' ? session.offline : undefined },
     modelRegistry: { refreshSelectedModelMetadata: vi.fn(async model => model) },
@@ -64,7 +97,7 @@ async function openChannel() {
   const child = { ...session, model: basic, sessionManager: { ...sessionManager, getSessionId: () => 'child' } }
   const registry = new Map([['Main', { session }], ['child', { session: child }]])
   const pi = {
-    pi: { VERSION: '19.8.14', AgentRegistry: { global: () => registry } },
+    pi: { VERSION: version, AgentRegistry: { global: () => registry } },
     on: (event, handler) => hooks.set(event, handler),
     getThinkingLevel: () => session.level,
     setThinkingLevel: vi.fn(level => { session.level = level }),
@@ -80,6 +113,10 @@ async function openChannel() {
   vi.stubEnv('OMP_DESKTOP_EFFORT_TOKEN', token)
   const { default: activate } = await import('../src-tauri/resources/session-effort.ts')
   activate(pi)
+  // Deterministically settle the optional host namespace import before the
+  // controlled session_start; unlike the actual host, this is a fixture.
+  await import('@oh-my-pi/pi-agent-core')
+  await Promise.resolve()
   const connected = once(server, 'connection')
   hooks.get('session_start')({}, context)
   ;[peer] = await connected
@@ -92,7 +129,7 @@ async function openChannel() {
     expect(reply.id).toBe(request.id)
     return reply
   }
-  return { send, context, hooks, pi, session, child, registry }
+  return { send, context, hooks, pi, session, child, registry, pauseGate: coreFixture.gate }
 }
 
 test('switches the main session despite stale history, subagent focus and queued input', async () => {
@@ -305,10 +342,10 @@ test.each([false, true])('/clear bars fresh writes while the next input handler 
   setter.resolve()
   expect((await selection).ok).toBe(false)
   expect(entries.at(-1)).toEqual({ type: 'reset_boundary' })
-  expect(effort.ok).toBe(false)
-  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(effort.ok).toBe(true)
+  expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
   expect(session.setModelTemporary).toHaveBeenCalledTimes(drain ? 1 : 0)
-  expect(state).toMatchObject({ canSet: false, canSetModel: false })
+  expect(state).toMatchObject({ canSet: true, canSetModel: false })
   expect((await send()).state).toMatchObject({ modelId: current.modelId, canSet: true, canSetModel: true })
 })
 
@@ -358,9 +395,9 @@ test('a second /clear cannot replace the first gate or run after its session_cle
   expect(await input('/clear')).toEqual({ handled: true })
   session.isSessionTransitioning = false
   const blocked = (await send()).state
-  expect(blocked).toMatchObject({ runtimeGeneration: before.runtimeGeneration, canSet: false, canSetModel: false })
+  expect(blocked).toMatchObject({ runtimeGeneration: before.runtimeGeneration, canSet: true, canSetModel: false })
   expect((await send('model', { ...change, runtimeGeneration: blocked.runtimeGeneration })).ok).toBe(false)
-  expect((await send('set', { ...target, runtimeGeneration: blocked.runtimeGeneration, level: 'medium' })).ok).toBe(false)
+  expect((await send('set', { ...target, runtimeGeneration: blocked.runtimeGeneration, level: 'medium' })).ok).toBe(true)
   hooks.get('session_clear')({}, context)
   const current = (await send()).state
   expect((await send('set', { ...target, runtimeGeneration: current.runtimeGeneration, level: 'medium' })).ok).toBe(true)
@@ -398,12 +435,12 @@ test('bare command restriction preserves unambiguous messages and never releases
   expect(await input('clear the draft')).toBeUndefined()
   expect(await input('/clear')).toBeUndefined()
   expect(await input('clear')).toEqual({ handled: true })
-  expect((await send()).state).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+  expect((await send()).state).toMatchObject({ clearPending: true, canSet: true, canSetModel: false })
   hooks.get('session_clear')({}, context)
   expect((await send()).state).toMatchObject({ clearPending: false, canSet: true, canSetModel: true })
 })
 
-test('compaction after /clear admission and later input cannot admit a write before reset', async () => {
+test('after late compaction a fresh fixed effort can settle before reset; an async model write still cannot start', async () => {
   const { hooks, context, session, send, pi } = await openChannel()
   session.isStreaming = false
   const input = text => hooks.get('input')({ source: 'interactive', text }, context)
@@ -433,9 +470,9 @@ test('compaction after /clear admission and later input cannot admit a write bef
   expect((await selection).ok).toBe(false)
   expect(entries.at(-1)).toEqual({ type: 'reset_boundary' })
   expect(session.setModelTemporary).not.toHaveBeenCalled()
-  expect(effort.ok).toBe(false)
-  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
-  expect(state).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+  expect(effort.ok).toBe(true)
+  expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
+  expect(state).toMatchObject({ clearPending: true, canSet: true, canSetModel: false })
   const recovered = (await send()).state
   expect(recovered).toMatchObject({ clearPending: false, canSet: true, canSetModel: true })
   expect((await send('set', { ...binding, level: 'medium' })).ok).toBe(false)
@@ -454,7 +491,7 @@ test('a consumed /clear leaves the terminal usable but no later input proves can
     expect(await input({ ...event, text }, context)).toBeUndefined()
     hooks.get('agent_start')({}, context)
     const { state } = await send()
-    expect(state).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+    expect(state).toMatchObject({ clearPending: true, canSet: true, canSetModel: false })
     expect((await send('model', { ...change, runtimeGeneration: state.runtimeGeneration })).ok).toBe(false)
   }
   expect(session.setModelTemporary).not.toHaveBeenCalled()
@@ -691,4 +728,384 @@ test('rejects a lying result and a late change from a previous generation, witho
   expect((await send('model', change)).ok).toBe(false)
   expect((await send('model', { ...change, modelId: 'beta', nextModelId: 'alpha' })).ok).toBe(false)
   expect(session.setModelTemporary).toHaveBeenCalledTimes(2)
+})
+
+test('fresh effort survives ambiguous clear; no late record for old generation or replaced owner', async () => {
+  const { hooks, context, session, send, pi, child, registry } = await openChannel()
+  const input = s => hooks.get('input')({ source: 'interactive', text: s }, context)
+  const rows = session.sessionManager.getEntriesView()
+  const queue = [...session.queue]
+  context.ui = { notify: vi.fn() }
+  pi.setThinkingLevel.mockImplementation(level => {
+    session.level = level
+    rows.push({ type: 'thinking_level_change', level })
+  })
+  const before = (await send()).state
+  expect(await input('/clear')).toBeUndefined()
+  // Native /clear has not called resetSessionContext yet. Compaction may end
+  // before the waiting command resumes, or a later extension may consume it.
+  session.isCompacting = true
+  const p = (await send()).state
+  expect(p.canSet).toBe(false)
+  expect((await send('set', { ...p, level: 'medium' })).ok).toBe(false)
+  session.isCompacting = false
+  expect(await input('user text unaffected')).toBeUndefined()
+  const fresh = (await send()).state
+  expect(fresh).toMatchObject({ clearPending: true, canSet: true, canSetModel: false })
+  expect((await send('set', { ...before, level: 'medium' })).ok).toBe(false)
+  expect((await send('set', { ...fresh, level: 'medium' })).state).toMatchObject({ configuredLevel: 'medium', effectiveLevel: 'medium' })
+  // Stock sets isSessionTransitioning immediately on requesting the native
+  // operation, even BEFORE its body is scheduled, and through post-clear hooks.
+  session.isSessionTransitioning = true
+  expect((await send('set', { ...fresh, level: 'high' })).ok).toBe(false)
+  rows.push({ type: 'reset_boundary' })
+  hooks.get('session_clear')({}, context)
+  expect((await send('set', { ...fresh, level: 'high' })).ok).toBe(false)
+  session.isSessionTransitioning = false
+  expect((await send('set', { ...fresh, level: 'high' })).ok).toBe(false)
+  const freshAfter = (await send()).state
+  expect(freshAfter.runtimeGeneration).toBeGreaterThan(fresh.runtimeGeneration)
+  expect(rows.slice(-2)).toEqual([{type:'thinking_level_change', level:'medium'}, {type:'reset_boundary'}])
+  expect(pi.setThinkingLevel).toHaveBeenCalledTimes(1)
+  expect(session.queue).toEqual(queue)
+  registry.set('Main', { session: child })
+  expect((await send('set', { ...freshAfter, level: 'high' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).toHaveBeenCalledTimes(1)
+})
+
+test('an unfinished model commit excludes an effort write, even on the post-admission binding', async () => {
+  const channel = await openChannel()
+  const { session, context, send, pi } = channel
+  context.ui = { notify: vi.fn() }
+  // Inspect concurrent GET/SET with the direct runtime harness. Actual Rust
+  // serializes requests, but capability checks must also guard a late callback.
+  session.startSwap(b)
+  const unsettled = (await send()).state
+  expect(unsettled).toMatchObject({ canSet: false, canSetModel: false })
+  expect((await send('set', { ...unsettled, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  session.commitSwap()
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+})
+
+test.each(['veto-switch', 'veto-branch', 'veto-tree', 'same-file', 'rollback'])(
+  'native handoff %s returns controls without submitting a prompt or replaying a write', async kind => {
+    const { send, context, hooks, pi, session } = await openChannel()
+    const manager = session.sessionManager
+    let path = '/fixture/root.jsonl', id = 'root'
+    manager.getSessionId = () => id
+    manager.getSessionFile = () => path
+    manager.getLeafId = () => null
+    manager.getLeafEntry = () => undefined
+    const landed = Promise.withResolvers()
+    session.waitForSessionTransition = () => landed.promise
+    const original = (await send()).state
+    session.isSessionTransitioning = true
+    const prefix = kind.startsWith('veto-') ? kind.slice(5) : 'switch'
+    await hooks.get('session_before_' + prefix)({ reason: 'resume' }, context)
+    if (!kind.startsWith('veto-')) {
+      if (kind === 'rollback') { id = 'other'; path = '/fixture/other.jsonl' }
+      hooks.get('session_switch')({ reason: 'resume' }, context)
+      if (kind === 'rollback') session.startSwap(b)
+    }
+    expect((await send()).state?.canSet).not.toBe(true)
+    if (kind === 'rollback') { session.startSwap(a); id = 'root'; path = '/fixture/root.jsonl' }
+    session.level = 'medium'
+    session.isSessionTransitioning = false
+    landed.resolve()
+    await landed.promise
+    const after = (await send()).state
+    expect(after).toMatchObject({ canSet: true, canSetModel: true, sessionId: 'root', sessionPath: '/fixture/root.jsonl', configuredLevel: 'medium' })
+    expect(after.runtimeGeneration).toBeGreaterThan(original.runtimeGeneration)
+    expect(await send('set', { ...target, sessionPath: original.sessionPath, level: 'medium' })).toMatchObject({ ok: false })
+    expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+    expect(session.setModelTemporary).not.toHaveBeenCalled()
+    expect(session.queue).toEqual(['next user message'])
+    const pick = { ...original, runtimeGeneration: after.runtimeGeneration, level: 'high' }
+    expect(await send('set', pick)).toMatchObject({ ok: true, state: { configuredLevel: 'high' } })
+    expect(pi.setThinkingLevel).toHaveBeenCalledTimes(1)
+  },
+)
+
+test.each(['replacement', 'unknown-runtime', 'unobserved', 'stale-wait', 'unresolved-model', 'lookalike', 'wrong-file', 'rejected-wait', 'clear-pending'])(
+  'native handoff recovery cannot grant an unverified capability: %s', async fault => {
+    const { send, context, hooks, session, registry, pi } = await openChannel()
+    const first = Promise.withResolvers(), second = Promise.withResolvers()
+    let wait = first
+    session.waitForSessionTransition = () => wait.promise
+    if (fault === 'unknown-runtime') pi.pi.VERSION = '19.8.15'
+    if (fault === 'clear-pending') await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)
+    const clearCapabilities = fault === 'clear-pending' ? (await send()).state : null
+    if (fault === 'unresolved-model') session.startSwap(b)
+    session.isSessionTransitioning = fault !== 'unobserved'
+    await hooks.get('session_before_switch')({ reason: 'resume' }, context)
+    if (fault === 'replacement') registry.set('Main', { session: { ...session } })
+    if (fault === 'lookalike') session.startSwap({ ...a })
+    if (fault === 'wrong-file') session.sessionManager.getSessionFile = () => '/fixture/other.jsonl'
+    if (fault === 'stale-wait') {
+      wait = second
+      await hooks.get('session_before_tree')({}, context)
+    }
+    session.isSessionTransitioning = false
+    if (fault === 'rejected-wait') {
+      first.promise.catch(() => {})
+      first.reject(new Error('synthetic wait failed'))
+    } else first.resolve()
+    await first.promise.catch(() => {})
+    const state = (await send()).state
+    if (clearCapabilities) {
+      expect(state).toMatchObject({ clearPending: true, canSet: clearCapabilities.canSet, canSetModel: clearCapabilities.canSetModel })
+    } else {
+      expect(state?.canSet).not.toBe(true)
+      expect(state?.canSetModel).not.toBe(true)
+    }
+    second.resolve()
+    expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+    expect(session.setModelTemporary).not.toHaveBeenCalled()
+  },
+)
+
+test('a different-file resume still needs its activation proof after the native queue settles', async () => {
+  const { send, context, hooks, session } = await openChannel()
+  const manager = session.sessionManager
+  let id = 'root', leaf
+  manager.getSessionId = () => id
+  manager.getSessionFile = () => '/fixture/' + id + '.jsonl'
+  manager.getLeafId = () => leaf?.id ?? null
+  manager.getLeafEntry = () => leaf
+  const landed = Promise.withResolvers()
+  session.waitForSessionTransition = () => landed.promise
+  session.isSessionTransitioning = true
+  await hooks.get('session_before_switch')({ reason: 'resume' }, context)
+  id = 'incoming'
+  hooks.get('session_switch')({ reason: 'resume' }, context)
+  hooks.get('agent_start')({}, context)
+  expect((await send()).state).toBeNull()
+  session.isSessionTransitioning = false
+  landed.resolve()
+  await landed.promise
+  expect((await send()).state).toBeNull()
+  leaf = { id: 'landed', type: 'custom', customType: 'session_activation', parentId: null }
+  expect((await send()).state).toMatchObject({ sessionId: 'incoming', canSet: true, canSetModel: true })
+})
+
+test.each(['veto-switch', 'veto-branch', 'veto-tree', 'same-file', 'rollback'])(
+  'unconfirmed /clear survives native handoff %s, restoring only a fresh fixed-effort binding', async kind => {
+    const { send, context, hooks, pi, session } = await openChannel()
+    const manager = session.sessionManager
+    let path = '/fixture/root.jsonl', id = 'root'
+    manager.getSessionId = () => id
+    manager.getSessionFile = () => path
+    manager.getLeafId = () => null
+    manager.getLeafEntry = () => undefined
+    context.ui = { notify: vi.fn() }
+    const input = text => hooks.get('input')({ source: 'interactive', text }, context)
+    const rows = manager.getEntriesView()
+    const queue = [...session.queue]
+    pi.setThinkingLevel.mockImplementation(level => {
+      session.level = level
+      rows.push({ type: 'thinking_level_change', level })
+    })
+    const start = (await send()).state
+    expect(await input('/clear')).toBeUndefined()
+    const admitted = (await send()).state
+    expect(admitted).toMatchObject({ clearPending: true, canSet: true, canSetModel: false })
+    expect(admitted.runtimeGeneration).toBeGreaterThan(start.runtimeGeneration)
+
+    const drain = Promise.withResolvers()
+    session.waitForSessionTransition = vi.fn(() => drain.promise)
+    session.isSessionTransitioning = true
+    const prefix = kind.startsWith('veto-') ? kind.slice(5) : 'switch'
+    await hooks.get('session_before_' + prefix)({ reason: 'resume' }, context)
+    if (!kind.startsWith('veto-')) {
+      if (kind === 'rollback') { id = 'other'; path = '/fixture/other.jsonl' }
+      hooks.get('session_switch')({ reason: 'resume' }, context)
+      if (kind === 'rollback') session.startSwap(b)
+    }
+    const inHandoff = (await send()).state
+    expect(inHandoff?.canSet).not.toBe(true)
+    expect(inHandoff?.canSetModel).not.toBe(true)
+    expect((await send('set', { ...admitted, level: 'medium' })).ok).toBe(false)
+    expect((await send('model', { ...admitted, nextProvider: b.provider, nextModelId: b.id })).ok).toBe(false)
+    if (kind === 'rollback') { session.startSwap(a); id = 'root'; path = '/fixture/root.jsonl' }
+    session.level = 'medium'
+    session.isSessionTransitioning = false
+    drain.resolve()
+    await drain.promise
+    const fresh = (await send()).state
+    expect(fresh).toMatchObject({
+      sessionId: 'root', sessionPath: '/fixture/root.jsonl', configuredLevel: 'medium',
+      clearPending: true, canSet: true, canSetModel: false,
+    })
+    expect(fresh.runtimeGeneration).toBeGreaterThan(admitted.runtimeGeneration)
+    if (inHandoff) expect(fresh.runtimeGeneration).toBeGreaterThan(inHandoff.runtimeGeneration)
+    expect(session.waitForSessionTransition).toHaveBeenCalledOnce()
+    expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+    expect(session.setModelTemporary).not.toHaveBeenCalled()
+    expect(session.queue).toEqual(queue)
+    for (const old of [start, admitted, ...(inHandoff ? [inHandoff] : [])]) {
+      expect((await send('set', { ...old, level: 'high' })).ok).toBe(false)
+      expect((await send('model', { ...old, nextProvider: b.provider, nextModelId: b.id })).ok).toBe(false)
+    }
+    expect((await send('model', { ...fresh, nextProvider: b.provider, nextModelId: b.id })).ok).toBe(false)
+    expect((await send('set', { ...fresh, level: 'high' })).state).toMatchObject({ configuredLevel: 'high', clearPending: true, canSet: true, canSetModel: false })
+    expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
+    expect(session.setModelTemporary).not.toHaveBeenCalled()
+    // Ordinary input still uses its native path. It neither needs to be sent
+    // to restore controls nor proves that the original /clear is canceled.
+    expect(await input('user text unaffected')).toBeUndefined()
+    expect(session.queue).toEqual(queue)
+
+    // If the original asynchronous /clear finally reaches its real reset,
+    // a newly captured generation cannot authorize a late model/effort write
+    // while the native transition is active. Only subsequent fresh proof works.
+    session.isStreaming = false
+    session.isSessionTransitioning = true
+    expect((await send('set', { ...fresh, level: 'medium' })).ok).toBe(false)
+    rows.push({ type: 'reset_boundary' })
+    hooks.get('session_clear')({}, context)
+    expect((await send()).state).toMatchObject({ clearPending: false, canSet: false, canSetModel: false })
+    expect((await send('set', { ...fresh, level: 'medium' })).ok).toBe(false)
+    session.isSessionTransitioning = false
+    const reset = (await send()).state
+    expect(reset).toMatchObject({ clearPending: false, canSet: true, canSetModel: true })
+    expect(reset.runtimeGeneration).toBeGreaterThan(fresh.runtimeGeneration)
+    expect((await send('set', { ...fresh, level: 'medium' })).ok).toBe(false)
+    expect((await send('model', { ...fresh, nextProvider: b.provider, nextModelId: b.id })).ok).toBe(false)
+    expect(rows.slice(-2)).toEqual([
+      { type: 'thinking_level_change', level: 'high' }, { type: 'reset_boundary' },
+    ])
+    expect((await send('set', { ...reset, level: 'medium' })).ok).toBe(true)
+    expect((await send('model', { ...reset, nextProvider: b.provider, nextModelId: b.id })).ok).toBe(true)
+    expect(pi.setThinkingLevel).toHaveBeenCalledTimes(2)
+    expect(session.setModelTemporary).toHaveBeenCalledOnce()
+  },
+)
+
+test('native readback does not forgive a pending clear on an unknown OMP version', async () => {
+  const { send, context, hooks, pi, session } = await openChannel({ version: '19.8.15' })
+  expect(await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)).toBeUndefined()
+  const pending = (await send()).state
+  expect(pending).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+  session.waitForSessionTransition = vi.fn(async () => {})
+  session.isSessionTransitioning = true
+  await hooks.get('session_before_switch')({ reason: 'resume' }, context)
+  session.isSessionTransitioning = false
+  expect(session.waitForSessionTransition).not.toHaveBeenCalled()
+  const after = (await send()).state
+  expect(after).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+  expect((await send('set', { ...after, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+})
+
+
+test('a process-wide project move freeze cannot partly mutate fixed effort after a pending clear', async () => {
+  const { hooks, context, send, session, pi, pauseGate } = await openChannel()
+  const rows = session.sessionManager.getEntriesView()
+  session.isStreaming = false
+  let frozen = false
+  // Like ModelControls.setThinkingLevel -> #recordEntry: live state changes
+  // first and a frozen session journal refuses the subsequent append.
+  pi.setThinkingLevel.mockImplementation(level => {
+    session.level = level
+    if (frozen) throw new Error('Writer is frozen for a project move')
+    rows.push({ type: 'thinking_level_change', level })
+  })
+  expect(await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)).toBeUndefined()
+  const admitted = (await send()).state
+  expect(admitted).toMatchObject({ clearPending: true, canSet: true, canSetModel: false })
+
+  // Stock live-project-move holds agentPauseGate before freezing or accepting
+  // new input, and keeps it held until writers thaw. A reset requested during
+  // this move waits outside #beginSessionTransition.
+  const release = pauseGate.hold()
+  frozen = true
+  expect(session.agent.isPaused).toBe(false)
+  expect(session.isSessionTransitioning).toBe(false)
+  const frozenState = (await send()).state
+  const refused = await send('set', { ...admitted, level: 'medium' })
+  expect(refused.ok).toBe(false)
+  expect(session.level).toBe('high')
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(rows).toEqual([{ id: 'old', type: 'model_change', model: 'local/beta' }])
+  expect(frozenState).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+
+  frozen = false
+  release()
+  const thawed = (await send()).state
+  expect(thawed).toMatchObject({ clearPending: true, canSet: true, canSetModel: false })
+  expect((await send('set', { ...thawed, level: 'medium' })).state).toMatchObject({
+    effectiveLevel: 'medium', configuredLevel: 'medium',
+  })
+  expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
+  expect(rows.at(-1)).toEqual({ type: 'thinking_level_change', level: 'medium' })
+  expect((await send('model', { ...thawed, nextProvider: b.provider, nextModelId: b.id })).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+})
+
+test.each(['missing-export', 'throwing-export', 'wrong-agent-class', 'wrong-gate-class', 'non-boolean'])(
+  'unverified agent-core namespace %s retains the pending-clear fence', async coreMode => {
+    const { hooks, context, session, send, pi } = await openChannel({ coreMode })
+    expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+    await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)
+    const held = (await send()).state
+    expect((await send('set', { ...held, level: 'medium' })).ok).toBe(false)
+    expect(held).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+    expect(session.level).toBe('high')
+    expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+    expect(session.setModelTemporary).not.toHaveBeenCalled()
+    hooks.get('session_clear')({}, context)
+    expect((await send()).state).toMatchObject({ clearPending: false, canSet: true, canSetModel: true })
+  },
+)
+
+test('a known process-wide pause refuses both setters without a pending clear and rechecks after metadata', async () => {
+  const { send, pi, session, pauseGate } = await openChannel()
+  const original = (await send()).state
+  const started = Promise.withResolvers()
+  const metadata = Promise.withResolvers()
+  session.modelRegistry.refreshSelectedModelMetadata.mockImplementationOnce(() => {
+    started.resolve()
+    return metadata.promise
+  })
+  const response = send('model', change)
+  await started.promise
+  const release = pauseGate.hold()
+  metadata.resolve(b)
+  expect((await response).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect((await send()).state).toMatchObject({ canSet: false, canSetModel: false })
+  expect((await send('set', { ...original, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  release()
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+  expect((await send('model', change)).ok).toBe(true)
+})
+
+
+test('fixed effort rechecks a verified pause immediately before the synchronous setter', async () => {
+  const { send, session, pi, pauseGate } = await openChannel()
+  const original = (await send()).state
+  const getPaused = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(pauseGate), 'paused').get
+  let release
+  // Force a synchronous re-entrant hold after the fresh snapshot reads the
+  // old value. An additional live admission check must reject the setter.
+  Object.defineProperty(pauseGate, 'paused', {
+    configurable: true,
+    get() {
+      const wasPaused = getPaused.call(pauseGate)
+      release ??= pauseGate.hold()
+      return wasPaused
+    },
+  })
+  expect((await send('set', { ...original, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(session.level).toBe('high')
+  expect(pauseGate.paused).toBe(true)
+  delete pauseGate.paused
+  release()
+  const fresh = (await send()).state
+  expect((await send('set', { ...fresh, level: 'medium' })).ok).toBe(true)
+  expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
 })

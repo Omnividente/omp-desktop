@@ -67,7 +67,7 @@ impl RuntimeEffort {
                 .enumerate()
                 .all(|(i, s)| fixed_level(s) && !self.supported_levels[..i].contains(s))
             && (!self.can_set || !self.supported_levels.is_empty())
-            && (!self.clear_pending || (!self.can_set && !self.can_set_model))
+            && (!self.clear_pending || !self.can_set_model)
     }
 }
 #[derive(Serialize)]
@@ -1029,9 +1029,9 @@ mod tests {
         assert!(sample.valid());
         sample.clear_pending = true;
         assert!(!sample.valid());
-        sample.can_set = false;
-        assert!(!sample.valid());
         sample.can_set_model = false;
+        assert!(sample.valid()); // synchronous effort can settle before an unconfirmed reset
+        sample.can_set = false;
         assert!(sample.valid());
         sample = state();
         sample.configured_level = Some("auto".into());
