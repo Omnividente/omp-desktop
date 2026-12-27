@@ -835,8 +835,16 @@ mod tests {
         fs::create_dir(root.path().join(".omp")).unwrap();
         let instructions = "## Правила\n@outside.md\n<script>plain text</script>";
         fs::write(root.path().join("AGENTS.md"), instructions).unwrap();
-        fs::write(root.path().join("outside.md"), b"must not follow the import").unwrap();
-        fs::write(root.path().join(".omp/AGENTS.md"), vec![b'a'; MAX_BYTES + 1]).unwrap();
+        fs::write(
+            root.path().join("outside.md"),
+            b"must not follow the import",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join(".omp/AGENTS.md"),
+            vec![b'a'; MAX_BYTES + 1],
+        )
+        .unwrap();
         fs::write(root.path().join(".omp/RULES.md"), [0xff]).unwrap();
         let files = read_project_instructions(&root.path().canonicalize().unwrap()).unwrap();
         assert_eq!(files[0].name, "AGENTS.md");
@@ -851,7 +859,11 @@ mod tests {
         let root = DirectoryFixture::new();
         let outside = DirectoryFixture::new();
         fs::write(outside.path().join("other.md"), b"outside").unwrap();
-        fs::hard_link(outside.path().join("other.md"), root.path().join("AGENTS.md")).unwrap();
+        fs::hard_link(
+            outside.path().join("other.md"),
+            root.path().join("AGENTS.md"),
+        )
+        .unwrap();
         fs::write(root.path().join("CLAUDE.md"), b"inside").unwrap();
         let files = read_project_instructions(&root.path().canonicalize().unwrap()).unwrap();
         assert_eq!(files[0].preview, Preview::Unavailable);
@@ -865,7 +877,11 @@ mod tests {
         let root = DirectoryFixture::new();
         let outside = DirectoryFixture::new();
         fs::write(outside.path().join("AGENTS.md"), b"outside").unwrap();
-        symlink(outside.path().join("AGENTS.md"), root.path().join("AGENTS.md")).unwrap();
+        symlink(
+            outside.path().join("AGENTS.md"),
+            root.path().join("AGENTS.md"),
+        )
+        .unwrap();
         symlink(outside.path(), root.path().join(".omp")).unwrap();
         fs::create_dir(root.path().join("CLAUDE.md")).unwrap();
         let files = read_project_instructions(&root.path().canonicalize().unwrap()).unwrap();
