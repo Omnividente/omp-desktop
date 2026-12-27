@@ -7236,6 +7236,9 @@ fn strip_ansi_bytes(input: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "linux", windows))]
+    mod native_effort_packaging;
+
 
     #[cfg(any(target_os = "linux", windows))]
     #[test]

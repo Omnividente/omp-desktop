@@ -1,0 +1,126 @@
+# LOCAL UNBOUND WITNESS. Replace the exact source SHA/tree placeholders only
+# after final C5+UX formatting and independent review. Coordinator activates.
+name: "One-shot #635 actual Rust packaged session controls"
+on:
+  push:
+    branches: [dot/proof-635-c5-native-once]
+    paths: ['.github/workflows/native-635-effort-packaging-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-635-effort-packaging-once
+  cancel-in-progress: false
+jobs:
+  native:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-635-c5-native-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '76a994ff572ea5b86a06577cbb127a7ccfd405b5' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 32
+    env:
+      NATIVE_SOURCE_SHA: '76a994ff572ea5b86a06577cbb127a7ccfd405b5'
+      NATIVE_SOURCE_TREE: 'd92c6016d1b5f2c079dcc54058695a760958b3d6'
+      NATIVE_PROOF_REF: 'refs/heads/dot/proof-635-c5-native-once'
+      NATIVE_REGISTRAR_SHA: '6f597f36f18f3a73ba3213c1ad6e285f5f51d62cfcef9d20319e0686fa4bc855'
+      NATIVE_CORE_SHA: '7f4a3959e933ca04650c887b156e11ca8034e8290916876e2730b1809f055476'
+      NATIVE_EXPECT_MODEL15: 'true'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact product parent and proof-only changes
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$NATIVE_SOURCE_SHA"
+          test "$(git rev-parse "$NATIVE_SOURCE_SHA^{tree}")" = "$NATIVE_SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/effort-packaging/checks.test.mjs' $'A\t.github/scripts/native-smoke/effort-packaging/daemon-cleanup.mjs' $'A\t.github/scripts/native-smoke/effort-packaging/observer.ts' $'A\t.github/scripts/native-smoke/effort-packaging/receipt.mjs' $'A\t.github/scripts/native-smoke/effort-packaging/run.mjs' $'A\t.github/workflows/native-635-effort-packaging-once.yml' $'M\tsrc-tauri/src/terminal.rs' $'M\tsrc-tauri/src/terminal/effort_bridge.rs' $'A\tsrc-tauri/src/terminal/tests/native_effort_packaging.rs')"
+          test "$(git diff --no-renames --name-status "$NATIVE_SOURCE_SHA" HEAD)" = "$expected"
+          printf '%s  %s\n' "$NATIVE_REGISTRAR_SHA" src-tauri/resources/session-effort.ts "$NATIVE_CORE_SHA" src-tauri/resources/session-effort-core.mjs | sha256sum --strict -c -
+          sha256sum --strict -c <<'EXPECTED_PROOF_BYTES'
+          ec9b261f3c642e7f94a8bb7fcfcf9333aa071676756666a7f2a26989f3dbac7b  .github/scripts/native-smoke/effort-packaging/checks.test.mjs
+          5e3456c6d8a946ab5d858b6a9b638f97267b3cbb5a22e1797bbd46a48c0c515e  .github/scripts/native-smoke/effort-packaging/daemon-cleanup.mjs
+          e121202722696e21af7145daa312832737c5a4cddae121f30cae4774d15ed28b  .github/scripts/native-smoke/effort-packaging/observer.ts
+          c92ae60479503097621bce5b49fde1be74408aaf278a76f9446683f1ae67e133  .github/scripts/native-smoke/effort-packaging/receipt.mjs
+          d329b2ff32d46e108366ccecdd709d4ae84ccc49ec0982ecc4226caee52b2fdb  .github/scripts/native-smoke/effort-packaging/run.mjs
+          771a9e76a50c0420a78b1f995582dad5bbf26c1262bfc8a79b1d46ada2ea9c4c  src-tauri/src/terminal.rs
+          7d8dd9048c79e98d8d749dc01e33dd9b077070cdbc65e34cf12d888d6d6bd151  src-tauri/src/terminal/effort_bridge.rs
+          c819325521eebe95de202ca782fc5e5510f5e7b89f2c7a958d5f8c829555baaa  src-tauri/src/terminal/tests/native_effort_packaging.rs
+          EXPECTED_PROOF_BYTES
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Receipt and isolated cleanup admission canaries
+        run: node --test .github/scripts/native-smoke/effort-packaging/checks.test.mjs
+      - name: Linux product library dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Prepare real frontend assets for ordinary Tauri library compilation (no GUI launched)
+        shell: bash
+        run: npm ci && npm run build
+      - name: Cache locked Cargo downloads only
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cargo/registry/cache
+          key: cargo-crates-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-crates-${{ runner.os }}-
+      - name: Compile actual product library test, not a copied bridge
+        shell: bash
+        working-directory: src-tauri
+        timeout-minutes: 17
+        run: |
+          set -euo pipefail
+          cargo test --locked --lib --no-run --target-dir "$RUNNER_TEMP/native-rust-target" --message-format=json > "$RUNNER_TEMP/native-rust-build.jsonl"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Fetch digest-pinned official stock .14 and .15
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir native-stocks
+          for version in 19.8.14 19.8.15; do
+            mkdir "native-stocks/$version"
+            case "$RUNNER_OS/$version" in
+              Linux/19.8.14) name=omp-linux-x64; dest=omp; sha=91383cac9bee60ff5c4c8434a4121766828c4b1e2639c5ef4e0a85637c6a725a; size=388647440 ;;
+              Windows/19.8.14) name=omp-windows-x64.exe; dest=omp.exe; sha=39960c219654fc6f524d97d54120c58e21710af6ce16b7c6066ef4edb5fa8872; size=388811008 ;;
+              Linux/19.8.15) name=omp-linux-x64; dest=omp; sha=22128f20eaf1b28b6970877548485120ce33061d40ef842622f4d532785d0b4e; size=390085136 ;;
+              Windows/19.8.15) name=omp-windows-x64.exe; dest=omp.exe; sha=4103503674124de00921c4c003d446497a62d29d1c918a4d4cdb55012ae43723; size=390257408 ;;
+              *) exit 1 ;;
+            esac
+            target="native-stocks/$version/$dest"
+            curl --fail --location --proto '=https' --proto-redir '=https' --max-time 120 "https://github.com/can1357/oh-my-pi/releases/download/v$version/$name" -o "$target"
+            printf '%s  %s\n' "$sha" "$target" | sha256sum -c -
+            test "$(wc -c < "$target" | tr -d '[:space:]')" = "$size"
+            chmod +x "$target"
+          done
+      - name: Actual Rust authentication, scope, model/effort and .15 reload
+        shell: bash
+        timeout-minutes: 8
+        run: node .github/scripts/native-smoke/effort-packaging/run.mjs
+      - name: Retain bounded only structured receipts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-635-ipc-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence/ipc-*.json
+          if-no-files-found: warn
+          retention-days: 7

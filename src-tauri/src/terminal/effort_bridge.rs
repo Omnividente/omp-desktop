@@ -260,6 +260,16 @@ impl Drop for EffortMutation {
     }
 }
 impl EffortBridge {
+    // Proof-only readback. No credential, transport handle or mutable access.
+    #[cfg(all(test, any(target_os = "linux", windows)))]
+    pub(super) fn native_packaging_stamp(&self) -> (PathBuf, Option<(u64, u32)>) {
+        let stamp = self.io.lock().ok().and_then(|lock| {
+            let channel = lock.as_ref()?;
+            Some((channel.seq, channel.transport.native_packaging_peer()?))
+        });
+        (self._files.dir.clone(), stamp)
+    }
+
     pub(super) fn create(command: &mut CommandBuilder) -> io::Result<Self> {
         let files = PrivateFiles::create()?;
         let (transport, endpoint) = platform::Transport::create(&files.dir)?;
@@ -511,6 +521,18 @@ mod platform {
         stream: Option<UnixStream>,
     }
     impl Transport {
+        #[cfg(test)]
+        pub fn native_packaging_peer(&self) -> Option<u32> {
+            let stream = self.stream.as_ref()?;
+            let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            let ret = unsafe {
+                libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED,
+                    (&mut cred as *mut libc::ucred).cast(), &mut len)
+            };
+            if ret == 0 && len as usize == std::mem::size_of::<libc::ucred>()
+                && cred.uid == unsafe { libc::geteuid() } { u32::try_from(cred.pid).ok() } else { None }
+        }
         pub fn create(dir: &Path) -> io::Result<(Self, String)> {
             let path = dir.join("control");
             let listener = UnixListener::bind(&path)?;
@@ -801,6 +823,10 @@ mod platform {
         }
     }
     impl Transport {
+        #[cfg(test)]
+        pub fn native_packaging_peer(&self) -> Option<u32> {
+            self.admitted.as_ref().map(|peer| peer.pid)
+        }
         pub fn create(_dir: &Path) -> io::Result<(Self, String)> {
             let name = format!(r"\\.\pipe\omp-desktop-effort-{}", random_hex());
             let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
