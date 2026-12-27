@@ -564,6 +564,10 @@ export function TerminalWorkspace({
   const activeRuntimeStatus = activeTab
     ? (runtimeStatusByTerminal[activeTab.id] ?? "normal")
     : "normal"
+  const outputReveal = pickedOutput?.id === activeTabId ? pickedOutput : null
+  const outputRevealLabel = outputReveal?.hit
+    ? t(language, "terminalOutputReveal").replace("{row}", String(outputReveal.hit.row))
+    : t(language, "terminalTabPickerOutputChanged")
   return (
     <main
       aria-label={t(language, "workspaceRegion")}
@@ -859,6 +863,42 @@ export function TerminalWorkspace({
                 <span aria-hidden="true" className="new-answer-dot" />
               )}
             </button>
+            {/* Keep this slot out of the wrapping metadata row. Its presence and
+                width must not depend on a hit (or on its invalidation). */}
+            <div className="terminal-output-slot">
+              {outputReveal && (
+                <>
+                  <button
+                    className="terminal-output-reveal"
+                    type="button"
+                    aria-disabled={!outputReveal.hit}
+                    aria-label={outputRevealLabel}
+                    title={outputRevealLabel}
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      if (outputReveal.hit && !outputReveal.hit.reveal?.())
+                        setPickedOutput({ id: outputReveal.id, hit: null })
+                    }}
+                  >
+                    <Icon name={outputReveal.hit ? "arrow" : "alert"} size={15} />
+                    <span className="terminal-output-short">
+                      {outputReveal.hit
+                        ? t(language, "terminalOutputRevealShort").replace(
+                            "{row}",
+                            String(outputReveal.hit.row),
+                          )
+                        : t(language, "terminalOutputStaleShort")}
+                    </span>
+                  </button>
+                  <span className="terminal-output-focus-hint" aria-hidden="true">
+                    {outputRevealLabel}
+                  </span>
+                </>
+              )}
+              <span className="sr-only" role="status" aria-atomic="true">
+                {outputReveal && !outputReveal.hit ? outputRevealLabel : ""}
+              </span>
+            </div>
             {activeTab && onSetTabWorkingLabel && (
               <button
                 aria-label={t(language, "terminalTabWorkingLabelTitle")}
@@ -938,24 +978,6 @@ export function TerminalWorkspace({
             )}
           </div>
           <div className="terminal-meta">
-            {pickedOutput && pickedOutput.id === activeTabId && (
-              <button
-                className="button secondary terminal-output-reveal"
-                type="button"
-                aria-disabled={!pickedOutput.hit}
-                onClick={() => {
-                  if (pickedOutput.hit && !pickedOutput.hit.reveal?.())
-                    setPickedOutput({ id: pickedOutput.id, hit: null })
-                }}
-              >
-                {pickedOutput.hit
-                  ? t(language, "terminalOutputReveal").replace(
-                      "{row}",
-                      String(pickedOutput.hit.row),
-                    )
-                  : t(language, "terminalTabPickerOutputChanged")}
-              </button>
-            )}
             {activeTab && (
               <SessionControls
                 canSetEffortNow={canSetEffortNow}

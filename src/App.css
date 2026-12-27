@@ -4057,6 +4057,85 @@ button:disabled,
   padding: 0;
 }
 
+/* This slot stays the same size before a pick, after a pick and on stale
+   refusal. In particular it cannot push the wrapping meta toolbar down. */
+.terminal-output-slot {
+  position: relative;
+  flex: none;
+  inline-size: 7rem;
+  min-inline-size: 0;
+  display: flex;
+  align-items: stretch;
+}
+
+.terminal-output-reveal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 0 4px;
+  color: var(--accent);
+  background: transparent;
+  cursor: pointer;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.terminal-output-reveal > svg {
+  flex: none;
+}
+
+.terminal-output-short {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.terminal-output-reveal:not([aria-disabled="true"]):hover {
+  background: var(--chrome-hover-surface, #242925);
+}
+
+.terminal-output-reveal[aria-disabled="true"] {
+  color: var(--chrome-warning-text, #efc777);
+  cursor: not-allowed;
+}
+
+/* Keyboard-only users can read the entire hint, including at icon-only
+   widths. The absolutely positioned hint never changes toolbar geometry. */
+.terminal-output-focus-hint {
+  display: none;
+  position: absolute;
+  z-index: 20;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  inline-size: max-content;
+  max-inline-size: min(18rem, 52cqi);
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  color: var(--chrome-text);
+  font-size: 0.75rem;
+  border: 1px solid var(--chrome-border);
+  border-radius: var(--radius-control);
+  background: var(--chrome-surface-raised);
+  pointer-events: none;
+}
+
+.terminal-output-reveal:focus-visible + .terminal-output-focus-hint {
+  display: block;
+}
+
+@container terminal-workspace (max-width: 42rem) {
+  .terminal-output-slot {
+    inline-size: 35px;
+  }
+
+  .terminal-output-short {
+    display: none;
+  }
+}
+
 .terminal-previous-tab,
 .terminal-tab-label-trigger,
 .terminal-tab-picker-trigger {

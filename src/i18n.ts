@@ -175,6 +175,8 @@ export const UI_TEXT = {
     terminalTabPickerOutputCheck: "Проверить вкладки",
     terminalTabPickerOutputMore: "Искать дальше",
     terminalOutputReveal: "Перейти к строке {row}",
+    terminalOutputRevealShort: "Строка {row}",
+    terminalOutputStaleShort: "Устарело",
     terminalOutputLocation: "Вкладка №{tab} · Строка буфера {row}",
     terminalTabPickerOutputHelp:
       "За раз проверяет до {tabs} вкладок, до {rows} строк в каждой. «Искать дальше» проверяет остальные вкладки и более ранние строки, пока буфер не изменился. Сохранённые диалоги не ищет.",
@@ -1829,6 +1831,8 @@ export const UI_TEXT = {
     terminalTabPickerOutputCheck: "Check tabs",
     terminalTabPickerOutputMore: "Search further",
     terminalOutputReveal: "Go to buffer row {row}",
+    terminalOutputRevealShort: "Row {row}",
+    terminalOutputStaleShort: "Outdated",
     terminalOutputLocation: "Tab #{tab} · Buffer row {row}",
     terminalTabPickerOutputHelp:
       "Each check reads up to {rows} display rows in up to {tabs} tabs. Search further checks the remaining tabs, then older rows in unchanged buffers. Saved conversations are not searched.",
@@ -3512,6 +3516,8 @@ export const UI_TEXT = {
     terminalTabPickerOutputCheck: "检查标签页",
     terminalTabPickerOutputMore: "继续查找",
     terminalOutputReveal: "跳转到缓冲区第 {row} 行",
+    terminalOutputRevealShort: "第 {row} 行",
+    terminalOutputStaleShort: "已过期",
     terminalOutputLocation: "第 {tab} 个标签页 · 缓冲区第 {row} 行",
     terminalTabPickerOutputHelp:
       "每次最多检查 {tabs} 个标签页，每个最多 {rows} 个显示行。选择“继续查找”检查其余标签页，再检查未变化缓冲区中的较早行。不搜索已保存的对话。",
