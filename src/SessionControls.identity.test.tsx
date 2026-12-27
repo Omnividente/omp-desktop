@@ -756,6 +756,68 @@ describe("running-session catalog identity", () => {
         expect(visible()[0].textContent).toBe(modelMessage)
       },
     )
+    it.each(["en", "ru", "zh"] as const)(
+      "offers conditional terminal fallbacks when live capability stays unavailable (%s)",
+      async (lang) => {
+        props.lang = lang
+        const denied = { ...snap, canSet: false, canSetModel: false }
+        const read = vi.mocked(effortApi.getSessionEffortState)
+        read.mockResolvedValue(denied)
+        await draw()
+        const modelManual = t(lang, "liveModelStillUnavailable")
+        const effortManual = t(lang, "liveEffortStillUnavailable")
+        const modelHint = () =>
+          select()
+            .getAttribute("aria-describedby")
+            ?.split(" ")
+            .map((id) => document.getElementById(id)?.textContent)
+            .join(" ")
+        const modelBusy = t(lang, "liveModelBusy")
+        const effortBusy = t(lang, "liveEffortBusy")
+        expect(select().disabled).toBe(true)
+        expect(thinking().disabled).toBe(true)
+        expect(select().title).toContain(modelBusy + " " + modelManual)
+        expect(modelHint()).toContain(modelBusy + " " + modelManual)
+        expect(thinking().title).toBe(effortBusy + " " + effortManual)
+        expect(hint()).toBe(thinking().title)
+        expect(modelManual).toContain("/switch")
+        expect(effortManual).toContain("/effort")
+        expect(select().title).not.toContain("/effort")
+        expect(thinking().title).not.toContain("/switch")
+        expect(container.querySelectorAll(".session-live-effort-hint")).toHaveLength(0)
+        expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+
+        // A known temporary busy state still uses the original wait hint.
+        await draw({ ...current, toolApprovalPendingScope: 4 })
+        expect(select().title).toContain(modelBusy)
+        expect(select().title).not.toContain(modelManual)
+        expect(thinking().title).toBe(effortBusy)
+        await draw()
+
+        // Read a verified independent capability, then two enabled controls.
+        read.mockResolvedValue({ ...denied, canSet: true })
+        await tick(2500)
+        expect(select().disabled).toBe(true)
+        expect(select().title).toContain(modelManual)
+        expect(thinking().disabled).toBe(false)
+        expect(thinking().title).not.toContain(effortManual)
+        read.mockResolvedValue(snap)
+        await tick(2500)
+        expect(select().disabled).toBe(false)
+        expect(thinking().disabled).toBe(false)
+        expect(select().title).not.toContain(modelManual)
+        expect(thinking().title).not.toContain(effortManual)
+
+        // No fixed level means no suggestion of an effort change.
+        read.mockResolvedValue({ ...denied, supportedLevels: [] })
+        await tick(2500)
+        expect(thinking().disabled).toBe(true)
+        expect(thinking().title).toBe(t(lang, "thinkingUnavailable"))
+        expect(select().title).toContain(modelManual)
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
     it("keeps reading a busy session and respects independent model permission", async () => {
       vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({ ...snap, canSetModel: false })
       await draw()

@@ -523,7 +523,10 @@ export function SessionControls({
             : !live.supportedLevels.length
               ? t(lang, "thinkingUnavailable")
               : !live.canSet
-                ? t(lang, "liveEffortBusy")
+                ? t(lang, "liveEffortBusy") +
+                  (effort.view?.status === "ready"
+                    ? " " + t(lang, "liveEffortStillUnavailable")
+                    : "")
                 : t(lang, "liveEffortEffective").replace("{level}", () =>
                     live.effectiveLevel
                       ? thinkingLevelLabel(lang, live.effectiveLevel)
@@ -536,7 +539,10 @@ export function SessionControls({
     : writing
       ? t(lang, settingModel ? "liveModelSetting" : "liveEffortSetting")
       : effortBusy || (live && !live.canSetModel)
-        ? t(lang, "liveModelBusy")
+        ? t(lang, "liveModelBusy") +
+          (!effortBusy && effort.view?.status === "ready"
+            ? " " + t(lang, "liveModelStillUnavailable")
+            : "")
         : !live || refreshingEffort
           ? t(
               lang,

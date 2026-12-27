@@ -1262,6 +1262,8 @@ export const UI_TEXT = {
     liveEffortUnavailable:
       "Нет связи с сессией. Если доступно, используйте /effort в её терминале или переоткройте сессию, когда удобно.",
     liveEffortBusy: "Дождитесь готовности сессии.",
+    liveEffortStillUnavailable:
+      "Если выбор уровня остаётся недоступным, используйте /effort в терминале этой сессии, если команда поддерживается и доступна.",
     liveClearEffortPending:
       "Если команда /effort поддерживается и доступна, уровень рассуждений можно сменить в терминале этой сессии.",
     liveClearPending:
@@ -1272,6 +1274,8 @@ export const UI_TEXT = {
     liveModelSetting: "Меняем модель…",
     liveModelUnavailable: "Нет связи с сессией. Сменить модель пока нельзя.",
     liveModelBusy: "Сейчас нельзя сменить модель. Дождитесь готовности сессии.",
+    liveModelStillUnavailable:
+      "Если выбор модели остаётся недоступным, используйте /switch в терминале этой сессии, если команда поддерживается и доступна.",
     liveModelRejected: "OMP не подтвердил смену модели.",
     primaryProvider: "Основной провайдер",
     pinPrimaryProvider:
@@ -2923,6 +2927,8 @@ export const UI_TEXT = {
     liveEffortUnavailable:
       "No live connection. Use /effort in this terminal if supported, or reopen the session when convenient.",
     liveEffortBusy: "Wait until the session is ready.",
+    liveEffortStillUnavailable:
+      "If the level control remains unavailable, use /effort in this session’s terminal if supported and available.",
     liveClearEffortPending:
       "If supported and available, use /effort in this session’s terminal to change the reasoning level.",
     liveClearPending:
@@ -2933,6 +2939,8 @@ export const UI_TEXT = {
     liveModelSetting: "Switching models…",
     liveModelUnavailable: "No live connection. Model switching is unavailable.",
     liveModelBusy: "Wait until the session is ready to switch models.",
+    liveModelStillUnavailable:
+      "If the model control remains unavailable, use /switch in this session’s terminal if supported and available.",
     liveModelRejected: "OMP did not confirm the model change.",
     primaryProvider: "Primary provider",
     pinPrimaryProvider: "Wait for the primary provider without fallback and restart the session",
@@ -4523,6 +4531,7 @@ export const UI_TEXT = {
     liveEffortUnavailable:
       "当前会话未连接。如支持，请在此终端中输入 /effort，或在方便时重新打开会话。",
     liveEffortBusy: "请等待会话就绪。",
+    liveEffortStillUnavailable: "若级别选择仍不可用，可在此会话的终端中使用 /effort（如果支持且可用）。",
     liveClearEffortPending: "若支持且可使用 /effort，可在此会话的终端中调整推理级别。",
     liveClearPending:
       "OMP 尚未确认 /clear。如需在不重启的情况下切换模型，请在此会话的终端中使用 /switch。",
@@ -4532,6 +4541,7 @@ export const UI_TEXT = {
     liveModelSetting: "正在切换模型…",
     liveModelUnavailable: "当前会话未连接，暂时无法切换模型。",
     liveModelBusy: "请等待会话就绪后再切换模型。",
+    liveModelStillUnavailable: "若模型选择仍不可用，可在此会话的终端中使用 /switch（如果支持且可用）。",
     liveModelRejected: "OMP 未确认模型切换。",
     primaryProvider: "主提供商",
     pinPrimaryProvider: "等待主提供商且不使用备用，并重启会话",

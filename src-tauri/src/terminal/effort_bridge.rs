@@ -14,6 +14,7 @@ use std::{
 };
 
 const EXTENSION: &[u8] = include_bytes!("../../resources/session-effort.ts");
+const EXTENSION_CORE: &[u8] = include_bytes!("../../resources/session-effort-core.mjs");
 const MAX_FRAME: usize = 16 * 1024;
 const WAIT: Duration = Duration::from_millis(650);
 const MODEL_WAIT: Duration = Duration::from_secs(12);
@@ -197,7 +198,13 @@ impl PrivateFiles {
         builder.create(&dir)?;
         let this = Self { dir };
         crate::sessions::harden_private_directory(&this.dir)?;
-        let file = this.dir.join("session-effort.ts");
+        this.write_resource("session-effort.ts", EXTENSION)?;
+        this.write_resource("session-effort-core.mjs", EXTENSION_CORE)?;
+        Ok(this)
+    }
+
+    fn write_resource(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let file = self.dir.join(name);
         let mut options = fs::OpenOptions::new();
         options.create_new(true).write(true);
         #[cfg(unix)]
@@ -207,14 +214,14 @@ impl PrivateFiles {
         }
         let mut handle = options.open(&file)?;
         crate::sessions::harden_private_file(&file)?;
-        handle.write_all(EXTENSION)?;
-        handle.flush()?;
-        Ok(this)
+        handle.write_all(bytes)?;
+        handle.flush()
     }
 }
 impl Drop for PrivateFiles {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.dir.join("session-effort.ts"));
+        let _ = fs::remove_file(self.dir.join("session-effort-core.mjs"));
         #[cfg(unix)]
         let _ = fs::remove_file(self.dir.join("control"));
         let _ = fs::remove_dir(&self.dir);
@@ -1080,6 +1087,32 @@ mod tests {
         assert!(!change.confirmed_by(&receipt));
     }
 
+    #[test]
+    fn private_extension_resources_are_code_only_and_cleaned_together() {
+        let files = PrivateFiles::create().unwrap();
+        let directory = files.dir.clone();
+        let registrar = directory.join("session-effort.ts");
+        let core = directory.join("session-effort-core.mjs");
+        assert_eq!(fs::read(&registrar).unwrap(), EXTENSION);
+        assert_eq!(fs::read(&core).unwrap(), EXTENSION_CORE);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&registrar, &core] {
+                assert_eq!(
+                    fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
+        assert!(files
+            .write_resource("session-effort-core.mjs", b"replacement")
+            .is_err());
+        assert_eq!(fs::read(&core).unwrap(), EXTENSION_CORE);
+        drop(files);
+        assert!(!directory.exists());
+    }
     #[test]
     fn private_local_transport_requires_exact_peer() {
         let private = PrivateFiles::create().unwrap();
