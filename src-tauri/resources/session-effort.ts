@@ -23,8 +23,10 @@ export default function (pi) {
   let owner = null
   let unsubscribe = null
   let settledModel = null
-  let modelCursor = null
+  let pendingModel = null
+  let modelRevision = 0
   let writing = false
+  let committing = null
   let frame = ""
   let lastRequest = 0
   let stopped = false
@@ -62,43 +64,60 @@ export default function (pi) {
     return session && !session.isDisposed && session.sessionManager === ctx.sessionManager
       ? session : null
   }
+  // Match OMP's formatModelStringWithRouting. An @ in a literal catalog ID
+  // is part of that ID, not permission to accept an arbitrary route suffix.
+  function modelSelector(model) {
+    const base = model.provider + "/" + model.id
+    const compat = model.compat
+    if (!compat || typeof compat !== "object") return base
+    let only
+    if ("vercelGatewayRouting" in compat &&
+        (model.provider === "vercel-ai-gateway" || /ai-gateway\.vercel\.sh/i.test(model.baseUrl))) {
+      only = compat.vercelGatewayRouting?.only
+    } else if (model.provider === "openrouter" || /openrouter\.ai/i.test(model.baseUrl)) {
+      only = compat.openRouterRouting?.only
+    }
+    return Array.isArray(only) && only.length === 1 && typeof only[0] === "string" && only[0]
+      ? base + "@" + only[0] : base
+  }
   function bindOwner() {
     unsubscribe?.()
     owner = mainSession()
     settledModel = owner?.model
-    modelCursor = null
+    pendingModel = null
     unsubscribe = owner?.subscribe((event) => {
       if (event.type !== "model_changed") return
-      // A second swap can arrive between polls. A committed intermediate
-      // model invalidates the rollback anchor, even on a background tab.
-      if (modelCursor !== null) consumeModelChanges(owner)
-      // OMP emits this synchronously BEFORE awaiting provider reconciliation,
-      // appending the model_change and arming retryFallbackPrimary(). During
-      // that gap even a fresh query for the incoming model must be read-only.
-      // OMP cancels a speculative fallback by reinstalling the *same*
-      // previous object without appending either change. Never accept a
-      // matching selector alone as evidence of that rollback.
-      modelCursor = owner.model === settledModel ? null : owner.sessionManager.getEntriesView().length
+      ++modelRevision
+      // OMP has already published the incoming object. Settle the PREVIOUS
+      // one first, even if an inactive tab never polled between the swaps.
+      if (pendingModel) consumeModelChanges(owner)
+      // A speculative fallback can reinstall the exact previous object
+      // without appending either change. A lookalike is not a rollback.
+      pendingModel = owner.model === settledModel ? null : {
+        model: owner.model, cursor: owner.sessionManager.getEntriesView().length,
+      }
     })
   }
   function consumeModelChanges(session) {
     const entries = session.sessionManager.getEntriesView()
     let latest
-    while (modelCursor < entries.length) {
-      const entry = entries[modelCursor++]
+    while (pendingModel.cursor < entries.length) {
+      const entry = entries[pendingModel.cursor++]
       if (entry.type === "model_change") latest = entry
     }
-    if (latest) settledModel = null
-    return latest
+    if (!latest) return
+    const model = pendingModel.model
+    if (!model || latest.resolvedModelIsFallback || latest.role === "fallback" ||
+        latest.model !== modelSelector(model)) {
+      settledModel = null
+      return
+    }
+    settledModel = model
+    pendingModel = null
   }
   function modelSettled(session, model) {
-    if (modelCursor !== null) {
-      const latest = consumeModelChanges(session)
-      if (!latest || latest.resolvedModelIsFallback || latest.role === "fallback" ||
-          latest.model !== `${model.provider}/${model.id}`) return false
-      modelCursor = null
-    }
-    if (session.retryFallbackPrimary()) return false
+    if (pendingModel) consumeModelChanges(session)
+    if (pendingModel || session.retryFallbackPrimary()) return false
     settledModel = model
     return true
   }
@@ -215,17 +234,25 @@ export default function (pi) {
     const session = owner
     const candidate = exactTarget(session, req.target)
     if (!candidate || (nextProvider === req.target.provider && nextModelId === req.target.modelId)) return null
+    const revision = modelRevision
     writing = true
     try {
       const model = await session.modelRegistry.refreshSelectedModelMetadata(candidate)
-      if (owner !== session || mainSession() !== session || model?.provider !== nextProvider || model.id !== nextModelId ||
-          !exactTarget(session, req.target)) return null
+      // Comparing IDs alone misses A → C → A while the probe is pending.
+      if (revision !== modelRevision || owner !== session || mainSession() !== session ||
+          model?.provider !== nextProvider || model.id !== nextModelId ||
+          modelSelector(model) !== modelSelector(candidate) || !exactTarget(session, req.target)) return null
       const fresh = snapshot(true)
       if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req)) return null
       // 19.8.14: bypass pattern resolution and its second, asynchronous probe.
       // No yield between the live binding check and publication of this object.
+      // The setter publishes synchronously but appends the model and effort
+      // AFTER reconciliation. Install the barrier before even that first emit.
+      committing = Promise.withResolvers()
       await session.setModelTemporary(model, undefined, { metadataResolved: true })
     } finally {
+      committing?.resolve(true)
+      committing = null
       writing = false
     }
     if (stopped || owner !== session || mainSession() !== session || !liveDeadline(req)) return null
@@ -292,7 +319,30 @@ export default function (pi) {
     connect()
   })
   for (const event of ["session_before_switch", "session_before_branch", "session_before_tree"]) {
-    pi.on(event, (_event, c) => advance(c, true))
+    pi.on(event, async (_event, c) => {
+      if (!active(c)) return
+      advance(c, true)
+      if (!committing) return // Metadata probes are invalidated, not awaited.
+      // Never let OMP's 30 s handler timeout silently admit a transition
+      // while the setter can still write to the outgoing session manager.
+      const epoch = generation
+      let timer
+      try {
+        const complete = await Promise.race([
+          committing.promise,
+          new Promise(resolve => { timer = setTimeout(() => resolve(false), 12000) }),
+        ])
+        if (!complete) {
+          if (generation === epoch) {
+            changing = false
+            transitionOrigin = null
+          }
+          return { cancel: true }
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    })
   }
   pi.on("session_switch", (event, c) => {
     if (event.reason === "resume") beginResume(c)

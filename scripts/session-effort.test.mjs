@@ -181,6 +181,124 @@ test('a delayed pick cannot mutate /new even before the runtime generation chang
   expect((await send()).state).toMatchObject({ sessionId: 'new', runtimeGeneration: 1, canSetModel: true })
 })
 
+test.each(['session_before_switch', 'session_before_branch', 'session_before_tree'])(
+  '%s keeps post-publication model and effort records in the outgoing history', async event => {
+    const { send, session, hooks, context } = await openChannel()
+    const published = Promise.withResolvers()
+    const reconcile = Promise.withResolvers()
+    const outgoing = session.sessionManager.getEntriesView()
+    const incoming = []
+    session.setModelTemporary.mockImplementationOnce(async model => {
+      session.startSwap(model)
+      published.resolve()
+      await reconcile.promise
+      session.sessionManager.getEntriesView().push(
+        { type: 'model_change', model: 'local/beta' },
+        { type: 'thinking_level_change', level: 'medium' },
+      )
+    })
+    const response = send('model', change)
+    await published.promise
+    const transition = (async () => {
+      const decision = await hooks.get(event)({ reason: 'new' }, context)
+      if (decision?.cancel) return false
+      session.sessionManager.getEntriesView = () => incoming
+      session.sessionManager.getSessionId = () => 'new'
+      session.model = a
+      hooks.get('session_switch')({ reason: 'new' }, context)
+      return true
+    })()
+    // Let an unguarded hook finish before the setter appends its two rows.
+    await new Promise(resolve => setImmediate(resolve))
+    reconcile.resolve()
+    expect(await transition).toBe(true)
+    expect((await response).ok).toBe(false)
+    expect(outgoing.slice(-2)).toEqual([
+      { type: 'model_change', model: 'local/beta' },
+      { type: 'thinking_level_change', level: 'medium' },
+    ])
+    expect(incoming).toEqual([])
+    expect((await send()).state).toMatchObject({ sessionId: 'new', modelId: 'alpha', canSet: true, canSetModel: true })
+  },
+)
+
+test('a stuck setter cancels /new before the host timeout; completion restores control', async () => {
+  const { send, session, hooks, context } = await openChannel()
+  const published = Promise.withResolvers()
+  const reconcile = Promise.withResolvers()
+  session.setModelTemporary.mockImplementationOnce(async model => {
+    session.startSwap(model)
+    published.resolve()
+    await reconcile.promise
+    session.commitSwap()
+  })
+  const response = send('model', change)
+  await published.promise
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const transition = hooks.get('session_before_switch')({ reason: 'new' }, context)
+    await vi.advanceTimersByTimeAsync(29000)
+    expect(await transition).toEqual({ cancel: true })
+  } finally {
+    vi.useRealTimers()
+    reconcile.resolve()
+  }
+  expect((await response).ok).toBe(false)
+  expect((await send()).state).toMatchObject({ sessionId: 'root', modelId: 'beta', canSet: true, canSetModel: true })
+})
+
+test('a newer A → C → A selection supersedes a pending A → B metadata probe', async () => {
+  const { send, session } = await openChannel()
+  const started = Promise.withResolvers()
+  const metadata = Promise.withResolvers()
+  session.modelRegistry.refreshSelectedModelMetadata.mockImplementationOnce(() => {
+    started.resolve()
+    return metadata.promise
+  })
+  const response = send('model', change)
+  await started.promise
+  session.startSwap(basic)
+  session.commitSwap()
+  session.startSwap(a)
+  session.commitSwap()
+  metadata.resolve(b)
+  expect((await response).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect(session.model).toBe(a)
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+})
+
+test('background A → B receipt followed by C → B rollback requires no intervening poll', async () => {
+  const { session, send } = await openChannel()
+  session.startSwap(b)
+  session.commitSwap()
+  session.startSwap(basic)
+  session.startSwap(b)
+  const current = { ...target, modelId: 'beta' }
+  expect((await send()).state).toMatchObject({ modelId: 'beta', canSet: true, canSetModel: true })
+  expect((await send('set', { ...current, level: 'medium' })).ok).toBe(true)
+  expect((await send('model', { ...current, nextProvider: 'local', nextModelId: 'alpha' })).ok).toBe(true)
+})
+
+test.each([
+  [{ ...b, provider: 'openrouter', compat: { openRouterRouting: { only: ['north'] } } }, 'openrouter/beta@north'],
+  [{ ...b, provider: 'vercel-ai-gateway', compat: { vercelGatewayRouting: { only: ['west'] } } }, 'vercel-ai-gateway/beta@west'],
+  [{ ...b, provider: 'alias', baseUrl: 'https://openrouter.ai/api', compat: { openRouterRouting: { only: ['east'] } } }, 'alias/beta@east'],
+  [{ ...b, id: 'beta@literal' }, 'local/beta@literal'],
+])('only an exact routed receipt unlocks both controls for %s', async (model, selector) => {
+  const { session, send } = await openChannel()
+  const entries = session.sessionManager.getEntriesView()
+  session.startSwap(model)
+  entries.push({ type: 'model_change', model: selector.split('@')[0] + '@wrong' })
+  expect((await send()).state).toMatchObject({ canSet: false, canSetModel: false })
+  entries.push({ type: 'model_change', model: selector })
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+  expect((await send('set', { ...target, provider: model.provider, modelId: model.id, level: 'medium' })).ok).toBe(true)
+  session.startSwap(basic)
+  session.startSwap(model)
+  expect((await send()).state.canSetModel).toBe(true)
+})
+
 test('offline never substitutes a matching local id for another provider, even after discovery', async () => {
   const { send, session } = await openChannel()
   const other = { ...change, nextProvider: 'other' }
