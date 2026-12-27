@@ -535,8 +535,10 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
             })
             .map_err(|_| "unavailable".into())
         },
-        || app.state::<TerminalState>().has_live_terminals(),
-        Some(app.clone()),
+        (
+            || app.state::<TerminalState>().has_live_terminals(),
+            Some(app.clone()),
+        ),
     )
 }
 
@@ -553,9 +555,9 @@ fn execute_request(
         Option<&Path>,
         Option<&Path>,
     ) -> Result<(String, String, PathBuf, bool), String>,
-    has_terminals: impl Fn() -> bool,
-    probe_app: Option<AppHandle>,
+    host: (impl Fn() -> bool, Option<AppHandle>),
 ) -> Result<Response, String> {
+    let (has_terminals, probe_app) = host;
     preserve_project_distrust(&mut env, inherited_trust);
     normalize_path_env(&mut env)?;
     let untrusted = env.get(PROJECT_TRUST_ENV).is_some_and(|v| v == "1");
@@ -790,8 +792,7 @@ mod tests {
                     // No executable exists: this fixture uses only on-disk user data.
                     Ok((String::new(), "omp/19.8.15".into(), agent.clone(), false))
                 },
-                || false,
-                None,
+                (|| false, None),
             )
         };
         let list = run(&request("list", "user", "")).unwrap();
@@ -828,8 +829,7 @@ mod tests {
                 Some(OsStr::new("1")),
                 |_| panic!("project resolution was attempted"),
                 |_, _, _| panic!("runtime/config path was resolved for a denied project action"),
-                || false,
-                None,
+                (|| false, None),
             );
             assert_eq!(result.err().as_deref(), Some("untrustedProject"));
         }
