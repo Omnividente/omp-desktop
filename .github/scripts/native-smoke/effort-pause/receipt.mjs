@@ -1,0 +1,38 @@
+import { readFile } from "node:fs/promises"
+import assert from "node:assert/strict"
+import { join } from "node:path"
+const r=JSON.parse(await readFile(join(process.env.RUNNER_TEMP,"native-evidence","pause-result.json"),"utf8"))
+assert.equal(r.source,"27de5994477ec0b28c0285f5edc1ef94a921b30b")
+assert.equal(r.tree,"a3b88cd684ff53a1196a3abd2fd73ff1084d169f")
+assert.equal(r.witness,process.env.GITHUB_SHA)
+assert.equal(r.run,process.env.GITHUB_RUN_ID)
+assert.equal(r.attempt,1)
+assert.equal(r.os,process.env.RUNNER_OS)
+assert.equal(r.runtimeRelease,495641735)
+assert.equal(r.runtimeVersion,"19.8.14")
+assert.equal(r.runtimeSha,r.os==="Windows"?"39960c219654fc6f524d97d54120c58e21710af6ce16b7c6066ef4edb5fa8872":"91383cac9bee60ff5c4c8434a4121766828c4b1e2639c5ef4e0a85637c6a725a")
+assert.equal(r.bridgeSha,"4dcbb515a3a463fe2cc7ea2626ad79e16ffaccb4fd7accdc402997245b9ce6ab")
+assert.match(r.ptyDriverSha,/^[0-9a-f]{64}$/)
+assert.equal(r.status,"passed")
+assert.equal(r.scope,"packaged-stock-tui-direct-protocol-synthetic-process-pause-not-project-move")
+assert.deepEqual(r.stages,["synthetic-profile","launch-packaged-tui","intercepted-clear","shared-gate-hold","same-file-native-veto","shutdown-and-persistence"])
+assert.deepEqual(r.checks,{hostIdentity:true,interceptedClear:true,freshEffortWhileClearPending:true,asyncModelStillFenced:true,oldBindingRefused:true,
+  sharedSingletonHold:true,noMutationDuringHold:true,freshAfterRelease:true,actualSameFileVetoRecoveredWithoutPrompt:true,stalePreVetoRefused:true,
+  persistence:true,ordinaryProfileOmpCodexAbsent:true,noTurns:true})
+assert.equal(r.providerConnections,0);assert.equal(r.providerRequests,0)
+assert.equal(r.receipt.inputAcks,4)
+assert.deepEqual(r.receipt.effortChanges,["medium","low","high"])
+assert.ok(Number.isSafeInteger(r.receipt.ptyOutputBytes)&&r.receipt.ptyOutputBytes>0&&r.receipt.ptyOutputBytes<=16*1024*1024)
+assert.ok(Number.isSafeInteger(r.receipt.observations)&&r.receipt.observations>=8&&r.receipt.observations<100)
+const x=r.evidence
+assert.ok(x.original.canSet&&x.original.canSetModel&&!x.original.clearPending)
+assert.ok(x.consumedClear.clearPending&&x.consumedClear.canSet&&!x.consumedClear.canSetModel)
+assert.ok(x.consumedClear.runtimeGeneration>x.original.runtimeGeneration)
+assert.ok(x.effortAfterConsumedClear.effortRows===x.original.effortRows+1&&x.effortAfterConsumedClear.configured==="medium")
+assert.deepEqual(x.held,x.heldAfterRefusal)
+assert.ok(x.held.processPaused&&!x.held.idleAgentPaused&&!x.held.transitioning&&!x.held.canSet&&!x.held.canSetModel&&x.held.effective==="medium")
+assert.ok(x.freshAfterThaw.canSet&&!x.freshAfterThaw.canSetModel&&x.freshAfterThaw.clearPending&&!x.freshAfterThaw.processPaused)
+assert.ok(x.effortAfterThaw.effortRows===x.held.effortRows+1&&x.effortAfterThaw.effective==="low")
+assert.ok(x.recoveredVeto.runtimeGeneration>x.freshAfterThaw.runtimeGeneration&&x.recoveredVeto.canSet&&!x.recoveredVeto.canSetModel&&x.recoveredVeto.clearPending&&x.vetoEvents===1)
+assert.ok(x.effortAfterVeto.effortRows===x.effortAfterThaw.effortRows+1&&x.effortAfterVeto.effective==="high")
+console.log("Bounded native evidence valid")
