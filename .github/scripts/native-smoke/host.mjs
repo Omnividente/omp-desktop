@@ -255,6 +255,24 @@ async function attachLinux(driver, port, base, exe, stop) {
   }
 }
 
+// For an unresolved native modal, never issue a remote driver session
+// command. Default callers retain the original disconnect-then-stop path.
+export async function stopWithDisconnect(disconnect,terminate,skipDisconnect=false) {
+  try {
+    if(!skipDisconnect) await disconnect?.()
+  } finally { await terminate() }
+}
+
+async function linuxOwnedGroup(pid) {
+  const stat=await readFile(`/proc/${pid}/stat`,'utf8')
+  const fields=stat.slice(stat.lastIndexOf(')')+2).trim().split(/\s+/)
+  const processGroup=Number(fields[2]),start=fields[19]
+  requireThat(Number.isSafeInteger(pid)&&pid>0&&processGroup===pid&&/^\d+$/.test(start),'desktop-group')
+  const executable=await realpath(`/proc/${pid}/exe`)
+  requireThat(executable===await realpath('/usr/bin/WebKitWebDriver'),'desktop-group')
+  return {pid,processGroup,start,executable}
+}
+
 export async function launch(root, env, exe) {
   const port = await freePort()
   const base = `http://127.0.0.1:${port}`
@@ -265,21 +283,26 @@ export async function launch(root, env, exe) {
     } : { ...env, TAURI_AUTOMATION: 'true', TAURI_WEBVIEW_AUTOMATION: 'true' },
   })
   await once(child, 'spawn')
-  const stop = async () => {
-    try {
-      await stop.disconnect?.()
-    } finally {
+  // Capture identity for the explicit emergency path only. Existing normal
+  // shutdown behaviour is unchanged even if this optional probe fails.
+  const groupIdentity=windows?null:await linuxOwnedGroup(child.pid).catch(()=>null)
+  const stop = async ({skipDisconnect=false}={}) => stopWithDisconnect(stop.disconnect,async()=>{
       if (child.exitCode === null && child.signalCode === null) {
         if (windows) stopWindowsTree(child.pid, exe)
-        else process.kill(-child.pid, 'SIGKILL')
+        else {
+          if(skipDisconnect){
+            const now=await linuxOwnedGroup(child.pid)
+            requireThat(groupIdentity&&JSON.stringify(now)===JSON.stringify(groupIdentity),'desktop-group')
+          }
+          process.kill(-child.pid, 'SIGKILL')
+        }
       }
       await until('shutdown', () => child.exitCode !== null || child.signalCode !== null)
-    }
-  }
+    },skipDisconnect)
   try {
     const host = windows ? await attachWindows(child, port, base, stop) : await attachLinux(child, port, base, exe, stop)
-    return { ...host, async stop() {
-      await stop()
+    return { ...host, async stop(options) {
+      await stop(options)
       if (!windows) await until('desktop-shutdown', async () => {
         try { return await realpath(`/proc/${host.pid}/exe`) !== exe } catch (error) {
           if (error.code === 'ENOENT') return true
