@@ -2,6 +2,7 @@
 mod mcp;
 mod native;
 mod packages;
+mod runtime_contract;
 mod skills;
 mod state;
 
@@ -63,6 +64,53 @@ struct Warning {
     status: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallCapability {
+    kind: &'static str,
+    scope: String,
+    source: &'static str,
+    op: &'static str,
+    allowed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+const INSTALL_KINDS: [(&str, &str); 7] = [
+    ("mcp", "manual"),
+    ("mcp", "npm"),
+    ("mcp", "pypi"),
+    ("plugin", "plugin"),
+    ("plugin", "marketplace"),
+    ("skill", "registry"),
+    ("plugin", "registry"),
+];
+
+fn install_capabilities(
+    ctx: &Context,
+    scope: &str,
+    response: &mut Response,
+    unavailable: Option<&str>,
+) {
+    for (kind, source) in INSTALL_KINDS {
+        let result = if let Some(reason) = unavailable {
+            Err(reason.into())
+        } else if kind == "mcp" {
+            mcp::install_capability(ctx, scope)
+        } else {
+            native::install_capability(ctx, scope, kind, source, &response.items)
+        };
+        response.capabilities.push(InstallCapability {
+            kind,
+            scope: scope.into(),
+            source,
+            op: "install",
+            allowed: result.is_ok(),
+            reason: result.err(),
+        });
+    }
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Response {
@@ -70,12 +118,25 @@ pub struct Response {
     items: Vec<Item>,
     history: Vec<state::Event>,
     checked_at: u64,
+    capabilities: Vec<InstallCapability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capability_authority: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capability_generation: Option<u64>,
 }
 
+#[derive(Clone)]
 pub(super) struct Context {
     pub agent: PathBuf,
     pub agent_raw: PathBuf,
+    #[cfg(test)]
     pub runtime_version: String,
+    #[cfg(not(test))]
+    pub runtime_pinned: bool,
+    #[cfg(not(test))]
+    pub project_dotenv_blocked: bool,
+    #[cfg(not(test))]
+    pub profile_dotenv_blocked: bool,
     pub project: Option<PathBuf>,
     pub project_raw: Option<PathBuf>,
     pub data: PathBuf,
@@ -84,6 +145,51 @@ pub(super) struct Context {
 }
 
 const PROJECT_TRUST_ENV: &str = "OMP_UNTRUSTED_PROJECT";
+
+const PATH_ENV: &[&str] = &[
+    "PI_CODING_AGENT_DIR",
+    "OMP_AGENT_DIR",
+    "PI_CONFIG_DIR",
+    "OMP_PROFILE",
+    "PI_PROFILE",
+    "HOME",
+    "USERPROFILE",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "PI_NATIVES_DIR",
+    "PATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "NODE_ENV",
+];
+fn normalize_path_env(env: &mut HashMap<String, String>) -> Result<(), String> {
+    if cfg!(windows) {
+        for &key in PATH_ENV {
+            let aliases: Vec<_> = env
+                .keys()
+                .filter(|k| k.eq_ignore_ascii_case(key))
+                .cloned()
+                .collect();
+            let mut selected = None;
+            for alias in aliases {
+                if let Some(value) = env.remove(&alias) {
+                    if selected.as_ref().is_some_and(|old| old != &value) {
+                        return Err("invalid".into());
+                    }
+                    selected = Some(value);
+                }
+            }
+            if let Some(value) = selected {
+                env.insert(key.into(), value);
+            }
+        }
+    }
+    Ok(())
+}
 
 fn is_project_trust_key(key: &str) -> bool {
     key == PROJECT_TRUST_ENV || (cfg!(windows) && key.eq_ignore_ascii_case(PROJECT_TRUST_ENV))
@@ -401,14 +507,36 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
         snapshot.provider_env.clone(),
         std::env::var_os(PROJECT_TRUST_ENV).as_deref(),
         |p| crate::registered_instruction_root(&snapshot, p, &crate::path_key(p)),
-        |env| {
-            let runtime = settings::resolve_omp(app, &snapshot);
-            let version = runtime.version.clone().ok_or("unavailable")?;
-            let agent = omp_command::resolve_omp_agent_directory(&runtime.executable, env)
-                .map_err(|_| "unavailable")?;
-            Ok((runtime.executable, version, agent))
+        |env, project, raw| {
+            settings::resolve_extension_runtime(app, &snapshot, env, |candidate| {
+                let pin_ctx = Context {
+                    agent: PathBuf::new(),
+                    agent_raw: PathBuf::new(),
+                    #[cfg(test)]
+                    runtime_version: String::new(),
+                    #[cfg(not(test))]
+                    runtime_pinned: false,
+                    #[cfg(not(test))]
+                    project_dotenv_blocked: false,
+                    #[cfg(not(test))]
+                    profile_dotenv_blocked: false,
+                    project: project.map(Path::to_path_buf),
+                    project_raw: raw.map(Path::to_path_buf),
+                    data: base.clone(),
+                    executable: candidate.into(),
+                    env: env.clone(),
+                };
+                let path = runtime_contract::resolve_program(&pin_ctx, candidate)?;
+                #[cfg(windows)]
+                let path = crate::sessions::normalize_windows_verbatim_path(path);
+                path.to_str()
+                    .map(str::to_owned)
+                    .ok_or("lockContract".into())
+            })
+            .map_err(|_| "unavailable".into())
         },
         || app.state::<TerminalState>().has_live_terminals(),
+        Some(app.clone()),
     )
 }
 
@@ -420,10 +548,16 @@ fn execute_request(
     mut env: HashMap<String, String>,
     inherited_trust: Option<&OsStr>,
     resolve_project: impl FnOnce(&str) -> Result<PathBuf, String>,
-    resolve_runtime: impl FnOnce(&HashMap<String, String>) -> Result<(String, String, PathBuf), String>,
+    resolve_runtime: impl FnOnce(
+        &HashMap<String, String>,
+        Option<&Path>,
+        Option<&Path>,
+    ) -> Result<(String, String, PathBuf, bool), String>,
     has_terminals: impl Fn() -> bool,
+    probe_app: Option<AppHandle>,
 ) -> Result<Response, String> {
     preserve_project_distrust(&mut env, inherited_trust);
+    normalize_path_env(&mut env)?;
     let untrusted = env.get(PROJECT_TRUST_ENV).is_some_and(|v| v == "1");
     let grouped = matches!(req.op.as_str(), "list" | "background" | "history");
     if untrusted && req.scope == "project" && !grouped {
@@ -441,29 +575,12 @@ fn execute_request(
             .transpose()
             .map_err(|_| "missing")?
     };
-    let (executable, runtime_version, agent_raw) = resolve_runtime(&env)?;
+    // Config-path resolution needs only these directory/profile/launcher keys;
+    // alternate candidates never receive saved model/provider credentials.
+    env.retain(|key, _| PATH_ENV.contains(&key.as_str()) || key == PROJECT_TRUST_ENV);
+    let (executable, _runtime_version, agent_raw, _runtime_pinned) =
+        resolve_runtime(&env, project.as_deref(), project_raw.as_deref())?;
     let agent = agent_raw.canonicalize().map_err(|_| "missing")?;
-    // Do not explicitly copy Desktop's saved provider credentials into
-    // package commands. Keep directory/profile keys used by the same OMP
-    // resolver above; dropping them would select a different plugin registry.
-    // The child process still inherits its launcher environment.
-    env.retain(|key, _| {
-        matches!(
-            key.as_str(),
-            "PI_CODING_AGENT_DIR"
-                | "OMP_AGENT_DIR"
-                | "PI_CONFIG_DIR"
-                | "OMP_PROFILE"
-                | "PI_PROFILE"
-                | "HOME"
-                | "USERPROFILE"
-                | "XDG_DATA_HOME"
-                | "XDG_STATE_HOME"
-                | "XDG_CACHE_HOME"
-                | PROJECT_TRUST_ENV
-                | "PATH"
-        )
-    });
     let mut response = Response::default();
     let scopes: &[&str] = if grouped && req.project.is_some() {
         &["user", "project"]
@@ -474,7 +591,14 @@ fn execute_request(
         let mut ctx = Context {
             agent: agent.clone(),
             agent_raw: agent_raw.clone(),
-            runtime_version: runtime_version.clone(),
+            #[cfg(test)]
+            runtime_version: _runtime_version.clone(),
+            #[cfg(not(test))]
+            runtime_pinned: _runtime_pinned,
+            #[cfg(not(test))]
+            project_dotenv_blocked: false,
+            #[cfg(not(test))]
+            profile_dotenv_blocked: false,
             project: project.clone(),
             project_raw: project_raw.clone(),
             data: base.to_path_buf(),
@@ -489,6 +613,9 @@ fn execute_request(
                         || (status == "untrustedProject"
                             && matches!(req.op.as_str(), "background" | "history"))) =>
             {
+                if req.op == "list" {
+                    install_capabilities(&ctx, scope, &mut response, Some(&status));
+                }
                 for kind in ["skill", "mcp", "plugin"] {
                     response.warnings.push(Warning {
                         kind,
@@ -500,12 +627,42 @@ fn execute_request(
             }
             Err(status) => return Err(status),
         };
+        #[cfg(not(test))]
+        {
+            ctx.profile_dotenv_blocked = mcp::profile_dotenv_ambiguous(&ctx);
+        }
+        #[cfg(not(test))]
+        if scope == "project" {
+            ctx.project_dotenv_blocked = mcp::project_dotenv_ambiguous(&ctx);
+        }
         ctx.data.push(digest(root.as_os_str().as_encoded_bytes()));
         if req.op == "background" && !ctx.data.join("state.json").exists() {
             continue;
         }
         fs::create_dir_all(base).map_err(|_| "permission")?;
         checked_dir(base, &ctx.data)?;
+        if req.op == "list"
+            || req.kind == "mcp"
+                && matches!(
+                    req.op.as_str(),
+                    "install"
+                        | "configure"
+                        | "enable"
+                        | "disable"
+                        | "remove"
+                        | "update"
+                        | "rollback"
+                )
+        {
+            if let Some(app) = &probe_app {
+                if let Some((authority, generation)) = mcp::start_contract(&ctx, app.clone()) {
+                    if req.op == "list" {
+                        response.capability_authority = Some(authority);
+                        response.capability_generation = Some(generation);
+                    }
+                }
+            }
+        }
         if req.op == "catalog" {
             response.items = if req.kind == "mcp" {
                 mcp::catalog(&req.value)?
@@ -516,6 +673,9 @@ fn execute_request(
         }
         let mut state = state::State::load(&ctx)?;
         state.handle(&ctx, scope, req, &mut response, &has_terminals)?;
+        if req.op == "list" {
+            install_capabilities(&ctx, scope, &mut response, None);
+        }
     }
     response
         .history
@@ -622,15 +782,16 @@ mod tests {
                 env.clone(),
                 Some(OsStr::new("1")),
                 |_| panic!("untrusted selection must never be resolved"),
-                |effective| {
+                |effective, _, _| {
                     assert_eq!(
                         effective.get(PROJECT_TRUST_ENV).map(String::as_str),
                         Some("1")
                     );
                     // No executable exists: this fixture uses only on-disk user data.
-                    Ok((String::new(), "omp/19.8.15".into(), agent.clone()))
+                    Ok((String::new(), "omp/19.8.15".into(), agent.clone(), false))
                 },
                 || false,
+                None,
             )
         };
         let list = run(&request("list", "user", "")).unwrap();
@@ -666,8 +827,9 @@ mod tests {
                 env.clone(),
                 Some(OsStr::new("1")),
                 |_| panic!("project resolution was attempted"),
-                |_| panic!("runtime/config path was resolved for a denied project action"),
+                |_, _, _| panic!("runtime/config path was resolved for a denied project action"),
                 || false,
+                None,
             );
             assert_eq!(result.err().as_deref(), Some("untrustedProject"));
         }

@@ -4,6 +4,7 @@ use super::{
 };
 use serde_json::{json, Value};
 use std::{
+    ffi::OsStr,
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -12,6 +13,31 @@ use std::{
     time::{Duration, Instant},
 };
 use url::Url;
+
+pub(super) mod runtime_probe;
+
+pub(super) fn start_contract(ctx: &Context, app: tauri::AppHandle) -> Option<(String, u64)> {
+    use tauri::Emitter;
+    #[cfg(not(test))]
+    if !ctx.runtime_pinned || ctx.profile_dotenv_blocked {
+        return None;
+    }
+    let key = super::runtime_contract::ProbeKey::resolve(ctx).ok()?;
+    let authority = key.authority();
+    let event_authority = authority.clone();
+    let owned = ctx.clone();
+    let generation = super::runtime_contract::start(
+        key,
+        move |key| runtime_probe::verify(&owned, key),
+        move |generation| {
+            let _ = app.emit(
+                "extensions:capability",
+                json!({"authority":event_authority,"generation":generation}),
+            );
+        },
+    )?;
+    Some((authority, generation))
+}
 
 const CONFIG_LIMIT: u64 = 2 * 1024 * 1024;
 const SERVER_LIMIT: usize = 64 * 1024;
@@ -612,8 +638,9 @@ fn describe(
     name: &str,
     doc: &Value,
     flags: [bool; 2],
-    remove_safe: bool,
+    safety: (bool, Option<&'static str>),
 ) -> Item {
+    let (remove_safe, write_block) = safety;
     let v = &doc["mcpServers"][name];
     let [deny, allow] = flags;
     let enabled = !deny && (allow || entry_enabled(ctx, path, v));
@@ -666,10 +693,10 @@ fn describe(
         ..Item::default()
     };
     super::packages::enrich(ctx, &mut item, v);
-    if mutation_targets(ctx, scope).is_err() {
+    if let Some(reason) = write_block {
         item.actions
             .retain(|action| matches!(action.as_str(), "detail" | "probe" | "check"));
-        item.issue = "lockContract".into();
+        item.issue = reason.into();
     } else if item.issue.is_empty() {
         if globally_overridden {
             item.issue = "globalOverride".into();
@@ -704,6 +731,9 @@ pub(super) fn list(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
         };
         docs.push((path, doc));
     }
+    // Resolve the runtime identity and scope contract once per inventory,
+    // not once per MCP row. Actual writes always revalidate separately.
+    let write_block = write_admission(ctx, scope);
     for (index, (path, doc)) in docs.iter().enumerate() {
         for (name, v) in doc["mcpServers"].as_object().unwrap() {
             if valid_name(name) && v.is_object() && seen.insert(name.clone()) {
@@ -717,7 +747,15 @@ pub(super) fn list(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
                             && user_fallback
                                 .as_ref()
                                 .is_some_and(|doc| doc.as_ref().is_ok_and(absent))));
-                let mut item = describe(ctx, path, scope, name, doc, flags, remove_safe);
+                let mut item = describe(
+                    ctx,
+                    path,
+                    scope,
+                    name,
+                    doc,
+                    flags,
+                    (remove_safe, write_block),
+                );
                 if user_doc.is_err() {
                     item.actions.retain(|action| action == "detail");
                     item.issue = "globalFlagsUnknown".into();
@@ -734,9 +772,9 @@ pub(super) fn list(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-// OMP v19.8.14/.15 NativeFileLock names (packages/utils/src/file-lock.ts and
-// crates/natives/src/file_lock/). These are path-based, NOT a directory or a
-// Desktop-local flock. Restrict writes to the reviewed contract.
+// NativeFileLock names are path-based, NOT a directory or Desktop-local
+// flock. Actual installed runtime proof must establish interoperability
+// with this adapter before a scoped mutation.
 #[cfg(any(target_os = "linux", windows, test))]
 fn xxh64(input: &[u8], seed: u64) -> u64 {
     const P1: u64 = 11_400_714_785_074_694_791;
@@ -804,13 +842,6 @@ fn memory_lock_name(path: &str) -> String {
     format!("omp-file-lock-{high:016x}{low:016x}")
 }
 
-fn reviewed_lock_version(version: &str) -> bool {
-    matches!(
-        version,
-        "19.8.14" | "omp/19.8.14" | "omp 19.8.14" | "19.8.15" | "omp/19.8.15" | "omp 19.8.15"
-    )
-}
-
 // Native uses Node path.resolve without realpath; the raw OMP agent path
 // matters on Windows and for legacy abstract locks. Accept only established,
 // direct spellings of a real local directory, not arbitrary alias paths.
@@ -849,7 +880,7 @@ fn mutation_targets(ctx: &Context, scope: &str) -> Result<Vec<PathBuf>, String> 
     if scope == "project" {
         ctx.ensure_project_trusted()?;
     }
-    if !cfg!(any(target_os = "linux", windows)) || !reviewed_lock_version(&ctx.runtime_version) {
+    if !cfg!(any(target_os = "linux", windows)) {
         return Err("unsupported".into());
     }
     let actual_agent = direct_root(&ctx.agent_raw)?;
@@ -899,8 +930,242 @@ fn mutation_targets(ctx: &Context, scope: &str) -> Result<Vec<PathBuf>, String> 
     Ok(targets)
 }
 
+// Bun's dotenv parser accepts literal ASCII alnum/_/-/. keys, optional
+// export prefix, whitespace (including CR/LF), '=' or ': <whitespace>'.
+// (Bun src/dotenv/env_loader.rs parse_key). Scan only potential assignment
+// tokens of the exact root/profile/launcher selection names; never parse,
+// return, persist, expand, or log values. A key-shaped token inside a quoted
+// multiline value is conservatively ambiguous. Unrelated ordinary project
+// dotenv files remain eligible. The actual mutation repeats this bounded
+// check; the list uses the request's snapshot so rows do not rescan secrets.
+const ROOT_ENV_KEYS: &[&[u8]] = &[
+    b"PI_NATIVES_DIR",
+    b"OMP_NATIVES_DIR",
+    b"XDG_DATA_HOME",
+    b"XDG_CACHE_HOME",
+    b"XDG_CONFIG_HOME",
+    b"XDG_STATE_HOME",
+    b"HOME",
+    b"USERPROFILE",
+    b"HOMEDRIVE",
+    b"HOMEPATH",
+    b"PI_CODING_AGENT_DIR",
+    b"OMP_CODING_AGENT_DIR",
+    b"OMP_AGENT_DIR",
+    b"PI_CONFIG_DIR",
+    b"OMP_CONFIG_DIR",
+    b"OMP_PROFILE",
+    b"PI_PROFILE",
+    b"OMP_UNTRUSTED_PROJECT",
+    b"PATH",
+    b"APPDATA",
+    b"LOCALAPPDATA",
+    b"NODE_ENV",
+    b"BUN_ENV",
+    b"PI_COMPILED",
+];
+fn root_env_assignment(bytes: &[u8]) -> bool {
+    let keychar = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    let whitespace = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let mut i = 0;
+    while i < bytes.len() {
+        if !keychar(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && keychar(bytes[i]) {
+            i += 1;
+        }
+        let key = &bytes[start..i];
+        let relevant = ROOT_ENV_KEYS.iter().any(|wanted| {
+            if cfg!(windows) {
+                key.eq_ignore_ascii_case(wanted)
+            } else {
+                key == *wanted
+            }
+        });
+        if !relevant {
+            continue;
+        }
+        // Skip a comment at the beginning of a physical line. Avoid
+        // interpreting inline secret values or dotenv variable expansion.
+        let line = bytes[..start]
+            .iter()
+            .rposition(|b| matches!(*b, b'\n' | b'\r'))
+            .map_or(0, |p| p + 1);
+        let prefix = &bytes[line..start];
+        if prefix.iter().copied().find(|&b| !whitespace(b)) == Some(b'#') {
+            continue;
+        }
+        let mut end = i;
+        while end < bytes.len() && whitespace(bytes[end]) {
+            end += 1;
+        }
+        if bytes.get(end) == Some(&b'=')
+            || bytes.get(end) == Some(&b':') && bytes.get(end + 1).is_some_and(|&b| whitespace(b))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn dotenv_file_ambiguous(path: &Path) -> bool {
+    match validate_path(path, false) {
+        Ok(false) => false,
+        Ok(true) => {
+            read_limited(path, 256 * 1024).map_or(true, |bytes| root_env_assignment(&bytes))
+        }
+        Err(_) => true,
+    }
+}
+
+// OMP's selected home/config-root/agent .env files can set directory keys
+// after initial resolver setup. Check only selection identifiers and never
+// expose their values. Custom root/profile shape must be unambiguous.
+pub(super) fn profile_dotenv_ambiguous(ctx: &Context) -> bool {
+    #[cfg(test)]
+    if ctx.executable.is_empty() {
+        return dotenv_file_ambiguous(&ctx.agent.join(".env"));
+    }
+    use super::runtime_contract::effective_env;
+    let Some(home) = effective_env(ctx, if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    else {
+        return true;
+    };
+    let config = effective_env(ctx, "PI_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| ".omp".into());
+    let config = PathBuf::from(config);
+    if config.is_absolute()
+        || config.components().count() != 1
+        || !matches!(
+            config.components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+    {
+        return true;
+    }
+    let base = home.join(config);
+    let profile = effective_env(ctx, "OMP_PROFILE").or_else(|| effective_env(ctx, "PI_PROFILE"));
+    let profile = match profile.as_deref().map(OsStr::to_str) {
+        Some(Some(v)) => v.trim(),
+        None => "",
+        _ => return true,
+    };
+    let named = !profile.is_empty() && profile != "default";
+    if named && !super::safe_name(profile) {
+        return true;
+    }
+    let config_root = if named {
+        base.join("profiles").join(profile)
+    } else {
+        base
+    };
+    let initial_agent = if named {
+        config_root.join("agent")
+    } else {
+        match effective_env(ctx, "PI_CODING_AGENT_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            Some(p) if p.is_absolute() => p,
+            Some(_) => return true,
+            None => config_root.join("agent"),
+        }
+    };
+    [
+        home.join(".env"),
+        config_root.join(".env"),
+        initial_agent.join(".env"),
+        ctx.agent.join(".env"),
+    ]
+    .iter()
+    .any(|p| dotenv_file_ambiguous(p))
+}
+fn list_profile_dotenv_ambiguous(ctx: &Context) -> bool {
+    #[cfg(test)]
+    {
+        profile_dotenv_ambiguous(ctx)
+    }
+    #[cfg(not(test))]
+    {
+        ctx.profile_dotenv_blocked
+    }
+}
+
+pub(super) fn project_dotenv_ambiguous(ctx: &Context) -> bool {
+    let Some(project) = ctx.project.as_deref() else {
+        return false;
+    };
+    let mode = ctx
+        .env
+        .get("NODE_ENV")
+        .cloned()
+        .or_else(|| std::env::var("NODE_ENV").ok());
+    let mut candidates = vec![".env".to_owned(), ".env.local".to_owned()];
+    for label in ["development", "production", "test"]
+        .into_iter()
+        .chain(mode.as_deref())
+    {
+        if label.is_empty()
+            || label.len() > 64
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return true;
+        }
+        candidates.push(format!(".env.{label}"));
+        candidates.push(format!(".env.{label}.local"));
+    }
+    candidates.sort();
+    candidates.dedup();
+    for file in candidates {
+        if dotenv_file_ambiguous(&project.join(file)) {
+            return true;
+        }
+    }
+    false
+}
+fn list_dotenv_ambiguous(ctx: &Context) -> bool {
+    #[cfg(test)]
+    {
+        project_dotenv_ambiguous(ctx)
+    }
+    #[cfg(not(test))]
+    {
+        ctx.project_dotenv_blocked
+    }
+}
+
+fn write_admission(ctx: &Context, scope: &str) -> Option<&'static str> {
+    if mutation_targets(ctx, scope).is_err()
+        || list_profile_dotenv_ambiguous(ctx)
+        || scope == "project" && list_dotenv_ambiguous(ctx)
+    {
+        return Some("lockContract");
+    }
+    super::runtime_contract::current(ctx, scope, false).reason()
+}
+
+pub(super) fn install_capability(ctx: &Context, scope: &str) -> Result<(), String> {
+    mutation_targets(ctx, scope)?;
+    write_admission(ctx, scope).map_or(Ok(()), |reason| Err(reason.into()))
+}
+
 pub(super) fn ensure_write_contract(ctx: &Context, scope: &str) -> Result<(), String> {
-    mutation_targets(ctx, scope).map(drop)
+    mutation_targets(ctx, scope)?;
+    if profile_dotenv_ambiguous(ctx) || scope == "project" && project_dotenv_ambiguous(ctx) {
+        return Err("unsupported".into());
+    }
+    super::runtime_contract::current(ctx, scope, true)
+        .reason()
+        .map_or(Ok(()), |reason| Err(reason.into()))
 }
 
 #[cfg(target_os = "linux")]
@@ -1035,6 +1300,23 @@ fn acquire_native(_path: &str) -> Result<NativeLease, String> {
 }
 
 fn config_lock(ctx: &Context, scope: &str) -> Result<Vec<NativeLease>, String> {
+    mutation_targets(ctx, scope)?;
+    if profile_dotenv_ambiguous(ctx) || scope == "project" && project_dotenv_ambiguous(ctx) {
+        return Err("unsupported".into());
+    }
+    if let Some(reason) = super::runtime_contract::current(ctx, scope, false).reason() {
+        return Err(reason.into());
+    }
+    let lease = scoped_fixture_lock(ctx, scope)?;
+    // Re-resolve the actual content identity under the physical leases. A
+    // package install can stage for a long time before this commit boundary.
+    ensure_write_contract(ctx, scope)?;
+    Ok(lease)
+}
+
+// Only this module's synthetic stock probe may call the physical lock
+// without an existing capability receipt; user operations use config_lock.
+fn scoped_fixture_lock(ctx: &Context, scope: &str) -> Result<Vec<NativeLease>, String> {
     let targets = mutation_targets(ctx, scope)?;
     let mut names = Vec::new();
     for target in &targets {
@@ -1243,7 +1525,7 @@ fn apply(
             name,
             &doc,
             flags,
-            remove_safe,
+            (remove_safe, write_admission(ctx, &r.scope)),
         ));
     }
     let pending = backup_path(ctx, &after);
@@ -1276,7 +1558,7 @@ fn apply(
         name,
         &doc,
         flags,
-        remove_safe,
+        (remove_safe, write_admission(ctx, &r.scope)),
     ))
 }
 
@@ -1670,7 +1952,9 @@ mod tests {
     fn fixture_agent(root: &Path) -> PathBuf {
         let agent = root.join("agent");
         fs::create_dir_all(&agent).unwrap();
-        fs::canonicalize(agent).unwrap()
+        let agent = fs::canonicalize(agent).unwrap();
+        super::super::runtime_contract::fixture_permit(Some(agent.clone()));
+        agent
     }
 
     fn fixture_project(root: &Path) -> PathBuf {
@@ -1852,32 +2136,35 @@ mod tests {
     }
 
     #[test]
-    fn lock_contract_accepts_only_reviewed_exact_versions() {
-        for version in [
-            "19.8.14",
-            "omp/19.8.14",
-            "omp 19.8.14",
-            "19.8.15",
-            "omp/19.8.15",
-            "omp 19.8.15",
-        ] {
-            assert!(reviewed_lock_version(version), "{version}");
+    fn actual_fixture_contract_is_independent_of_version_label() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let mut ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: String::new(),
+            project: None,
+            project_raw: None,
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        for label in ["19.8.14", "19.8.15", "future-suffix", "unrecognized", ""] {
+            ctx.runtime_version = label.into();
+            assert!(ensure_write_contract(&ctx, "user").is_ok());
         }
-        for version in [
-            "19.8.13",
-            "19.8.16",
-            "19.8.150",
-            "19.8.15-beta.1",
-            "19.8.15+local",
-        ] {
-            assert!(!reviewed_lock_version(version), "{version}");
-        }
+        super::super::runtime_contract::fixture_permit(None);
+        assert_eq!(
+            ensure_write_contract(&ctx, "user").err().as_deref(),
+            Some("lockContract")
+        );
     }
 
     #[test]
     fn unknown_lock_contract_is_read_only() {
         let temp = tempfile::tempdir().unwrap();
         let agent = fixture_agent(temp.path());
+        super::super::runtime_contract::fixture_permit(None);
         let ctx = Context {
             agent: agent.clone(),
             agent_raw: agent,
@@ -1904,16 +2191,113 @@ mod tests {
         };
         assert_eq!(
             act(&ctx, &request, Some(&item)).err().as_deref(),
-            Some("unsupported")
+            Some("lockContract")
         );
         assert_eq!(
             check_installable(&ctx, "user", "new").err().as_deref(),
-            Some("unsupported")
+            Some("lockContract")
         );
         assert_eq!(fs::read(path).unwrap(), bytes.to_vec());
         assert!(!ctx.agent.join("mcp.json.lock").exists());
     }
 
+    #[test]
+    fn dotenv_key_only_scanner_respects_unrelated_and_bun_assignment_forms() {
+        assert!(!root_env_assignment(
+            b"API_KEY=opaque\nDATABASE_URL=opaque\n# PI_NATIVES_DIR=comment\nOTHER_HOME=opaque"
+        ));
+        assert!(root_env_assignment(
+            b"\xef\xbb\xbfexport PI_NATIVES_DIR \n= x"
+        ));
+        assert!(root_env_assignment(b"XDG_DATA_HOME: x"));
+        assert!(root_env_assignment(b"PATH=opaque"));
+        assert!(root_env_assignment(b"OMP_UNTRUSTED_PROJECT=1"));
+    }
+    #[test]
+    fn selected_profile_dotenv_checks_only_resolution_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent.clone(),
+            runtime_version: String::new(),
+            project: None,
+            project_raw: None,
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        fs::write(agent.join(".env"), "API_KEY=opaque").unwrap();
+        assert!(ensure_write_contract(&ctx, "user").is_ok());
+        fs::write(agent.join(".env"), "OMP_NATIVES_DIR=changed").unwrap();
+        assert_eq!(
+            ensure_write_contract(&ctx, "user").err().as_deref(),
+            Some("unsupported")
+        );
+        assert!(!agent.join("mcp.json.lock").exists());
+    }
+    #[test]
+    fn project_dotenv_metadata_blocks_only_project_write_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let project = fixture_project(temp.path());
+        let mut ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: String::new(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        assert!(ensure_write_contract(&ctx, "project").is_ok());
+        fs::write(
+            project.join(".env.production.local"),
+            "SYNTHETIC_KEY=do-not-read",
+        )
+        .unwrap();
+        assert!(ensure_write_contract(&ctx, "project").is_ok());
+        fs::write(
+            project.join(".env.production.local"),
+            "export PI_NATIVES_DIR = synthetic",
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_write_contract(&ctx, "project").err().as_deref(),
+            Some("unsupported")
+        );
+        assert!(ensure_write_contract(&ctx, "user").is_ok());
+        fs::remove_file(project.join(".env.production.local")).unwrap();
+        ctx.env.insert("NODE_ENV".into(), "custom".into());
+        fs::write(
+            project.join(".env.custom.local"),
+            "PI_CODING_AGENT_DIR: synthetic",
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_write_contract(&ctx, "project").err().as_deref(),
+            Some("unsupported")
+        );
+        assert!(ensure_write_contract(&ctx, "user").is_ok());
+        fs::remove_file(project.join(".env.custom.local")).unwrap();
+        fs::write(project.join(".env"), vec![b'x'; 256 * 1024 + 1]).unwrap();
+        assert_eq!(
+            ensure_write_contract(&ctx, "project").err().as_deref(),
+            Some("unsupported")
+        );
+        fs::remove_file(project.join(".env")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(project.join("not-present"), project.join(".env")).unwrap();
+            assert_eq!(
+                ensure_write_contract(&ctx, "project").err().as_deref(),
+                Some("unsupported")
+            );
+        }
+        assert!(ensure_write_contract(&ctx, "user").is_ok());
+        assert!(!project.join(".omp/mcp.json.lock").exists());
+    }
     #[test]
     fn project_leases_cover_global_lists_and_every_precedence_candidate() {
         let temp = tempfile::tempdir().unwrap();

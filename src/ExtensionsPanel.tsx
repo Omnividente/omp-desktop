@@ -1,10 +1,15 @@
 import { confirm } from "@tauri-apps/plugin-dialog"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import type { Lang } from "./i18n"
 import { extensionLabel } from "./extensionLabels"
 import {
   extensionRequest,
+  extensionInstallBlock,
+  extensionCapabilityStamp,
+  type ExtensionCapabilityNotice,
   type ExtensionItem,
+  type ExtensionCapability,
   type ExtensionRequest,
   type ExtensionResult,
 } from "./extensions"
@@ -16,6 +21,7 @@ const warningKey = (warning: Warnings[number]) =>
   `${warning.scope}:${warning.kind}:${warning.status}`
 const uniqueWarnings = (warnings: Warnings) =>
   Array.from(new Map(warnings.map((w) => [warningKey(w), w])).values())
+const noInstallEvidence: ExtensionCapability[] = []
 
 // Reveal the result and its initiating control together, when possible,
 // within the existing Settings scroller only. Never scroll the app/window.
@@ -105,10 +111,12 @@ function Editor({
   language,
   project,
   initial,
+  capabilities,
   onSave,
   onCancel,
 }: Props & {
   initial: ExtensionRequest
+  capabilities?: ExtensionResult["capabilities"]
   onSave: (request: ExtensionRequest) => void
   onCancel: () => void
 }) {
@@ -125,6 +133,7 @@ function Editor({
   } = draft
   const edit = op !== "install"
   const sourcePaused = !edit && isPausedSource(source)
+  const installBlock = !edit ? extensionInstallBlock(capabilities, { kind, scope, source }) : null
   const config = op === "configure" || source === "manual"
   const pkg = source === "npm" || source === "pypi"
   const needsName = kind !== "skill" || source === "registry"
@@ -208,6 +217,11 @@ function Editor({
         </div>
       )}
       {sourcePaused && <p className="ext-muted">{t("sourcePaused")}</p>}
+      {installBlock &&
+        !sourcePaused &&
+        !(installBlock === "npmPluginRoot" && kind === "plugin" && source === "plugin") && (
+          <p className="ext-muted">{t(installBlock)}</p>
+        )}
       {!edit && kind === "plugin" && source === "plugin" && (
         <p className="ext-muted">{t("npmPluginRoot")}</p>
       )}
@@ -273,7 +287,11 @@ function Editor({
           type="button"
           className="button primary"
           disabled={
-            sourcePaused || invalid || (needsName && !name.trim()) || (needsValue && !value.trim())
+            sourcePaused ||
+            !!installBlock ||
+            invalid ||
+            (needsName && !name.trim()) ||
+            (needsValue && !value.trim())
           }
           onClick={() =>
             onSave({ ...draft, name: name.trim(), value: value.trim(), version: version.trim() })
@@ -323,7 +341,78 @@ function Manager({ language, project }: Props) {
   const [feedbackTarget, setFeedbackTarget] = useState<{ key: string; language: Lang }>()
   const [actionWarnings, setActionWarnings] = useState<Warnings>([])
   const [inventoryStale, setInventoryStale] = useState(false)
+  const [installAuthority, setInstallAuthority] = useState<{
+    language: Lang
+    capabilities: ExtensionResult["capabilities"]
+  } | null>(null)
+  const currentInstallAuthority = useRef<typeof installAuthority>(null)
+  const installListRun = useRef(0)
+  const listPending = useRef<number | null>(null)
+  const currentCapability = useRef<ExtensionCapabilityNotice | null>(null)
+  const attemptedCapability = useRef<ExtensionCapabilityNotice | null>(null)
+  const pendingCapabilities = useRef(new Map<string, number>())
+  const capabilityRefresh = useRef<Promise<void> | null>(null)
+  const foreground = useRef(0)
+  const [capabilitySignal, setCapabilitySignal] = useState(0)
+  // Undefined capabilities from a successful legacy list are not the same
+  // as no current list evidence. Keep installed rows usable independently.
+  const installCapabilities =
+    installAuthority?.language === language ? installAuthority.capabilities : noInstallEvidence
   const alive = useRef(false)
+  const reserveList = useCallback(() => {
+    const ticket = ++installListRun.current
+    listPending.current = ticket
+    currentCapability.current = null
+    currentInstallAuthority.current = null
+    return ticket
+  }, [])
+  const acceptList = useCallback((ticket: number, list: ExtensionResult, lang: Lang) => {
+    if (!alive.current || installListRun.current !== ticket) return
+    const stamp = extensionCapabilityStamp(list.capabilityAuthority, list.capabilityGeneration)
+    currentCapability.current = stamp
+    for (const [authority, generation] of pendingCapabilities.current) {
+      if (!stamp || authority !== stamp.authority || generation <= stamp.generation)
+        pendingCapabilities.current.delete(authority)
+    }
+    setData(list)
+    // An early completion newer than this list's settled snapshot already
+    // invalidated its install admission; never publish that stale allow.
+    const newer =
+      stamp && (pendingCapabilities.current.get(stamp.authority) ?? 0) > stamp.generation
+    const authority = newer ? null : { language: lang, capabilities: list.capabilities }
+    currentInstallAuthority.current = authority
+    setInstallAuthority(authority)
+    setInventoryStale(false)
+  }, [])
+  const finishList = useCallback((ticket: number) => {
+    if (listPending.current === ticket) listPending.current = null
+    if (alive.current && pendingCapabilities.current.size) setCapabilitySignal((n) => n + 1)
+  }, [])
+  const noticeCapability = useCallback((payload: ExtensionCapabilityNotice) => {
+    const notice = extensionCapabilityStamp(payload?.authority, payload?.generation)
+    if (!notice || notice.generation === 0) return
+    const current = currentCapability.current
+    if (!current && listPending.current === null) return
+    if (current && notice.authority !== current.authority) return
+    if (current?.authority === notice.authority && notice.generation <= current.generation) return
+    const attempted = attemptedCapability.current
+    if (attempted?.authority === notice.authority && notice.generation <= attempted.generation)
+      return
+    const pending = pendingCapabilities.current
+    if ((pending.get(notice.authority) ?? 0) >= notice.generation) return
+    // Events can precede the first list response. Keep only a small bounded
+    // set of early authorities and match them against that actual response.
+    if (!pending.has(notice.authority) && pending.size >= 8) {
+      const oldest = pending.keys().next().value
+      if (oldest !== undefined) pending.delete(oldest)
+    }
+    pending.set(notice.authority, notice.generation)
+    if (current?.authority === notice.authority) {
+      currentInstallAuthority.current = null
+      setInstallAuthority(null)
+    }
+    setCapabilitySignal((n) => n + 1)
+  }, [])
   const feedback = useRef<HTMLDivElement>(null)
   const inlineFeedback = useRef<HTMLDivElement>(null)
   const feedbackRun = useRef(0)
@@ -373,28 +462,91 @@ function Manager({ language, project }: Props) {
 
   useEffect(() => {
     let ignore = false
+    let subscription: Promise<UnlistenFn> | undefined
     alive.current = true
-    // Avoid starting two competing native requests during StrictMode's setup cycle.
+    const listRun = reserveList()
+    // Subscribe before the first list: an automatic proof may complete before
+    // its initial pending response arrives. Older adapters may not emit events.
     void Promise.resolve().then(async () => {
       if (ignore) return
       try {
+        subscription = listen<ExtensionCapabilityNotice>("extensions:capability", ({ payload }) => {
+          if (!ignore) noticeCapability(payload)
+        })
+        await subscription
+      } catch {
+        // The list remains usable without the optional notification.
+      }
+      // A language re-render can supersede an automatic refresh already in
+      // flight. Let that read finish before issuing the current list.
+      const pendingRefresh = capabilityRefresh.current
+      if (pendingRefresh) await pendingRefresh
+      if (ignore || installListRun.current !== listRun) return
+      setInstallAuthority(null)
+      try {
         const list = await extensionRequest({ op: "list", project })
-        if (!ignore) {
-          setData(list)
-          setInventoryStale(false)
-        }
+        if (!ignore) acceptList(listRun, list, language)
       } catch (error) {
-        if (!ignore)
+        if (!ignore && installListRun.current === listRun)
           setErrors([extensionLabel(language, error instanceof Error ? error.message : "failed")])
       } finally {
-        if (!ignore) setBusy("")
+        if (!ignore) {
+          finishList(listRun)
+          if (installListRun.current === listRun) setBusy("")
+        }
       }
     })
     return () => {
       ignore = true
       alive.current = false
+      void subscription?.then((unlisten) => unlisten()).catch(() => undefined)
     }
-  }, [project, language])
+  }, [project, language, reserveList, acceptList, finishList, noticeCapability])
+
+  useEffect(() => {
+    if (
+      !alive.current ||
+      busy ||
+      foreground.current ||
+      listPending.current !== null ||
+      capabilityRefresh.current
+    )
+      return
+    const current = currentCapability.current
+    if (!current) return
+    const generation = pendingCapabilities.current.get(current.authority)
+    if (generation === undefined || generation <= current.generation) return
+    pendingCapabilities.current.delete(current.authority)
+    attemptedCapability.current = { authority: current.authority, generation }
+    const listRun = reserveList()
+    // A silent list only: never run the action feedback/focus path, reset the
+    // editor, replay a mutation or treat the event as permission.
+    const refresh = Promise.resolve()
+      .then(async () => {
+        if (!alive.current || installListRun.current !== listRun) return
+        setInstallAuthority(null)
+        try {
+          const fresh = await extensionRequest({ op: "list", project })
+          acceptList(listRun, fresh, language)
+        } catch {
+          // No current install authority; existing independent rows remain.
+        }
+      })
+      .finally(() => {
+        if (capabilityRefresh.current === refresh) capabilityRefresh.current = null
+        finishList(listRun)
+      })
+    capabilityRefresh.current = refresh
+  }, [
+    busy,
+    capabilitySignal,
+    installAuthority,
+    project,
+    language,
+    reserveList,
+    acceptList,
+    finishList,
+  ])
 
   function clear() {
     setFeedbackTarget(undefined)
@@ -414,6 +566,8 @@ function Manager({ language, project }: Props) {
     if (next === "history") void load({ op: "history" })
   }
   async function run(task: () => Promise<void>, row?: string) {
+    ++foreground.current
+    const pendingRefresh = capabilityRefresh.current
     const focus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const runId = ++feedbackRun.current
     const scroller = row ? feedback.current?.closest<HTMLElement>(".settings-scroll") : null
@@ -442,11 +596,14 @@ function Manager({ language, project }: Props) {
     setErrors([])
     setStatus("")
     try {
-      await task()
+      if (pendingRefresh) await pendingRefresh
+      if (alive.current) await task()
     } catch (error) {
       setErrors((old) => [...old, errorText(error)])
     } finally {
+      --foreground.current
       setBusy("")
+      if (alive.current && pendingCapabilities.current.size) setCapabilitySignal((n) => n + 1)
       requestAnimationFrame(() => {
         for (const event of interactions)
           scroller?.removeEventListener(event, markInteraction, true)
@@ -473,15 +630,18 @@ function Manager({ language, project }: Props) {
   }
   async function load(request: ExtensionRequest) {
     setExpanded(undefined)
-    await run(async () => {
-      const result = await extensionRequest({ ...request, project })
-      if (request.op === "catalog") setResults(result.items)
-      else if (request.op === "history") setEvents(result.history)
-      else {
-        setData(result)
-        setInventoryStale(false)
-      }
-    })
+    const listRun = request.op === "list" ? reserveList() : null
+    if (listRun !== null) setInstallAuthority(null)
+    try {
+      await run(async () => {
+        const result = await extensionRequest({ ...request, project })
+        if (request.op === "catalog") setResults(result.items)
+        else if (request.op === "history") setEvents(result.history)
+        else if (listRun !== null) acceptList(listRun, result, language)
+      })
+    } finally {
+      if (listRun !== null) finishList(listRun)
+    }
   }
   function find() {
     if (needsQuery || busy) return
@@ -507,11 +667,17 @@ function Manager({ language, project }: Props) {
       else setExpanded({ ...item, detail: items[0].detail, tools: items[0].tools })
     }, keyOf(item))
   }
+  function installBlocked(requests: ExtensionRequest[]) {
+    const current = currentInstallAuthority.current
+    const capabilities = current?.language === language ? current.capabilities : noInstallEvidence
+    return requests.some((request) => extensionInstallBlock(capabilities, request))
+  }
   function execute(requests: ExtensionRequest[], row?: string) {
     if (!requests.length) return
     const { op, policy } = requests[0]
     const mutating = op !== "check" && op !== "probe"
     if (mutating && inventoryStale) return
+    if (op === "install" && installBlocked(requests)) return
     if (
       requests.some(
         (request) => ["install", "update"].includes(op) && isPausedSource(request.source),
@@ -519,6 +685,12 @@ function Manager({ language, project }: Props) {
     )
       return
     void run(async () => {
+      // A user action may have waited for a silent list. Do not confirm an
+      // install against the authority invalidated by that completion event.
+      if (op === "install" && installBlocked(requests)) return
+      const runtimeInstall =
+        op === "install" && requests.some((r) => r.kind === "mcp" || r.kind === "plugin")
+      const confirmedAuthority = runtimeInstall ? currentInstallAuthority.current : null
       if (op !== "check") {
         const warning =
           op === "probe"
@@ -578,7 +750,13 @@ function Manager({ language, project }: Props) {
             cancelLabel: t("cancel"),
           },
         )
-        if (!accepted || !alive.current) return
+        if (
+          !accepted ||
+          !alive.current ||
+          (op === "install" && installBlocked(requests)) ||
+          (runtimeInstall && currentInstallAuthority.current !== confirmedAuthority)
+        )
+          return
       }
       let count = 0
       let attempted = 0
@@ -629,16 +807,19 @@ function Manager({ language, project }: Props) {
         if (op === "install") go("installed")
         setEditor(undefined)
         setExpanded(undefined)
+        const listRun = reserveList()
+        setInstallAuthority(null)
         try {
           const fresh = await extensionRequest({ op: "list", project })
           if (!alive.current) return
-          setData(fresh)
-          setInventoryStale(false)
+          acceptList(listRun, fresh, language)
         } catch {
           if (!alive.current) return
           setInventoryStale(true)
           setData(undefined)
           setEditor(undefined)
+        } finally {
+          finishList(listRun)
         }
       }
       setOperationWarnings((previous) =>
@@ -895,6 +1076,7 @@ function Manager({ language, project }: Props) {
             language={language}
             project={project}
             initial={editor}
+            capabilities={installCapabilities}
             onSave={(request) => execute([request])}
             onCancel={() => {
               clear()
@@ -929,6 +1111,13 @@ function Manager({ language, project }: Props) {
                       (i) =>
                         i.name === item.name && i.kind === item.kind && i.scope === destination,
                     )
+                  const installBlock = catalog
+                    ? extensionInstallBlock(installCapabilities, {
+                        kind: item.kind,
+                        scope: destination,
+                        source: item.source,
+                      })
+                    : null
                   const policies = [
                     "manual",
                     "notify",
@@ -995,6 +1184,11 @@ function Manager({ language, project }: Props) {
                             !["update", "remove", "rollback"].some((op) =>
                               item.actions.includes(op),
                             ) && <p className="ext-muted">{t("skillWritesPaused")}</p>}
+                          {installBlock &&
+                            !isPausedSource(item.source) &&
+                            installBlock !== item.issue && (
+                              <p className="ext-muted">{t(installBlock)}</p>
+                            )}
                           {item.modified && item.issue !== "modified" && (
                             <p className="ext-error">{t("modified")}</p>
                           )}
@@ -1045,7 +1239,7 @@ function Manager({ language, project }: Props) {
                               disabled={
                                 inventoryStale ||
                                 isPausedSource(item.source) ||
-                                (installed && item.kind !== "mcp")
+                                (item.kind !== "mcp" && (!!installBlock || installed))
                               }
                               className="button secondary"
                               onClick={() => act(item, "install")}

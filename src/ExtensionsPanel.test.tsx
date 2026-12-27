@@ -4,11 +4,21 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { confirm } from "@tauri-apps/plugin-dialog"
-import { extensionRequest, type ExtensionItem, type ExtensionResult } from "./extensions"
+import { listen, type EventCallback } from "@tauri-apps/api/event"
+import {
+  extensionRequest,
+  type ExtensionCapabilityNotice,
+  type ExtensionItem,
+  type ExtensionResult,
+} from "./extensions"
 import { ExtensionsPanel } from "./ExtensionsPanel"
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn() }))
-vi.mock("./extensions", () => ({ extensionRequest: vi.fn() }))
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }))
+vi.mock("./extensions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./extensions")>()),
+  extensionRequest: vi.fn(),
+}))
 
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -34,11 +44,26 @@ const server: ExtensionItem = {
   actions: ["check", "update", "probe", "configure", "detail"],
 }
 const project = "/work/example"
+const authorityA = "a".repeat(64)
+const authorityB = "b".repeat(64)
+let capabilityListeners: {
+  callback: EventCallback<ExtensionCapabilityNotice>
+  unlisten: ReturnType<typeof vi.fn>
+}[]
 let host: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
   vi.resetAllMocks()
+  capabilityListeners = []
+  vi.mocked(listen).mockImplementation(async (_event, callback) => {
+    const unlisten = vi.fn()
+    capabilityListeners.push({
+      callback: callback as EventCallback<ExtensionCapabilityNotice>,
+      unlisten,
+    })
+    return unlisten
+  })
   host = document.createElement("div")
   document.body.append(host)
   root = createRoot(host)
@@ -48,8 +73,13 @@ afterEach(() => {
   host.remove()
 })
 
-async function show(items: ExtensionItem[], warnings?: ExtensionResult["warnings"]) {
-  request.mockResolvedValue({ items, checkedAt: 0, history: [], warnings })
+async function show(
+  items: ExtensionItem[],
+  warnings?: ExtensionResult["warnings"],
+  capabilities?: ExtensionResult["capabilities"],
+  stamp?: Pick<ExtensionResult, "capabilityAuthority" | "capabilityGeneration">,
+) {
+  request.mockResolvedValue({ items, checkedAt: 0, history: [], warnings, capabilities, ...stamp })
   await act(async () =>
     root.render(
       <form>
@@ -77,6 +107,47 @@ async function change(
     )
   })
 }
+
+async function capabilityNotice(
+  authority: string,
+  generation: number,
+  listener = capabilityListeners.at(-1)!,
+) {
+  await act(async () =>
+    listener.callback({
+      event: "extensions:capability",
+      id: 1,
+      payload: { authority, generation },
+    }),
+  )
+}
+const manualCapability = { kind: "mcp", scope: "user", source: "manual", op: "install" }
+function capabilityList(
+  authority: string,
+  generation: number,
+  allowed: boolean,
+  reason?: string,
+  items: ExtensionItem[] = [],
+): ExtensionResult {
+  return {
+    items,
+    history: [],
+    checkedAt: generation,
+    capabilityAuthority: authority,
+    capabilityGeneration: generation,
+    capabilities: [{ ...manualCapability, allowed, reason }],
+  }
+}
+async function openManualMcp() {
+  await click("Install manually")
+  const editor = host.querySelector(".ext-editor")!
+  await change(editor.querySelector("select")!, "mcp")
+  await change(editor.querySelector("input")!, "fixture")
+  await change(editor.querySelector("textarea")!, '{"type":"http","url":"https://example.org/mcp"}')
+  return editor
+}
+const installButton = (editor: Element) =>
+  Array.from(editor.querySelectorAll("button")).find((b) => b.textContent === "Install")!
 
 describe("ExtensionsPanel", () => {
   it("keeps equally named project and user installations separate, even after a check", async () => {
@@ -199,6 +270,591 @@ describe("ExtensionsPanel", () => {
         project,
       }),
     )
+  })
+
+  it("blocks only the selected install source and scope without hiding independent row actions", async () => {
+    const capabilities = [
+      { kind: "mcp", scope: "user", source: "manual", op: "install", allowed: true },
+      {
+        kind: "mcp",
+        scope: "project",
+        source: "manual",
+        op: "install",
+        allowed: false,
+        reason: "lockContract",
+      },
+      {
+        kind: "mcp",
+        scope: "user",
+        source: "npm",
+        op: "install",
+        allowed: false,
+        reason: "unsafe",
+      },
+      { kind: "mcp", scope: "project", source: "npm", op: "install", allowed: true },
+    ]
+    await show([server], undefined, capabilities)
+    await click("Actions")
+    const row = host.querySelector("article")!
+    expect(row.querySelector('[data-action="detail"]')).not.toBeNull()
+    expect(row.querySelector('[data-action="check"]')).not.toBeNull()
+    expect(row.querySelector('[data-action="configure"]')).not.toBeNull()
+    // A check records only its own latest version; it is not permission to
+    // change a different source or scope from the current inventory.
+    request.mockResolvedValueOnce({
+      items: [{ ...server, latest: "1.5.0" }],
+      checkedAt: 1,
+      history: [],
+      capabilities: [
+        { kind: "mcp", scope: "project", source: "manual", op: "install", allowed: true },
+      ],
+    })
+    await click("Check for updates", row)
+    expect(row.textContent).toContain("1.5.0")
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "check", scope: "user", source: "npm", revision: "first" }),
+    )
+    await click("Install manually")
+    const editor = () => host.querySelector(".ext-editor")!
+    const selects = () => editor().querySelectorAll<HTMLSelectElement>("select")
+    const install = () =>
+      Array.from(editor().querySelectorAll("button")).find((b) => b.textContent === "Install")!
+    await change(selects()[0], "mcp")
+    await change(editor().querySelector("input")!, "fixture")
+    await change(
+      editor().querySelector("textarea")!,
+      '{"type":"http","url":"https://example.org/mcp"}',
+    )
+    expect(install().disabled).toBe(false)
+    await change(selects()[2], "project")
+    expect(install().disabled).toBe(true)
+    expect(editor().textContent).toContain("configuration-write lock has not been established")
+    await click("Install", editor())
+    expect(confirm).not.toHaveBeenCalled()
+    expect(request.mock.calls.some(([r]) => r.op === "install")).toBe(false)
+
+    await change(selects()[1], "npm")
+    const fields = editor().querySelectorAll<HTMLInputElement>("input")
+    await change(fields[0], "fixture")
+    await change(fields[1], "fixture-package")
+    expect(install().disabled).toBe(false)
+    await change(selects()[2], "user")
+    expect(install().disabled).toBe(true)
+    expect(editor().textContent).toContain("Action blocked")
+    await change(selects()[2], "project")
+    expect(install().disabled).toBe(false)
+    vi.mocked(confirm).mockResolvedValue(true)
+    await click("Install", editor())
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "install",
+        kind: "mcp",
+        source: "npm",
+        scope: "project",
+        value: "fixture-package",
+      }),
+    )
+    expect(request.mock.calls.filter(([r]) => r.op === "install")).toHaveLength(1)
+  })
+
+  it("keeps a denied MCP catalog template reviewable and installs only in an admitted scope", async () => {
+    await show([], undefined, [
+      { kind: "mcp", scope: "user", source: "manual", op: "install", allowed: true },
+      {
+        kind: "mcp",
+        scope: "project",
+        source: "manual",
+        op: "install",
+        allowed: false,
+        reason: "untrustedProject",
+      },
+    ])
+    await click("Catalog")
+    const [source, scope] = host.querySelectorAll("select")
+    await change(source, "mcp-registry")
+    await change(scope, "project")
+    const detail = '{"command":"uvx","args":["search==1.0.0"]}'
+    request.mockResolvedValueOnce({
+      items: [{ ...server, scope: "", source: "mcp-registry", actions: ["install"], detail }],
+      history: [],
+      checkedAt: 0,
+    })
+    await click("Search catalog")
+    expect(host.querySelector("article")?.textContent).toContain("Project trust is withdrawn")
+    await click("Configure")
+    const editor = host.querySelector(".ext-editor")!
+    const install = () =>
+      Array.from(editor.querySelectorAll("button")).find((b) => b.textContent === "Install")!
+    expect(editor.querySelector("textarea")?.value).toBe(detail)
+    expect(editor.textContent).toContain("Project trust is withdrawn")
+    expect(install().disabled).toBe(true)
+    await click("Install", editor)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(request.mock.calls.some(([r]) => r.op === "install")).toBe(false)
+    await change(editor.querySelectorAll<HTMLSelectElement>("select")[2], "user")
+    expect(install().disabled).toBe(false)
+    vi.mocked(confirm).mockResolvedValue(true)
+    await click("Install", editor)
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "install",
+        kind: "mcp",
+        source: "manual",
+        scope: "user",
+        value: detail,
+      }),
+    )
+  })
+
+  it("distinguishes a failed initial inventory from a successful legacy list", async () => {
+    request.mockRejectedValueOnce(new Error("network"))
+    await show([])
+    expect(host.textContent).toContain("Cannot reach the source")
+    await click("Install manually")
+    const editor = () => host.querySelector(".ext-editor")!
+    const selects = () => editor().querySelectorAll<HTMLSelectElement>("select")
+    const install = () =>
+      Array.from(editor().querySelectorAll("button")).find((b) => b.textContent === "Install")!
+    // Independent local skills do not need a runtime write admission map.
+    await change(selects()[1], "local")
+    await change(editor().querySelector("input")!, "/fixture/skill")
+    expect(install().disabled).toBe(false)
+    await change(selects()[0], "mcp")
+    await change(editor().querySelector("input")!, "fixture")
+    await change(
+      editor().querySelector("textarea")!,
+      '{"type":"http","url":"https://example.org/mcp"}',
+    )
+    expect(install().disabled).toBe(true)
+    expect(editor().textContent).toContain(
+      "This action has not been confirmed for the selected source and scope",
+    )
+    await click("Install", editor())
+    expect(confirm).not.toHaveBeenCalled()
+    expect(request.mock.calls.some(([r]) => r.op === "install")).toBe(false)
+    await click("Cancel")
+    // A real successful list from a legacy adapter may omit capabilities.
+    await click("Refresh list")
+    await click("Install manually")
+    await change(selects()[0], "mcp")
+    await change(editor().querySelector("input")!, "fixture")
+    await change(
+      editor().querySelector("textarea")!,
+      '{"type":"http","url":"https://example.org/mcp"}',
+    )
+    expect(install().disabled).toBe(false)
+  })
+
+  it("invalidates only install authority after failed refresh until a successful current list", async () => {
+    const capability = {
+      kind: "mcp",
+      scope: "user",
+      source: "manual",
+      op: "install",
+      allowed: true,
+    }
+    await show([server], undefined, [capability])
+    const open = async () => {
+      await click("Install manually")
+      const editor = host.querySelector(".ext-editor")!
+      await change(editor.querySelector("select")!, "mcp")
+      await change(editor.querySelector("input")!, "fixture")
+      await change(
+        editor.querySelector("textarea")!,
+        '{"type":"http","url":"https://example.org/mcp"}',
+      )
+      return editor
+    }
+    const install = (editor: Element) =>
+      Array.from(editor.querySelectorAll("button")).find((b) => b.textContent === "Install")!
+    expect(install(await open()).disabled).toBe(false)
+    await click("Cancel")
+    request.mockRejectedValueOnce(new Error("network"))
+    await click("Refresh list")
+    const row = host.querySelector("article")!
+    expect(row.textContent).toContain("search")
+    await click("Actions", row)
+    expect(row.querySelector('[data-action="detail"]')).not.toBeNull()
+    request.mockResolvedValueOnce({
+      items: [{ ...server, latest: "1.5.0" }],
+      checkedAt: 1,
+      history: [],
+      capabilities: [capability],
+    })
+    await click("Check for updates", row)
+    expect(row.textContent).toContain("1.5.0")
+    const denied = await open()
+    expect(install(denied).disabled).toBe(true)
+    expect(denied.textContent).toContain(
+      "This action has not been confirmed for the selected source and scope",
+    )
+    await click("Install", denied)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(request.mock.calls.some(([r]) => r.op === "install")).toBe(false)
+    await click("Cancel")
+    await click("Refresh list")
+    expect(install(await open()).disabled).toBe(false)
+  })
+
+  it("does not restore an older allowed install capability after a newer denied list", async () => {
+    const allowed = { kind: "mcp", scope: "user", source: "manual", op: "install", allowed: true }
+    await show([], undefined, [allowed])
+    let finish!: (value: ExtensionResult) => void
+    request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    await act(async () =>
+      root.render(
+        <form>
+          <ExtensionsPanel language="ru" project={project} />
+        </form>,
+      ),
+    )
+    request.mockResolvedValueOnce({
+      items: [],
+      checkedAt: 2,
+      history: [],
+      capabilities: [{ ...allowed, allowed: false, reason: "lockContract" }],
+    })
+    await click("Обновить список")
+    await act(async () => finish({ items: [], checkedAt: 1, history: [], capabilities: [allowed] }))
+    await click("Установить вручную")
+    const editor = host.querySelector(".ext-editor")!
+    await change(editor.querySelector("select")!, "mcp")
+    await change(editor.querySelector("input")!, "fixture")
+    await change(
+      editor.querySelector("textarea")!,
+      '{"type":"http","url":"https://example.org/mcp"}',
+    )
+    const install = Array.from(editor.querySelectorAll("button")).find(
+      (b) => b.textContent === "Установить",
+    )!
+    expect(install.disabled).toBe(true)
+    expect(editor.textContent).toContain(
+      "совместимость блокировки записи настроек OMP не подтверждена",
+    )
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it("uses refreshed install capabilities without asking for an OMP version or restarting", async () => {
+    const plugin = { kind: "plugin", scope: "user", source: "plugin", op: "install" }
+    await show([], undefined, [{ ...plugin, allowed: false, reason: "pluginContract" }])
+    const open = async () => {
+      await click("Install manually")
+      await change(host.querySelector(".ext-editor select")!, "plugin")
+      const editor = host.querySelector(".ext-editor")!
+      await change(editor.querySelector("input")!, "fixture-plugin")
+      return editor
+    }
+    let editor = await open()
+    const install = () =>
+      Array.from(editor.querySelectorAll("button")).find((b) => b.textContent === "Install")!
+    expect(install().disabled).toBe(true)
+    expect(editor.textContent).toContain(
+      "safe operation of OMP package management has not been established",
+    )
+    await click("Cancel")
+    request.mockResolvedValueOnce({
+      items: [],
+      checkedAt: 0,
+      history: [],
+      capabilities: [{ ...plugin, allowed: true }],
+    })
+    await click("Refresh list")
+    editor = await open()
+    expect(install().disabled).toBe(false)
+    expect(editor.textContent).not.toContain(
+      "safe operation of OMP package management has not been established",
+    )
+    expect(request.mock.calls.some(([r]) => r.op === "install")).toBe(false)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it("coalesces an early proof event and refreshes a focused install draft without replay", async () => {
+    let finishInitial!: (result: ExtensionResult) => void
+    let finishRefresh!: (result: ExtensionResult) => void
+    request
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishInitial = resolve
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishRefresh = resolve
+        }),
+      )
+    await show([])
+    expect(listen).toHaveBeenCalledWith("extensions:capability", expect.any(Function))
+    expect(request).toHaveBeenCalledTimes(1)
+    await capabilityNotice(authorityA, 1)
+    await capabilityNotice(authorityA, 1)
+    await capabilityNotice(authorityB, 9)
+    expect(request).toHaveBeenCalledTimes(1)
+    await act(async () => finishInitial(capabilityList(authorityA, 0, false, "contractPending")))
+    expect(request.mock.calls.map(([r]) => r)).toEqual([
+      { op: "list", project },
+      { op: "list", project },
+    ])
+    const editor = await openManualMcp()
+    const field = editor.querySelector("textarea")!
+    await act(async () => {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    })
+    await act(async () => field.focus())
+    host.scrollTop = 42
+    const draft = field.value
+    expect(installButton(editor).disabled).toBe(true)
+    await act(async () => finishRefresh(capabilityList(authorityA, 1, true)))
+    expect(host.querySelector(".ext-editor")).toBe(editor)
+    expect(editor.querySelector("textarea")).toBe(field)
+    expect(field.value).toBe(draft)
+    expect(document.activeElement).toBe(field)
+    expect(host.scrollTop).toBe(42)
+    expect(installButton(editor).disabled).toBe(false)
+    await capabilityNotice(authorityA, 1)
+    await capabilityNotice(authorityB, 9)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it("rejects a stale enabled install click when the proof event invalidates its authority", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 0, true))
+    await show([])
+    const editor = await openManualMcp()
+    const old = installButton(editor)
+    expect(old.disabled).toBe(false)
+    let finish!: (result: ExtensionResult) => void
+    request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    // Deliver the notification and a previously enabled DOM activation in
+    // the same turn, before React publishes the new disabled state.
+    await act(async () => {
+      capabilityListeners.at(-1)!.callback({
+        event: "extensions:capability",
+        id: 1,
+        payload: { authority: authorityA, generation: 1 },
+      })
+      old.click()
+    })
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "list"])
+    expect(confirm).not.toHaveBeenCalled()
+    await act(async () => finish(capabilityList(authorityA, 1, false, "lockContract")))
+    expect(installButton(editor).disabled).toBe(true)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(request.mock.calls.some(([r]) => r.op === "install")).toBe(false)
+  })
+
+  it("does not execute or re-confirm an install if proof changes during its confirmation", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 0, true))
+    await show([])
+    const editor = await openManualMcp()
+    let answer!: (accepted: boolean) => void
+    vi.mocked(confirm).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await click("Install", editor)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(1)
+    request.mockResolvedValueOnce(capabilityList(authorityA, 1, false, "lockContract"))
+    await capabilityNotice(authorityA, 1)
+    expect(request).toHaveBeenCalledTimes(1)
+    await act(async () => answer(true))
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "list"])
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(host.querySelector(".ext-editor")).toBe(editor)
+    expect(installButton(editor).disabled).toBe(true)
+  })
+
+  it("never publishes an older allowed map when a newer completion is already queued", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 0, false, "contractPending"))
+    await show([])
+    const editor = await openManualMcp()
+    const button = installButton(editor)
+    expect(button.disabled).toBe(true)
+    let finishOld!: (result: ExtensionResult) => void
+    request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOld = resolve
+      }),
+    )
+    await act(async () =>
+      root.render(
+        <form>
+          <ExtensionsPanel language="ru" project={project} />
+        </form>,
+      ),
+    )
+    await capabilityNotice(authorityA, 2)
+    // Observe the actual existing editor button's DOM commit, including a
+    // transient enable before the passive silent-refresh effect runs.
+    const remove = vi.spyOn(button, "removeAttribute")
+    let finishNew!: (result: ExtensionResult) => void
+    request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishNew = resolve
+      }),
+    )
+    await act(async () => finishOld(capabilityList(authorityA, 1, true)))
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "list", "list"])
+    expect(remove).not.toHaveBeenCalledWith("disabled")
+    expect(button.disabled).toBe(true)
+    await act(async () => finishNew(capabilityList(authorityA, 2, false, "lockContract")))
+    expect(button.disabled).toBe(true)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it("does not use a renewed runtime authority to execute an older confirmation", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 1, true))
+    await show([])
+    const editor = await openManualMcp()
+    let answer!: (accepted: boolean) => void
+    vi.mocked(confirm).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await click("Install", editor)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    // A newer completion arrives while confirmation is outstanding. Two
+    // language re-renders settle even the same runtime's newer admission.
+    await capabilityNotice(authorityA, 2)
+    request.mockResolvedValueOnce(capabilityList(authorityA, 2, true))
+    await act(async () =>
+      root.render(
+        <form>
+          <ExtensionsPanel language="ru" project={project} />
+        </form>,
+      ),
+    )
+    request.mockResolvedValueOnce(capabilityList(authorityA, 2, true))
+    await act(async () =>
+      root.render(
+        <form>
+          <ExtensionsPanel language="en" project={project} />
+        </form>,
+      ),
+    )
+    expect(installButton(editor).disabled).toBe(false)
+    await act(async () => answer(true))
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "list", "list"])
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(host.querySelector(".ext-editor")).toBe(editor)
+  })
+
+  it("does not refresh an early completion already included in the initial response", async () => {
+    let finish!: (result: ExtensionResult) => void
+    request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    await show([])
+    await capabilityNotice(authorityA, 3)
+    await act(async () => finish(capabilityList(authorityA, 3, true)))
+    await capabilityNotice(authorityA, 2)
+    await capabilityNotice(authorityA, 3)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(installButton(await openManualMcp()).disabled).toBe(false)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it("does not let a delayed silent list overtake a newer explicit refresh", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 0, false, "contractPending"))
+    await show([])
+    let finishOld!: (result: ExtensionResult) => void
+    request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOld = resolve
+      }),
+    )
+    await capabilityNotice(authorityA, 1)
+    expect(request).toHaveBeenCalledTimes(2)
+    request.mockResolvedValueOnce(capabilityList(authorityA, 2, false, "lockContract"))
+    await click("Refresh list")
+    expect(request).toHaveBeenCalledTimes(2)
+    await act(async () => finishOld(capabilityList(authorityA, 1, true)))
+    expect(request).toHaveBeenCalledTimes(3)
+    const editor = await openManualMcp()
+    expect(installButton(editor).disabled).toBe(true)
+    expect(editor.textContent).toContain("configuration-write lock has not been established")
+    await capabilityNotice(authorityA, 1)
+    await capabilityNotice(authorityA, 2)
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it("defers a proof refresh during foreground work and preserves row feedback", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 0, false, "contractPending", [server]))
+    await show([server])
+    await click("Actions")
+    let finishCheck!: (result: ExtensionResult) => void
+    request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishCheck = resolve
+      }),
+    )
+    await click("Check for updates")
+    await capabilityNotice(authorityA, 1)
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "check"])
+    request.mockResolvedValueOnce(
+      capabilityList(authorityA, 1, false, "lockContract", [{ ...server, latest: "1.5.0" }]),
+    )
+    await act(async () =>
+      finishCheck({ items: [{ ...server, latest: "1.5.0" }], checkedAt: 1, history: [] }),
+    )
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "check", "list"])
+    expect(host.querySelector("article .ext-feedback-inline [role=status]")?.textContent).toContain(
+      "Completed: 1/1",
+    )
+    const editor = await openManualMcp()
+    expect(editor.textContent).toContain("configuration-write lock has not been established")
+    expect(installButton(editor).disabled).toBe(true)
+    await capabilityNotice(authorityA, 1)
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it("ignores another authority and disposed project listener, then refreshes only the current project", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 0, false, "contractPending"))
+    await show([])
+    const first = capabilityListeners[0]
+    await capabilityNotice(authorityB, 1)
+    await capabilityNotice("not-an-authority", 2)
+    expect(request).toHaveBeenCalledTimes(1)
+    const otherProject = "/work/other"
+    request.mockResolvedValueOnce(capabilityList(authorityB, 0, false, "contractPending"))
+    await act(async () =>
+      root.render(
+        <form>
+          <ExtensionsPanel language="en" project={otherProject} />
+        </form>,
+      ),
+    )
+    expect(first.unlisten).toHaveBeenCalledTimes(1)
+    await capabilityNotice(authorityA, 1, first)
+    await capabilityNotice(authorityA, 1)
+    expect(request.mock.calls.map(([r]) => r)).toEqual([
+      { op: "list", project },
+      { op: "list", project: otherProject },
+    ])
+    request.mockResolvedValueOnce(capabilityList(authorityB, 1, true))
+    await capabilityNotice(authorityB, 1)
+    expect(request).toHaveBeenLastCalledWith({ op: "list", project: otherProject })
+    expect(request).toHaveBeenCalledTimes(3)
+    const second = capabilityListeners.at(-1)!
+    await act(async () => root.unmount())
+    expect(second.unlisten).toHaveBeenCalledTimes(1)
+    await capabilityNotice(authorityB, 2, second)
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(confirm).not.toHaveBeenCalled()
   })
 
   it("keeps automatic updates opt-in and limited to supported installations", async () => {

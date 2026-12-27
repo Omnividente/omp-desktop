@@ -2,6 +2,8 @@
 #![allow(clippy::result_large_err)]
 
 mod content_links;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod contract_child;
 mod desktop_updater;
 mod diagnostics;
 mod dialogue_export;

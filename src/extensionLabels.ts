@@ -179,6 +179,16 @@ const labels = {
     "Read-only access and safe checks: compatibility with OMP's configuration-write lock has not been established.",
     "目前仅允许读取和安全检查：尚未确认与 OMP 配置写入锁的兼容性。",
   ],
+  pluginContract: [
+    "Управление плагинами недоступно: безопасная работа механизма пакетов OMP не подтверждена.",
+    "Plugin changes are unavailable: safe operation of OMP package management has not been established.",
+    "暂时无法更改插件：尚未确认 OMP 软件包管理机制能够安全工作。",
+  ],
+  contractPending: [
+    "Доступность этого действия для выбранного источника и области не подтверждена. Обновите список.",
+    "This action has not been confirmed for the selected source and scope. Refresh the list.",
+    "尚未确认所选来源和范围支持此操作。请刷新列表。",
+  ],
   shadowedRemoval: [
     "Удаление недоступно: за этой записью скрыт другой MCP-сервер с тем же именем, который может активироваться после удаления.",
     "Removal is unavailable: another MCP server with the same name is shadowed and could be activated by removal.",

@@ -1094,6 +1094,12 @@ fn resolve_omp_uncached(_app: &AppHandle, settings: &AppSettings) -> OmpResoluti
         return resolution;
     }
 
+    resolve_omp_candidates(omp_candidates(_app), probe_omp)
+}
+
+// Shared ordering; only the Extensions request can fall back to the real
+// config-path capability when the informational version probe is absent.
+fn omp_candidates(_app: &AppHandle) -> Vec<(String, OmpProbeSource)> {
     let mut candidates = Vec::new();
     if let Some(from_env) = env::var_os("OMP_EXECUTABLE") {
         candidates.push((
@@ -1141,7 +1147,75 @@ fn resolve_omp_uncached(_app: &AppHandle, settings: &AppSettings) -> OmpResoluti
     ));
     candidates.push(("omp".to_owned(), OmpProbeSource::SearchPath));
 
-    resolve_omp_candidates(candidates, probe_omp)
+    candidates
+}
+
+pub(crate) fn resolve_extension_runtime(
+    app: &AppHandle,
+    settings: &AppSettings,
+    env: &std::collections::HashMap<String, String>,
+    pin: impl Fn(&str) -> Result<String, String>,
+) -> Result<(String, String, PathBuf, bool), String> {
+    let runtime = resolve_omp(app, settings);
+    let known =
+        configured_path(settings.omp_executable.as_deref()).is_some() || runtime.version.is_some();
+    // A real config-path command is needed to locate the active profile,
+    // but no launch-cwd dotenv may silently select a different native root.
+    // Reuse one fresh private neutral directory across ordered candidates.
+    let neutral = tempfile::Builder::new()
+        .prefix("omp-extension-config-")
+        .tempdir()
+        .map_err(|_| "unavailable")?;
+    crate::secrets::set_private_directory_permissions(neutral.path()).map_err(|_| "unavailable")?;
+    let resolve = |candidate: &str| {
+        crate::omp_command::resolve_extension_omp_agent_directory(candidate, env, neutral.path())
+    };
+    match pin(&runtime.executable) {
+        Ok(pinned) => {
+            if let Ok(agent) = resolve(&pinned) {
+                return Ok((pinned, runtime.version.unwrap_or_default(), agent, true));
+            }
+        }
+        Err(_) if known => {
+            // Preserve the pre-existing independent read-only path for a
+            // configured/selected runtime if project/path safety cannot pin
+            // it (e.g. unavailable selected project). Never grant a new proof
+            // or write authority from this unpinned resolution.
+            if let Ok(agent) = resolve(&runtime.executable) {
+                return Ok((
+                    runtime.executable,
+                    runtime.version.unwrap_or_default(),
+                    agent,
+                    false,
+                ));
+            }
+        }
+        Err(_) => (),
+    }
+    if known {
+        return Err("unavailable".into());
+    }
+    // No version output is not a capability failure. Same established ordered
+    // candidates, but only a trusted absolute pin may be invoked here.
+    let mut seen = HashSet::new();
+    let identity = |s: &str| {
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s.to_owned()
+        }
+    };
+    seen.insert(identity(&runtime.executable));
+    for (candidate, _) in omp_candidates(app) {
+        if seen.insert(identity(&candidate)) {
+            if let Ok(pinned) = pin(&candidate) {
+                if let Ok(agent) = resolve(&pinned) {
+                    return Ok((pinned, String::new(), agent, true));
+                }
+            }
+        }
+    }
+    Err("unavailable".into())
 }
 
 fn resolve_omp_candidates<F>(

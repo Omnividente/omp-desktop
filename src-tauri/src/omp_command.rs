@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     fmt,
     io::{self, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
@@ -90,13 +90,41 @@ pub(crate) fn resolve_omp_agent_directory(
     executable: &str,
     env: &HashMap<String, String>,
 ) -> Result<PathBuf, String> {
-    let output = run_omp_command(executable, &["config", "path"], env, OmpOperation::Config)
-        .map_err(|error| {
-            format!(
-                "[{}] Не удалось определить активный каталог OMP",
-                error.code()
-            )
-        })?;
+    parse_omp_agent_directory_result(run_omp_command(
+        executable,
+        &["config", "path"],
+        env,
+        OmpOperation::Config,
+    ))
+}
+
+/// Extensions-only selection with a fresh private neutral cwd owned by the
+/// caller. Bun auto-loads launch-cwd dotenv before stock code, even when
+/// compiled. Never inherit Desktop's launch folder for this config-path
+/// witness; ordinary settings/session commands keep their existing cwd.
+pub(crate) fn resolve_extension_omp_agent_directory(
+    executable: &str,
+    env: &HashMap<String, String>,
+    neutral: &Path,
+) -> Result<PathBuf, String> {
+    parse_omp_agent_directory_result(run_omp_command_in(
+        executable,
+        &["config", "path"],
+        env,
+        OmpOperation::Config,
+        Some(neutral),
+    ))
+}
+
+fn parse_omp_agent_directory_result(
+    result: Result<OmpCommandOutput, OmpCommandError>,
+) -> Result<PathBuf, String> {
+    let output = result.map_err(|error| {
+        format!(
+            "[{}] Не удалось определить активный каталог OMP",
+            error.code()
+        )
+    })?;
     if !output.status.success() {
         return Err("Не удалось определить активный каталог OMP".to_owned());
     }
@@ -224,9 +252,22 @@ pub fn run_omp_command(
     env_map: &HashMap<String, String>,
     operation: OmpOperation,
 ) -> Result<OmpCommandOutput, OmpCommandError> {
+    run_omp_command_in(executable, args, env_map, operation, None)
+}
+
+fn run_omp_command_in(
+    executable: &str,
+    args: &[&str],
+    env_map: &HashMap<String, String>,
+    operation: OmpOperation,
+    neutral: Option<&Path>,
+) -> Result<OmpCommandOutput, OmpCommandError> {
     let mut command = Command::new(executable);
     command.args(args);
     apply_omp_environment(&mut command, env_map, operation);
+    if let Some(neutral) = neutral {
+        command.current_dir(neutral).stdin(Stdio::null());
+    }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     run_command(command, operation.label(), operation.limits())
@@ -558,6 +599,45 @@ mod tests {
                 name == OsStr::new(key) && value == Some(OsStr::new("stale-token"))
             }));
         }
+    }
+
+    #[test]
+    fn extension_config_command_uses_explicit_neutral_cwd() {
+        let neutral = tempfile::Builder::new()
+            .prefix("omp-extension-config-test-")
+            .tempdir()
+            .unwrap();
+        let launch = std::env::current_dir().unwrap();
+        assert_ne!(
+            neutral.path().canonicalize().unwrap(),
+            launch.canonicalize().unwrap()
+        );
+        #[cfg(windows)]
+        let result = run_omp_command_in(
+            "cmd.exe",
+            &["/D", "/C", "cd"],
+            &HashMap::new(),
+            OmpOperation::Config,
+            Some(neutral.path()),
+        );
+        #[cfg(not(windows))]
+        let result = run_omp_command_in(
+            "/bin/sh",
+            &["-c", "pwd"],
+            &HashMap::new(),
+            OmpOperation::Config,
+            Some(neutral.path()),
+        );
+        let result = result.unwrap();
+        assert!(result.status.success());
+        let observed = parse_omp_agent_directory(&result.stdout).unwrap();
+        assert_eq!(
+            observed.canonicalize().unwrap(),
+            neutral.path().canonicalize().unwrap()
+        );
+        // Not a process-global cwd change, so other Desktop/session launch
+        // paths and parallel tests retain their existing environment.
+        assert_eq!(std::env::current_dir().unwrap(), launch);
     }
 
     #[test]

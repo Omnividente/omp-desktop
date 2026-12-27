@@ -35,18 +35,105 @@ export interface ExtensionRequest {
   policy?: string
 }
 
+export interface ExtensionCapability {
+  kind: string
+  scope: string
+  source: string
+  op: string
+  allowed: boolean
+  reason?: string
+}
+
+export interface ExtensionCapabilityNotice {
+  authority: string
+  generation: number
+}
+
+// An event is only an invalidation hint, never permission to write.
+export function extensionCapabilityStamp(
+  authority: unknown,
+  generation: unknown,
+): ExtensionCapabilityNotice | null {
+  return typeof authority === "string" &&
+    /^[a-f0-9]{64}$/.test(authority) &&
+    typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    generation >= 0
+    ? { authority, generation }
+    : null
+}
+
 export interface ExtensionResult {
+  // Native admission evidence for operations without an installed row.
+  capabilities?: ExtensionCapability[]
+  capabilityAuthority?: string
+  capabilityGeneration?: number
   warnings?: { kind: string; scope: string; status: string }[]
   items: ExtensionItem[]
   history: { time: number; op: string; name: string; scope: string; status: string }[]
   checkedAt: number
 }
 
+const installBlockReasons = new Set([
+  "lockContract",
+  "pluginContract",
+  "untrustedProject",
+  "sourcePaused",
+  "npmPluginRoot",
+  "unsupported",
+  "unsafe",
+  "unavailable",
+  "missing",
+  "contractPending",
+])
+const nativeErrorCodes = new Set([
+  ...installBlockReasons,
+  "busy",
+  "conflict",
+  "failed",
+  "invalid",
+  "modified",
+  "network",
+  "permission",
+  "timeout",
+])
+
+// Capabilities apply only to the exact operation/source/scope. Installed
+// rows retain their independently admitted action lists. An older response
+// without the optional map keeps the existing native admission path.
+export function extensionInstallBlock(
+  capabilities: ExtensionResult["capabilities"],
+  { kind, scope, source }: Pick<ExtensionRequest, "kind" | "scope" | "source">,
+): string | null {
+  if (capabilities === undefined) return null
+  const runtimeBound = kind === "mcp" || kind === "plugin"
+  const normalized = kind === "mcp" && source === "mcp-registry" ? "manual" : source
+  const matches = Array.isArray(capabilities)
+    ? capabilities.filter(
+        (entry) =>
+          entry?.kind === kind &&
+          entry?.scope === scope &&
+          entry?.source === normalized &&
+          entry?.op === "install",
+      )
+    : []
+  if (matches.length === 0) return runtimeBound ? "contractPending" : null
+  if (matches.length !== 1) return "contractPending"
+  const capability = matches[0]
+  if (capability.allowed === true && (capability.reason === undefined || capability.reason === ""))
+    return null
+  return capability.allowed === false &&
+    typeof capability.reason === "string" &&
+    installBlockReasons.has(capability.reason)
+    ? capability.reason
+    : "contractPending"
+}
+
 export async function extensionRequest(request: ExtensionRequest): Promise<ExtensionResult> {
   try {
     return await invoke<ExtensionResult>("extension_request", { request })
   } catch (error) {
-    throw new Error(typeof error === "string" && /^[a-z_]+$/.test(error) ? error : "failed")
+    throw new Error(typeof error === "string" && nativeErrorCodes.has(error) ? error : "failed")
   }
 }
 
