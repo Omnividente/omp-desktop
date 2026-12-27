@@ -170,12 +170,12 @@ async function attachWindows(app, port, base, stop) {
     },
     text: text => send('Input.insertText', { text }),
     async key(chord) {
-      const key = chord === 'Control+Shift+F6' ? 'F6' : chord
-      const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
+      const key = chord === 'Control+Shift+F6' ? 'F6' : chord === 'Shift+Tab' ? 'Tab' : chord
+      const vk = { Enter: 13, Escape: 27, F6: 117, Tab: 9, End: 35 }[key]
       requireThat(vk, 'unsupported-key')
       for (const type of ['keyDown', 'keyUp']) {
         await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: vk,
-          nativeVirtualKeyCode: vk, modifiers: key === 'F6' ? 10 : 0,
+          nativeVirtualKeyCode: vk, modifiers: key === 'F6' ? 10 : chord === 'Shift+Tab' ? 8 : 0,
           text: type === 'keyDown' && key === 'Enter' ? '\r' : '' })
       }
     },
@@ -236,7 +236,7 @@ async function attachLinux(driver, port, base, exe, stop) {
       else await post(await element('document.activeElement') + '/value', { text })
     },
     key(key) {
-      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
+      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6', 'Shift+Tab': 'shift+Tab', End: 'End' }[key]
       requireThat(chord, 'unsupported-key')
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       x('key', chord)
