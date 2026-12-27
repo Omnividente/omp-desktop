@@ -192,6 +192,7 @@ export default function (pi) {
       effectiveLevel,
       configuredLevel: configured === "auto" || configured === effectiveLevel ? configured : null,
       supportedLevels,
+      clearPending: pendingClear !== null,
       canSet: writable && supportedLevels.length > 0,
       // Only this audited runtime forwards metadataResolved and publishes
       // synchronously. An unknown implementation must not get a stale write.
@@ -352,13 +353,11 @@ export default function (pi) {
   pi.on("input", async (event, c) => {
     if (!active(c) || event.source !== "interactive" || c.sessionManager !== ctx?.sessionManager) return
     const bare = /^clear$/i.test(event.text) && !event.images?.length && owner?.settings?.rawValue?.(bareCommands) === true
+    // In 19.8.14 only session_clear proves a dispatched reset finished.
+    // Neither another input nor compaction ending proves cancellation: the
+    // original command can still be waiting to enter resetSessionContext.
     if (!bare && !/^\/clear:?\s*$/.test(event.text)) {
-      // A consumed or refused command has no session_clear. A later main
-      // input may retire it only outside a pending write or native transition.
-      if (pendingClear && !committing && !clearBlocked(mainSession())) {
-        pendingClear = null
-        ++generation
-      }
+      if (pendingClear) pendingClear.confirm = null
       return
     }
     // OMP waits for compaction cancellation BEFORE entering a native reset.
@@ -373,10 +372,12 @@ export default function (pi) {
         pendingClear.confirm = null
         return
       }
-      return refuseClear(c, "A previous /clear is pending. Wait for it to finish. If cancelled, run /effort before retrying.")
+      return refuseClear(c, "A previous /clear is unconfirmed. Use /switch or /effort in the terminal. If cancelled, restart the OMP process to restore the controls.")
     }
     const epoch = ++generation
-    const gate = { confirm: bare && session.messages?.length ? event.text : null }
+    // The first streamed turn can precede the first message in the transcript.
+    const confirm = bare && (session.isStreaming || session.messages?.length)
+    const gate = { confirm: confirm ? event.text : null }
     pendingClear = gate
     if (!committing) return
     const id = c.sessionManager.getSessionId()

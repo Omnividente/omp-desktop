@@ -312,6 +312,7 @@ export interface SessionEffortState {
   supportedLevels: string[]
   canSet: boolean
   canSetModel: boolean
+  clearPending: boolean
 }
 
 export function getSessionEffortState(

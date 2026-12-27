@@ -524,8 +524,9 @@ export function SessionControls({
                       ? thinkingLevelLabel(lang, live.effectiveLevel)
                       : t(lang, "thinkingUnconfirmed"),
                   )
+  const clearHint = live?.clearPending ? t(lang, "liveClearPending") : ""
   const modelRejected = effort.view?.rejected === "model"
-  const modelHint = modelRejected
+  const modelStatus = modelRejected
     ? t(lang, "liveModelRejected")
     : writing
       ? t(lang, settingModel ? "liveModelSetting" : "liveEffortSetting")
@@ -537,7 +538,9 @@ export function SessionControls({
               effort.view?.status === "unavailable" ? "liveModelUnavailable" : "liveEffortLoading",
             )
           : ""
+  const modelHint = clearHint || modelStatus
   const liveDescription =
+    clearHint ||
     (effort.view?.rejected === "effort" ? t(lang, "liveEffortRejected") + " " : "") + liveHint
   const liveEffortDisabled =
     effortBusy || settingModel || !live?.canSet || !live.supportedLevels.length
@@ -708,7 +711,7 @@ export function SessionControls({
             >
               <select
                 key={effort.view?.state ? effortIdentity(effort.view.state) : "unbound"}
-                aria-describedby={liveHintId}
+                aria-describedby={clearHint ? modelHintId : liveHintId}
                 aria-label={t(lang, "sessionThinking")}
                 className="session-thinking-select"
                 {...nativeEvents("effort")}
@@ -743,7 +746,7 @@ export function SessionControls({
               </span>
             </div>
             <span
-              className={modelRejected ? "session-live-effort-hint" : "sr-only"}
+              className={modelRejected || clearHint ? "session-live-effort-hint" : "sr-only"}
               id={modelHintId}
               role="status"
             >
@@ -758,7 +761,7 @@ export function SessionControls({
               id={liveHintId}
               role="status"
             >
-              {liveDescription}
+              {!clearHint && liveDescription}
             </span>
           </>
         ) : (

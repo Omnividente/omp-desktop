@@ -139,6 +139,7 @@ describe("running-session catalog identity", () => {
       supportedLevels: ["low", "high"],
       canSet: true,
       canSetModel: true,
+      clearPending: false,
     }
     const draw = async (target = current) => {
       await act(async () => render(undefined, target))
@@ -655,6 +656,21 @@ describe("running-session catalog identity", () => {
         expect(props.onSwitch).not.toHaveBeenCalled()
       },
     )
+    it("explains an unconfirmed reset once and keeps both terminal commands discoverable", async () => {
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+        ...snap,
+        canSet: false,
+        canSetModel: false,
+        clearPending: true,
+      })
+      await draw()
+      expect(select().disabled).toBe(true)
+      expect(thinking().disabled).toBe(true)
+      expect(select().title).toContain("/switch")
+      expect(thinking().title).toContain("/effort")
+      expect(hint()).toContain("/clear")
+      expect(document.querySelectorAll(".session-live-effort-hint")).toHaveLength(1)
+    })
     it("keeps reading a busy session and respects independent model permission", async () => {
       vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({ ...snap, canSetModel: false })
       await draw()

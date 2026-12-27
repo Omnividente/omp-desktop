@@ -367,11 +367,11 @@ test('a second /clear cannot replace the first gate or run after its session_cle
   expect(session.level).toBe('medium')
 })
 
-test('opt-in bare clear confirmation reuses its gate once without admitting another reset', async () => {
+test.each([false, true])('bare clear allows one confirmation (first streaming turn: %s)', async streaming => {
   const { hooks, context, session, send } = await openChannel()
   context.ui = { notify: vi.fn() }
-  session.isStreaming = false
-  session.messages = [{ role: 'user' }]
+  session.isStreaming = streaming
+  session.messages = streaming ? [] : [{ role: 'user' }]
   session.settings.rawValue = setting => setting.segments.join('.') === 'input.bareSlashCommands'
   const enter = () => hooks.get('input')({ source: 'interactive', text: 'clear' }, context)
   expect(await enter()).toBeUndefined()
@@ -383,22 +383,62 @@ test('opt-in bare clear confirmation reuses its gate once without admitting anot
   expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
 })
 
-test('a consumed /clear releases on the next main TUI input, never on a background event', async () => {
+test('compaction after /clear admission and later input cannot admit a write before reset', async () => {
+  const { hooks, context, session, send, pi } = await openChannel()
+  session.isStreaming = false
+  const input = text => hooks.get('input')({ source: 'interactive', text }, context)
+  const entries = session.sessionManager.getEntriesView()
+  expect(await input('/clear')).toBeUndefined()
+  session.isCompacting = true // a later input handler starts compaction
+  await input('during compaction')
+  session.isCompacting = false // OMP has not yet resumed the waiting reset
+  await input('/effort')
+  const { state } = await send()
+  const binding = { ...target, runtimeGeneration: state.runtimeGeneration }
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  session.setModelTemporary.mockImplementationOnce(async model => {
+    session.startSwap(model)
+    started.resolve()
+    await finish.promise
+    session.commitSwap()
+    entries.push({ type: 'thinking_level_change', level: 'medium' })
+  })
+  const effort = await send('set', { ...binding, level: 'medium' })
+  const selection = send('model', { ...change, ...binding })
+  await Promise.race([started.promise, selection])
+  entries.push({ type: 'reset_boundary' })
+  hooks.get('session_clear')({}, context)
+  finish.resolve()
+  expect((await selection).ok).toBe(false)
+  expect(entries.at(-1)).toEqual({ type: 'reset_boundary' })
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect(effort.ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(state).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+  const recovered = (await send()).state
+  expect(recovered).toMatchObject({ clearPending: false, canSet: true, canSetModel: true })
+  expect((await send('set', { ...binding, level: 'medium' })).ok).toBe(false)
+  expect((await send('set', { ...binding, runtimeGeneration: recovered.runtimeGeneration, level: 'medium' })).ok).toBe(true)
+})
+
+test('a consumed /clear leaves the terminal usable but no later input proves cancellation', async () => {
   const { hooks, context, send, session, child } = await openChannel()
   const input = hooks.get('input')
   const event = { source: 'interactive', text: '/clear' }
   await input(event, context) // a later handler consumes it without session_clear
-  const blocked = (await send()).state
   await input({ source: 'extension', text: 'background' }, context)
   await input({ ...event, text: 'other' }, { ...context, sessionManager: child.sessionManager })
   hooks.get('session_clear')({}, { ...context, sessionManager: child.sessionManager })
-  expect((await send()).state).toMatchObject({ canSet: false, canSetModel: false })
-  await input({ ...event, text: '/help' }, context)
-  const current = (await send()).state
-  expect(current).toMatchObject({ canSet: true, canSetModel: true })
-  expect((await send('model', { ...change, runtimeGeneration: blocked.runtimeGeneration })).ok).toBe(false)
-  expect((await send('model', { ...change, runtimeGeneration: current.runtimeGeneration })).ok).toBe(true)
-  expect(session.model).toBe(b)
+  for (const text of ['/switch', '/effort', 'next message']) {
+    expect(await input({ ...event, text }, context)).toBeUndefined()
+    hooks.get('agent_start')({}, context)
+    const { state } = await send()
+    expect(state).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
+    expect((await send('model', { ...change, runtimeGeneration: state.runtimeGeneration })).ok).toBe(false)
+  }
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect(session.model).toBe(a)
 })
 
 test('ordinary input is not held or consumed by a pending model switch', async () => {

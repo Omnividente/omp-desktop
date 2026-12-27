@@ -43,6 +43,7 @@ pub struct RuntimeEffort {
     pub supported_levels: Vec<String>,
     pub can_set: bool,
     pub can_set_model: bool,
+    pub clear_pending: bool,
 }
 impl RuntimeEffort {
     fn valid(&self) -> bool {
@@ -66,6 +67,7 @@ impl RuntimeEffort {
                 .enumerate()
                 .all(|(i, s)| fixed_level(s) && !self.supported_levels[..i].contains(s))
             && (!self.can_set || !self.supported_levels.is_empty())
+            && (!self.clear_pending || (!self.can_set && !self.can_set_model))
     }
 }
 #[derive(Serialize)]
@@ -1018,12 +1020,20 @@ mod tests {
             supported_levels: vec!["low".into(), "high".into()],
             can_set: true,
             can_set_model: true,
+            clear_pending: false,
         }
     }
     #[test]
     fn exact_capability_and_receipt_shape() {
         let mut sample = state();
         assert!(sample.valid());
+        sample.clear_pending = true;
+        assert!(!sample.valid());
+        sample.can_set = false;
+        assert!(!sample.valid());
+        sample.can_set_model = false;
+        assert!(sample.valid());
+        sample = state();
         sample.configured_level = Some("auto".into());
         assert!(sample.valid());
         sample.configured_level = Some("medium".into());

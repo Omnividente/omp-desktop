@@ -63,6 +63,7 @@ const snap: api.SessionEffortState = {
   supportedLevels: ["off", "low", "xhigh"],
   canSet: true,
   canSetModel: true,
+  clearPending: false,
 }
 
 function deferred<T>() {

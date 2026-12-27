@@ -1262,6 +1262,8 @@ export const UI_TEXT = {
     liveEffortUnavailable:
       "Нет связи с сессией. Если доступно, используйте /effort в её терминале или переоткройте сессию, когда удобно.",
     liveEffortBusy: "Дождитесь готовности сессии.",
+    liveClearPending:
+      "OMP не подтвердил /clear. В терминале доступны /switch и /effort. Если сброс отменён, перезапустите OMP, чтобы вернуть управление с панели.",
     liveEffortSetting: "Применяем уровень…",
     liveEffortEffective: "Действует: {level}. Для «Авто»: /effort в терминале.",
     liveEffortRejected: "Смена уровня не подтверждена.",
@@ -2919,6 +2921,8 @@ export const UI_TEXT = {
     liveEffortUnavailable:
       "No live connection. Use /effort in this terminal if supported, or reopen the session when convenient.",
     liveEffortBusy: "Wait until the session is ready.",
+    liveClearPending:
+      "OMP has not confirmed /clear. Use /switch or /effort in the terminal. If the reset was cancelled, restart OMP to restore the controls.",
     liveEffortSetting: "Applying the level…",
     liveEffortEffective: "Effective: {level}. Auto: /effort in the terminal.",
     liveEffortRejected: "The level change was not confirmed.",
@@ -4515,6 +4519,8 @@ export const UI_TEXT = {
     liveEffortUnavailable:
       "当前会话未连接。如支持，请在此终端中输入 /effort，或在方便时重新打开会话。",
     liveEffortBusy: "请等待会话就绪。",
+    liveClearPending:
+      "OMP 尚未确认 /clear。请在终端使用 /switch 或 /effort。如果已取消重置，请重启 OMP 以恢复面板操作。",
     liveEffortSetting: "正在应用级别…",
     liveEffortEffective: "实际：{level}。自动模式请在终端中使用 /effort。",
     liveEffortRejected: "尚未确认推理级别更改。",

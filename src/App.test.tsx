@@ -1835,6 +1835,7 @@ describe("App lifecycle serialization", () => {
           supportedLevels: ["low", "high"],
           canSet: true,
           canSetModel: true,
+          clearPending: false,
         }
         const ack = deferred<api.SessionEffortState>()
         invokeMock.mockImplementation((cmd) =>

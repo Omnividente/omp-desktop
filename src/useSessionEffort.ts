@@ -115,6 +115,8 @@ function matches(state: SessionEffortState | null, b: Binding): state is Session
     new Set(state.supportedLevels).size === state.supportedLevels.length &&
     typeof state.canSet === "boolean" &&
     typeof state.canSetModel === "boolean" &&
+    typeof state.clearPending === "boolean" &&
+    (!state.clearPending || (!state.canSet && !state.canSetModel)) &&
     isKnown(state.effectiveLevel) &&
     isKnown(state.configuredLevel)
   )

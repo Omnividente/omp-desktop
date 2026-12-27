@@ -7290,7 +7290,7 @@ mod tests {
                 let reply = serde_json::json!({"id":req["id"],"ok":true,"state":{
                     "runtimeGeneration":1,"sessionId":"fixture","sessionPath":actual,
                     "provider":"fixture","modelId":"model","effectiveLevel":level.unwrap_or("low"),
-                    "configuredLevel":level,"supportedLevels":["low","high"],"canSet":true,"canSetModel":false
+                    "configuredLevel":level,"supportedLevels":["low","high"],"clearPending":false,"canSet":true,"canSetModel":false
                 }});
                 writeln!(reader.get_mut(), "{reply}").unwrap();
             }
@@ -7437,7 +7437,7 @@ mod tests {
             let original = serde_json::json!({
                 "runtimeGeneration":1,"sessionId":"fixture","sessionPath":path,
                 "provider":"source","modelId":"old","effectiveLevel":null,
-                "configuredLevel":null,"supportedLevels":[],"canSet":false,"canSetModel":true
+                "configuredLevel":null,"supportedLevels":[],"clearPending":false,"canSet":false,"canSetModel":true
             });
             for id in 1..=5 {
                 let mut input = String::new();
@@ -7575,7 +7575,7 @@ mod tests {
             let req: serde_json::Value = serde_json::from_str(&input).unwrap();
             got_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            let response = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":"/fixture/p","provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"canSet":true,"canSetModel":true}});
+            let response = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":"/fixture/p","provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"clearPending":false,"canSet":true,"canSetModel":true}});
             writeln!(peer.get_mut(), "{response}").unwrap();
             let mut byte = [0];
             let _ = peer.get_mut().read(&mut byte);
