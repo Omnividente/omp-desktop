@@ -12,7 +12,7 @@ import type { TerminalOutputReader } from "./terminalOutputSearch"
 const mounted = vi.hoisted(() => vi.fn())
 const unmounted = vi.hoisted(() => vi.fn())
 const readBuffer = vi.hoisted(() =>
-  vi.fn<(id: string, needle: string, locale: string) => ReturnType<TerminalOutputReader>>(),
+  vi.fn<(id: string, needle: string, locale: string) => "none" | "match" | "unavailable">(),
 )
 vi.mock("./TerminalView", () => ({
   TerminalView: ({
@@ -24,7 +24,18 @@ vi.mock("./TerminalView", () => ({
   }) => {
     useEffect(() => {
       mounted(tab.id)
-      registerOutputReader(tab.id, (needle, locale) => readBuffer(tab.id, needle, locale))
+      registerOutputReader(tab.id, (needle, locale) => {
+        const status = readBuffer(tab.id, needle, locale)
+        if (status !== "match") return { status }
+        return {
+          status,
+          hit: {
+            row: 2,
+            verify: () => readBuffer(tab.id, needle, locale) === "match",
+            reveal: () => readBuffer(tab.id, needle, locale) === "match",
+          },
+        }
+      })
       return () => {
         registerOutputReader(tab.id, null)
         unmounted(tab.id)
@@ -267,7 +278,7 @@ describe("open terminal tab search", () => {
       "terminal-5",
     ])
     expect(results()).toHaveLength(0)
-    expect(dialog()?.textContent).toContain("beyond the limit: 4")
+    expect(dialog()?.textContent).toContain("not yet checked: 4")
     const folder = dialog()!.querySelector<HTMLSelectElement>(".terminal-tab-picker-folder select")
     expect(folder).not.toBeNull()
     const option = [...folder!.options].find((item) => item.textContent === targetFolder)
@@ -288,7 +299,7 @@ describe("open terminal tab search", () => {
     ])
     expect(results()).toHaveLength(1)
     expect(results()[0].textContent).toContain("Task 1")
-    expect(dialog()?.textContent).toContain("beyond the limit: 0")
+    expect(dialog()?.textContent).toContain("not yet checked: 0")
     const result = results()[0]
     result.focus()
     key(result, "Enter")
@@ -426,6 +437,93 @@ describe("open terminal tab search", () => {
     expect(focus).not.toHaveBeenCalled()
   })
 
+  it("keeps the real tab-strip position in split search after excluding the active tab", () => {
+    const tabs = Array.from({ length: 3 }, (_, i) => ({ ...tab(i, "Build"), cwd: "/same" }))
+    act(() => root.render(<Harness tabs={tabs} />))
+    readBuffer.mockImplementation((id) => (id === "terminal-1" ? "match" : "none"))
+    act(() => container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!.click())
+    setOutputMode()
+    search("needle")
+    act(() => dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!.click())
+    expect(results()).toHaveLength(1)
+    expect(results()[0].textContent).toContain("Tab #2 · Buffer row 2")
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it("finds another batch without activating a same-name tab, revalidates before any reveal", () => {
+    const tabs = Array.from({ length: 15 }, (_, i) => ({
+      ...tab(i, "Build"),
+      cwd: "/synthetic/same",
+    }))
+    act(() => root.render(<Harness tabs={tabs} />))
+    readBuffer.mockImplementation((id) => (id === "terminal-2" ? "match" : "none"))
+    open()
+    setOutputMode()
+    search("needle")
+    act(() => dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!.click())
+    expect(results()).toHaveLength(0)
+    const more = dialog()!.querySelector<HTMLButtonElement>(".terminal-output-more")!
+    act(() => more.click())
+    expect(readBuffer).toHaveBeenCalledTimes(15)
+    expect(results()).toHaveLength(1)
+    expect(results()[0].textContent).toContain("Tab #3 · Buffer row 2")
+    expect(focus).not.toHaveBeenCalled()
+    act(() => results()[0].click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-2")
+    const reveal = container.querySelector<HTMLButtonElement>(".terminal-output-reveal")!
+    expect(reveal.getAttribute("aria-label")).toBe("Go to buffer row 2")
+    readBuffer.mockReturnValue("none")
+    act(() => reveal.click())
+    expect(reveal.getAttribute("aria-label")).toBe(t("en", "terminalTabPickerOutputChanged"))
+    expect(effect).not.toHaveBeenCalled()
+  })
+
+  it.each(["en", "ru", "zh"] as const)(
+    "reserves the reveal slot, keeps focus and warns without retrying stale output (%s)",
+    (language) => {
+      act(() => root.render(<Harness tabs={[tab(0)]} language={language} />))
+      const slot = container.querySelector(".terminal-output-slot")!
+      expect(slot.closest(".terminal-tab-tools")).not.toBeNull()
+      expect(slot.querySelector("button")).toBeNull()
+      expect(slot.querySelector('[role="status"]')?.textContent).toBe("")
+      readBuffer.mockReturnValue("match")
+      open()
+      setOutputMode()
+      search("text")
+      act(() => dialog()!.querySelector<HTMLButtonElement>(".terminal-output-check")!.click())
+      act(() => results()[0].click())
+      expect(container.querySelector(".terminal-output-slot")).toBe(slot)
+      const reveal = slot.querySelector<HTMLButtonElement>("button")!
+      const full = t(language, "terminalOutputReveal").replace("{row}", "2")
+      expect(reveal.getAttribute("aria-label")).toBe(full)
+      expect(reveal.title).toBe(full)
+      expect(reveal.getAttribute("aria-disabled")).toBe("false")
+      expect(reveal.textContent).toBe(
+        t(language, "terminalOutputRevealShort").replace("{row}", "2"),
+      )
+      readBuffer.mockReturnValue("none")
+      act(() => reveal.click())
+      const warning = t(language, "terminalTabPickerOutputChanged")
+      expect(container.querySelector(".terminal-output-slot")).toBe(slot)
+      expect(slot.querySelector("button")).toBe(reveal)
+      expect(document.activeElement).toBe(reveal)
+      expect(reveal.getAttribute("aria-disabled")).toBe("true")
+      expect(reveal.getAttribute("aria-label")).toBe(warning)
+      expect(reveal.title).toBe(warning)
+      expect(reveal.textContent).toBe(t(language, "terminalOutputStaleShort"))
+      expect(slot.querySelector(".terminal-output-focus-hint")?.textContent).toBe(warning)
+      expect(slot.querySelector('[role="status"]')?.textContent).toBe(warning)
+      const calls = readBuffer.mock.calls.length
+      act(() => reveal.click())
+      expect(readBuffer).toHaveBeenCalledTimes(calls)
+      open()
+      expect(container.querySelector(".terminal-output-slot")).toBe(slot)
+      expect(slot.querySelector("button")).toBeNull()
+      expect(slot.querySelector('[role="status"]')?.textContent).toBe("")
+      expect(effect).not.toHaveBeenCalled()
+    },
+  )
+
   it("only checks terminal text on demand, then activates an exact result on Enter release", () => {
     readBuffer.mockImplementation((id, needle) =>
       id === "terminal-29" && needle === "ошибка"
@@ -444,9 +542,7 @@ describe("open terminal tab search", () => {
     expect(readBuffer).toHaveBeenCalledTimes(12)
     expect(readBuffer.mock.calls[0]).toEqual(["terminal-0", "ошибка", "en"])
     expect(results()).toHaveLength(1)
-    expect(dialog()?.textContent).toContain(
-      "Tabs checked: 11, unavailable: 1, beyond the limit: 18",
-    )
+    expect(dialog()?.textContent).toContain("Tabs checked: 11, unavailable: 1, not yet checked: 18")
     expect(results()[0].textContent).not.toContain("ошибка")
     expect(focus).not.toHaveBeenCalled()
     const result = results()[0]

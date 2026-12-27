@@ -25,6 +25,20 @@ type MockBuffer = {
 }
 type MockMarker = { line: number; isDisposed: boolean; dispose: () => void }
 
+// The mount harness supplies plain string rows. Cell/color coverage uses the
+// actual xterm parser in terminalOutputSearch.test and the native UI witness.
+vi.mock("./terminalOutputSearch", async (original) => ({
+  ...(await original<typeof import("./terminalOutputSearch")>()),
+  renderedOutputMatcher:
+    (_terminal: unknown, cols: number, needle: string, language: string) =>
+    (line: { translateToString: (trim: boolean, start: number, end: number) => string }) =>
+      line
+        .translateToString(true, 0, cols)
+        .normalize("NFC")
+        .toLocaleLowerCase(language)
+        .includes(needle),
+}))
+
 const terminalState = vi.hoisted(() => ({
   selection: "",
   searchNext: vi.fn(),
@@ -1307,16 +1321,33 @@ it("reports buffered terminal text as unavailable until the attachment replay is
   )
   const read = register.mock.lastCall?.[1]
   expect(terminalState.writeCallbacks).toHaveLength(1)
-  expect(read?.("snapshot marker", "en")).toBe("unavailable")
+  expect(read?.("snapshot marker", "en").status).toBe("unavailable")
   act(() => {
     terminalState.searchRows = ["snapshot marker"]
     terminalState.writeCallbacks.shift()?.()
   })
-  expect(read?.("snapshot marker", "en")).toBe("match")
+  const hit = read?.("snapshot marker", "en")
+  if (hit?.status !== "match") throw new Error("Missing match")
+  expect(hit.hit.verify()).toBe(true)
+  act(() => {
+    terminalState.bufferChanged?.()
+  })
+  expect(hit.hit.verify()).toBe(false)
+  expect(hit.hit.reveal?.()).toBe(false)
+  const beforeReplacement = read?.("snapshot marker", "en")
+  if (beforeReplacement?.status !== "match") throw new Error("Missing replacement control")
+  act(() => {
+    terminalState.outputListener?.({
+      payload: { terminalId: tab.id, generation: 2, seq: 1, data: "" },
+    })
+  })
+  expect(beforeReplacement.hit.verify()).toBe(false)
+  expect(beforeReplacement.hit.reveal?.()).toBe(false)
+  expect(terminalState.scrollToLine).not.toHaveBeenCalled()
   expect(writeTerminal).not.toHaveBeenCalled()
   await act(async () => root.render(null))
   expect(register).toHaveBeenLastCalledWith(tab.id, null)
-  expect(read?.("snapshot marker", "en")).toBe("unavailable")
+  expect(read?.("snapshot marker", "en").status).toBe("unavailable")
 })
 
 async function renderMotionTerminal(platform = "windows", fontSize = 14, active = true) {

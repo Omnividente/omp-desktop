@@ -20,7 +20,7 @@ import { differentResumeProfile, hasKnownResumeCatalogProfile } from "./ompResum
 import { TerminalView } from "./TerminalView"
 import { TerminalTabLabelDialog } from "./TerminalTabLabelDialog"
 import { TerminalTabPicker } from "./TerminalTabPicker"
-import type { TerminalOutputReader } from "./terminalOutputSearch"
+import type { TerminalOutputReader, TerminalOutputHit } from "./terminalOutputSearch"
 import type {
   OmpConfigSnapshot,
   PtyExitEvent,
@@ -275,6 +275,17 @@ export function TerminalWorkspace({
 
   const [tabPicker, setTabPicker] = useState<"focus" | "monitor" | null>(null)
   const tabPickerOpen = tabPicker !== null
+  const [pickedOutput, setPickedOutput] = useState<{
+    id: string
+    hit: TerminalOutputHit | null
+  } | null>(null)
+  useLayoutEffect(() => {
+    if (
+      pickedOutput &&
+      (pickedOutput.id !== activeTabId || tabPickerOpen || !tabsById.has(pickedOutput.id))
+    )
+      setPickedOutput(null)
+  }, [activeTabId, pickedOutput, tabPickerOpen, tabsById])
   const tabPickerTriggerRef = useRef<HTMLButtonElement>(null)
   const outputReaders = useRef(new Map<string, TerminalOutputReader>())
   const registerOutputReader = useCallback((id: string, reader: TerminalOutputReader | null) => {
@@ -553,6 +564,10 @@ export function TerminalWorkspace({
   const activeRuntimeStatus = activeTab
     ? (runtimeStatusByTerminal[activeTab.id] ?? "normal")
     : "normal"
+  const outputReveal = pickedOutput?.id === activeTabId ? pickedOutput : null
+  const outputRevealLabel = outputReveal?.hit
+    ? t(language, "terminalOutputReveal").replace("{row}", String(outputReveal.hit.row))
+    : t(language, "terminalTabPickerOutputChanged")
   return (
     <main
       aria-label={t(language, "workspaceRegion")}
@@ -848,6 +863,42 @@ export function TerminalWorkspace({
                 <span aria-hidden="true" className="new-answer-dot" />
               )}
             </button>
+            {/* Keep this slot out of the wrapping metadata row. Its presence and
+                width must not depend on a hit (or on its invalidation). */}
+            <div className="terminal-output-slot">
+              {outputReveal && (
+                <>
+                  <button
+                    className="terminal-output-reveal"
+                    type="button"
+                    aria-disabled={!outputReveal.hit}
+                    aria-label={outputRevealLabel}
+                    title={outputRevealLabel}
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      if (outputReveal.hit && !outputReveal.hit.reveal?.())
+                        setPickedOutput({ id: outputReveal.id, hit: null })
+                    }}
+                  >
+                    <Icon name={outputReveal.hit ? "arrow" : "alert"} size={15} />
+                    <span className="terminal-output-short">
+                      {outputReveal.hit
+                        ? t(language, "terminalOutputRevealShort").replace(
+                            "{row}",
+                            String(outputReveal.hit.row),
+                          )
+                        : t(language, "terminalOutputStaleShort")}
+                    </span>
+                  </button>
+                  <span className="terminal-output-focus-hint" aria-hidden="true">
+                    {outputRevealLabel}
+                  </span>
+                </>
+              )}
+              <span className="sr-only" role="status" aria-atomic="true">
+                {outputReveal && !outputReveal.hit ? outputRevealLabel : ""}
+              </span>
+            </div>
             {activeTab && onSetTabWorkingLabel && (
               <button
                 aria-label={t(language, "terminalTabWorkingLabelTitle")}
@@ -1116,7 +1167,8 @@ export function TerminalWorkspace({
           platform={runtime.platform}
           monitoring={tabPicker === "monitor"}
           onClose={() => setTabPicker(null)}
-          onSelect={(terminalId) => {
+          onSelect={(terminalId, hit) => {
+            setPickedOutput(tabPicker === "focus" && hit?.reveal ? { id: terminalId, hit } : null)
             setTabPicker(null)
             if (tabPicker === "focus") onFocusTerminal(terminalId)
             else if (activeTab && monitorCandidates.some((tab) => tab.id === terminalId))
@@ -1124,8 +1176,9 @@ export function TerminalWorkspace({
           }}
           runtimeStatusByTerminal={runtimeStatusByTerminal}
           readTerminalOutput={(id, needle, locale) =>
-            outputReaders.current.get(id)?.(needle, locale) ?? "unavailable"
+            outputReaders.current.get(id)?.(needle, locale) ?? { status: "unavailable" }
           }
+          stripTabs={tabs}
           tabs={tabPicker === "monitor" ? monitorCandidates : tabs}
           tabsWithNewAnswers={tabsWithNewAnswers}
         />

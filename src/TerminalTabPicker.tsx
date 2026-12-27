@@ -18,7 +18,8 @@ import {
   TERMINAL_OUTPUT_QUERY_LIMIT,
   TERMINAL_OUTPUT_ROW_LIMIT,
   TERMINAL_OUTPUT_TAB_LIMIT,
-  type TerminalOutputMatch,
+  type TerminalOutputPage,
+  type TerminalOutputHit,
 } from "./terminalOutputSearch"
 
 // A picker can close and reopen before the first repeat. Only the physical key
@@ -41,19 +42,21 @@ type TabStateFilter = "all" | TerminalTab["status"] | "approval"
 
 interface TerminalTabPickerProps {
   tabs: TerminalTab[]
+  stripTabs?: TerminalTab[]
   tabsWithNewAnswers?: ReadonlySet<string>
   activeTabId: string | null
   monitoring?: boolean
   language: Lang
   platform: string
   runtimeStatusByTerminal: Record<string, RuntimeHealthStatus>
-  readTerminalOutput?: (id: string, needle: string, language: string) => TerminalOutputMatch
+  readTerminalOutput?: (id: string, needle: string, language: string) => TerminalOutputPage
   onClose: () => void
-  onSelect: (terminalId: string) => void
+  onSelect: (terminalId: string, match?: TerminalOutputHit) => void
 }
 
 export function TerminalTabPicker({
   tabs,
+  stripTabs = tabs,
   tabsWithNewAnswers,
   activeTabId,
   language,
@@ -104,6 +107,15 @@ export function TerminalTabPicker({
     // A terminal can keep its tab ID when OMP binds the next session.
     scopedTabs.map((tab) => [
       tab.id,
+      tab.processId,
+      tab.sessionId,
+      tab.sessionPath,
+      tab.savedSessionIdentity?.createdAt,
+      tab.savedSessionIdentity?.filePath,
+      tab.savedSessionIdentity?.id,
+      tab.savedSessionIdentity?.cwd,
+      tab.selection?.scope,
+      tab.cwd,
       terminalLaunchFolderKey(tab.cwd, platform),
       tabState === "approval" ? tab.toolApprovalScope : null,
     ]),
@@ -126,6 +138,10 @@ export function TerminalTabPicker({
         ),
       )
 
+  const outputPositions =
+    outputMode && currentOutputResult
+      ? new Map(stripTabs.map((tab, index) => [tab.id, index + 1]))
+      : null
   const singleTabId = !outputMode && results.length === 1 ? results[0].id : null
   useLayoutEffect(() => {
     // A changed scope or even a temporary loss of uniqueness cancels the pending choice.
@@ -146,7 +162,7 @@ export function TerminalTabPicker({
     setOutputChanged(false)
     resultEnterRef.current = null
   }
-  const checkOutput = () => {
+  const checkOutput = (more = false) => {
     if (!needle || !readTerminalOutput || !scopedTabs.length) return
     setOutputChanged(false)
     setOutputResult({
@@ -156,19 +172,21 @@ export function TerminalTabPicker({
         needle,
         language,
         readTerminalOutput,
+        more && currentOutputResult ? currentOutputResult : undefined,
       ),
       scope: outputScope,
     })
   }
   const chooseResult = (id: string) => {
     resultEnterRef.current = null
-    if (outputMode && readTerminalOutput?.(id, needle, language) !== "match") {
+    const hit = outputMode ? currentOutputResult?.matches.get(id) : undefined
+    if (outputMode && !hit?.verify()) {
       clearOutput()
       setOutputChanged(true)
       inputRef.current?.focus({ preventScroll: true })
       return
     }
-    onSelect(id)
+    onSelect(id, hit)
   }
   const handleResultEnter = (event: ReactKeyboardEvent<HTMLElement>, id: string | null) => {
     if (event.key !== "Enter") return
@@ -355,7 +373,7 @@ export function TerminalTabPicker({
             <button
               className="button secondary terminal-output-check"
               disabled={!needle || !scopedTabs.length}
-              onClick={checkOutput}
+              onClick={() => checkOutput()}
               onKeyDown={(event) => {
                 if (event.repeat && (event.key === "Enter" || event.key === " "))
                   event.preventDefault()
@@ -364,6 +382,22 @@ export function TerminalTabPicker({
             >
               {t(language, "terminalTabPickerOutputCheck")}
             </button>
+            {currentOutputResult && (
+              <button
+                type="button"
+                className="button secondary terminal-output-more"
+                aria-disabled={!currentOutputResult.jobs.length}
+                onClick={() => {
+                  if (currentOutputResult.jobs.length) checkOutput(true)
+                }}
+                onKeyDown={(event) => {
+                  if (event.repeat && (event.key === "Enter" || event.key === " "))
+                    event.preventDefault()
+                }}
+              >
+                {t(language, "terminalTabPickerOutputMore")}
+              </button>
+            )}
             <p className="field-help" role="status">
               {scopedTabs.length === 0
                 ? t(language, "terminalTabPickerEmpty")
@@ -375,6 +409,10 @@ export function TerminalTabPicker({
                         .replace("{checked}", String(currentOutputResult.checked))
                         .replace("{unavailable}", String(currentOutputResult.unavailable))
                         .replace("{omitted}", String(currentOutputResult.omitted))
+                        .replace(
+                          "{older}",
+                          String(currentOutputResult.jobs.length - currentOutputResult.omitted),
+                        )
                     : outputResult && t(language, "terminalTabPickerOutputChanged")}
             </p>
           </>
@@ -408,6 +446,7 @@ export function TerminalTabPicker({
             </div>
           )}
           {results.map((tab) => {
+            const outputHit = outputMode ? currentOutputResult?.matches.get(tab.id) : undefined
             const runtimeStatus = runtimeStatusByTerminal[tab.id] ?? "normal"
             const sessionStatus =
               tab.status !== "running"
@@ -448,6 +487,13 @@ export function TerminalTabPicker({
                     <small>{t(language, "terminalNewAnswer")}</small>
                   )}
                   <small>{tab.cwd}</small>
+                  {outputHit && outputPositions && (
+                    <small>
+                      {t(language, "terminalOutputLocation")
+                        .replace("{tab}", String(outputPositions.get(tab.id)))
+                        .replace("{row}", String(outputHit.row))}
+                    </small>
+                  )}
                   <small>
                     {t(
                       language,
