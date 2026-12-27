@@ -699,6 +699,9 @@ export const UI_TEXT = {
     deleteSession: "Удалить сессию",
     deleteSessionConfirm:
       "Удалить сессию «{title}»? JSONL и связанные артефакты будут удалены без возможности восстановления.",
+    deleteSessionEscaped: "экранировано",
+    deleteSessionPathTooLong:
+      "Путь файла отсутствует или слишком длинный для окна подтверждения. Удаление не начато.",
     sessionDeleted: "Сессия удалена",
     closeSessionBeforeDelete: "Сначала остановите открытую сессию",
     reclaimSessionLeaseTitle: "Восстановление владения сессией",
@@ -2356,6 +2359,9 @@ export const UI_TEXT = {
     deleteSession: "Delete session",
     deleteSessionConfirm:
       "Delete session “{title}”? Its JSONL file and related artifacts will be permanently removed.",
+    deleteSessionEscaped: "escaped",
+    deleteSessionPathTooLong:
+      "The history file path is missing or too long for the confirmation. Deletion was not started.",
     sessionDeleted: "Session deleted",
     closeSessionBeforeDelete: "Stop the open session before deleting it",
     reclaimSessionLeaseTitle: "Recover session ownership",
@@ -4000,6 +4006,8 @@ export const UI_TEXT = {
     unpinSessionTitle: "恢复自动标题",
     deleteSession: "删除会话",
     deleteSessionConfirm: "删除会话“{title}”？其 JSONL 文件及相关产物将被永久删除。",
+    deleteSessionEscaped: "已转义",
+    deleteSessionPathTooLong: "历史文件路径缺失或过长，无法完整显示在确认对话框中。未开始删除。",
     sessionDeleted: "会话已删除",
     closeSessionBeforeDelete: "删除前请先停止已打开的会话",
     reclaimSessionLeaseTitle: "恢复会话归属",

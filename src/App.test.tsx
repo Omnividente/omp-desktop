@@ -15481,7 +15481,23 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
-  it.each(["en", "ru"] as const)(
+  function expectedDeletionMessage(
+    session: SessionSummary,
+    language: Parameters<typeof t>[0],
+    warning: string,
+    target?: string,
+  ) {
+    return [
+      target ?? t(language, "sessionDetailsFile") + ": " + session.filePath,
+      "",
+      warning,
+      "",
+      t(language, "sessionDetailsWorkspace") + ": " + session.cwd,
+      t(language, "sessionDetailsCreated") + ": " + session.createdAt,
+    ].join("\n")
+  }
+
+  it.each(["en", "ru", "zh"] as const)(
     "preserves literal names in removal and deletion confirmations (%s)",
     async (language) => {
       const labels = [
@@ -15509,10 +15525,20 @@ describe("App lifecycle serialization", () => {
         })
         await act(async () => element(".session-delete").click())
         const sessionTemplate = t(language, "deleteSessionConfirm").split("{title}")
-        expect(confirm).toHaveBeenLastCalledWith(sessionTemplate.join(label), {
-          title: t(language, "deleteSession"),
-          kind: "warning",
-        })
+        const displayed = label.includes("\u200d")
+          ? '"' +
+            label.replace("\u200d", "\\u{200d}") +
+            '" (' +
+            t(language, "deleteSessionEscaped") +
+            ")"
+          : label
+        expect(confirm).toHaveBeenLastCalledWith(
+          expectedDeletionMessage(bootstrap.sessions[0], language, sessionTemplate.join(displayed)),
+          {
+            title: t(language, "deleteSession"),
+            kind: "warning",
+          },
+        )
         await act(async () => root.render(null))
       }
       expect(confirm).toHaveBeenCalledTimes(labels.length * 2)
@@ -15522,7 +15548,7 @@ describe("App lifecycle serialization", () => {
     },
   )
 
-  it.each(["en", "ru"] as const)(
+  it.each(["en", "ru", "zh"] as const)(
     "keeps confirmed removal and deletion bound to their original paths (%s)",
     async (language) => {
       const name = "Synthetic $& $$ $` $' {name} {title}"
@@ -15550,10 +15576,239 @@ describe("App lifecycle serialization", () => {
       await act(async () => root.render(<App />))
       await act(async () => element(".session-delete").click())
       expect(confirm).toHaveBeenLastCalledWith(
-        t(language, "deleteSessionConfirm").split("{title}").join(name),
+        expectedDeletionMessage(
+          target.sessions[0],
+          language,
+          t(language, "deleteSessionConfirm").split("{title}").join(name),
+        ),
         { title: t(language, "deleteSession"), kind: "warning" },
       )
       expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(target.sessions[0].filePath, false)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["en", "ru", "zh"] as const)(
+    "offers distinguishable permanent deletion confirmations for identical history labels (%s)",
+    async (language) => {
+      const fixture = workspacePayload("Alpha", "Beta")
+      fixture.settings = { ...fixture.settings, language }
+      fixture.runtime = { ...fixture.runtime, language }
+      fixture.workspaces = fixture.workspaces.map((workspace) => ({ ...workspace, name: "Twin" }))
+      fixture.sessions = fixture.sessions.map((session, index) => ({
+        ...session,
+        id: "shared-imported-id",
+        title: "Repeated $& {title} session",
+        createdAt: `2026-12-0${index + 1}T08:00:00Z`,
+        filePath: `C:/fixture/sessions/${index ? "копия-B" : "原件-A"}-{$'}-$&.jsonl`,
+      }))
+      vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+      vi.mocked(confirm).mockResolvedValue(false)
+      await act(async () => root.render(<App />))
+      for (const workspace of fixture.workspaces) {
+        const project = [...container.querySelectorAll<HTMLButtonElement>(".project-item")].find(
+          (item) => item.title.split("\n").includes(workspace.path),
+        )!
+        await act(async () => project.click())
+        await act(async () => element(".session-delete").click())
+      }
+      const messages = vi.mocked(confirm).mock.calls.map(([message]) => message)
+      expect(messages).toHaveLength(2)
+      // The old title-only message is identical for both targets.
+      expect(messages[0]).not.toBe(messages[1])
+      for (const [index, session] of fixture.sessions.entries()) {
+        expect(messages[index]).toContain(
+          t(language, "sessionDetailsWorkspace") + ": " + session.cwd,
+        )
+        expect(messages[index]).toContain(
+          t(language, "sessionDetailsFile") + ": " + session.filePath,
+        )
+        expect(messages[index]).toContain(
+          t(language, "sessionDetailsCreated") + ": " + session.createdAt,
+        )
+        expect(messages[index]).not.toContain(fixture.sessions[1 - index].filePath)
+      }
+      expect(api.deleteSession).not.toHaveBeenCalled()
+      vi.mocked(confirm).mockResolvedValue(true)
+      vi.mocked(api.deleteSession).mockResolvedValue({
+        ...fixture,
+        sessions: [fixture.sessions[0]],
+      })
+      await act(async () => element(".session-delete").click())
+      expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(fixture.sessions[1].filePath, false)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(api.removeWorkspace).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ["en", false],
+    ["ru", false],
+    ["zh", false],
+    ["en", true],
+    ["ru", true],
+    ["zh", true],
+  ] as const)(
+    "repeats the exact recorded deletion target in the stale lease confirmation (%s, retry=%s)",
+    async (language, retry) => {
+      const session = {
+        ...bootstrap.sessions[0],
+        title: "Repeated title",
+        filePath: "C:/fixture/sessions/target-$&-{owner}\u200b.jsonl",
+      }
+      const fixture = {
+        ...bootstrap,
+        settings: { ...bootstrap.settings, language },
+        sessions: [session],
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+      vi.mocked(api.deleteSession).mockRejectedValueOnce({
+        code: "session_lease_stale",
+        message: "Synthetic stale lease",
+        details: JSON.stringify({
+          metadataState: "valid",
+          ownerPid: 230,
+          ownerStartedAt: null,
+          acquiredAt: null,
+          sessionPath: session.filePath,
+        }),
+      })
+      vi.mocked(api.deleteSession).mockResolvedValueOnce({ ...fixture, sessions: [] })
+      vi.mocked(confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(retry)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".session-delete").click())
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(confirm).mock.calls[1]).toEqual([
+        expectedDeletionMessage(
+          session,
+          language,
+          t(language, "reclaimSessionLeaseDeleteConfirm").replace(
+            "{owner}",
+            t(language, "sessionLeaseOwnerPid").replace("{pid}", "230"),
+          ),
+          t(language, "sessionDetailsFile") +
+            " (" +
+            t(language, "deleteSessionEscaped") +
+            '): "C:/fixture/sessions/target-$&-{owner}\\u{200b}.jsonl"',
+        ),
+        { title: t(language, "reclaimSessionLeaseTitle"), kind: "warning" },
+      ])
+      expect(vi.mocked(api.deleteSession).mock.calls).toEqual(
+        retry
+          ? [
+              [session.filePath, false],
+              [session.filePath, true],
+            ]
+          : [[session.filePath, false]],
+      )
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it("keeps literal Windows paths and represents recorded control characters without forging dialog lines", async () => {
+    const session = {
+      ...bootstrap.sessions[0],
+      filePath: "C:\\fixture\\sessions\\target-$&.jsonl",
+      title: "Test\nHistory file: imitation\u0000\u202e",
+      createdAt: "",
+    }
+    const fixture = {
+      ...bootstrap,
+      settings: { ...bootstrap.settings, language: "en" as const },
+      sessions: [session],
+    }
+    vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+    vi.mocked(confirm).mockResolvedValue(false)
+    await act(async () => root.render(<App />))
+    await act(async () => element(".session-delete").click())
+    const message = vi.mocked(confirm).mock.calls[0][0]
+    expect(message!.split("\n")).toEqual([
+      "History file: " + session.filePath,
+      "",
+      'Delete session “"Test\\u{000a}History file: imitation\\u{0000}\\u{202e}" (escaped)”? Its JSONL file and related artifacts will be permanently removed.',
+      "",
+      "Recorded project folder: " + session.cwd,
+      "Recorded creation timestamp: Not recorded",
+    ])
+    expect(api.deleteSession).not.toHaveBeenCalled()
+  })
+
+  it.each(["en", "ru", "zh"] as const)(
+    "distinguishes an ignorable character in the requested file path (%s)",
+    async (language) => {
+      const fixture = workspacePayload("Alpha", "Beta")
+      fixture.settings = { ...fixture.settings, language }
+      fixture.runtime = { ...fixture.runtime, language }
+      fixture.sessions = fixture.sessions.map((session, index) => ({
+        ...session,
+        id: "shared-id",
+        title: "Same",
+        filePath: index ? "/fixture/copy\u200b.jsonl" : "/fixture/copy.jsonl",
+      }))
+      vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+      vi.mocked(confirm).mockResolvedValue(false)
+      await act(async () => root.render(<App />))
+      for (const workspace of fixture.workspaces) {
+        const project = [...container.querySelectorAll<HTMLButtonElement>(".project-item")].find(
+          (item) => item.title.split("\n").includes(workspace.path),
+        )!
+        await act(async () => project.click())
+        await act(async () => element(".session-delete").click())
+      }
+      const messages = vi.mocked(confirm).mock.calls.map(([message]) => message.split("\n")[0])
+      expect(messages).toEqual([
+        t(language, "sessionDetailsFile") + ": /fixture/copy.jsonl",
+        t(language, "sessionDetailsFile") +
+          " (" +
+          t(language, "deleteSessionEscaped") +
+          '): "/fixture/copy\\u{200b}.jsonl"',
+      ])
+      expect(api.deleteSession).not.toHaveBeenCalled()
+      vi.mocked(confirm).mockResolvedValue(true)
+      vi.mocked(api.deleteSession).mockResolvedValue({
+        ...fixture,
+        sessions: [fixture.sessions[0]],
+      })
+      await act(async () => element(".session-delete").click())
+      expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(fixture.sessions[1].filePath, false)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["en", "ru", "zh"] as const)(
+    "keeps first-line path intact with excessive recorded title/date and refuses an unshowable path (%s)",
+    async (language) => {
+      const path = "/fixture/" + "p".repeat(900) + ".jsonl"
+      const session = {
+        ...bootstrap.sessions[0],
+        filePath: path,
+        title: "文e\u0301".repeat(2000),
+        createdAt: "дата".repeat(4000),
+      }
+      const fixture = {
+        ...bootstrap,
+        settings: { ...bootstrap.settings, language },
+        sessions: [session],
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+      vi.mocked(confirm).mockResolvedValue(false)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".session-delete").click())
+      const message = vi.mocked(confirm).mock.calls[0][0]
+      expect(message.split("\n")[0]).toBe(t(language, "sessionDetailsFile") + ": " + path)
+      expect(message.match(/…/g)).toHaveLength(2)
+      expect(message.length).toBeLessThan(1600)
+      expect(api.deleteSession).not.toHaveBeenCalled()
+      await act(async () => root.render(null))
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...fixture,
+        sessions: [{ ...session, filePath: "/fixture/" + "\u200b".repeat(300) + ".jsonl" }],
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".session-delete").click())
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(container.textContent).toContain(t(language, "deleteSessionPathTooLong"))
+      expect(api.deleteSession).not.toHaveBeenCalled()
       expect(api.startTerminal).not.toHaveBeenCalled()
     },
   )

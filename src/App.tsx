@@ -92,6 +92,7 @@ import {
   stampedModelEvidence,
 } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
+import { prepareSessionDeletionConfirmation } from "./sessionDeletionConfirmation"
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectSwitcher } from "./ProjectSwitcher"
@@ -326,6 +327,7 @@ async function runWithSessionLeaseReclaim<T>(
   language: Lang,
   confirmationKey: UiKey,
   operation: (forceSessionLease: boolean) => Promise<T>,
+  formatConfirmation?: (warning: string) => string,
 ): Promise<T | null> {
   try {
     return await operation(false)
@@ -335,7 +337,8 @@ async function runWithSessionLeaseReclaim<T>(
     const owner = conflict?.ownerPid
       ? t(language, "sessionLeaseOwnerPid").replace("{pid}", String(conflict.ownerPid))
       : t(language, "unknownSessionLeaseOwner")
-    const accepted = await confirm(t(language, confirmationKey).replace("{owner}", owner), {
+    const warning = t(language, confirmationKey).replace("{owner}", owner)
+    const accepted = await confirm(formatConfirmation ? formatConfirmation(warning) : warning, {
       title: t(language, "reclaimSessionLeaseTitle"),
       kind: "warning",
     })
@@ -4570,17 +4573,23 @@ function App() {
         showError(t(lang, "closeSessionBeforeDelete"))
         return
       }
+      const confirmation = prepareSessionDeletionConfirmation(session, lang)
+      if (!confirmation) {
+        showError(t(lang, "deleteSessionPathTooLong"))
+        return
+      }
       try {
-        const accepted = await confirm(
-          t(lang, "deleteSessionConfirm").replace("{title}", () => session.title),
-          { title: t(lang, "deleteSession"), kind: "warning" },
-        )
+        const accepted = await confirm(confirmation.message, {
+          title: t(lang, "deleteSession"),
+          kind: "warning",
+        })
         if (!accepted) return
         setDeletingSessionId(session.id)
         const next = await runWithSessionLeaseReclaim(
           lang,
           "reclaimSessionLeaseDeleteConfirm",
           (forceSessionLease) => deleteSession(session.filePath, forceSessionLease),
+          confirmation.withWarning,
         )
         if (!next) return
         for (const tab of matchingTabs) closeTab(tab.id, false)
