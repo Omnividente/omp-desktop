@@ -114,13 +114,19 @@ fn finish_metadata(
 ) -> Result<Item, String> {
     let item = result?;
     if let Err(error) = saved {
-        if matches!(op.op.as_str(), "policy" | "check" | "probe" | "detail") {
-            return Err(error);
+        match op.op.as_str() {
+            "check" => {
+                // A read-only check succeeded; return the observed version
+                // even though the timestamp/result could not be persisted.
+                warn_once(out, &op.kind, &op.scope, "check-state-failed");
+            }
+            "policy" | "probe" | "detail" => return Err(error),
+            _ => {
+                // The adapter already returned its committed installation.
+                // A metadata failure is not authorization to retry a write.
+                warn_once(out, &op.kind, &op.scope, "metadata-failed");
+            }
         }
-        // The adapter already returned its committed installation. A history
-        // or preference write failure must not imply that it is safe to retry
-        // the package/filesystem mutation. Return the actual item for refresh.
-        warn_once(out, &op.kind, &op.scope, "metadata-failed");
     }
     Ok(item)
 }
@@ -339,9 +345,25 @@ impl State {
                 }
             }
             self.record(&event, result.as_ref().err().map_or("ok", String::as_str));
-            return finish_metadata(result, self.save(ctx), op, out);
+            let saved = self.save(ctx);
+            return self.finish_recorded(result, saved, op, out);
         }
         result
+    }
+
+    fn finish_recorded(
+        &mut self,
+        result: Result<Item, String>,
+        saved: Result<(), String>,
+        op: &Request,
+        out: &mut Response,
+    ) -> Result<Item, String> {
+        if result.is_ok() && saved.is_err() && op.op == "check" {
+            // The caller has just recorded this event. Do not retry the
+            // failed save or report a persisted success in background history.
+            self.history[0].status = "check-state-failed".into();
+        }
+        finish_metadata(result, saved, op, out)
     }
 
     pub(super) fn handle(
@@ -389,7 +411,9 @@ impl State {
         for item in &mut items {
             self.reconcile_registry(item);
             self.decorate(item);
-            warn_paused_auto(item, out);
+            if background || req.op == "list" {
+                warn_paused_auto(item, out);
+            }
         }
         if req.op == "list" {
             out.items.extend(items);
@@ -536,6 +560,78 @@ mod tests {
         assert_eq!(state.entries[&identity(&item)].policy, "auto");
         assert_eq!(out.warnings.len(), 1);
         assert_eq!(out.warnings[0].status, "auto-paused");
+    }
+
+    #[test]
+    fn successful_check_with_unsaved_state_preserves_observed_update_and_warning() {
+        let mut state = State::default();
+        let mut out = Response::default();
+        let req = Request {
+            op: "check".into(),
+            kind: "mcp".into(),
+            scope: "user".into(),
+            name: "demo".into(),
+            ..Default::default()
+        };
+        let observed = server();
+        state.record(&req, "ok");
+        let result = state
+            .finish_recorded(Ok(observed), Err("permission".into()), &req, &mut out)
+            .unwrap();
+        assert_eq!(result.latest, "1.3.0");
+        assert_eq!(result.version, "1.2.3");
+        assert_eq!(state.history[0].status, "check-state-failed");
+        assert_eq!(out.warnings.len(), 1);
+        assert_eq!(out.warnings[0].status, "check-state-failed");
+    }
+
+    #[test]
+    fn choosing_manual_does_not_report_old_auto_preference() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let agent = root.join("agent");
+        let skill = agent.join("skills/demo");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: demo\ndescription: Example\n---\nHello",
+        )
+        .unwrap();
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent,
+            runtime_version: "omp/19.8.14".into(),
+            project: None,
+            project_raw: None,
+            data: root.join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let mut state = State::default();
+        let mut out = Response::default();
+        let item = inventory(&ctx, "user", "skill", &mut out).unwrap().pop().unwrap();
+        let key = identity(&item);
+        state.entries.insert(
+            key.clone(),
+            Installation {
+                revision: item.revision.clone(),
+                policy: "auto".into(),
+                ..Default::default()
+            },
+        );
+        let req = Request {
+            op: "policy".into(),
+            kind: item.kind,
+            name: item.name,
+            scope: item.scope,
+            revision: item.revision,
+            policy: "manual".into(),
+            ..Default::default()
+        };
+        state.handle(&ctx, "user", &req, &mut out, || false).unwrap();
+        assert_eq!(out.items[0].policy, "manual");
+        assert!(out.warnings.iter().all(|w| w.status != "auto-paused"));
+        assert_eq!(State::load(&ctx).unwrap().entries[&key].policy, "manual");
     }
 
     #[test]

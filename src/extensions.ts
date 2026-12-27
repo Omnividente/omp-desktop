@@ -58,12 +58,22 @@ export function extensionBackgroundNotice(
   const metadataFailed =
     warnings.some((warning) => warning.status === "metadata-failed") ||
     history.some((entry) => entry.status === "metadata-failed")
+  const checkStateFailed =
+    warnings.some((warning) => warning.status === "check-state-failed") ||
+    history.some((entry) => entry.status === "check-state-failed")
   const otherFailures =
-    warnings.some((warning) => !["metadata-failed", "auto-paused"].includes(warning.status)) ||
-    history.some((entry) => !["ok", "metadata-failed", "auto-paused"].includes(entry.status))
+    warnings.some(
+      (warning) =>
+        !["metadata-failed", "check-state-failed", "auto-paused"].includes(warning.status),
+    ) ||
+    history.some(
+      (entry) =>
+        !["ok", "metadata-failed", "check-state-failed", "auto-paused"].includes(entry.status),
+    )
   const updatesAvailable = items.some((item) => item.latest && item.latest !== item.version)
   const notices: string[] = []
   if (metadataFailed) notices.push(extensionLabel(language, "metadata-failed"))
+  if (checkStateFailed) notices.push(extensionLabel(language, "check-state-failed"))
   if (otherFailures) notices.push(t(language, "extensionFailed"))
   if (updatesAvailable) {
     notices.push(t(language, "extensionUpdates"))
@@ -71,6 +81,7 @@ export function extensionBackgroundNotice(
       notices.push(extensionLabel(language, "auto-paused"))
   } else if (
     !metadataFailed &&
+    !checkStateFailed &&
     !otherFailures &&
     history.some((entry) => entry.op === "update" && entry.status === "ok")
   ) {

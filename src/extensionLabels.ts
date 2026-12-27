@@ -138,6 +138,11 @@ const labels = {
     "The change was applied, but Desktop could not save its metadata. Check the current inventory before taking further action.",
     "更改已生效，但 Desktop 未能保存元数据。请在继续操作前检查当前列表。",
   ],
+  "check-state-failed": [
+    "Проверка обновлений завершена, но Desktop не смог сохранить результат или журнал.",
+    "The update check completed, but Desktop could not save its result or history.",
+    "更新检查已完成，但 Desktop 未能保存检查结果或操作记录。",
+  ],
   "auto-paused": [
     "Автоматическая установка приостановлена: настройка сохранена, выполняются только проверки и уведомления.",
     "Automatic installation is paused: the preference is saved; only checks and notifications run.",
@@ -148,6 +153,16 @@ const labels = {
     "Пока автоматическая установка приостановлена: эта настройка будет сохранена, но действуют только проверки и уведомления.",
     "While automatic installation is paused, this preference can be saved but only checks and notifications will run.",
     "自动安装暂停期间可以保存此偏好设置，但仅执行检查和通知。",
+  ],
+  skillWritesPaused: [
+    "Обновление, удаление и откат временно недоступны: не гарантировано безопасное восстановление данных навыка.",
+    "Updating, removal and rollback are temporarily unavailable because safe recovery of the skill data is not guaranteed.",
+    "暂时无法更新、移除或回滚，因为尚无法保证技能数据能够安全恢复。",
+  ],
+  npmPluginRoot: [
+    "Desktop устанавливает npm-плагины только после проверки пути уже установленного npm-плагина. Если их в OMP ещё нет, сначала установите один в самом OMP.",
+    "Desktop can install npm plugins only after verifying the location of an existing npm plugin. If none are installed in OMP, install the first one in OMP itself.",
+    "Desktop 仅在验证现有 npm 插件的安装位置后才可安装 npm 插件。如果 OMP 中尚无此类插件，请先在 OMP 中安装第一个。",
   ],
   sourcePaused: [
     "Установка и обновление из этого каталога временно недоступны. Просмотр и поиск доступны.",
@@ -175,9 +190,9 @@ const labels = {
     "此服务器的启用状态由 OMP 全局规则控制。请在 OMP 中修改该规则。",
   ],
   probeCredentials: [
-    "Проверка соединения недоступна с текущими настройками авторизации OMP.",
-    "Connection testing is unavailable with the current OMP authentication settings.",
-    "当前 OMP 身份验证设置不支持连接测试。",
+    "Проверка соединения недоступна: Desktop не может безопасно обработать настройки авторизации или скрытые параметры запуска OMP.",
+    "Connection testing is unavailable: Desktop cannot safely resolve the OMP authentication settings or private launch parameters.",
+    "无法测试连接：Desktop 无法安全解析 OMP 身份验证设置或私有启动参数。",
   ],
   mutationUncertain: [
     "Результат изменения не подтверждён. Проверьте текущее состояние; не повторяйте действие вслепую.",

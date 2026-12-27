@@ -578,9 +578,11 @@ fn may_remove(ctx: &Context, scope: &str, path: &Path, name: &str) -> bool {
     let Some(winner) = paths.iter().position(|candidate| candidate.as_path() == path) else {
         return false;
     };
-    paths[winner + 1..].iter().all(|candidate| {
+    let clear = |candidate: &PathBuf| {
         load(candidate).is_ok_and(|doc| doc["mcpServers"].get(name).is_none())
-    })
+    };
+    paths[winner + 1..].iter().all(clear)
+        && (scope != "project" || files(ctx, "user").is_ok_and(|user| user.iter().all(clear)))
 }
 
 fn backup_path(ctx: &Context, revision: &str) -> PathBuf {
@@ -668,6 +670,9 @@ pub(super) fn list(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
     let mut seen = std::collections::HashSet::new();
     let user_path = ctx.agent.join("mcp.json");
     let user_doc = load(&user_path);
+    // A project entry can shadow a user launcher even when disabled. Cache
+    // both user files so the project list never offers a silent reveal.
+    let user_fallback = (scope == "project").then(|| load(&ctx.agent.join(".mcp.json")));
     let mut docs = Vec::new();
     for path in files(ctx, scope)? {
         let doc = if path == user_path {
@@ -686,9 +691,11 @@ pub(super) fn list(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
         for (name, v) in doc["mcpServers"].as_object().unwrap() {
             if valid_name(name) && v.is_object() && seen.insert(name.clone()) {
                 let flags = user_doc.as_ref().map_or([false, false], |user_doc| overrides(user_doc, name));
-                let remove_safe = docs[index + 1..].iter().all(|(_, below)| {
-                    below["mcpServers"].get(name).is_none()
-                });
+                let absent = |doc: &Value| doc["mcpServers"].get(name).is_none();
+                let remove_safe = docs[index + 1..].iter().all(|(_, below)| absent(below))
+                    && (scope != "project"
+                        || (user_doc.as_ref().is_ok_and(absent)
+                            && user_fallback.as_ref().is_some_and(|doc| doc.as_ref().is_ok_and(absent))));
                 let mut item = describe(ctx, path, scope, name, doc, flags, remove_safe);
                 if user_doc.is_err() {
                     item.actions.retain(|action| action == "detail");
@@ -811,8 +818,9 @@ fn direct_root(path: &Path) -> Result<PathBuf, String> {
 }
 
 // Build the complete precedence set before acquiring any lease. Native user
-// flags come from mcp.json even for a project. Lock potential higher-priority
-// sources that do not yet exist as well as today's winning source.
+// flags come from mcp.json even for a project. Both native user files
+// can also contain a launcher shadowed by a project entry. Lock potential
+// higher/lower-priority sources as well as today's winning source.
 fn mutation_targets(ctx: &Context, scope: &str) -> Result<Vec<PathBuf>, String> {
     if !cfg!(any(target_os = "linux", windows)) || !reviewed_lock_version(&ctx.runtime_version) {
         return Err("unsupported".into());
@@ -821,9 +829,12 @@ fn mutation_targets(ctx: &Context, scope: &str) -> Result<Vec<PathBuf>, String> 
     if fs::canonicalize(&ctx.agent).map_err(|_| "unsupported")? != actual_agent {
         return Err("unsupported".into());
     }
-    let mut targets = vec![ctx.agent_raw.join("mcp.json")];
+    let mut targets = vec![
+        ctx.agent_raw.join("mcp.json"),
+        ctx.agent_raw.join(".mcp.json"),
+    ];
     match scope {
-        "user" => targets.push(ctx.agent_raw.join(".mcp.json")),
+        "user" => (),
         "project" => {
             let project = ctx.project.as_deref().ok_or("missing")?;
             let raw = ctx.project_raw.as_deref().ok_or("unsupported")?;
@@ -1806,9 +1817,10 @@ mod tests {
             env: Default::default(),
         };
         let candidates = mutation_targets(&ctx, "project").unwrap();
-        assert_eq!(candidates.len(), 5);
+        assert_eq!(candidates.len(), 6);
         for candidate in [
             agent.join("mcp.json"),
+            agent.join(".mcp.json"),
             project.join(".omp/mcp.json"),
             project.join(".omp/.mcp.json"),
             project.join("mcp.json"),
@@ -1817,8 +1829,10 @@ mod tests {
             assert!(candidates.contains(&candidate));
         }
         let held = config_lock(&ctx, "project").unwrap();
-        // User-scope operations share at least the global document and
-        // cannot race the selected project row's flags.
+        // Both user files are leased; a hidden user-only launcher cannot
+        // appear between a project removal's re-read and its commit.
+        let fallback = format!("{}.lock", agent.join(".mcp.json").to_str().unwrap());
+        assert_eq!(acquire_native(&fallback).err().as_deref(), Some("busy"));
         assert_eq!(config_lock(&ctx, "user").err().as_deref(), Some("busy"));
         drop(held);
         assert!(config_lock(&ctx, "user").is_ok());
@@ -2051,6 +2065,50 @@ mod tests {
         assert_eq!(act(&ctx, &request, Some(row)).err().as_deref(), Some("conflict"));
         assert_eq!(fs::read(winner).unwrap(), winner_bytes.to_vec());
         assert_eq!(fs::read(hidden).unwrap(), hidden_bytes.to_vec());
+    }
+
+    #[test]
+    fn removing_project_entry_cannot_reveal_either_user_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = fixture_agent(temp.path());
+        let project = fixture_project(temp.path());
+        let ctx = Context {
+            agent: agent.clone(),
+            agent_raw: agent.clone(),
+            runtime_version: "19.8.14".into(),
+            project: Some(project.clone()),
+            project_raw: Some(project.clone()),
+            data: temp.path().join("data"),
+            executable: String::new(),
+            env: Default::default(),
+        };
+        let project_file = project.join(".omp/mcp.json");
+        let project_bytes = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp","enabled":false}}}"#;
+        let user_bytes = br#"{"mcpServers":{"demo":{"command":"npx","args":["hidden-launcher"]}}}"#;
+        write_atomic(&project_file, project_bytes).unwrap();
+        for user_file in [agent.join("mcp.json"), agent.join(".mcp.json")] {
+            let stale = list(&ctx, "project").unwrap().pop().unwrap();
+            assert!(stale.actions.iter().any(|action| action == "remove"));
+            write_atomic(&user_file, user_bytes).unwrap();
+            let current = list(&ctx, "project").unwrap().pop().unwrap();
+            assert_eq!(current.issue, "shadowedRemoval");
+            assert!(!current.enabled);
+            assert!(!current.actions.iter().any(|action| action == "remove"));
+            // The project definition/revision did not change; the backend
+            // still re-reads both user candidates under the shared leases.
+            assert_eq!(stale.revision, current.revision);
+            let request = Request {
+                op: "remove".into(),
+                scope: "project".into(),
+                name: "demo".into(),
+                revision: stale.revision.clone(),
+                ..Default::default()
+            };
+            assert_eq!(act(&ctx, &request, Some(&stale)).err().as_deref(), Some("conflict"));
+            assert_eq!(fs::read(&project_file).unwrap(), project_bytes.to_vec());
+            assert_eq!(fs::read(&user_file).unwrap(), user_bytes.to_vec());
+            fs::remove_file(user_file).unwrap();
+        }
     }
 
     #[test]

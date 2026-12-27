@@ -180,6 +180,9 @@ function Editor({
         </div>
       )}
       {sourcePaused && <p className="ext-muted">{t("sourcePaused")}</p>}
+      {!edit && kind === "plugin" && source === "plugin" && (
+        <p className="ext-muted">{t("npmPluginRoot")}</p>
+      )}
       {scope === "project" && <code>{project}</code>}
       {needsName && !edit && (
         <label>
@@ -470,6 +473,9 @@ function Manager({ language, project }: Props) {
             title,
             warning,
             unmanaged ? t("unmanaged") : "",
+            op === "install" && requests.some((r) => r.kind === "plugin" && r.source === "plugin")
+              ? t("npmPluginRoot")
+              : "",
             op === "update" && requests.some((r) => r.kind === "plugin") ? t("pluginUpgrade") : "",
             policy === "auto" ? t("autoPausedChoice") : "",
             ...rows,
@@ -497,7 +503,10 @@ function Manager({ language, project }: Props) {
         try {
           const result = await extensionRequest({ ...request, project })
           const item = result.items[0]
-          if (result.warnings) warnings.push(...result.warnings)
+          // Informational auto-paused status describes current inventory, not
+          // a historical action. Do not retain it after a fresh list changes.
+          if (result.warnings)
+            warnings.push(...result.warnings.filter((w) => w.status !== "auto-paused"))
           if (op === "probe") setExpanded(item)
           if (op === "check" && item)
             setData(
@@ -786,7 +795,8 @@ function Manager({ language, project }: Props) {
             ).values(),
           ).map((w) => (
             <div role="alert" key={`${w.scope}:${w.kind}:${w.status}`}>
-              {!["metadata-failed", "auto-paused"].includes(w.status) && `${t("incomplete")}. `}
+              {!["metadata-failed", "auto-paused", "check-state-failed"].includes(w.status) &&
+                `${t("incomplete")}. `}
               {t(w.kind)}, {t(w.scope)}: {t(w.status)}
             </div>
           ))}
@@ -886,6 +896,16 @@ function Manager({ language, project }: Props) {
                           {!catalog && item.policy === "auto" && (
                             <p className="ext-muted">{t("auto-paused")}</p>
                           )}
+                          {!catalog &&
+                            item.kind === "skill" &&
+                            !item.modified &&
+                            !item.issue &&
+                            (item.source === "local" ||
+                              item.source.startsWith("https://github.com/")) &&
+                            item.actions.includes("detail") &&
+                            !["update", "remove", "rollback"].some((op) =>
+                              item.actions.includes(op),
+                            ) && <p className="ext-muted">{t("skillWritesPaused")}</p>}
                           {item.modified && item.issue !== "modified" && (
                             <p className="ext-error">{t("modified")}</p>
                           )}

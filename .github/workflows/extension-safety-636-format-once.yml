@@ -1,0 +1,58 @@
+name: Format exact extension safety test candidate once
+on:
+  push:
+    branches:
+      - dot/extensions-safety-636-test-20261227
+    paths:
+      - .github/workflows/extension-safety-636-format-once.yml
+permissions:
+  contents: read
+jobs:
+  format:
+    if: github.event.before == 'ff1b6ef090a059b9abcc5746cf53cce54004288f' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Admit exact test branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/dot/extensions-safety-636-test-20261227
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = ff1b6ef090a059b9abcc5746cf53cce54004288f
+          git diff --name-only HEAD^ HEAD
+      - name: Format with the exact compiler used by Quality Gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt
+          cd src-tauri
+          cargo +1.101.0 fmt --all
+          cargo +1.101.0 fmt --all -- --check
+      - name: Emit bounded formatting patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, gzip, hashlib, subprocess
+          expected = {'src-tauri/src/extensions/' + n + '.rs' for n in ('mcp','packages','mod','native','skills','state')}
+          changed = set(subprocess.check_output(['git','diff','--name-only']).decode().splitlines())
+          if not changed <= expected:
+              raise SystemExit('Unexpected rustfmt targets')
+          raw = subprocess.check_output(['git','diff','--binary','--','src-tauri/src/extensions'])
+          if len(raw) > 250000:
+              raise SystemExit('Formatting patch exceeds bound')
+          compressed = gzip.compress(raw, mtime=0)
+          payload = base64.b64encode(compressed).decode()
+          print('FORMAT_PATCH_RAW_BYTES=' + str(len(raw)))
+          print('FORMAT_PATCH_RAW_SHA256=' + hashlib.sha256(raw).hexdigest())
+          print('FORMAT_PATCH_GZIP_SHA256=' + hashlib.sha256(compressed).hexdigest())
+          chunks = [payload[i:i+1000] for i in range(0,len(payload),1000)]
+          print('FORMAT_PATCH_PARTS=' + str(len(chunks)))
+          for i,chunk in enumerate(chunks):
+              print('FORMAT_PATCH_PART_%04d=' % i + chunk)
+          PY

@@ -813,7 +813,7 @@ fn inspect(ctx: &Context, item: &Item, check: bool) -> Result<Item, String> {
     Ok(updated)
 }
 
-fn change_plugin(ctx: &Context, r: &Request, item: &Item) -> Result<(), String> {
+fn change_plugin(ctx: &Context, r: &Request) -> Result<(), String> {
     let root = plugin_root(ctx, &r.scope)?;
     for path in [
         "installed_plugins.json",
@@ -927,7 +927,7 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
         return Err("missing".into());
     }
     verify_plugin_root(ctx, r, current)?;
-    change_plugin(ctx, r, current)?;
+    change_plugin(ctx, r)?;
     let after = plugins(ctx, &r.scope)?;
     let found = after
         .into_iter()

@@ -525,4 +525,94 @@ describe("ExtensionsPanel", () => {
     expect(unknown.querySelector('[data-action="detail"]')).not.toBeNull()
     expect(unknown.querySelector("select")).toBeNull()
   })
+  it("explains intentionally unavailable skill replacement actions on healthy installed rows", async () => {
+    const local = {
+      ...server,
+      kind: "skill",
+      name: "local",
+      source: "local",
+      latest: "",
+      actions: ["detail", "disable", "track"],
+    }
+    const tracked = {
+      ...local,
+      name: "tracked",
+      source: "https://github.com/example/skill",
+      latest: "new",
+      actions: [...local.actions, "check"],
+    }
+    await show([local, tracked])
+    for (const row of host.querySelectorAll("article")) {
+      expect(row.textContent).toContain("safe recovery of the skill data is not guaranteed")
+      await click("Actions", row)
+      expect(row.querySelector('[data-action="remove"],[data-action="rollback"]')).toBeNull()
+      expect(
+        Array.from(row.querySelectorAll("button")).some(
+          (button) => button.textContent === "Update",
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it("discloses the existing npm root proof needed for a first plugin install", async () => {
+    await show([])
+    await click("Install manually")
+    await change(host.querySelector(".ext-editor select")!, "plugin")
+    const editor = host.querySelector(".ext-editor")!
+    expect(editor.textContent).toContain("after verifying the location of an existing npm plugin")
+    expect(editor.textContent).toContain("install the first one in OMP itself")
+    expect(request.mock.calls.some(([r]) => r.op === "install")).toBe(false)
+  })
+
+  it("keeps a successful check observation when its Desktop state cannot be saved", async () => {
+    await show([server])
+    await click("Actions")
+    request.mockResolvedValueOnce({
+      items: [{ ...server, latest: "1.5.0" }],
+      checkedAt: 9,
+      history: [],
+      warnings: [{ kind: "mcp", scope: "user", status: "check-state-failed" }],
+    })
+    await click("Check for updates")
+    expect(host.querySelector("article")?.textContent).toContain("1.5.0")
+    const alerts = Array.from(host.querySelectorAll('[role="alert"]'))
+      .map((element) => element.textContent)
+      .join(" ")
+    expect(alerts).toContain("The update check completed, but Desktop could not save")
+    expect(alerts).not.toContain("The change was applied")
+    expect(alerts).not.toContain("Could not load part")
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Completed: 1/1")
+    expect(request.mock.calls.some(([r]) => r.op === "update")).toBe(false)
+  })
+
+  it("does not retain an old auto-paused operation warning after a manual policy readback", async () => {
+    const auto = { ...server, policy: "auto" }
+    const warning = { kind: "mcp", scope: "user", status: "auto-paused" }
+    await show([auto], [warning])
+    await click("Actions")
+    request.mockResolvedValueOnce({ items: [auto], checkedAt: 1, history: [], warnings: [warning] })
+    await click("Check for updates")
+    expect(host.textContent).toContain("Automatic installation is paused")
+    // External OMP/Desktop change: authoritative fresh list no longer has auto.
+    request.mockResolvedValueOnce({ items: [server], checkedAt: 2, history: [] })
+    await click("Refresh list")
+    expect(host.textContent).not.toContain("Automatic installation is paused")
+    await click("Actions")
+    expect(host.querySelector<HTMLSelectElement>("article select")?.value).toBe("manual")
+  })
+
+  it("uses the current inventory rather than an auto-paused warning on manual policy response", async () => {
+    const warning = { kind: "mcp", scope: "user", status: "auto-paused" }
+    await show([{ ...server, policy: "auto" }], [warning])
+    await click("Actions")
+    vi.mocked(confirm).mockResolvedValue(true)
+    request
+      .mockResolvedValueOnce({ items: [server], checkedAt: 0, history: [], warnings: [warning] })
+      .mockResolvedValueOnce({ items: [server], checkedAt: 0, history: [] })
+    await change(host.querySelector<HTMLSelectElement>("article select")!, "manual")
+    expect(request).toHaveBeenLastCalledWith({ op: "list", project })
+    expect(host.textContent).not.toContain("Automatic installation is paused")
+    await click("Actions")
+    expect(host.querySelector<HTMLSelectElement>("article select")?.value).toBe("manual")
+  })
 })

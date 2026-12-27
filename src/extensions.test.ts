@@ -60,4 +60,34 @@ describe("extension background notices", () => {
       }),
     ).toContain("Some extension checks or updates failed")
   })
+  it.each(["warning", "history"])(
+    "distinguishes unsaved check results from native mutations (%s)",
+    (representation) => {
+      const notice = extensionBackgroundNotice("en", {
+        ...result,
+        items: [pending],
+        warnings:
+          representation === "warning"
+            ? [{ kind: "mcp", scope: "user", status: "check-state-failed" }]
+            : [],
+        history:
+          representation === "history"
+            ? [
+                {
+                  time: 1,
+                  op: "check",
+                  name: "fixture",
+                  scope: "user",
+                  status: "check-state-failed",
+                },
+              ]
+            : [],
+      })
+      expect(notice).toContain("The update check completed, but Desktop could not save")
+      expect(notice).toContain("Updates available")
+      expect(notice).not.toContain("The change was applied")
+      expect(notice).not.toContain("Some extension checks or updates failed")
+      expect(notice).not.toContain("Extensions updated")
+    },
+  )
 })
