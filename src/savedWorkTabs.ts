@@ -48,6 +48,12 @@ function parseTabs(raw: unknown): SavedWorkTab[] | null {
   return tabs
 }
 
+/** The existing per-list identity and serialized-size contract, without storage I/O. */
+export function parseSavedWorkTabSnapshot(raw: unknown): SavedWorkTab[] | null {
+  const tabs = parseTabs(raw)
+  return tabs && JSON.stringify(tabs).length <= maxSnapshotLength ? tabs : null
+}
+
 export function collectSavedWorkTabs(tabs: readonly TerminalTab[]): WorkTabStampRequest[] {
   const seen = new Set<string>()
   return tabs.flatMap((tab) => {
