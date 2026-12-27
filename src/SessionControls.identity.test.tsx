@@ -359,6 +359,55 @@ describe("running-session catalog identity", () => {
         expect(props.onSwitch).not.toHaveBeenCalled()
       },
     )
+    it("observes outside pointer intent only for an engaged native selector and balances cleanup", async () => {
+      const add = vi.spyOn(document, "addEventListener")
+      const remove = vi.spyOn(document, "removeEventListener")
+      const watchers = () =>
+        add.mock.calls.filter(([type]) => type === "pointerdown").map(([, fn]) => fn)
+      await draw()
+      // The pre-existing bridge pick guard owns one listener; focus recovery
+      // must not install a second document pointer observer while idle.
+      expect(watchers()).toHaveLength(1)
+      const away = document.createElement("textarea")
+      container.append(away)
+      await act(async () => select().focus())
+      expect(watchers()).toHaveLength(2)
+      const modelWatcher = watchers().at(-1)
+      await act(async () => away.focus())
+      expect(remove).toHaveBeenCalledWith("pointerdown", modelWatcher, true)
+
+      await act(async () => thinking().focus())
+      expect(watchers()).toHaveLength(3)
+      const oldEffortWatcher = watchers().at(-1)
+      const old = thinking()
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+        ...snap,
+        runtimeGeneration: snap.runtimeGeneration + 2,
+      })
+      await tick(2500)
+      expect(thinking()).not.toBe(old)
+      expect(document.activeElement).toBe(thinking())
+      expect(remove).toHaveBeenCalledWith("pointerdown", oldEffortWatcher, true)
+      expect(watchers()).toHaveLength(4)
+      const newEffortWatcher = watchers().at(-1)
+      vi.mocked(document.hasFocus).mockReturnValue(false)
+      await act(async () => window.dispatchEvent(new Event("blur")))
+      expect(remove).toHaveBeenCalledWith("pointerdown", newEffortWatcher, true)
+      expect(watchers()).toHaveLength(4)
+      vi.mocked(document.hasFocus).mockReturnValue(true)
+      await act(async () => window.dispatchEvent(new Event("focus")))
+      expect(watchers()).toHaveLength(4)
+
+      await act(async () => select().focus())
+      expect(watchers()).toHaveLength(5)
+      const last = watchers().at(-1)
+      await act(async () => root.unmount())
+      expect(remove).toHaveBeenCalledWith("pointerdown", last, true)
+      expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+
     it.each(["model", "effort"] as const)(
       "keeps keyboard focus on a new ready same-owner runtime selector without replay (%s)",
       async (kind) => {

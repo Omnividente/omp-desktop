@@ -56,69 +56,154 @@ function useRuntimeSelectFocus(
   )
   const leaving = useRef<HTMLSelectElement | null>(null)
 
+  const listeners = useRef<Record<RuntimeSelect, (() => void) | null>>({
+    model: null,
+    effort: null,
+  })
+  const watching = useRef<{
+    node: HTMLSelectElement
+    sync: () => void
+    dispose: () => void
+  } | null>(null)
+  const stopWatching = useCallback((node?: HTMLSelectElement) => {
+    const current = watching.current
+    if (current && (!node || current.node === node)) {
+      watching.current = null
+      current.dispose()
+    }
+  }, [])
+
+  // Only an actually focused native select observes outside pointer intent.
+  // A GTK popup can temporarily blur the window without leaving the select.
+  const watch = useCallback(
+    (node: HTMLSelectElement) => {
+      if (watching.current?.node === node) {
+        watching.current.sync()
+        return
+      }
+      stopWatching()
+      const doc = node.ownerDocument
+      if (!node.isConnected || doc.activeElement !== node) return
+      const win = doc.defaultView
+      let listening = false
+      let suspended = false
+      const pointer = (event: Event) => {
+        if (doc.activeElement !== node || !node.isConnected) {
+          stopWatching(node)
+          return
+        }
+        leaving.current = event.target instanceof Node && node.contains(event.target) ? null : node
+      }
+      const sync = () => {
+        const shouldListen =
+          !suspended &&
+          node.isConnected &&
+          doc.activeElement === node &&
+          doc.hasFocus() &&
+          !doc.hidden
+        if (shouldListen === listening) return
+        listening = shouldListen
+        if (listening) doc.addEventListener("pointerdown", pointer, true)
+        else doc.removeEventListener("pointerdown", pointer, true)
+      }
+      const blur = () => {
+        suspended = true
+        sync()
+      }
+      const focus = () => {
+        suspended = false
+        if (doc.activeElement !== node || !node.isConnected) stopWatching(node)
+        else sync()
+      }
+      const dispose = () => {
+        if (listening) doc.removeEventListener("pointerdown", pointer, true)
+        win?.removeEventListener("blur", blur)
+        win?.removeEventListener("focus", focus)
+        doc.removeEventListener("visibilitychange", sync)
+      }
+      watching.current = { node, sync, dispose }
+      win?.addEventListener("blur", blur)
+      win?.addEventListener("focus", focus)
+      doc.addEventListener("visibilitychange", sync)
+      sync()
+    },
+    [stopWatching],
+  )
+
   // A stable callback ref detaches before the keyed DOM node is removed.
   // Read the previous committed owner, never a speculative render's state.
-  const attach = useCallback((kind: RuntimeSelect, node: HTMLSelectElement | null) => {
-    const old = nodes.current[kind]
-    if (!node && old) {
-      const doc = old.ownerDocument
-      if (
-        committed.current &&
-        old.isConnected &&
-        doc.hasFocus() &&
-        !doc.hidden &&
-        doc.activeElement === old &&
-        leaving.current !== old
-      )
-        lost.current = { kind, node: old, owner: committed.current }
-      if (leaving.current === old) leaving.current = null
-    }
-    nodes.current[kind] = node
-  }, [])
+  const attach = useCallback(
+    (kind: RuntimeSelect, node: HTMLSelectElement | null) => {
+      const old = nodes.current[kind]
+      if (old && old !== node) {
+        const doc = old.ownerDocument
+        if (
+          !node &&
+          committed.current &&
+          old.isConnected &&
+          doc.hasFocus() &&
+          !doc.hidden &&
+          doc.activeElement === old &&
+          leaving.current !== old
+        )
+          lost.current = { kind, node: old, owner: committed.current }
+        stopWatching(old)
+        listeners.current[kind]?.()
+        listeners.current[kind] = null
+        if (leaving.current === old) leaving.current = null
+      }
+      nodes.current[kind] = node
+      if (!node || node === old) return
+
+      const doc = node.ownerDocument
+      const focused = () => {
+        leaving.current = null
+        watch(node)
+      }
+      const blurred = (event: FocusEvent) => {
+        if (event.relatedTarget !== null || doc.activeElement !== node) stopWatching(node)
+        else
+          // Some engines update activeElement after a null-target blur.
+          queueMicrotask(() => {
+            if (!node.isConnected || doc.activeElement !== node) stopWatching(node)
+          })
+      }
+      const key = (event: KeyboardEvent) => {
+        if (doc.activeElement !== node) return
+        if (event.key === "Tab") leaving.current = node
+        else if (event.isTrusted && !event.repeat) leaving.current = null
+      }
+      node.addEventListener("focus", focused)
+      node.addEventListener("blur", blurred)
+      node.addEventListener("keydown", key, true)
+      listeners.current[kind] = () => {
+        node.removeEventListener("focus", focused)
+        node.removeEventListener("blur", blurred)
+        node.removeEventListener("keydown", key, true)
+      }
+      if (doc.activeElement === node) watch(node)
+    },
+    [stopWatching, watch],
+  )
   const model = useCallback((node: HTMLSelectElement | null) => attach("model", node), [attach])
   const effort = useCallback((node: HTMLSelectElement | null) => attach("effort", node), [attach])
 
-  useLayoutEffect(() => {
-    // A transfer can start before the browser updates activeElement.
-    const activeSelect = () => {
-      const active = document.activeElement
-      return active === nodes.current.model
-        ? nodes.current.model
-        : active === nodes.current.effort
-          ? nodes.current.effort
-          : null
-    }
-    const pointer = (event: Event) => {
-      const active = activeSelect()
-      if (active)
-        leaving.current =
-          event.target instanceof Node && active.contains(event.target) ? null : active
-    }
-    const key = (event: KeyboardEvent) => {
-      const active = activeSelect()
-      if (active && event.target === active) {
-        if (event.key === "Tab") leaving.current = active
-        else if (event.isTrusted && !event.repeat) leaving.current = null
-      }
-    }
-    const focused = (event: FocusEvent) => {
-      if (event.target === nodes.current.model || event.target === nodes.current.effort)
-        leaving.current = null
-    }
-    document.addEventListener("pointerdown", pointer, true)
-    document.addEventListener("keydown", key, true)
-    document.addEventListener("focusin", focused, true)
-    return () => {
-      document.removeEventListener("pointerdown", pointer, true)
-      document.removeEventListener("keydown", key, true)
-      document.removeEventListener("focusin", focused, true)
+  useLayoutEffect(
+    () => () => {
+      stopWatching()
       lost.current = null
       leaving.current = null
       committed.current = null
-    }
-  }, [])
+    },
+    [stopWatching],
+  )
 
   useLayoutEffect(() => {
+    const active = [nodes.current.model, nodes.current.effort].find(
+      (node) => node && node.ownerDocument.activeElement === node,
+    )
+    if (active) watch(active)
+    else stopWatching()
     const previous = lost.current
     lost.current = null
     const owner =
