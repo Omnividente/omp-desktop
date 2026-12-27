@@ -1,0 +1,127 @@
+# Private activation template. Build exact product parent, never the witness as product.
+name: One-shot saved history deletion dialog native handoff Wd7 Windows
+on:
+  push:
+    branches: [dot/proof-deletion-confirm-d2-wd7-win-once]
+    paths: ['.github/workflows/native-deletion-confirm-d2-wd7-win-once.yml']
+permissions: { contents: read }
+concurrency: { group: native-deletion-confirm-d2-wd7-win-once, cancel-in-progress: false }
+jobs:
+  confirmation:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-deletion-confirm-d2-wd7-win-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced && github.event.after == github.sha &&
+          github.event.before == '4d9729a08b0abc77810c650c5262ccc43dfc6885' }}
+    runs-on: windows-2022
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: '4d9729a08b0abc77810c650c5262ccc43dfc6885'
+      SOURCE_TREE: 'a5ed771f86025167e17109f2a323f24d2e185591'
+      BASE_SHA: '749f991ad72db2b4e3685d15da06c53847dd749c'
+      BASE_TREE: '8be4dbe82d4e8e56c985b2c2749e95bbe612e461'
+      PREVIOUS_SOURCE: '7bf7b20b8737feb1d1d9880ae44e5ff2c5c5acb5'
+      PREVIOUS_TREE: 'c4fbde0d5cc6c9f18430dc93131c8482be4512f1'
+      PREVIOUS_BASE: 'f807f2c212c5dd182e9ccf68d4ffc62dfc3e1fa4'
+      PREVIOUS_BASE_TREE: 'f9dbb2fcbce8bef2120b893862a07be657c45753'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Admit exact product and witness-only delta
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Windows
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$PREVIOUS_SOURCE $BASE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          test "$(git rev-parse "$PREVIOUS_SOURCE^{tree}")" = "$PREVIOUS_TREE"
+          test "$(git show -s --format=%P "$PREVIOUS_SOURCE")" = "$PREVIOUS_BASE"
+          test "$(git show -s --format=%P "$BASE_SHA")" = "$PREVIOUS_BASE"
+          test "$(git rev-parse "$PREVIOUS_BASE^{tree}")" = "$PREVIOUS_BASE_TREE"
+          test "$(git merge-base "$PREVIOUS_SOURCE" "$BASE_SHA")" = "$PREVIOUS_BASE"
+          test "$(git merge-tree --write-tree "$PREVIOUS_SOURCE" "$BASE_SHA")" = "$SOURCE_TREE"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$(printf '%s\n' $'A\t.github/scripts/native-smoke/deletion-confirm-witness.mjs' $'A\t.github/scripts/native-smoke/deletion-dialog-guards.test.py' $'A\t.github/scripts/native-smoke/deletion-dialog-handoff.mjs' $'A\t.github/scripts/native-smoke/deletion-dialog-handoff.test.mjs' $'A\t.github/scripts/native-smoke/deletion-dialog-native.py' $'M\t.github/scripts/native-smoke/host.mjs' $'A\t.github/workflows/native-deletion-confirm-d2-wd7-win-once.yml')"
+          sha256sum --strict -c <<'EXPECTED'
+          11d12a60e13ed20f5c7138b46f374fc6eabcb9cf366a9b0f22d702d927404c8f  .github/scripts/native-smoke/deletion-confirm-witness.mjs
+          8b7cd6890d0d20fd2c4d32759c05cec2d347f612ecdff1c6e46efebdd42c9707  .github/scripts/native-smoke/deletion-dialog-guards.test.py
+          86c1772737eb8cae003ff391617ca5cbcb94aa861ce18e202d1b4e2cd91b8c65  .github/scripts/native-smoke/deletion-dialog-handoff.mjs
+          7992a9f56cba5f027afcd3e5ceb31e6984b04c73d85549774988b0d55eb4e010  .github/scripts/native-smoke/deletion-dialog-handoff.test.mjs
+          6cd8038beebc1fd3c2ac6483fe3971ed50f8bf46a25af0e08a061c8e19fc36d8  .github/scripts/native-smoke/deletion-dialog-native.py
+          0fdfc9d4026e81edd134accf2dc6489fdb0c6cb4bfd5f48a83d077426a72640c  .github/scripts/native-smoke/host.mjs
+          EXPECTED
+          git worktree add --detach product "$SOURCE_SHA"
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install the exact six hash-pinned R1 Windows wheels
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          python -B -c "import struct,sys; assert sys.platform=='win32' and sys.version_info[:2]==(3,12) and struct.calcsize('P')==8 and sys.prefix==sys.base_prefix"
+          cat > "$RUNNER_TEMP/native-evidence/requirements.txt" <<'WHEELS'
+          pywin32==312 --hash=sha256:b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc
+          pywinauto==0.6.9 --hash=sha256:5924b3072864a1d730c5546bbeb17cf4063ba518b618dbc5e43c18276c7c9356
+          psutil==6.1.1 --hash=sha256:f35cfccb065fff93529d2afb4a2e89e363fe63ca1e4a5da22b603a85833c2649
+          comtypes==1.5.1 --hash=sha256:364728c248bab2e5306739b008cebd203fc4d8293c5e3fc70d418e72a6c51be7
+          six==1.17.0 --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+          Pillow==11.1.0 --hash=sha256:a697cd8ba0383bba3d2d3ada02b34ed268cb548b369943cd349007730c92bddf
+          WHEELS
+          python -m pip --isolated --disable-pip-version-check install --index-url https://pypi.org/simple --no-cache-dir --retries 0 --timeout 15 --only-binary=:all: --require-hashes --no-deps --force-reinstall -r "$RUNNER_TEMP/native-evidence/requirements.txt"
+      - name: Check native capture and single-open handoff guards
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          node --test .github/scripts/native-smoke/deletion-dialog-handoff.test.mjs
+          python -B .github/scripts/native-smoke/deletion-dialog-guards.test.py
+      - name: Exercise actual pinned Windows APIs on owned hidden window before build
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          python -B .github/scripts/native-smoke/deletion-dialog-native.py --api-smoke > "$RUNNER_TEMP/native-evidence/windows-api-smoke.json"
+          cat "$RUNNER_TEMP/native-evidence/windows-api-smoke.json"
+      # The exact R1 synthetic TaskDialog proof already passed independently
+      # (run 52131815049); this is only the actual D2 product Windows route.
+      - name: Build exact locked Desktop and existing synthetic offline receiver
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual native confirmation with two cancellations only
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          node .github/scripts/native-smoke/deletion-confirm-witness.mjs
+      - name: Preserve bounded receipt and owned synthetic dialogs for independent visual review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: deletion-confirmation-wd7-win-windows-2022-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/windows-api-smoke.json
+            ${{ runner.temp }}/native-evidence/deletion-confirmation-result.json
+            ${{ runner.temp }}/native-evidence/deletion-dialog-regular.png
+            ${{ runner.temp }}/native-evidence/deletion-dialog-escaped.png
+          retention-days: 7
+          if-no-files-found: error
