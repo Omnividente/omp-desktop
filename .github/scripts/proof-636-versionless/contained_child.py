@@ -1,0 +1,180 @@
+"""Proof-only owned process containment on disposable Linux/Windows runners."""
+import ctypes
+import os
+from pathlib import Path
+import signal
+import subprocess as sp
+import time
+
+_active=set()
+
+def prepare():
+    if os.name!="nt":
+        # Reparent orphaned descendants to this proof controller instead of init.
+        libc=ctypes.CDLL(None,use_errno=True)
+        if libc.prctl(36,1,0,0,0)!=0: # PR_SET_CHILD_SUBREAPER
+            raise OSError(ctypes.get_errno(),"cannot own orphan descendants")
+
+def children():
+    # /proc/<pid>/task/<tid>/children is optional kernel configuration.
+    # Enumerate only metadata needed to establish direct child ownership.
+    out=set()
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():continue
+        try:
+            fields=(entry/"stat").read_text().rsplit(")",1)[1].split()
+            if int(fields[1])==os.getpid():out.add(int(entry.name))
+        except (FileNotFoundError,ProcessLookupError,PermissionError):continue
+    return out
+
+def verify_cleanup(*,final=True):
+    if os.name=="nt":
+        if final and _active:raise RuntimeError("unclosed isolated jobs")
+        return
+    if final and _active:raise RuntimeError("unclosed isolated children")
+    unexpected=False
+    limit=time.monotonic()+3
+    while True:
+        orphans=children()-_active
+        if not orphans:break
+        unexpected=True
+        for pid in orphans:
+            try:
+                # Direct child ownership is established before kill; an
+                # unreaped child PID cannot be reused.
+                got,_=os.waitpid(pid,os.WNOHANG)
+                if got==0:os.kill(pid,signal.SIGKILL)
+            except (ChildProcessError,ProcessLookupError):pass
+        if time.monotonic()>=limit:raise RuntimeError("isolated child cleanup timed out")
+        time.sleep(.025)
+    if unexpected:raise RuntimeError("unexpected orphan descendant cleaned; proof refused")
+
+if os.name=="nt":
+    from ctypes import wintypes as w
+    import msvcrt
+    k=ctypes.WinDLL("kernel32",use_last_error=True)
+    SIZE=ctypes.c_size_t
+    class Startup(ctypes.Structure):
+        _fields_=[("cb",w.DWORD),("lpReserved",w.LPWSTR),("lpDesktop",w.LPWSTR),("lpTitle",w.LPWSTR),
+                  ("dwX",w.DWORD),("dwY",w.DWORD),("dwXSize",w.DWORD),("dwYSize",w.DWORD),
+                  ("dwXCountChars",w.DWORD),("dwYCountChars",w.DWORD),("dwFillAttribute",w.DWORD),
+                  ("dwFlags",w.DWORD),("wShowWindow",w.WORD),("cbReserved2",w.WORD),
+                  ("lpReserved2",ctypes.c_void_p),("hStdInput",w.HANDLE),("hStdOutput",w.HANDLE),("hStdError",w.HANDLE)]
+    class Info(ctypes.Structure):
+        _fields_=[("hProcess",w.HANDLE),("hThread",w.HANDLE),("dwProcessId",w.DWORD),("dwThreadId",w.DWORD)]
+    class Basic(ctypes.Structure):
+        _fields_=[("PerProcessUserTimeLimit",ctypes.c_longlong),("PerJobUserTimeLimit",ctypes.c_longlong),
+                  ("LimitFlags",w.DWORD),("MinimumWorkingSetSize",SIZE),("MaximumWorkingSetSize",SIZE),
+                  ("ActiveProcessLimit",w.DWORD),("Affinity",SIZE),("PriorityClass",w.DWORD),("SchedulingClass",w.DWORD)]
+    class Extended(ctypes.Structure):
+        _fields_=[("BasicLimitInformation",Basic),("IoInfo",ctypes.c_ulonglong*6),
+                  ("ProcessMemoryLimit",SIZE),("JobMemoryLimit",SIZE),
+                  ("PeakProcessMemoryUsed",SIZE),("PeakJobMemoryUsed",SIZE)]
+    class Accounting(ctypes.Structure):
+        _fields_=[("TotalUserTime",ctypes.c_longlong),("TotalKernelTime",ctypes.c_longlong),
+                  ("ThisPeriodTotalUserTime",ctypes.c_longlong),("ThisPeriodTotalKernelTime",ctypes.c_longlong),
+                  ("TotalPageFaultCount",w.DWORD),("TotalProcesses",w.DWORD),
+                  ("ActiveProcesses",w.DWORD),("TotalTerminatedProcesses",w.DWORD)]
+    def signature(name,restype,*argtypes):
+        f=getattr(k,name);f.restype=restype;f.argtypes=list(argtypes)
+    signature("CreateJobObjectW",w.HANDLE,ctypes.c_void_p,w.LPCWSTR)
+    signature("SetInformationJobObject",w.BOOL,w.HANDLE,ctypes.c_int,ctypes.c_void_p,w.DWORD)
+    signature("AssignProcessToJobObject",w.BOOL,w.HANDLE,w.HANDLE)
+    signature("CreateProcessW",w.BOOL,w.LPCWSTR,w.LPWSTR,ctypes.c_void_p,ctypes.c_void_p,w.BOOL,w.DWORD,
+              ctypes.c_void_p,w.LPCWSTR,ctypes.POINTER(Startup),ctypes.POINTER(Info))
+    signature("ResumeThread",w.DWORD,w.HANDLE)
+    signature("WaitForSingleObject",w.DWORD,w.HANDLE,w.DWORD)
+    signature("GetExitCodeProcess",w.BOOL,w.HANDLE,ctypes.POINTER(w.DWORD))
+    signature("TerminateJobObject",w.BOOL,w.HANDLE,w.UINT)
+    signature("TerminateProcess",w.BOOL,w.HANDLE,w.UINT)
+    signature("QueryInformationJobObject",w.BOOL,w.HANDLE,ctypes.c_int,ctypes.c_void_p,w.DWORD,ctypes.POINTER(w.DWORD))
+    signature("CloseHandle",w.BOOL,w.HANDLE)
+
+    def check(ok,message):
+        if not ok:raise OSError(ctypes.get_last_error(),message)
+
+    class WinProcess:
+        """CreateProcessW suspended, assign non-breakaway job, then resume."""
+        def __init__(self,argv,cwd,env,log):
+            self.job=k.CreateJobObjectW(None,None);check(self.job,"create owned job")
+            self.info=Info();self.returncode=None
+            try:
+                limit=Extended();limit.BasicLimitInformation.LimitFlags=0x2000 # KILL_ON_JOB_CLOSE
+                check(k.SetInformationJobObject(self.job,9,ctypes.byref(limit),ctypes.sizeof(limit)),"set owned job limits")
+                with open(os.devnull,"rb") as null:
+                    inputs=[msvcrt.get_osfhandle(null.fileno()),msvcrt.get_osfhandle(log.fileno())]
+                    # Python-created handles are noninheritable; no unrelated
+                    # runner credentials/profile handles are intentionally passed.
+                    for h in inputs:os.set_handle_inheritable(h,True)
+                    try:
+                        si=Startup();si.cb=ctypes.sizeof(si);si.dwFlags=0x100
+                        si.hStdInput,si.hStdOutput,si.hStdError=inputs[0],inputs[1],inputs[1]
+                        block=ctypes.create_unicode_buffer("\0".join(f"{key}={value}" for key,value in sorted(env.items(),key=lambda x:x[0].upper()))+"\0\0")
+                        cmd=ctypes.create_unicode_buffer(sp.list2cmdline([str(x) for x in argv]))
+                        check(k.CreateProcessW(str(argv[0]),cmd,None,None,True,0x4|0x400|0x08000000,
+                            ctypes.cast(block,ctypes.c_void_p),str(cwd),ctypes.byref(si),ctypes.byref(self.info)),"create suspended isolated child")
+                    finally:
+                        for h in inputs:os.set_handle_inheritable(h,False)
+                check(k.AssignProcessToJobObject(self.job,self.info.hProcess),"assign suspended child to owned job")
+                check(k.ResumeThread(self.info.hThread)==1,"resume isolated primary thread")
+                self.pid=int(self.info.dwProcessId)
+                check(k.CloseHandle(self.info.hThread),"close primary thread")
+                self.info.hThread=None
+            except BaseException:
+                if self.info.hProcess:
+                    k.TerminateProcess(self.info.hProcess,1);k.WaitForSingleObject(self.info.hProcess,3000)
+                for h in (self.info.hThread,self.info.hProcess,self.job):
+                    if h:k.CloseHandle(h)
+                raise
+        def poll(self):
+            if self.returncode is not None:return self.returncode
+            state=k.WaitForSingleObject(self.info.hProcess,0)
+            if state==0x102:return None
+            check(state==0,"wait isolated child")
+            code=w.DWORD();check(k.GetExitCodeProcess(self.info.hProcess,ctypes.byref(code)),"get isolated exit code")
+            self.returncode=code.value;return self.returncode
+        def wait(self,timeout):
+            state=k.WaitForSingleObject(self.info.hProcess,max(1,int(timeout*1000)))
+            if state==0x102:raise sp.TimeoutExpired("isolated child",timeout)
+            check(state==0,"wait isolated child")
+            return self.poll()
+        def shutdown(self):
+            try:
+                # Job owns every descendant, including after direct child exit.
+                status=Accounting()
+                def active():
+                    check(k.QueryInformationJobObject(self.job,1,ctypes.byref(status),ctypes.sizeof(status),None),"query owned job")
+                    return status.ActiveProcesses
+                if active():check(k.TerminateJobObject(self.job,1),"terminate owned job")
+                limit=time.monotonic()+5
+                while active():
+                    if time.monotonic()>=limit:raise RuntimeError("owned job cleanup timed out")
+                    time.sleep(.02)
+                self.wait(5)
+            finally:
+                k.CloseHandle(self.info.hProcess);k.CloseHandle(self.job)
+
+class Child:
+    def __init__(self,argv,cwd,env,log):
+        self.log=log.open("xb")
+        try:
+            self.p=(WinProcess(argv,cwd,env,self.log) if os.name=="nt" else
+                sp.Popen(argv,cwd=cwd,env=env,stdin=sp.DEVNULL,stdout=self.log,stderr=sp.STDOUT,start_new_session=True))
+            _active.add(self.p.pid)
+        except BaseException:self.log.close();raise
+    def alive(self):return self.p.poll() is None
+    def close(self):
+        try:
+            if os.name=="nt":self.p.shutdown()
+            else:
+                # Even if the direct child has exited, its group may survive.
+                # Subreaper handles any escaped/detached group members.
+                if self.p.poll() is None:
+                    try:os.killpg(self.p.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                self.p.wait(timeout=5)
+        finally:
+            _active.discard(self.p.pid);self.log.close()
+        verify_cleanup(final=False)
+    def __enter__(self):return self
+    def __exit__(self,*_):self.close()
