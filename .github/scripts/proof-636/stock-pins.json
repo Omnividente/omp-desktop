@@ -1,0 +1,38 @@
+{
+  "bun-linux-x64": [
+    "@oven/bun-linux-x64",
+    "1.4.4",
+    "https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.4.4.tgz",
+    "sha512-CHbbkmHVM28T1GFq+6GL4Ao4ujwwYwj1CxFFwEFzLanPfNsId9AhbIP0Q4reWuWBkGimUkoQygrK7Rgjtj3vog=="
+  ],
+  "bun-windows-x64": [
+    "@oven/bun-windows-x64",
+    "1.4.4",
+    "https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-1.4.4.tgz",
+    "sha512-a3LNctBVO8PjePsFZfwDleF2JXYf2BfQ1u/PLRnBDLnC2Riml+4+LgJpKj4xRGhB92KweGyQI5PXaTkP9qypMQ=="
+  ],
+  "pi-natives-linux-x64": [
+    "@oh-my-pi/pi-natives-linux-x64",
+    "19.8.14",
+    "https://registry.npmjs.org/@oh-my-pi/pi-natives-linux-x64/-/pi-natives-linux-x64-19.8.14.tgz",
+    "sha512-AErkd4FWnE+fqq8H+zJsjo37YRPKNA8OxIBH2EFd4iZlyo8UYMX3j8uc3O8dXlWdpyyHkIRjsqQ9anwbgMm7gA=="
+  ],
+  "pi-natives-win32-x64": [
+    "@oh-my-pi/pi-natives-win32-x64",
+    "19.8.14",
+    "https://registry.npmjs.org/@oh-my-pi/pi-natives-win32-x64/-/pi-natives-win32-x64-19.8.14.tgz",
+    "sha512-IjqFUrpvnlZxP1ZkjjFB1qszWZejmn8IBYWPAAgS3gALkn0atYiu+nU/9dfotz6FgVnxkAjVk7cVgMdlhPx3VQ=="
+  ],
+  "pi-natives": [
+    "@oh-my-pi/pi-natives",
+    "19.8.14",
+    "https://registry.npmjs.org/@oh-my-pi/pi-natives/-/pi-natives-19.8.14.tgz",
+    "sha512-YAsV0waYvShbxXGhYSWHc0oFJTlglNcV9VEXRH042mgnu6Tf/NP+qzERTpaYL0Zg0YMX2brDnOcZPJs8Yzu/hA=="
+  ],
+  "pi-utils": [
+    "@oh-my-pi/pi-utils",
+    "19.8.14",
+    "https://registry.npmjs.org/@oh-my-pi/pi-utils/-/pi-utils-19.8.14.tgz",
+    "sha512-XoUqC9bOdllDdwsMICekInjbLrwT0hbFSEjQuFI7YzelFschLAakZUpgCRfMz9MHnNfwtZvFpDLeyTT/BqFvEg=="
+  ]
+}

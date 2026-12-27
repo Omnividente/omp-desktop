@@ -1,0 +1,98 @@
+name: One-shot MCP configuration lock interoperability
+on:
+  push:
+    branches: [dot/proof-636-native-lock-h6a8c56fc-once]
+    paths: ['.github/workflows/native-636-lock-h6a8c56fc-once.yml']
+permissions: { contents: read }
+concurrency: { group: native-636-lock-h6a8c56fc-once, cancel-in-progress: false }
+jobs:
+  prove:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-636-native-lock-h6a8c56fc-once' &&
+          github.run_attempt == '1' && !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.after == github.sha && github.event.before == '6a8c56fc154cb1e0842f8ae4db8a7140aebaa0f7' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    timeout-minutes: 50
+    env:
+      H636: '6a8c56fc154cb1e0842f8ae4db8a7140aebaa0f7'
+      T636: 'f24ae9f75b9003306cc554a1cadcfe20e3a36f3e'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: stable
+      PYTHONOPTIMIZE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit clean product and exact witness-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$H636"
+          test "$(git rev-parse "$H636^{tree}")" = "$T636"
+          test "$(git rev-parse "$H636:src-tauri/src/extensions/mcp.rs")" = ff2c852e2a51b178d870c7c4145d8dc0b0b194b3
+          test "$(git diff --no-renames --name-status "$H636" HEAD)" = "$(printf 'A\t%s\n' .github/scripts/proof-636/{driver.mjs,entry.rs,preflight.py,run.py,stock-controls.mjs,stock-pins.json} .github/workflows/native-636-lock-h6a8c56fc-once.yml)"
+          sha256sum --strict -c <<'EXPECTED'
+          272283bce1452f603b555f30d6ba7c444b3c5418cbd1453d187e5b272a28a0a0  .github/scripts/proof-636/driver.mjs
+          b7beb582acd7f0539553ddc6354c63013a29ba4f86e03b33f7e959ce0d44a479  .github/scripts/proof-636/entry.rs
+          05403baf579c8be9982726b8818661601a585c50d44ad8e2725b5b921335d349  .github/scripts/proof-636/preflight.py
+          f20362ba121345d0488cdd82c3de78c4a54c892fbf823adea38f2dbf08525429  .github/scripts/proof-636/run.py
+          e70f4028ec14bf06c83adbbcec710b209b67e998f9553758f2a900faefc8a1f6  .github/scripts/proof-636/stock-controls.mjs
+          049ea3a87a73e0aaa36ab2b3ff93a18c14a90febc82cb44757e298364f89fbaa  .github/scripts/proof-636/stock-pins.json
+          EXPECTED
+          git worktree add --detach product "$H636"
+      - name: Verify native stock, user and project lock domains before build
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          node --check .github/scripts/proof-636/driver.mjs
+          node --check .github/scripts/proof-636/stock-controls.mjs
+          python -B .github/scripts/proof-636/preflight.py "$RUNNER_TEMP/omp636-pack"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Standard host tools; no application installation
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          fi
+          rustup toolchain install stable --profile minimal
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Build one locked Rust test target and witness both directions
+        shell: bash
+        timeout-minutes: 36
+        run: |
+          set -euo pipefail
+          stock="$RUNNER_TEMP/omp636-pack/stock"
+          if [[ "$RUNNER_OS" == Windows ]]; then bun="$stock/node_modules/@oven/bun-windows-x64/bin/bun.exe"; else bun="$stock/node_modules/@oven/bun-linux-x64/bin/bun"; fi
+          CARGO_TARGET_DIR="$RUNNER_TEMP/omp636-target" python -B .github/scripts/proof-636/run.py --repo product --stock "$stock" --stage "$RUNNER_TEMP/omp636-proof" --bun "$bun"
+          test -f "$RUNNER_TEMP/omp636-proof/receipt.json"
+      - name: Preserve only bounded synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mcp-native-lock-6a8c56fc-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/omp636-pack/stock-preflight.json
+            ${{ runner.temp }}/omp636-proof/receipt.json
+          retention-days: 7
+          if-no-files-found: error
