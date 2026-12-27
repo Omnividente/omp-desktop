@@ -312,6 +312,77 @@ test.each([false, true])('/clear bars fresh writes while the next input handler 
   expect((await send()).state).toMatchObject({ modelId: current.modelId, canSet: true, canSetModel: true })
 })
 
+test.each(['isCompacting', 'isBackgroundCompacting'])('/clear during %s cannot queue a reset behind later input', async flag => {
+  const { hooks, context, session, send } = await openChannel()
+  context.ui = { notify: vi.fn() }
+  session.isStreaming = false
+  session[flag] = true
+  const input = text => hooks.get('input')({ source: 'interactive', text }, context)
+  const clear = await input('/clear')
+  expect(clear).toEqual({ handled: true })
+  expect(context.ui.notify).toHaveBeenCalledWith(expect.stringMatching(/compaction.*retrying \/clear/i), 'warning')
+  expect(await input('keep this message')).toBeUndefined()
+  session[flag] = false
+  const { state } = await send()
+  expect(state).toMatchObject({ canSet: true, canSetModel: true })
+  expect((await send('model', { ...change, runtimeGeneration: state.runtimeGeneration })).ok).toBe(true)
+  expect(session.model).toBe(b)
+})
+
+test('compaction starting during a model drain vetoes the waiting /clear', async () => {
+  const channel = await openChannel()
+  const { session, context, send } = channel
+  context.ui = { notify: vi.fn() }
+  const { response, reconcile, input } = await pendingSelection(channel)
+  const clearing = input('/clear')
+  session.isCompacting = true
+  reconcile.resolve()
+  expect(await clearing).toEqual({ handled: true })
+  expect(context.ui.notify).toHaveBeenCalledWith(expect.stringMatching(/compaction/i), 'warning')
+  expect((await response).ok).toBe(false)
+  session.isCompacting = false
+  expect((await send()).state).toMatchObject({ modelId: 'beta', canSetModel: true, canSet: true })
+})
+
+test('a second /clear cannot replace the first gate or run after its session_clear', async () => {
+  const { hooks, context, session, send } = await openChannel()
+  context.ui = { notify: vi.fn() }
+  session.isStreaming = false
+  const input = text => hooks.get('input')({ source: 'interactive', text }, context)
+  expect(await input('/clear')).toBeUndefined()
+  const before = (await send()).state
+  expect(await input('/clear:')).toEqual({ handled: true })
+  expect(context.ui.notify).toHaveBeenCalledWith(expect.stringMatching(/previous \/clear/i), 'warning')
+  session.isSessionTransitioning = true
+  expect(await input('keep this message')).toBeUndefined()
+  expect(await input('/clear')).toEqual({ handled: true })
+  session.isSessionTransitioning = false
+  const blocked = (await send()).state
+  expect(blocked).toMatchObject({ runtimeGeneration: before.runtimeGeneration, canSet: false, canSetModel: false })
+  expect((await send('model', { ...change, runtimeGeneration: blocked.runtimeGeneration })).ok).toBe(false)
+  expect((await send('set', { ...target, runtimeGeneration: blocked.runtimeGeneration, level: 'medium' })).ok).toBe(false)
+  hooks.get('session_clear')({}, context)
+  const current = (await send()).state
+  expect((await send('set', { ...target, runtimeGeneration: current.runtimeGeneration, level: 'medium' })).ok).toBe(true)
+  expect(session.level).toBe('medium')
+})
+
+test('opt-in bare clear confirmation reuses its gate once without admitting another reset', async () => {
+  const { hooks, context, session, send } = await openChannel()
+  context.ui = { notify: vi.fn() }
+  session.isStreaming = false
+  session.messages = [{ role: 'user' }]
+  session.settings.rawValue = setting => setting.segments.join('.') === 'input.bareSlashCommands'
+  const enter = () => hooks.get('input')({ source: 'interactive', text: 'clear' }, context)
+  expect(await enter()).toBeUndefined()
+  const before = (await send()).state
+  expect(await enter()).toBeUndefined()
+  expect(await enter()).toEqual({ handled: true })
+  expect((await send()).state).toMatchObject({ runtimeGeneration: before.runtimeGeneration, canSet: false, canSetModel: false })
+  hooks.get('session_clear')({}, context)
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+})
+
 test('a consumed /clear releases on the next main TUI input, never on a background event', async () => {
   const { hooks, context, send, session, child } = await openChannel()
   const input = hooks.get('input')

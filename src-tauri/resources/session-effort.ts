@@ -27,7 +27,7 @@ export default function (pi) {
   let modelRevision = 0
   let writing = false
   let committing = null
-  let clearEpoch = 0
+  let pendingClear = null
   let frame = ""
   let lastRequest = 0
   let stopped = false
@@ -177,7 +177,7 @@ export default function (pi) {
     const configured = session?.configuredThinkingLevel()
     // Streaming and queued user messages are not transitions. Neither setter
     // touches the composer, the approval dialog or the input queue.
-    const writable = !!session && (!writing || ownWrite) && !clearEpoch && !changing && !stopped && session.model === m &&
+    const writable = !!session && (!writing || ownWrite) && !pendingClear && !changing && !stopped && session.model === m &&
       session.isSessionTransitioning === false &&
       session.isCompacting === false && session.isBackgroundCompacting === false &&
       session.isRetrying === false && session.isAborting === false && modelSettled(session, m) &&
@@ -337,29 +337,54 @@ export default function (pi) {
     }
   }
   const bareCommands = { segments: ["input", "bareSlashCommands"], definition: {} }
+  function clearBlocked(session) {
+    if (!session || session !== owner || changing || session.isSessionTransitioning) {
+      return "Session change in progress. Wait for it to finish before retrying /clear."
+    }
+    if (session.isCompacting || session.isBackgroundCompacting) {
+      return "Context compaction in progress. Wait for it to finish before retrying /clear."
+    }
+  }
+  function refuseClear(c, message) {
+    c.ui.notify(message, "warning")
+    return { handled: true }
+  }
   pi.on("input", async (event, c) => {
     if (!active(c) || event.source !== "interactive" || c.sessionManager !== ctx?.sessionManager) return
-    // OMP serializes Enter and follow-up input chains. If a later handler
-    // consumed /clear or OMP refused it, no session_clear is sent. The next
-    // submission retires that gate; a reset in progress has its own native
-    // isSessionTransitioning guard. Neither polling nor agent_start is proof.
-    if (clearEpoch) {
-      clearEpoch = 0
-      ++generation
+    const bare = /^clear$/i.test(event.text) && !event.images?.length && owner?.settings?.rawValue?.(bareCommands) === true
+    if (!bare && !/^\/clear:?\s*$/.test(event.text)) {
+      // A consumed or refused command has no session_clear. A later main
+      // input may retire it only outside a pending write or native transition.
+      if (pendingClear && !committing && !clearBlocked(mainSession())) {
+        pendingClear = null
+        ++generation
+      }
+      return
     }
-    if (!/^\/clear:?\s*$/.test(event.text) &&
-        !(/^clear$/i.test(event.text) && !event.images?.length && owner?.settings?.rawValue?.(bareCommands) === true)) return
-    // Close admission BEFORE yielding, even with no writer. OMP still awaits
-    // the remaining input handlers after we return, including after a drain.
+    // OMP waits for compaction cancellation BEFORE entering a native reset.
+    // Do not queue a reset in that gap, or replace a gate still owned by one.
+    const session = mainSession()
+    const blocked = clearBlocked(session)
+    if (blocked) return refuseClear(c, blocked)
+    if (pendingClear) {
+      // With bare commands enabled OMP asks for a second Enter in a
+      // non-empty conversation. Confirm the same gate, never open a new one.
+      if (bare && pendingClear.confirm === event.text && !committing) {
+        pendingClear.confirm = null
+        return
+      }
+      return refuseClear(c, "A previous /clear is pending. Wait for it to finish. If cancelled, run /effort before retrying.")
+    }
     const epoch = ++generation
-    clearEpoch = epoch
+    const gate = { confirm: bare && session.messages?.length ? event.text : null }
+    pendingClear = gate
     if (!committing) return
     const id = c.sessionManager.getSessionId()
     const complete = await waitForCommit()
-    if (complete && generation === epoch && c.sessionManager.getSessionId() === id && mainSession() === owner) return
-    if (clearEpoch === epoch) clearEpoch = 0
-    c.ui.notify("Context not cleared. Check the active session and retry /clear after the model switch.", "warning")
-    return { handled: true }
+    const reason = clearBlocked(mainSession())
+    if (complete && generation === epoch && c.sessionManager.getSessionId() === id && !reason) return
+    if (pendingClear === gate) pendingClear = null
+    return refuseClear(c, reason ?? "Context not cleared. Check the active session and retry /clear after the model switch.")
   })
   for (const event of ["session_before_switch", "session_before_branch", "session_before_tree"]) {
     pi.on(event, async (_event, c) => {
@@ -381,7 +406,7 @@ export default function (pi) {
   })
   pi.on("session_clear", (_event, c) => {
     if (!active(c) || c.sessionManager !== ctx?.sessionManager) return
-    clearEpoch = 0
+    pendingClear = null
     advance(c, false)
   })
   for (const event of ["session_branch", "session_tree"]) {
