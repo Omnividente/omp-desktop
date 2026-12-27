@@ -611,6 +611,33 @@ pub struct TerminalState {
 
 type SharedTerminalOutput = Arc<Mutex<TerminalOutputState>>;
 
+enum SessionControl {
+    Legacy,
+    Unavailable,
+    Direct(Arc<effort_bridge::EffortBridge>),
+}
+
+impl SessionControl {
+    fn for_launch(required: bool, bridge: Option<effort_bridge::EffortBridge>) -> Self {
+        match bridge {
+            Some(bridge) => Self::Direct(Arc::new(bridge)),
+            None if required => Self::Unavailable,
+            None => Self::Legacy,
+        }
+    }
+
+    fn requires_bridge(&self) -> bool {
+        !matches!(self, Self::Legacy)
+    }
+
+    fn bridge(&self) -> Option<&Arc<effort_bridge::EffortBridge>> {
+        match self {
+            Self::Direct(bridge) => Some(bridge),
+            _ => None,
+        }
+    }
+}
+
 struct TerminalProcess {
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Option<Arc<TerminalWriter>>,
@@ -619,7 +646,7 @@ struct TerminalProcess {
     launched_at: OffsetDateTime,
     tool_approval_scope: u64,
     scoped_selection: bool,
-    effort_bridge: Option<Arc<effort_bridge::EffortBridge>>,
+    control: SessionControl,
     selection_invalidated: bool,
     selector_generation: u64,
     temporary_model: bool,
@@ -1858,8 +1885,8 @@ fn pin_target(
     }
     if process.switch_pending
         || process
-            .effort_bridge
-            .as_ref()
+            .control
+            .bridge()
             .is_some_and(|bridge| bridge.mutating())
     {
         return Err("Сначала дождитесь завершения смены модели".to_owned());
@@ -2072,7 +2099,7 @@ fn session_effort_blocking(
         else {
             return Ok(None);
         };
-        let (Some(bridge), Some(pid)) = (process.effort_bridge.as_ref(), process.process_id) else {
+        let (Some(bridge), Some(pid)) = (process.control.bridge(), process.process_id) else {
             return Ok(None);
         };
         let mutation = if target.is_some() {
@@ -2103,8 +2130,8 @@ fn session_effort_blocking(
     let Some(process) = processes.get(&query.terminal_id).filter(|p| {
         effort_process_matches(p, &query)
             && p.process_id == Some(pid)
-            && p.effort_bridge
-                .as_ref()
+            && p.control
+                .bridge()
                 .is_some_and(|active| Arc::ptr_eq(active, &bridge))
     }) else {
         return Ok(None);
@@ -2385,7 +2412,7 @@ fn verify_switch_target(
 }
 
 fn require_legacy_switch(process: &TerminalProcess) -> Result<(), TerminalSwitchError> {
-    if process.effort_bridge.is_some() {
+    if process.control.requires_bridge() {
         return Err(TerminalSwitchError::new(
             "terminal_switch_bridge_required",
             "В этой сессии модель можно сменить только через API OMP.",
@@ -3534,13 +3561,13 @@ fn spawn_terminal_process(
         None
     };
     let mut command = build_omp_command(executable, &cwd, &terminal_id, provider_env, &args);
-    let effort_bridge = if restartable && bridge_supported {
+    // Select the control path by capability, not by whether setup succeeded.
+    let bridge_required = restartable && bridge_supported;
+    let effort_bridge = if bridge_required {
         effort_bridge::EffortBridge::create(&mut command).ok()
     } else {
         None
     };
-    // Injection selects the control path even when peer verification fails.
-    let injected_effort_bridge = effort_bridge.is_some();
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(size)
@@ -3609,7 +3636,8 @@ fn spawn_terminal_process(
         }
         bridge
     };
-    let effort_bridge = effort_bridge.map(Arc::new);
+    let control = SessionControl::for_launch(bridge_required, effort_bridge);
+    let requires_bridge = control.requires_bridge();
     let killer = child.clone_killer();
     let reader = match pair.master.try_clone_reader() {
         Ok(reader) => reader,
@@ -3698,7 +3726,7 @@ fn spawn_terminal_process(
         launched_at,
         tool_approval_scope,
         scoped_selection,
-        effort_bridge,
+        control,
         selection_invalidated: false,
         selector_generation: 0,
         temporary_model: false,
@@ -3774,7 +3802,7 @@ fn spawn_terminal_process(
         terminal_id,
         tool_approval_scope,
         scoped_selection,
-        effort_bridge: injected_effort_bridge,
+        effort_bridge: requires_bridge,
         restoring_selection: false,
         process_id,
         cwd,
@@ -6658,7 +6686,7 @@ fn finalize_terminal_exit_in_state(
         process.switch_input_buffer.clear();
         process.switch_input_overflow_notified = false;
         process.switch_recovery = None;
-        process.effort_bridge = None;
+        process.control = SessionControl::Unavailable;
         process.session_lease.take()
     };
     drop(session_lease);
@@ -7248,7 +7276,7 @@ mod tests {
         );
         let mut process = terminal_process(None, None);
         process.process_id = Some(std::process::id());
-        process.effort_bridge = Some(bridge);
+        process.control = super::SessionControl::Direct(bridge);
         process.pending_resume_path = Some(actual.into());
         lock_processes(&state).insert("fresh".into(), process);
         let peer = std::thread::spawn(move || {
@@ -7347,6 +7375,25 @@ mod tests {
         assert_ne!(resolved, requested.to_str().unwrap());
     }
 
+    #[test]
+    fn bridged_model_channel_setup_failure_never_enables_terminal_input() {
+        let state = TerminalState::default();
+        let path = "/fixture/session.jsonl";
+        let mut process = terminal_process(Some(path.into()), None);
+        process.control = super::SessionControl::for_launch(false, None);
+        assert!(super::require_legacy_switch(&process).is_ok());
+        process.control = super::SessionControl::for_launch(true, None);
+        assert!(process.control.requires_bridge());
+        lock_processes(&state).insert("terminal-1".into(), process);
+        assert_eq!(
+            begin_terminal_switch(&switch_request(), path, &state)
+                .unwrap_err()
+                .code,
+            "terminal_switch_bridge_required"
+        );
+        assert!(!lock_processes(&state)["terminal-1"].switch_pending);
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn bridged_model_switch_requires_exact_receipt_without_pty_fallback() {
@@ -7371,7 +7418,7 @@ mod tests {
         let path = "/fixture/session.jsonl";
         let mut process = terminal_process(Some(path.into()), None);
         process.process_id = Some(pid);
-        process.effort_bridge = Some(bridge);
+        process.control = super::SessionControl::Direct(bridge);
         lock_processes(&state).insert("terminal-1".into(), process);
         let assert_no_legacy = || {
             assert_eq!(
@@ -7510,7 +7557,7 @@ mod tests {
             .unwrap();
         let mut first = terminal_process(None, None);
         first.process_id = Some(std::process::id());
-        first.effort_bridge = Some(bridge);
+        first.control = super::SessionControl::Direct(bridge);
         {
             let mut processes = lock_processes(&state);
             processes.insert("first".into(), first);
@@ -8728,7 +8775,7 @@ mod tests {
             launched_at: super::OffsetDateTime::UNIX_EPOCH,
             tool_approval_scope: 0,
             scoped_selection: true,
-            effort_bridge: None,
+            control: super::SessionControl::Legacy,
             selection_invalidated: false,
             selector_generation: 0,
             temporary_model: false,

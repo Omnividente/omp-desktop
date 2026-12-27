@@ -22,6 +22,7 @@ export default function (pi) {
   let pendingResume = null
   let owner = null
   let unsubscribe = null
+  let settledModel = null
   let modelCursor = null
   let writing = false
   let frame = ""
@@ -64,30 +65,42 @@ export default function (pi) {
   function bindOwner() {
     unsubscribe?.()
     owner = mainSession()
+    settledModel = owner?.model
     modelCursor = null
     unsubscribe = owner?.subscribe((event) => {
       if (event.type !== "model_changed") return
+      // A second swap can arrive between polls. A committed intermediate
+      // model invalidates the rollback anchor, even on a background tab.
+      if (modelCursor !== null) consumeModelChanges(owner)
       // OMP emits this synchronously BEFORE awaiting provider reconciliation,
       // appending the model_change and arming retryFallbackPrimary(). During
       // that gap even a fresh query for the incoming model must be read-only.
-      modelCursor = owner.sessionManager.getEntriesView().length
+      // OMP cancels a speculative fallback by reinstalling the *same*
+      // previous object without appending either change. Never accept a
+      // matching selector alone as evidence of that rollback.
+      modelCursor = owner.model === settledModel ? null : owner.sessionManager.getEntriesView().length
     })
+  }
+  function consumeModelChanges(session) {
+    const entries = session.sessionManager.getEntriesView()
+    let latest
+    while (modelCursor < entries.length) {
+      const entry = entries[modelCursor++]
+      if (entry.type === "model_change") latest = entry
+    }
+    if (latest) settledModel = null
+    return latest
   }
   function modelSettled(session, model) {
     if (modelCursor !== null) {
-      // Only new metadata in OMP's live view. A tab can be in the background
-      // for many turns between polls; never copy or search its archived history.
-      const entries = session.sessionManager.getEntriesView()
-      let latest
-      while (modelCursor < entries.length) {
-        const entry = entries[modelCursor++]
-        if (entry.type === "model_change") latest = entry
-      }
+      const latest = consumeModelChanges(session)
       if (!latest || latest.resolvedModelIsFallback || latest.role === "fallback" ||
           latest.model !== `${model.provider}/${model.id}`) return false
       modelCursor = null
     }
-    return !session.retryFallbackPrimary()
+    if (session.retryFallbackPrimary()) return false
+    settledModel = model
+    return true
   }
   function beginResume(c) {
     if (!active(c)) return
@@ -118,7 +131,7 @@ export default function (pi) {
     }
     return false
   }
-  function snapshot() {
+  function snapshot(ownWrite = false) {
     if (!active(ctx) || !Number.isSafeInteger(generation) || generation < 1) return null
     const sessionId = ctx.sessionManager.getSessionId()
     const sessionPath = ctx.sessionManager.getSessionFile() ?? null
@@ -144,7 +157,8 @@ export default function (pi) {
     const configured = session?.configuredThinkingLevel()
     // Streaming and queued user messages are not transitions. Neither setter
     // touches the composer, the approval dialog or the input queue.
-    const writable = !!session && !writing && !changing && !stopped && session.model === m &&
+    const writable = !!session && (!writing || ownWrite) && !changing && !stopped && session.model === m &&
+      session.isSessionTransitioning === false &&
       session.isCompacting === false && session.isBackgroundCompacting === false &&
       session.isRetrying === false && session.isAborting === false && modelSettled(session, m) &&
       ctx.getPendingToolApprovals?.()?.length === 0 && typeof ctx.getPendingPlanReview === "function" &&
@@ -159,7 +173,11 @@ export default function (pi) {
       configuredLevel: configured === "auto" || configured === effectiveLevel ? configured : null,
       supportedLevels,
       canSet: writable && supportedLevels.length > 0,
-      canSetModel: writable && typeof session.applyAgentModelChange === "function",
+      // Only this audited runtime forwards metadataResolved and publishes
+      // synchronously. An unknown implementation must not get a stale write.
+      canSetModel: writable && pi.pi.VERSION === "19.8.14" &&
+        typeof session.setModelTemporary === "function" &&
+        typeof session.modelRegistry?.refreshSelectedModelMetadata === "function",
     }
   }
   function matches(s, target, provider = target?.provider, modelId = target?.modelId) {
@@ -176,35 +194,45 @@ export default function (pi) {
   }
   const liveDeadline = (req) => Number.isSafeInteger(req.deadline) &&
     req.deadline >= Date.now() && req.deadline <= Date.now() + (req.op === "model" ? 15000 : 1000)
-  async function changeModel(req) {
-    const { nextProvider, nextModelId } = req.target
-    const selector = `${nextProvider}/${nextModelId}`
-    // Only literal, authenticated catalog entries. Never accept a role,
-    // wildcard, reasoning suffix or a fuzzy substitute for a missing ID.
-    let found = false
+  const offline = { segments: ["models", "offline"], definition: {} }
+  function exactTarget(session, target) {
+    const { nextProvider, nextModelId } = target
+    if (nextProvider !== target.provider) {
+      if (typeof session.settings?.rawValue !== "function") return null
+      const restricted = session.settings.rawValue(offline)
+      if (restricted !== undefined && restricted !== false) return null
+    }
+    let found = null
     for (const candidate of ctx.models.list()) {
       if (candidate.provider !== nextProvider || candidate.id !== nextModelId) continue
       if (found) return null
-      found = true
+      found = candidate
     }
-    if (!found) return null
-    const resolved = ctx.models.resolve(selector)
-    if (resolved?.provider !== nextProvider || resolved.id !== nextModelId) return null
+    return found
+  }
+  async function changeModel(req) {
+    const { nextProvider, nextModelId } = req.target
     const session = owner
-    const fresh = snapshot()
-    if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req)) return null
+    const candidate = exactTarget(session, req.target)
+    if (!candidate || (nextProvider === req.target.provider && nextModelId === req.target.modelId)) return null
     writing = true
-    let result
     try {
-      // Unlike pi.setModel(), this session-only API rechecks OMP's own
-      // generation after asynchronous metadata discovery, before committing.
-      result = await session.applyAgentModelChange({ kind: "main", patterns: [selector] })
+      const model = await session.modelRegistry.refreshSelectedModelMetadata(candidate)
+      if (owner !== session || mainSession() !== session || model?.provider !== nextProvider || model.id !== nextModelId ||
+          !exactTarget(session, req.target)) return null
+      const fresh = snapshot(true)
+      if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req)) return null
+      // 19.8.14: bypass pattern resolution and its second, asynchronous probe.
+      // No yield between the live binding check and publication of this object.
+      await session.setModelTemporary(model, undefined, { metadataResolved: true })
     } finally {
       writing = false
     }
-    if (stopped || owner !== session || !liveDeadline(req) || result?.model !== selector) return null
+    if (stopped || owner !== session || mainSession() !== session || !liveDeadline(req)) return null
     const after = snapshot()
-    return after?.canSetModel && matches(after, req.target, nextProvider, nextModelId) ? after : null
+    // Compaction can block the NEXT write without invalidating this receipt.
+    return matches(after, req.target, nextProvider, nextModelId) &&
+      session.model === ctx.models.current() && (after.canSetModel || modelSettled(session, session.model)) ? after : null
   }
   async function request(raw) {
     let req

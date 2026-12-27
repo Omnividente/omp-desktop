@@ -9,7 +9,8 @@ import { afterEach, expect, test, vi } from 'vitest'
 const a = { provider: 'local', id: 'alpha', reasoning: true, thinking: { efforts: ['medium', 'high'] } }
 const b = { ...a, id: 'beta' }
 const basic = { provider: 'other', id: 'lite', reasoning: false }
-const catalog = [a, b, basic]
+const twin = { ...b, provider: 'other' }
+const catalog = [a, b, basic, twin]
 const target = { runtimeGeneration: 1, sessionId: 'root', sessionPath: null, provider: 'local', modelId: 'alpha' }
 const change = { ...target, nextProvider: 'local', nextModelId: 'beta' }
 let cleanup
@@ -37,7 +38,9 @@ async function openChannel() {
   }
   const session = {
     sessionManager, model: a, level: 'high', isStreaming: true, isAborting: false,
-    isCompacting: false, isBackgroundCompacting: false, isRetrying: false,
+    isCompacting: false, isBackgroundCompacting: false, isRetrying: false, isSessionTransitioning: false,
+    settings: { rawValue: ({ segments }) => segments.join('.') === 'models.offline' ? session.offline : undefined },
+    modelRegistry: { refreshSelectedModelMetadata: vi.fn(async model => model) },
     queue: ['next user message'], approvals: [], review: undefined,
     retryFallbackPrimary: () => undefined,
     configuredThinkingLevel: () => session.level,
@@ -46,10 +49,10 @@ async function openChannel() {
     commitSwap(fallback = false) {
       entries.push({ type: 'model_change', model: `${session.model.provider}/${session.model.id}`, resolvedModelIsFallback: fallback })
     },
-    applyAgentModelChange: vi.fn(async ({ patterns: [selector] }) => {
-      session.startSwap(catalog.find(m => `${m.provider}/${m.id}` === selector))
+    setModelTemporary: vi.fn(async (model, level, options) => {
+      if (!options?.metadataResolved) model = await session.modelRegistry.refreshSelectedModelMetadata(model)
+      session.startSwap(model)
       session.commitSwap()
-      return { model: selector }
     }),
   }
   const context = {
@@ -61,7 +64,7 @@ async function openChannel() {
   const child = { ...session, model: basic, sessionManager: { ...sessionManager, getSessionId: () => 'child' } }
   const registry = new Map([['Main', { session }], ['child', { session: child }]])
   const pi = {
-    pi: { AgentRegistry: { global: () => registry } },
+    pi: { VERSION: '19.8.14', AgentRegistry: { global: () => registry } },
     on: (event, handler) => hooks.set(event, handler),
     getThinkingLevel: () => session.level,
     setThinkingLevel: vi.fn(level => { session.level = level }),
@@ -97,7 +100,7 @@ test('switches the main session despite stale history, subagent focus and queued
   hooks.get('session_start')({}, { ...context, agent: { kind: 'sub', id: 'child' }, sessionManager: child.sessionManager })
   expect((await send()).state).toMatchObject({ modelId: 'alpha', canSet: true, canSetModel: true })
   expect(await send('model', change)).toMatchObject({ ok: true, state: { modelId: 'beta' } })
-  expect(session.applyAgentModelChange).toHaveBeenCalledTimes(1)
+  expect(session.setModelTemporary).toHaveBeenCalledTimes(1)
   expect(child.model).toBe(basic)
   expect((await send('set', { ...target, level: 'medium' })).ok).toBe(false)
   expect(await send('set', { ...target, modelId: 'beta', level: 'medium' })).toMatchObject({ ok: true, state: { configuredLevel: 'medium' } })
@@ -115,11 +118,11 @@ test('approval and plan review reject both mutations even when the last poll all
     expect(session[key]).toBe(pending)
     session[key] = previous
   }
-  expect(session.applyAgentModelChange).not.toHaveBeenCalled()
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
   expect(pi.setThinkingLevel).not.toHaveBeenCalled()
 })
 
-test.each(['isCompacting', 'isBackgroundCompacting', 'isRetrying', 'isAborting'])('%s blocks writes before any extension event and releases them afterwards', async key => {
+test.each(['isCompacting', 'isBackgroundCompacting', 'isRetrying', 'isAborting', 'isSessionTransitioning'])('%s blocks writes before any extension event and releases them afterwards', async key => {
   const { send, session } = await openChannel()
   session[key] = true
   expect((await send()).state).toMatchObject({ canSet: false, canSetModel: false })
@@ -157,19 +160,103 @@ test('models with no fixed depths can switch; unknown targets and replaced owner
   expect((await send('model', { ...change, nextProvider: 'other', nextModelId: 'lite' })).state).toMatchObject({ canSet: false, canSetModel: true })
   registry.set('Main', { session: child })
   expect((await send('model', { ...change, provider: 'other', modelId: 'lite' })).ok).toBe(false)
-  expect(session.applyAgentModelChange).toHaveBeenCalledTimes(1)
+  expect(session.setModelTemporary).toHaveBeenCalledTimes(1)
+})
+
+test('a delayed pick cannot mutate /new even before the runtime generation changes', async () => {
+  const { send, session } = await openChannel()
+  const started = Promise.withResolvers()
+  const metadata = Promise.withResolvers()
+  session.modelRegistry.refreshSelectedModelMetadata.mockImplementationOnce(() => {
+    started.resolve()
+    return metadata.promise
+  })
+  const response = send('model', change)
+  await started.promise
+  session.sessionManager.getSessionId = () => 'new'
+  metadata.resolve(b)
+  expect((await response).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect(session.model).toBe(a)
+  expect((await send()).state).toMatchObject({ sessionId: 'new', runtimeGeneration: 1, canSetModel: true })
+})
+
+test('offline never substitutes a matching local id for another provider, even after discovery', async () => {
+  const { send, session } = await openChannel()
+  const other = { ...change, nextProvider: 'other' }
+  session.offline = true
+  expect((await send('model', other)).ok).toBe(false)
+  expect(session.modelRegistry.refreshSelectedModelMetadata).not.toHaveBeenCalled()
+  session.offline = false
+  session.modelRegistry.refreshSelectedModelMetadata.mockImplementationOnce(async model => {
+    session.offline = true
+    return model
+  })
+  expect((await send('model', other)).ok).toBe(false)
+  session.offline = false
+  session.modelRegistry.refreshSelectedModelMetadata.mockResolvedValueOnce(b)
+  expect((await send('model', other)).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect(session.model).toBe(a)
+  expect((await send('model', other)).state).toMatchObject({ provider: 'other', modelId: 'beta' })
+  expect(session.model).toBe(twin)
+})
+
+test('unsupported commit semantics disable only the model picker', async () => {
+  const { send, pi, session } = await openChannel()
+  pi.pi.VERSION = '19.9.0'
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: false })
+  expect((await send('model', change)).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect((await send('set', { ...target, level: 'medium' })).ok).toBe(true)
+})
+
+test.each([true, false])('cancelled fallback restores both controls without a receipt (polled: %s)', async polled => {
+  const { send, session } = await openChannel()
+  session.startSwap(b)
+  if (polled) expect((await send()).state.canSetModel).toBe(false)
+  session.startSwap(a)
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+  expect((await send('set', { ...target, level: 'medium' })).ok).toBe(true)
+  expect((await send('model', change)).ok).toBe(true)
+})
+
+test('a committed intermediate swap or a lookalike model is not a rollback', async () => {
+  const { send, session } = await openChannel()
+  session.startSwap(b)
+  session.startSwap({ ...a })
+  expect((await send()).state.canSetModel).toBe(false)
+  session.startSwap(b)
+  session.commitSwap(true)
+  session.startSwap(a)
+  expect((await send()).state.canSetModel).toBe(false)
+  session.commitSwap()
+  expect((await send()).state.canSetModel).toBe(true)
+})
+
+test('compaction after publication does not turn a confirmed model change into an error', async () => {
+  const { send, session } = await openChannel()
+  session.setModelTemporary.mockImplementationOnce(async model => {
+    session.startSwap(model)
+    session.commitSwap()
+    session.isCompacting = true
+  })
+  expect(await send('model', change)).toMatchObject({ ok: true, state: { modelId: 'beta', canSet: false, canSetModel: false } })
+  expect((await send('model', { ...change, modelId: 'beta', nextModelId: 'alpha' })).ok).toBe(false)
+  session.isCompacting = false
+  expect((await send()).state.canSetModel).toBe(true)
 })
 
 test('rejects a lying result and a late change from a previous generation, without replay', async () => {
   const { send, session, hooks, context } = await openChannel()
-  session.applyAgentModelChange.mockResolvedValueOnce({ model: 'local/beta' })
+  session.setModelTemporary.mockResolvedValueOnce({ model: 'local/beta' })
   expect((await send('model', change)).ok).toBe(false)
-  session.applyAgentModelChange.mockImplementationOnce(async () => {
+  session.setModelTemporary.mockImplementationOnce(async () => {
     session.model = b
     hooks.get('session_clear')({}, context)
     return { model: 'local/beta' }
   })
   expect((await send('model', change)).ok).toBe(false)
   expect((await send('model', { ...change, modelId: 'beta', nextModelId: 'alpha' })).ok).toBe(false)
-  expect(session.applyAgentModelChange).toHaveBeenCalledTimes(2)
+  expect(session.setModelTemporary).toHaveBeenCalledTimes(2)
 })
