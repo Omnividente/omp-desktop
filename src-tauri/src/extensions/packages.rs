@@ -264,7 +264,10 @@ fn trusted_path(ctx: &Context, path: &Path) -> Option<PathBuf> {
         let project = fs::canonicalize(original_project).ok()?;
         if !local(&project)
             || under_project(path, original_project)
-            || ctx.project_raw.as_deref().is_some_and(|raw| under_project(path, raw))
+            || ctx
+                .project_raw
+                .as_deref()
+                .is_some_and(|raw| under_project(path, raw))
             || under_project(path, &project)
             || under_project(&canonical, &project)
         {
@@ -289,7 +292,9 @@ pub(super) fn trusted_file(ctx: &Context, path: &Path) -> bool {
 // are opaque and could contain a destination and credentials.
 pub(super) fn managed_prefix_only(ctx: &Context, config: &Value) -> bool {
     receipt(ctx, config).is_some_and(|rec| {
-        config["args"].as_array().is_some_and(|args| args.len() == rec.prefix.len())
+        config["args"]
+            .as_array()
+            .is_some_and(|args| args.len() == rec.prefix.len())
     })
 }
 
@@ -299,7 +304,10 @@ pub(super) fn managed_probe_launcher(ctx: &Context, config: &Value) -> bool {
     };
     trusted_file(ctx, Path::new(&rec.command))
         && (rec.package.source != "npm"
-            || rec.prefix.first().is_some_and(|p| trusted_file(ctx, Path::new(p))))
+            || rec
+                .prefix
+                .first()
+                .is_some_and(|p| trusted_file(ctx, Path::new(p))))
 }
 
 fn binary(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -730,7 +738,8 @@ impl Installer<'_> {
             .arg(&python);
             cmd
         } else {
-            let base = self.binary("python3")
+            let base = self
+                .binary("python3")
                 .or_else(|| self.binary("python"))
                 .ok_or("missing")?;
             let mut create = self.command(&base)?;
@@ -947,7 +956,10 @@ mod tests {
         assert_eq!(current.as_ref(), releases.get(2));
         assert_eq!(previous.as_ref(), releases.get(1));
         for (root, version) in releases.iter().zip(["1.0", "2.0", "3.0"]) {
-            assert_eq!(fs::read_to_string(root.join("active-module")).unwrap(), version);
+            assert_eq!(
+                fs::read_to_string(root.join("active-module")).unwrap(),
+                version
+            );
         }
         let failed = tempfile::tempdir_in(store.path()).unwrap();
         let failed_path = failed.path().to_path_buf();
@@ -1047,11 +1059,18 @@ mod tests {
             command: node.to_str().unwrap().into(),
             prefix: vec![script.to_str().unwrap().into()],
         };
-        fs::write(dir.join("receipt.json"), serde_json::to_vec(&receipt).unwrap()).unwrap();
+        fs::write(
+            dir.join("receipt.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
         let mut config = json!({"command":node,"args":[script]});
         assert!(managed(&ctx, &config));
         assert!(managed_prefix_only(&ctx, &config));
-        config["args"].as_array_mut().unwrap().push(json!("private"));
+        config["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("private"));
         assert!(managed(&ctx, &config));
         assert!(!managed_prefix_only(&ctx, &config));
     }

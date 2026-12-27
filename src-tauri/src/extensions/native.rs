@@ -1,8 +1,6 @@
 //! OMP owns the registries, package stores and runtime links. Never synthesize
 //! entries in its files or pass a WebView-supplied command line to the CLI.
-use super::{
-    digest, fetch, read_limited, safe_name, validate_path, Context, Item, Request,
-};
+use super::{digest, fetch, read_limited, safe_name, validate_path, Context, Item, Request};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -88,7 +86,10 @@ fn directory_chain(path: &Path) -> Result<bool, String> {
     validate_path(path, true)
 }
 
-fn selected_profile(canonical: Option<&str>, legacy: Option<&str>) -> Result<Option<String>, String> {
+fn selected_profile(
+    canonical: Option<&str>,
+    legacy: Option<&str>,
+) -> Result<Option<String>, String> {
     let parse = |value: &str| {
         let name = value.trim();
         if name.is_empty() || name == "default" {
@@ -98,9 +99,9 @@ fn selected_profile(canonical: Option<&str>, legacy: Option<&str>) -> Result<Opt
         if !safe_name(name)
             || name.len() > 64
             || !name.as_bytes()[0].is_ascii_alphanumeric()
-            || !name.bytes().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
-            })
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
             || matches!(name.split('.').next().unwrap_or_default(), "com0" | "lpt0")
         {
             return Err("unsupported".to_string());
@@ -149,7 +150,9 @@ fn plugin_data_home(
             }
             // Upstream's default-agent check is a string equality. Refuse
             // ambiguous alias/case spellings rather than choosing wrong XDG.
-            if same_path(&value.to_string_lossy(), &default_agent) && value != default_agent.as_path() {
+            if same_path(&value.to_string_lossy(), &default_agent)
+                && value != default_agent.as_path()
+            {
                 return Err("unsupported".into());
             }
             value == default_agent.as_path()
@@ -260,7 +263,10 @@ fn verify_plugin_root(ctx: &Context, r: &Request, item: &Item) -> Result<(), Str
     // A launcher could keep the same agent path but alter the plugin root.
     // Compare the actual CLI's installed rows/paths before a mutation, not
     // just the guessed directory. An empty npm list cannot witness a root.
-    let actual = json(ctx.cli(scope, &["plugin", "list", "--json"], false)?.as_bytes())?;
+    let actual = json(
+        ctx.cli(scope, &["plugin", "list", "--json"], false)?
+            .as_bytes(),
+    )?;
     if r.source == "marketplace" {
         let mut rows = actual["marketplace"]
             .as_array()
@@ -295,8 +301,7 @@ fn verify_plugin_root(ctx: &Context, r: &Request, item: &Item) -> Result<(), Str
             let row = rows.next().ok_or("conflict")?;
             let package = optional_json(&root.join("package.json"))?;
             let dep = text(&package["dependencies"][&r.name]);
-            if rows.next().is_some()
-                || digest(format!("{row}\0{dep}").as_bytes()) != item.revision
+            if rows.next().is_some() || digest(format!("{row}\0{dep}").as_bytes()) != item.revision
             {
                 return Err("conflict".into());
             }
@@ -352,7 +357,10 @@ fn package_dir(ctx: &Context, id: &str, ver: &str) -> Result<PathBuf, String> {
     if !valid_skill(id) || !version(ver) {
         return Err("invalid".into());
     }
-    below(skillshare_home(ctx)?, &Path::new("skillshare").join(id).join(ver))
+    below(
+        skillshare_home(ctx)?,
+        &Path::new("skillshare").join(id).join(ver),
+    )
 }
 
 pub(super) fn skills(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
@@ -962,7 +970,10 @@ mod tests {
                 ("PI_CONFIG_DIR".into(), ".omp".into()),
                 ("OMP_PROFILE".into(), "default".into()),
                 ("PI_PROFILE".into(), "default".into()),
-                ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().into_owned()),
+                (
+                    "PI_CODING_AGENT_DIR".into(),
+                    agent.to_string_lossy().into_owned(),
+                ),
                 ("XDG_DATA_HOME".into(), String::new()),
                 ("NODE_ENV".into(), String::new()),
             ]
@@ -981,9 +992,13 @@ mod tests {
         std::fs::create_dir_all(xdg.join("omp")).unwrap();
         let ctx = context(&home, &agent, Some(home.join("project")));
         let mut ctx = ctx;
-        ctx.env.insert("XDG_DATA_HOME".into(), xdg.to_string_lossy().into_owned());
+        ctx.env
+            .insert("XDG_DATA_HOME".into(), xdg.to_string_lossy().into_owned());
         assert_eq!(plugin_home(&ctx, "user").unwrap(), home.join(".omp"));
-        assert_eq!(plugin_root(&ctx, "user").unwrap(), home.join(".omp/plugins"));
+        assert_eq!(
+            plugin_root(&ctx, "user").unwrap(),
+            home.join(".omp/plugins")
+        );
         assert_eq!(
             plugin_root(&ctx, "project").unwrap(),
             home.join("project/.omp/plugins")
@@ -1004,23 +1019,31 @@ mod tests {
         let xdg = home.join("xdg");
         std::fs::create_dir_all(&xdg).unwrap();
         assert_eq!(
-            plugin_data_home(&home, &agent, None, None, Some(&xdg)).unwrap().1,
+            plugin_data_home(&home, &agent, None, None, Some(&xdg))
+                .unwrap()
+                .1,
             home.join(".omp")
         );
         std::fs::create_dir(xdg.join("omp")).unwrap();
         assert_eq!(
-            plugin_data_home(&home, &agent, None, None, Some(&xdg)).unwrap().1,
+            plugin_data_home(&home, &agent, None, None, Some(&xdg))
+                .unwrap()
+                .1,
             xdg.join("omp")
         );
         let profile_agent = home.join(".omp/profiles/work/agent");
         std::fs::create_dir_all(&profile_agent).unwrap();
         assert_eq!(
-            plugin_data_home(&home, &profile_agent, Some("work"), None, Some(&xdg)).unwrap().1,
+            plugin_data_home(&home, &profile_agent, Some("work"), None, Some(&xdg))
+                .unwrap()
+                .1,
             home.join(".omp/profiles/work")
         );
         std::fs::create_dir_all(xdg.join("omp/profiles/work")).unwrap();
         assert_eq!(
-            plugin_data_home(&home, &profile_agent, Some("work"), None, Some(&xdg)).unwrap().1,
+            plugin_data_home(&home, &profile_agent, Some("work"), None, Some(&xdg))
+                .unwrap()
+                .1,
             xdg.join("omp/profiles/work")
         );
         assert!(selected_profile(Some("default"), Some("work")).is_err());
@@ -1045,28 +1068,45 @@ mod tests {
         std::fs::create_dir(&project).unwrap();
         let ctx = context(&home, &agent, Some(project.clone()));
         let mut row = Item {
-            name: "@bob/pdf".into(), kind: "skill".into(), source: "registry".into(),
-            scope: "project".into(), actions: vec!["remove".into(), "update".into(), "rollback".into()],
+            name: "@bob/pdf".into(),
+            kind: "skill".into(),
+            source: "registry".into(),
+            scope: "project".into(),
+            actions: vec!["remove".into(), "update".into(), "rollback".into()],
             ..Default::default()
         };
         for scope in ["user", "project"] {
             row.scope = scope.into();
             for op in ["install", "remove", "update", "rollback"] {
                 let r = Request {
-                    name: row.name.clone(), kind: row.kind.clone(), source: row.source.clone(),
-                    scope: scope.into(), op: op.into(), version: "2.0.0".into(),
+                    name: row.name.clone(),
+                    kind: row.kind.clone(),
+                    source: row.source.clone(),
+                    scope: scope.into(),
+                    op: op.into(),
+                    version: "2.0.0".into(),
                     ..Default::default()
                 };
                 assert_eq!(
-                    act(&ctx, &r, (op != "install").then_some(&row)).err().as_deref(),
+                    act(&ctx, &r, (op != "install").then_some(&row))
+                        .err()
+                        .as_deref(),
                     Some("unsupported")
                 );
             }
         }
         assert!(!project.join(".omp").exists());
-        assert_eq!(std::fs::read(package.join("SKILL.md")).unwrap().as_slice(), original);
+        assert_eq!(
+            std::fs::read(package.join("SKILL.md")).unwrap().as_slice(),
+            original
+        );
         for project in [home.join("one/.omp"), home.join("two/.omp"), agent] {
-            assert_eq!(std::fs::read(project.join("skills.lock.json")).unwrap().as_slice(), lock);
+            assert_eq!(
+                std::fs::read(project.join("skills.lock.json"))
+                    .unwrap()
+                    .as_slice(),
+                lock
+            );
         }
     }
 
@@ -1082,26 +1122,38 @@ mod tests {
         std::fs::write(
             home.join(".omp/marketplaces.json"),
             serde_json::json!({"marketplaces":[{"name":"shop","catalogPath":catalog}]}).to_string(),
-        ).unwrap();
+        )
+        .unwrap();
         let write_catalog = |repo: &str| {
             std::fs::write(
                 &catalog,
                 serde_json::json!({"name":"shop","plugins":[{"name":"demo","version":"1.0.0",
-                    "source":{"source":"github","repo":repo}}]}).to_string(),
-            ).unwrap()
+                    "source":{"source":"github","repo":repo}}]})
+                .to_string(),
+            )
+            .unwrap()
         };
         write_catalog("team/one");
         let row = markets(&ctx, "user", "", None).unwrap().pop().unwrap();
         assert_eq!(row.issue, "unsupported");
         assert!(row.actions.is_empty());
         let mut req = Request {
-            op: "install".into(), source: row.source, kind: row.kind,
-            name: row.name, version: row.version, scope: row.scope, revision: row.revision,
+            op: "install".into(),
+            source: row.source,
+            kind: row.kind,
+            name: row.name,
+            version: row.version,
+            scope: row.scope,
+            revision: row.revision,
             ..Default::default()
         };
         write_catalog("team/two");
         assert_eq!(act(&ctx, &req, None).err().as_deref(), Some("conflict"));
-        req.revision = markets(&ctx, "user", "", None).unwrap().pop().unwrap().revision;
+        req.revision = markets(&ctx, "user", "", None)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .revision;
         assert_eq!(act(&ctx, &req, None).err().as_deref(), Some("unsupported"));
         assert!(!home.join(".omp/plugins/installed_plugins.json").exists());
     }

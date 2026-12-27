@@ -105,7 +105,10 @@ impl Context {
 
     pub fn cli(&self, scope: &str, args: &[&str], write: bool) -> Result<String, String> {
         let mut command = Command::new(&self.executable);
-        command.args(args).current_dir(self.cli_dir(scope)?).envs(&self.env);
+        command
+            .args(args)
+            .current_dir(self.cli_dir(scope)?)
+            .envs(&self.env);
         omp_command::run_extension_command(command, write)
     }
 }

@@ -609,7 +609,10 @@ mod tests {
         };
         let mut state = State::default();
         let mut out = Response::default();
-        let item = inventory(&ctx, "user", "skill", &mut out).unwrap().pop().unwrap();
+        let item = inventory(&ctx, "user", "skill", &mut out)
+            .unwrap()
+            .pop()
+            .unwrap();
         let key = identity(&item);
         state.entries.insert(
             key.clone(),
@@ -628,7 +631,9 @@ mod tests {
             policy: "manual".into(),
             ..Default::default()
         };
-        state.handle(&ctx, "user", &req, &mut out, || false).unwrap();
+        state
+            .handle(&ctx, "user", &req, &mut out, || false)
+            .unwrap();
         assert_eq!(out.items[0].policy, "manual");
         assert!(out.warnings.iter().all(|w| w.status != "auto-paused"));
         assert_eq!(State::load(&ctx).unwrap().entries[&key].policy, "manual");
@@ -645,14 +650,18 @@ mod tests {
         };
         let mut item = server();
         item.version = "1.3.0".into();
-        let committed = finish_metadata(Ok(item), Err("permission".into()), &req, &mut out)
-            .unwrap();
+        let committed =
+            finish_metadata(Ok(item), Err("permission".into()), &req, &mut out).unwrap();
         assert_eq!(committed.version, "1.3.0");
         assert_eq!(out.warnings[0].status, "metadata-failed");
-        let req = Request { op: "policy".into(), ..req };
+        let req = Request {
+            op: "policy".into(),
+            ..req
+        };
         assert_eq!(
             finish_metadata(Ok(committed), Err("permission".into()), &req, &mut out)
-                .err().as_deref(),
+                .err()
+                .as_deref(),
             Some("permission")
         );
     }

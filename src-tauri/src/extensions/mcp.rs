@@ -353,7 +353,9 @@ fn opaque_arguments(v: &Value) -> bool {
     // Match the exact editable projection: everything after the known package
     // operand is private. No assumption that an argv token is harmless.
     let visible = package(v).and_then(|_| operand(v)).map_or(0, |i| i + 1);
-    v["args"].as_array().is_some_and(|args| args.len() > visible)
+    v["args"]
+        .as_array()
+        .is_some_and(|args| args.len() > visible)
 }
 
 fn merge(old: Option<&Value>, input: &str, is_managed: bool) -> Result<Value, String> {
@@ -440,7 +442,9 @@ fn merge(old: Option<&Value>, input: &str, is_managed: bool) -> Result<Value, St
 // Never introduce a common bare reference through the editable projection.
 fn ambiguous_env_name(value: &str) -> bool {
     value.is_empty()
-        || value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
         || std::env::vars_os().any(|(key, _)| key.as_os_str() == std::ffi::OsStr::new(value))
 }
 
@@ -506,12 +510,7 @@ fn overrides(doc: &Value, name: &str) -> [bool; 2] {
 }
 // OMP takes both lists from the native user mcp.json regardless of the
 // source of the server definition. Lists in other documents are opaque data.
-fn global_flags(
-    ctx: &Context,
-    path: &Path,
-    name: &str,
-    doc: &Value,
-) -> Result<[bool; 2], String> {
+fn global_flags(ctx: &Context, path: &Path, name: &str, doc: &Value) -> Result<[bool; 2], String> {
     let user_path = ctx.agent.join("mcp.json");
     if path == user_path.as_path() {
         Ok(overrides(doc, name))
@@ -543,8 +542,19 @@ fn platform_allowed(v: &Value) -> bool {
     if !platforms.iter().all(|p| {
         matches!(
             p.as_str(),
-            Some("aix" | "android" | "cygwin" | "darwin" | "freebsd" | "haiku" |
-                 "linux" | "netbsd" | "openbsd" | "sunos" | "win32")
+            Some(
+                "aix"
+                    | "android"
+                    | "cygwin"
+                    | "darwin"
+                    | "freebsd"
+                    | "haiku"
+                    | "linux"
+                    | "netbsd"
+                    | "openbsd"
+                    | "sunos"
+                    | "win32"
+            )
         )
     }) {
         return true;
@@ -560,7 +570,10 @@ fn platform_allowed(v: &Value) -> bool {
 fn entry_enabled(ctx: &Context, path: &Path, v: &Value) -> bool {
     // The standalone mcp-json provider accepts real booleans only. The native
     // provider also recognizes the strings "false" and "0".
-    let standalone = ctx.project.as_deref().is_some_and(|p| path.parent() == Some(p));
+    let standalone = ctx
+        .project
+        .as_deref()
+        .is_some_and(|p| path.parent() == Some(p));
     v["enabled"] != false
         && (standalone
             || !v["enabled"]
@@ -575,7 +588,10 @@ fn may_remove(ctx: &Context, scope: &str, path: &Path, name: &str) -> bool {
     let Ok(paths) = files(ctx, scope) else {
         return false;
     };
-    let Some(winner) = paths.iter().position(|candidate| candidate.as_path() == path) else {
+    let Some(winner) = paths
+        .iter()
+        .position(|candidate| candidate.as_path() == path)
+    else {
         return false;
     };
     let clear = |candidate: &PathBuf| {
@@ -651,7 +667,8 @@ fn describe(
     };
     super::packages::enrich(ctx, &mut item, v);
     if mutation_targets(ctx, scope).is_err() {
-        item.actions.retain(|action| matches!(action.as_str(), "detail" | "probe" | "check"));
+        item.actions
+            .retain(|action| matches!(action.as_str(), "detail" | "probe" | "check"));
         item.issue = "lockContract".into();
     } else if item.issue.is_empty() {
         if globally_overridden {
@@ -690,12 +707,16 @@ pub(super) fn list(ctx: &Context, scope: &str) -> Result<Vec<Item>, String> {
     for (index, (path, doc)) in docs.iter().enumerate() {
         for (name, v) in doc["mcpServers"].as_object().unwrap() {
             if valid_name(name) && v.is_object() && seen.insert(name.clone()) {
-                let flags = user_doc.as_ref().map_or([false, false], |user_doc| overrides(user_doc, name));
+                let flags = user_doc
+                    .as_ref()
+                    .map_or([false, false], |user_doc| overrides(user_doc, name));
                 let absent = |doc: &Value| doc["mcpServers"].get(name).is_none();
                 let remove_safe = docs[index + 1..].iter().all(|(_, below)| absent(below))
                     && (scope != "project"
                         || (user_doc.as_ref().is_ok_and(absent)
-                            && user_fallback.as_ref().is_some_and(|doc| doc.as_ref().is_ok_and(absent))));
+                            && user_fallback
+                                .as_ref()
+                                .is_some_and(|doc| doc.as_ref().is_ok_and(absent))));
                 let mut item = describe(ctx, path, scope, name, doc, flags, remove_safe);
                 if user_doc.is_err() {
                     item.actions.retain(|action| action == "detail");
@@ -738,10 +759,14 @@ fn xxh64(input: &[u8], seed: u64) -> u64 {
         ];
         for block in &mut blocks {
             for (lane, bytes) in acc.iter_mut().zip(block.chunks_exact(8)) {
-                *lane = round(*lane, u64::from_le_bytes(bytes.try_into().expect("eight bytes")));
+                *lane = round(
+                    *lane,
+                    u64::from_le_bytes(bytes.try_into().expect("eight bytes")),
+                );
             }
         }
-        let mut hash = acc[0].rotate_left(1)
+        let mut hash = acc[0]
+            .rotate_left(1)
             .wrapping_add(acc[1].rotate_left(7))
             .wrapping_add(acc[2].rotate_left(12))
             .wrapping_add(acc[3].rotate_left(18));
@@ -755,7 +780,10 @@ fn xxh64(input: &[u8], seed: u64) -> u64 {
     hash = hash.wrapping_add(input.len() as u64);
     let mut words = blocks.remainder().chunks_exact(8);
     for bytes in &mut words {
-        hash ^= round(0, u64::from_le_bytes(bytes.try_into().expect("eight bytes")));
+        hash ^= round(
+            0,
+            u64::from_le_bytes(bytes.try_into().expect("eight bytes")),
+        );
         hash = hash.rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
     }
     let mut tail = words.remainder();
@@ -909,7 +937,10 @@ struct NativeLease {
 fn acquire_native(path: &str) -> Result<NativeLease, String> {
     use std::os::{
         linux::net::SocketAddrExt,
-        unix::{fs::{MetadataExt, OpenOptionsExt}, net::{SocketAddr, UnixDatagram}},
+        unix::{
+            fs::{MetadataExt, OpenOptionsExt},
+            net::{SocketAddr, UnixDatagram},
+        },
     };
     // OMP leaves persistent sidecars. Do not remove/recreate the inode while
     // other processes might still have an open file description of it.
@@ -965,7 +996,7 @@ struct NativeLease {
 fn acquire_native(path: &str) -> Result<NativeLease, String> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, SetLastError},
+        Foundation::{GetLastError, SetLastError, ERROR_ALREADY_EXISTS},
         System::Threading::{CreateMutexExW, SYNCHRONIZATION_SYNCHRONIZE},
     };
     let name: Vec<u16> = format!(r"Global\{}", memory_lock_name(path))
@@ -977,7 +1008,12 @@ fn acquire_native(path: &str) -> Result<NativeLease, String> {
     unsafe { SetLastError(0) };
     // SAFETY: null attributes and a live NUL-terminated UTF-16 name.
     let raw = unsafe {
-        CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, SYNCHRONIZATION_SYNCHRONIZE)
+        CreateMutexExW(
+            std::ptr::null(),
+            name.as_ptr(),
+            0,
+            SYNCHRONIZATION_SYNCHRONIZE,
+        )
     };
     let last = unsafe { GetLastError() };
     if raw.is_null() {
@@ -1071,7 +1107,15 @@ fn apply(
     let name = r.name.as_str();
     if !matches!(
         r.op.as_str(),
-        "install" | "configure" | "update" | "enable" | "disable" | "remove" | "rollback" | "probe" | "detail"
+        "install"
+            | "configure"
+            | "update"
+            | "enable"
+            | "disable"
+            | "remove"
+            | "rollback"
+            | "probe"
+            | "detail"
     ) {
         return Err("unsupported".into());
     }
@@ -1138,8 +1182,7 @@ fn apply(
                 None if r.op == "update" => return Err("unsupported".into()),
                 None => merge(current, &r.value, current.is_some_and(|v| managed(ctx, v)))?,
             };
-            if globally_overridden
-                && current.and_then(|v| v.get("enabled")) != value.get("enabled")
+            if globally_overridden && current.and_then(|v| v.get("enabled")) != value.get("enabled")
             {
                 return Err("conflict".into());
             }
@@ -1194,7 +1237,15 @@ fn apply(
     }
     let after = revision(&path, name, &doc, flags);
     if before == after {
-        return Ok(describe(ctx, &path, &r.scope, name, &doc, flags, remove_safe));
+        return Ok(describe(
+            ctx,
+            &path,
+            &r.scope,
+            name,
+            &doc,
+            flags,
+            remove_safe,
+        ));
     }
     let pending = backup_path(ctx, &after);
     if let Some(old) = old.filter(|_| r.op != "remove") {
@@ -1219,7 +1270,15 @@ fn apply(
     if r.op == "remove" {
         return Ok(item.unwrap().clone());
     }
-    Ok(describe(ctx, &path, &r.scope, name, &doc, flags, remove_safe))
+    Ok(describe(
+        ctx,
+        &path,
+        &r.scope,
+        name,
+        &doc,
+        flags,
+        remove_safe,
+    ))
 }
 
 fn template(server: &Value) -> Option<Value> {
@@ -1416,7 +1475,10 @@ fn stdio_probe(ctx: &Context, v: &Value) -> Result<Vec<String>, String> {
             .iter()
             .find(|p| {
                 super::packages::trusted_file(ctx, &p.join("node.exe"))
-                    && super::packages::trusted_file(ctx, &p.join("node_modules/npm/bin/npx-cli.js"))
+                    && super::packages::trusted_file(
+                        ctx,
+                        &p.join("node_modules/npm/bin/npx-cli.js"),
+                    )
             })
             .ok_or("missing")?;
         let mut cmd = Command::new(dir.join("node.exe"));
@@ -1700,11 +1762,26 @@ mod tests {
         assert_eq!(xxh64(&[b'a'; 32], 0), 0x856e_8432_98f9_9ad7);
         assert_eq!(xxh64(&[b'a'; 33], 0), 0x18f3_ff0c_21e3_b24b);
         for (path, hash) in [
-            ("/tmp/omp-test/.omp/mcp.json.lock", "49f76b8b49a388cde8faf3865e0d4d6d"),
-            (r"C:\Users\Example\.omp\agent\mcp.json.lock", "1ad39429564f706674045d2d4b4b5bf0"),
-            (r"\\?\C:\Users\Example\.omp\agent\mcp.json.lock", "ea0c2e26bc91a633155359259a933b83"),
-            (r"c:\users\example\.omp\agent\mcp.json.lock", "99c495bec4692f5f83de313afc15d87f"),
-            ("/tmp/пример/.omp/mcp.json.lock", "d2c2f24d6d4c1e45759148e49a236545"),
+            (
+                "/tmp/omp-test/.omp/mcp.json.lock",
+                "49f76b8b49a388cde8faf3865e0d4d6d",
+            ),
+            (
+                r"C:\Users\Example\.omp\agent\mcp.json.lock",
+                "1ad39429564f706674045d2d4b4b5bf0",
+            ),
+            (
+                r"\\?\C:\Users\Example\.omp\agent\mcp.json.lock",
+                "ea0c2e26bc91a633155359259a933b83",
+            ),
+            (
+                r"c:\users\example\.omp\agent\mcp.json.lock",
+                "99c495bec4692f5f83de313afc15d87f",
+            ),
+            (
+                "/tmp/пример/.omp/mcp.json.lock",
+                "d2c2f24d6d4c1e45759148e49a236545",
+            ),
         ] {
             assert_eq!(memory_lock_name(path), format!("omp-file-lock-{hash}"));
         }
@@ -1723,7 +1800,11 @@ mod tests {
         // An independent open file description with the same kernel OFD
         // record lock used by NativeFileLock must block Desktop.
         let other = fs::OpenOptions::new()
-            .read(true).write(true).create_new(true).open(&lock_path).unwrap();
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .unwrap();
         ofd(&other, libc::F_WRLCK as libc::c_short).unwrap();
         assert_eq!(acquire_native(text).err().as_deref(), Some("busy"));
         drop(other);
@@ -1733,7 +1814,11 @@ mod tests {
         assert_eq!(acquire_native(text).err().as_deref(), Some("busy"));
         drop(legacy);
         let held = acquire_native(text).unwrap();
-        let other = fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
+        let other = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
         assert!(ofd(&other, libc::F_WRLCK as libc::c_short).is_err());
         assert!(UnixDatagram::bind_addr(&address).is_err());
         drop(held);
@@ -1795,8 +1880,14 @@ mod tests {
             revision: item.revision.clone(),
             ..Default::default()
         };
-        assert_eq!(act(&ctx, &request, Some(&item)).err().as_deref(), Some("unsupported"));
-        assert_eq!(check_installable(&ctx, "user", "new").err().as_deref(), Some("unsupported"));
+        assert_eq!(
+            act(&ctx, &request, Some(&item)).err().as_deref(),
+            Some("unsupported")
+        );
+        assert_eq!(
+            check_installable(&ctx, "user", "new").err().as_deref(),
+            Some("unsupported")
+        );
         assert_eq!(fs::read(path).unwrap(), bytes.to_vec());
         assert!(!ctx.agent.join("mcp.json.lock").exists());
     }
@@ -1856,7 +1947,10 @@ mod tests {
             executable: String::new(),
             env: Default::default(),
         };
-        assert_eq!(ensure_write_contract(&ctx, "user").err().as_deref(), Some("unsupported"));
+        assert_eq!(
+            ensure_write_contract(&ctx, "user").err().as_deref(),
+            Some("unsupported")
+        );
         assert!(!ctx.agent.join("mcp.json.lock").exists());
     }
 
@@ -1889,9 +1983,18 @@ mod tests {
             revision: row.revision.clone(),
             ..Default::default()
         };
-        assert_eq!(act(&ctx, &request, Some(&row)).err().as_deref(), Some("unsupported"));
-        assert_eq!(check_installable(&ctx, "project", "new").err().as_deref(), Some("unsupported"));
-        assert_eq!(preflight_write(&ctx, "project").err().as_deref(), Some("unsupported"));
+        assert_eq!(
+            act(&ctx, &request, Some(&row)).err().as_deref(),
+            Some("unsupported")
+        );
+        assert_eq!(
+            check_installable(&ctx, "project", "new").err().as_deref(),
+            Some("unsupported")
+        );
+        assert_eq!(
+            preflight_write(&ctx, "project").err().as_deref(),
+            Some("unsupported")
+        );
         assert_eq!(fs::read(path).unwrap(), bytes.to_vec());
         assert!(!project.join(".omp").exists());
         assert!(!project.join("mcp.json.lock").exists());
@@ -1917,7 +2020,10 @@ mod tests {
             executable: String::new(),
             env: Default::default(),
         };
-        assert_eq!(ensure_write_contract(&ctx, "project").err().as_deref(), Some("unsupported"));
+        assert_eq!(
+            ensure_write_contract(&ctx, "project").err().as_deref(),
+            Some("unsupported")
+        );
         assert!(!project.join(".omp/mcp.json.lock").exists());
     }
 
@@ -1941,7 +2047,10 @@ mod tests {
             executable: String::new(),
             env: Default::default(),
         };
-        assert_eq!(ensure_write_contract(&ctx, "project").err().as_deref(), Some("unsupported"));
+        assert_eq!(
+            ensure_write_contract(&ctx, "project").err().as_deref(),
+            Some("unsupported")
+        );
         assert!(!project.join(".omp/mcp.json.lock").exists());
     }
 
@@ -2013,8 +2122,10 @@ mod tests {
                 path,
                 &serde_json::to_vec(&json!({
                     "mcpServers":{"demo":{"type":"http","url":format!("https://example.org/{i}")}}
-                })).unwrap(),
-            ).unwrap();
+                }))
+                .unwrap(),
+            )
+            .unwrap();
         }
         for (i, path) in winners.iter().enumerate() {
             let rows = list(&ctx, "project").unwrap();
@@ -2046,8 +2157,10 @@ mod tests {
         };
         let winner = project.join(".omp/mcp.json");
         let hidden = project.join(".omp/.mcp.json");
-        let winner_bytes = br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
-        let hidden_bytes = br#"{"mcpServers":{"demo":{"command":"npx","args":["hidden-launcher"]}}}"#;
+        let winner_bytes =
+            br#"{"mcpServers":{"demo":{"type":"http","url":"https://example.org/mcp"}}}"#;
+        let hidden_bytes =
+            br#"{"mcpServers":{"demo":{"command":"npx","args":["hidden-launcher"]}}}"#;
         write_atomic(&winner, winner_bytes).unwrap();
         write_atomic(&hidden, hidden_bytes).unwrap();
         let rows = list(&ctx, "project").unwrap();
@@ -2062,7 +2175,10 @@ mod tests {
             revision: row.revision.clone(),
             ..Default::default()
         };
-        assert_eq!(act(&ctx, &request, Some(row)).err().as_deref(), Some("conflict"));
+        assert_eq!(
+            act(&ctx, &request, Some(row)).err().as_deref(),
+            Some("conflict")
+        );
         assert_eq!(fs::read(winner).unwrap(), winner_bytes.to_vec());
         assert_eq!(fs::read(hidden).unwrap(), hidden_bytes.to_vec());
     }
@@ -2104,7 +2220,10 @@ mod tests {
                 revision: stale.revision.clone(),
                 ..Default::default()
             };
-            assert_eq!(act(&ctx, &request, Some(&stale)).err().as_deref(), Some("conflict"));
+            assert_eq!(
+                act(&ctx, &request, Some(&stale)).err().as_deref(),
+                Some("conflict")
+            );
             assert_eq!(fs::read(&project_file).unwrap(), project_bytes.to_vec());
             assert_eq!(fs::read(&user_file).unwrap(), user_bytes.to_vec());
             fs::remove_file(user_file).unwrap();
@@ -2178,7 +2297,8 @@ mod tests {
         let bytes = serde_json::to_vec(&project_doc).unwrap();
         write_atomic(&project_file, &bytes).unwrap();
         let user_file = ctx.agent.join("mcp.json");
-        let user_doc = json!({"mcpServers":{}, "enabledServers":["demo"], "disabledServers":["demo"]});
+        let user_doc =
+            json!({"mcpServers":{}, "enabledServers":["demo"], "disabledServers":["demo"]});
         write_atomic(&user_file, &serde_json::to_vec(&user_doc).unwrap()).unwrap();
         let rows = list(&ctx, "project").unwrap();
         let denied = rows.iter().find(|row| row.name == "demo").unwrap();
@@ -2201,7 +2321,10 @@ mod tests {
             revision: allowed.revision.clone(),
             ..Default::default()
         };
-        assert_eq!(act(&ctx, &request, Some(allowed)).err().as_deref(), Some("conflict"));
+        assert_eq!(
+            act(&ctx, &request, Some(allowed)).err().as_deref(),
+            Some("conflict")
+        );
         assert_eq!(fs::read(&project_file).unwrap(), bytes);
         assert_eq!(load(&user_file).unwrap(), user_doc);
         // Only project-local lists now remain. They do not affect OMP's flags.
@@ -2249,8 +2372,9 @@ mod tests {
         let config = json!({"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"TOKEN"}});
         write_atomic(
             &ctx.agent.join("mcp.json"),
-            &serde_json::to_vec(&json!({"mcpServers":{"demo":config}})).unwrap()
-        ).unwrap();
+            &serde_json::to_vec(&json!({"mcpServers":{"demo":config}})).unwrap(),
+        )
+        .unwrap();
         let row = list(&ctx, "user").unwrap().pop().unwrap();
         assert_eq!(row.issue, "probeCredentials");
         assert!(!row.actions.iter().any(|a| a == "probe"));
@@ -2261,7 +2385,10 @@ mod tests {
             revision: row.revision.clone(),
             ..Default::default()
         };
-        assert_eq!(act(&ctx, &request, Some(&row)).err().as_deref(), Some("unsupported"));
+        assert_eq!(
+            act(&ctx, &request, Some(&row)).err().as_deref(),
+            Some("unsupported")
+        );
         assert!(merge(None, &config.to_string(), false).is_err());
         let redacted = editable(&config).to_string();
         assert!(!redacted.contains("TOKEN"));
@@ -2310,10 +2437,16 @@ mod tests {
         let unchanged_launcher = merge(Some(&old), &edit.to_string(), false).unwrap();
         assert_eq!(unchanged_launcher["args"], old["args"]);
         edit["args"][1] = json!("https://other.example/mcp");
-        assert_eq!(merge(Some(&old), &edit.to_string(), false).unwrap_err(), "unsafe");
+        assert_eq!(
+            merge(Some(&old), &edit.to_string(), false).unwrap_err(),
+            "unsafe"
+        );
         edit = editable(&old);
         edit["command"] = json!("bunx");
-        assert_eq!(merge(Some(&old), &edit.to_string(), false).unwrap_err(), "unsafe");
+        assert_eq!(
+            merge(Some(&old), &edit.to_string(), false).unwrap_err(),
+            "unsafe"
+        );
         let path = ctx.agent.join("mcp.json");
         let bytes = serde_json::to_vec(&json!({"mcpServers":{"demo":old}})).unwrap();
         fs::write(&path, &bytes).unwrap();
@@ -2328,10 +2461,16 @@ mod tests {
             value: edit.to_string(),
             ..Default::default()
         };
-        assert_eq!(act(&ctx, &request, Some(&row)).err().as_deref(), Some("unsafe"));
+        assert_eq!(
+            act(&ctx, &request, Some(&row)).err().as_deref(),
+            Some("unsafe")
+        );
         assert_eq!(fs::read(path).unwrap(), bytes);
         request.op = "probe".into();
-        assert_eq!(act(&ctx, &request, Some(&row)).err().as_deref(), Some("unsupported"));
+        assert_eq!(
+            act(&ctx, &request, Some(&row)).err().as_deref(),
+            Some("unsupported")
+        );
         // Direct stdio probe also fails before path resolution or process start.
         assert_eq!(stdio_probe(&ctx, &old).unwrap_err(), "unsupported");
         let package_only = json!({"command":"npx","args":["-y","mcp-remote"]});

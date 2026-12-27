@@ -1014,22 +1014,20 @@ mod tests {
         state.previous = state.current.take();
         store.save(&installed.name, &state).unwrap();
         let origin = fs::read(store.state_file(&installed.name)).unwrap();
-        fs::write(Path::new(&request.value).join("tool"), "unrelated replacement").unwrap();
+        fs::write(
+            Path::new(&request.value).join("tool"),
+            "unrelated replacement",
+        )
+        .unwrap();
         request.name = installed.name.clone();
-        assert_eq!(
-            act(&ctx, &request, None).err().as_deref(),
-            Some("conflict")
-        );
+        assert_eq!(act(&ctx, &request, None).err().as_deref(), Some("conflict"));
         assert!(!original.exists());
         assert_eq!(fs::read(backup.join("tool")).unwrap(), b"content");
         assert_eq!(fs::read(store.state_file(&installed.name)).unwrap(), origin);
 
         // A backup without Desktop state is recovery material too.
         fs::remove_file(store.state_file(&installed.name)).unwrap();
-        assert_eq!(
-            act(&ctx, &request, None).err().as_deref(),
-            Some("conflict")
-        );
+        assert_eq!(act(&ctx, &request, None).err().as_deref(), Some("conflict"));
         assert!(!original.exists());
         assert_eq!(fs::read(backup.join("tool")).unwrap(), b"content");
     }
