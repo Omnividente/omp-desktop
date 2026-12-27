@@ -1,0 +1,133 @@
+# Private activation template. Build exact product parent, never the witness as product.
+name: One-shot saved history deletion dialog native handoff Wd3
+on:
+  push:
+    branches: [dot/proof-deletion-confirm-d2-wd3-once]
+    paths: ['.github/workflows/native-deletion-confirm-d2-wd3-once.yml']
+permissions: { contents: read }
+concurrency: { group: native-deletion-confirm-d2-wd3-once, cancel-in-progress: false }
+jobs:
+  confirmation:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-deletion-confirm-d2-wd3-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced && github.event.after == github.sha &&
+          github.event.before == '4d9729a08b0abc77810c650c5262ccc43dfc6885' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: '4d9729a08b0abc77810c650c5262ccc43dfc6885'
+      SOURCE_TREE: 'a5ed771f86025167e17109f2a323f24d2e185591'
+      BASE_SHA: '749f991ad72db2b4e3685d15da06c53847dd749c'
+      BASE_TREE: '8be4dbe82d4e8e56c985b2c2749e95bbe612e461'
+      PREVIOUS_SOURCE: '7bf7b20b8737feb1d1d9880ae44e5ff2c5c5acb5'
+      PREVIOUS_TREE: 'c4fbde0d5cc6c9f18430dc93131c8482be4512f1'
+      PREVIOUS_BASE: 'f807f2c212c5dd182e9ccf68d4ffc62dfc3e1fa4'
+      PREVIOUS_BASE_TREE: 'f9dbb2fcbce8bef2120b893862a07be657c45753'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Admit exact product and witness-only delta
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$PREVIOUS_SOURCE $BASE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          test "$(git rev-parse "$PREVIOUS_SOURCE^{tree}")" = "$PREVIOUS_TREE"
+          test "$(git show -s --format=%P "$PREVIOUS_SOURCE")" = "$PREVIOUS_BASE"
+          test "$(git show -s --format=%P "$BASE_SHA")" = "$PREVIOUS_BASE"
+          test "$(git rev-parse "$PREVIOUS_BASE^{tree}")" = "$PREVIOUS_BASE_TREE"
+          test "$(git merge-base "$PREVIOUS_SOURCE" "$BASE_SHA")" = "$PREVIOUS_BASE"
+          test "$(git merge-tree --write-tree "$PREVIOUS_SOURCE" "$BASE_SHA")" = "$SOURCE_TREE"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$(printf '%s\n' $'A\t.github/scripts/native-smoke/deletion-confirm-witness.mjs' $'A\t.github/scripts/native-smoke/deletion-dialog-guards.test.py' $'A\t.github/scripts/native-smoke/deletion-dialog-handoff.mjs' $'A\t.github/scripts/native-smoke/deletion-dialog-handoff.test.mjs' $'A\t.github/scripts/native-smoke/deletion-dialog-native.py' $'M\t.github/scripts/native-smoke/host.mjs' $'A\t.github/workflows/native-deletion-confirm-d2-wd3-once.yml')"
+          sha256sum --strict -c <<'EXPECTED'
+          168625d91194e8bb23eafaa8e02640ab0c340cea570ba54939b661bc06909fbb  .github/scripts/native-smoke/deletion-confirm-witness.mjs
+          0d64f851b436d0b06864471fe8dc051ae11ee6e89557d1fb86f5534cdf9e952d  .github/scripts/native-smoke/deletion-dialog-guards.test.py
+          10361805676d4c6b4b21caca2a3454fdecd22f6a65d1c08f630e712008971155  .github/scripts/native-smoke/deletion-dialog-handoff.mjs
+          b6f44e8bf6931a84920f8002733d83b7bd9eaf3754bb85bf54905c80b12f96eb  .github/scripts/native-smoke/deletion-dialog-handoff.test.mjs
+          fb46208e3ec0cd2b4839abcba9887a0bfb6fbdc51af4bbd5c5be485b24e59371  .github/scripts/native-smoke/deletion-dialog-native.py
+          0fdfc9d4026e81edd134accf2dc6489fdb0c6cb4bfd5f48a83d077426a72640c  .github/scripts/native-smoke/host.mjs
+          EXPECTED
+          git worktree add --detach product "$SOURCE_SHA"
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and native dialog accessibility tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk \
+            at-spi2-core libatk-adaptor python3-pyatspi python3-pil python3-xlib wmctrl x11-utils
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Install existing Windows accessibility witness dependencies
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        run: python -m pip install pywinauto==0.6.9 psutil==6.1.1 Pillow==11.1.0
+      - name: Check native capture and single-open handoff guards
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          node --test .github/scripts/native-smoke/deletion-dialog-handoff.test.mjs
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -B .github/scripts/native-smoke/deletion-dialog-guards.test.py
+          else
+            /usr/bin/python3 -B .github/scripts/native-smoke/deletion-dialog-guards.test.py
+          fi
+      - name: Build exact locked Desktop and existing synthetic offline receiver
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual native confirmation with two cancellations only
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/deletion-confirm-witness.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/deletion-confirm-witness.mjs
+            '
+          fi
+      - name: Preserve bounded receipt and owned synthetic dialogs for independent visual review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: deletion-confirmation-wd3-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/deletion-confirmation-result.json
+            ${{ runner.temp }}/native-evidence/deletion-dialog-regular.png
+            ${{ runner.temp }}/native-evidence/deletion-dialog-escaped.png
+          retention-days: 7
+          if-no-files-found: error
