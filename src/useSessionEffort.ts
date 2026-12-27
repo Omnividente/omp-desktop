@@ -117,6 +117,7 @@ function matches(state: SessionEffortState | null, b: Binding): state is Session
 type View = {
   binding: Binding
   state: SessionEffortState | null
+  preview: SessionEffortState | null
   status: "loading" | "ready" | "unavailable" | "setting" | "refreshing"
   rejected: boolean
 }
@@ -219,12 +220,13 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     let rejected = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let returnTimer: ReturnType<typeof setTimeout> | undefined
-    const publish = (status: View["status"]) => {
+    const publish = (status: View["status"], preview: SessionEffortState | null = null) => {
       if (!live) return
-      const next = { binding, state: last, status, rejected }
+      const next = { binding, state: last, preview, status, rejected }
       setView((previous) =>
         previous?.binding === binding &&
         previous.status === status &&
+        previous.preview === preview &&
         previous.rejected === rejected &&
         JSON.stringify(previous.state) === JSON.stringify(next.state)
           ? previous
@@ -484,11 +486,12 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           publish("refreshing")
           return
         }
-        // Unarmed window deactivation, a second blur, or hidden state must
-        // not retain authority or an intent across this boundary.
+        // Keep the caption on a visible but inactive window, not the write
+        // authority. Focus return always reads again before accepting input.
         cancelPick()
+        const preview = document.hidden || !last ? null : { ...last, canSet: false }
         last = null
-        publish("loading")
+        publish("loading", preview)
         return
       }
       if (pick?.suspended) {
@@ -498,7 +501,7 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           openReturnWindow(pick)
         }
       }
-      publish(last ? "refreshing" : "loading")
+      if (last) publish("refreshing")
       if (!setting) void read()
     }
     const check = () => changeVisibility(!document.hidden && document.hasFocus())

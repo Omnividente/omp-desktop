@@ -2056,9 +2056,6 @@ fn session_effort_blocking(
         let (Some(bridge), Some(pid)) = (process.effort_bridge.as_ref(), process.process_id) else {
             return Ok(None);
         };
-        if target.is_some() && process.thinking {
-            return Err(EFFORT_REJECTED.to_owned());
-        }
         let mutation = if target.is_some() {
             Some(
                 bridge
@@ -2114,7 +2111,9 @@ fn session_effort_blocking(
             return Err(EFFORT_REJECTED.to_owned());
         }
     }
-    runtime.can_set &= !process.thinking && (target.is_some() || !bridge.mutating());
+    // The extension rechecks the exact model and level at mutation time.
+    // Unlike a restart, a session-only effort change can run during a turn.
+    runtime.can_set &= target.is_some() || !bridge.mutating();
     Ok(Some(SessionEffortState {
         terminal_id: query.terminal_id,
         scope: query.expected_scope,
@@ -7205,11 +7204,17 @@ mod tests {
         lock_processes(&state).insert("fresh".into(), process);
         let peer = std::thread::spawn(move || {
             let mut reader = BufReader::new(peer);
-            for _ in 0..2 {
+            for op in ["get", "get", "set"] {
                 let mut input = String::new();
                 reader.read_line(&mut input).unwrap();
                 let req: serde_json::Value = serde_json::from_str(&input).unwrap();
-                let reply = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":actual,"provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"canSet":true}});
+                assert_eq!(req["op"], op);
+                let level = req["target"]["level"].as_str();
+                let reply = serde_json::json!({"id":req["id"],"ok":true,"state":{
+                    "runtimeGeneration":1,"sessionId":"fixture","sessionPath":actual,
+                    "provider":"fixture","modelId":"model","effectiveLevel":level.unwrap_or("low"),
+                    "configuredLevel":level,"supportedLevels":["low","high"],"canSet":true
+                }});
                 writeln!(reader.get_mut(), "{reply}").unwrap();
             }
             let mut rest = [0];
@@ -7233,12 +7238,27 @@ mod tests {
             p.effort_renderer_path =
                 super::effort_renderer_path_for_launch(Some(actual), Some(alias));
             p.tool_approval_scope = 1;
+            p.thinking = true;
         }
         let bound = super::session_effort_blocking(&state, query(1), None)
             .unwrap()
             .unwrap();
         assert_eq!(bound.bound_session_path.as_deref(), Some(alias));
         assert_eq!(bound.runtime.session_path.as_deref(), Some(actual));
+        assert!(bound.runtime.can_set);
+        let target = super::effort_bridge::EffortTarget {
+            runtime_generation: bound.runtime.runtime_generation,
+            session_id: bound.runtime.session_id,
+            session_path: bound.runtime.session_path,
+            provider: bound.runtime.provider,
+            model_id: bound.runtime.model_id,
+            level: "high".into(),
+        };
+        let changed = super::session_effort_blocking(&state, query(1), Some(target))
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed.runtime.configured_level.as_deref(), Some("high"));
+        assert!(lock_processes(&state)["fresh"].thinking);
         assert!(super::session_effort_blocking(&state, query(0), None)
             .unwrap()
             .is_none());

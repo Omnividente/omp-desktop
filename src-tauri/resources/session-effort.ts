@@ -25,7 +25,6 @@ export default function (pi) {
   let frame = ""
   let lastRequest = 0
   let stopped = false
-  let runningTurn = false
   let compacting = false
 
   const active = (c) => c?.agent?.kind === "main" && c?.mode === "tui"
@@ -45,7 +44,7 @@ export default function (pi) {
     ctx = c
     baseline = c.sessionManager.getLeafId() ?? null
     lastSet = null
-    if (!inTransition) { runningTurn = false; compacting = false }
+    if (!inTransition) compacting = false
   }
   function supported(m) {
     if (!m?.reasoning) return []
@@ -142,7 +141,9 @@ export default function (pi) {
     const supportedLevels = supported(m)
     const actual = pi.getThinkingLevel()
     const effectiveLevel = LEVELS.includes(actual) ? actual : null
-    const canSet = supportedLevels.length > 0 && !runningTurn && !compacting && !recentlyFallback() && ctx.isIdle() && !ctx.hasPendingMessages() &&
+    // This synchronous session setting affects subsequent model calls. It
+    // neither interrupts a streaming request nor submits pending user input.
+    const canSet = supportedLevels.length > 0 && !compacting && !recentlyFallback() &&
       typeof ctx.getPendingToolApprovals === "function" && ctx.getPendingToolApprovals().length === 0 &&
       typeof ctx.getPendingPlanReview === "function" && !ctx.getPendingPlanReview()
     return {
@@ -244,10 +245,8 @@ export default function (pi) {
   pi.on("agent_start", (_event, c) => {
     if (!active(c)) return
     if (changing) advance(c, false)
-    runningTurn = true
     compacting = false
   })
-  pi.on("agent_end", (_event, c) => { if (active(c)) runningTurn = false })
   pi.on("session.compacting", (_event, c) => { if (active(c)) compacting = true })
   pi.on("session_compact", (_event, c) => { if (active(c)) compacting = false })
   pi.on("session_shutdown", (_event, c) => {

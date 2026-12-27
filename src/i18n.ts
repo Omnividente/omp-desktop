@@ -1256,7 +1256,8 @@ export const UI_TEXT = {
     requestedSessionModelHint: "Запрошенная модель ещё не подтверждена. Проверьте её в терминале.",
     resumeOtherProfile: "Профиль сессии: {profile}. Проверяйте и меняйте модель в терминале.",
     sessionThinking: "Рассуждение текущей сессии",
-    liveEffortChoose: "Выберите фиксированный уровень",
+    liveEffortChoose: "Выбрать уровень",
+    liveEffortCurrent: "Сейчас: {level}",
     liveEffortLoading: "Проверяем текущую сессию…",
     liveEffortUnavailable:
       "Нет связи с сессией. Если доступно, используйте /effort в её терминале или переоткройте сессию, когда удобно.",
@@ -2908,7 +2909,8 @@ export const UI_TEXT = {
     requestedSessionModelHint: "The requested model is not confirmed. Check the terminal.",
     resumeOtherProfile: "Session profile: {profile}. Check or change the model in the terminal.",
     sessionThinking: "Current session reasoning",
-    liveEffortChoose: "Choose a fixed level",
+    liveEffortChoose: "Choose a level",
+    liveEffortCurrent: "Current: {level}",
     liveEffortLoading: "Checking the current session…",
     liveEffortUnavailable:
       "No live connection. Use /effort in this terminal if supported, or reopen the session when convenient.",
@@ -4499,7 +4501,8 @@ export const UI_TEXT = {
     requestedSessionModelHint: "尚未确认请求的模型，请查看终端。",
     resumeOtherProfile: "会话配置档案：{profile}。请在终端查看或更改模型。",
     sessionThinking: "当前会话思考",
-    liveEffortChoose: "选择固定级别",
+    liveEffortChoose: "选择级别",
+    liveEffortCurrent: "当前：{level}",
     liveEffortLoading: "正在检查当前会话…",
     liveEffortUnavailable:
       "当前会话未连接。如支持，请在此终端中输入 /effort，或在方便时重新打开会话。",

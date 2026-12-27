@@ -4693,7 +4693,8 @@ label.project-dialogue-workspace {
 .session-model-control {
   position: relative;
   min-width: 0;
-  width: min(190px, max(6rem, 21cqi));
+  width: clamp(11rem, 21cqi, 15rem);
+  max-width: 100%;
 }
 
 .session-model-choice {
@@ -4705,6 +4706,7 @@ label.project-dialogue-workspace {
 .session-model-select {
   flex: 1;
   width: 0;
+  text-overflow: ellipsis;
 }
 
 .session-model-provider {

@@ -98,7 +98,7 @@ export function SessionControls({
     effortLaunchBlocked ||
     installingDesktopUpdate ||
     !!otherProfile ||
-    tab.activity !== "idle" ||
+    tab.activity === "error" ||
     runtimeStatus !== "normal" ||
     tab.switching ||
     !!tab.switchRecovery ||
@@ -111,7 +111,7 @@ export function SessionControls({
     tab,
     bridge && !effortBusy && !!ompConfig && tab.status === "running" && tab.kind === "agent",
   )
-  const live = effort.view?.state ?? null
+  const live = effort.view?.state ?? effort.view?.preview ?? null
   const settingEffort = effort.view?.status === "setting"
   const refreshingEffort = effort.view?.status === "refreshing"
   const liveModel = live && `${live.provider}/${live.modelId}`
@@ -161,6 +161,14 @@ export function SessionControls({
     awaitingLiveSelection,
   } = sessionControlSelection(tab, ompConfig)
   const displayModel = liveModel ?? baseModel
+  const liveCatalogModel = live
+    ? chatModels.find(
+        (model) =>
+          model.selector === liveModel &&
+          model.provider === live.provider &&
+          model.id === live.modelId,
+      )
+    : undefined
   const saved = tab.selection?.saved
   const savedModel =
     saved && (chatModels.find((model) => model.selector === saved.model)?.name ?? saved.model)
@@ -183,11 +191,10 @@ export function SessionControls({
           ? "sessionDetailsModel"
           : "sessionModel",
   )
-  // A grouped native select hides the provider in its closed value. Reveal
-  // only an exact stamped model whose display name collides across providers,
-  // never a default, requested model or ambiguous bare selector.
+  // A grouped native select hides the provider in its closed value. Only a
+  // live snapshot or a stamped journal observation can disambiguate it.
   const modelEvidence = tab.selection?.modelEvidence
-  const confirmedModel =
+  const stampedModel =
     tab.selection?.phase === "bound" &&
     modelEvidence?.selector === tab.currentModel &&
     modelEvidence?.scope === tab.toolApprovalScope &&
@@ -206,9 +213,9 @@ export function SessionControls({
     selectedModel.selector.startsWith(`${selectedModel.provider}/`)
       ? selectedModel
       : undefined
+  const confirmedModel = live ? liveCatalogModel : stampedModel
   const sharedName = confirmedModel?.name.normalize("NFC")
   const disambiguatedModel =
-    !live &&
     confirmedModel &&
     chatModels.some(
       (model) =>
@@ -268,13 +275,11 @@ export function SessionControls({
     if (candidates.length !== 1 || !candidates[0].available) return
     const nextModel = candidates[0]
     const nextOptions = thinkingOptionsForModel(nextModel)
-    // An unsupported opt-in must not turn into a different explicit effort.
+    // A bridged model choice is absolute. Let OMP resolve its effort rather
+    // than cycling relative PTY keys using a potentially older journal level.
     if (
+      bridge ||
       thinkingUnconfirmed ||
-      (live &&
-        (baseModel !== liveModel ||
-          !live.configuredLevel ||
-          live.configuredLevel !== currentThinking)) ||
       (preferredThinking === "persistent" && !nextOptions.includes("persistent"))
     ) {
       switchSelection(nextModel.selector, null)
@@ -414,7 +419,7 @@ export function SessionControls({
     runtimeStatus === "normal" &&
     tab.activity !== "error"
   const savedPreview =
-    !live && saved?.model && !tab.currentModel && !startupMessage
+    !bridge && saved?.model && !tab.currentModel && !startupMessage
       ? `${t(lang, "sessionDetailsModel")}: ${saved.model}${savedLevel ? ` · ${thinkingLevelLabel(lang, savedLevel)}` : ""}`
       : ""
   const statusMessage = tab.primaryProviderPinPending
@@ -456,16 +461,20 @@ export function SessionControls({
     (effort.view?.rejected ? t(lang, "liveEffortRejected") + " " : "") + liveHint
   const liveEffortDisabled =
     effortBusy || pendingModelChange || !live?.canSet || !live.supportedLevels.length
-  const liveEffortLabel = live?.configuredLevel
-    ? thinkingLevelLabel(lang, live.configuredLevel)
-    : t(
-        lang,
-        live?.supportedLevels.length
-          ? "liveEffortChoose"
-          : live
-            ? "thinkingUnavailable"
-            : "thinkingUnconfirmed",
-      )
+  // A concrete depth may be the result of Auto. Keep the empty option so
+  // choosing that same depth still explicitly sets it for the session.
+  const liveEffortLabel = !live
+    ? t(lang, "thinkingUnconfirmed")
+    : live.configuredLevel
+      ? thinkingLevelLabel(lang, live.configuredLevel)
+      : !live.supportedLevels.length
+        ? t(lang, "thinkingUnavailable")
+        : live.effectiveLevel
+          ? t(lang, "liveEffortCurrent").replace(
+              "{level}",
+              thinkingLevelLabel(lang, live.effectiveLevel),
+            )
+          : t(lang, "liveEffortChoose")
 
   return (
     <>
@@ -547,7 +556,7 @@ export function SessionControls({
                 </option>
               )}
               {liveModel && !matchingModels.some((model) => model.selector === liveModel) && (
-                <option value={liveModel}>{liveModel}</option>
+                <option value={liveModel}>{liveCatalogModel?.name ?? liveModel}</option>
               )}
               {!live &&
                 baseModel &&
@@ -567,11 +576,7 @@ export function SessionControls({
                     const selector = model.selector
                     return (
                       <option disabled={!model.available} key={model.selector} value={selector}>
-                        {selector === liveModel
-                          ? liveModel
-                          : selector === baseModel
-                            ? modelLabel(model.name)
-                            : model.name}
+                        {selector === baseModel ? modelLabel(model.name) : model.name}
                       </option>
                     )
                   })}
@@ -613,7 +618,7 @@ export function SessionControls({
               data-disabled={liveEffortDisabled || settingEffort}
             >
               <select
-                key={live ? effortIdentity(live) : "unbound"}
+                key={effort.view?.state ? effortIdentity(effort.view.state) : "unbound"}
                 aria-describedby={liveHintId}
                 aria-label={t(lang, "sessionThinking")}
                 className="session-thinking-select"
@@ -705,7 +710,15 @@ export function SessionControls({
                 <Icon name="chevron" size={13} />
               </span>
             </div>
-            <span className="session-live-effort-hint" id={liveHintId} role="status">
+            <span
+              className={
+                effort.view?.rejected || effort.view?.status === "unavailable"
+                  ? "session-live-effort-hint"
+                  : "sr-only"
+              }
+              id={liveHintId}
+              role="status"
+            >
               {liveDescription}
             </span>
           </>

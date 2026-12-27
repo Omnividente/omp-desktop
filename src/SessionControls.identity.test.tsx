@@ -178,7 +178,9 @@ describe("running-session catalog identity", () => {
         expect(thinking().value).toBe("")
         expect(values()).toEqual(["", "low", "high"])
         expect(hint()).toContain("/effort")
-        expect(select().selectedOptions[0].textContent).toBe(exact.selector)
+        expect(select().selectedOptions[0].textContent).toBe(exact.name)
+        expect(select().title).toContain(exact.selector)
+        expect(container.querySelector(".session-live-effort-hint")).toBeNull()
         expect(container.querySelector<HTMLButtonElement>(".primary-provider-pin")?.disabled).toBe(
           true,
         )
@@ -199,7 +201,7 @@ describe("running-session catalog identity", () => {
       },
     )
     it.each(["en", "ru", "zh"] as const)(
-      "paints only the confirmed configured caption without replacing native input (%s)",
+      "distinguishes an effective depth from a fixed selection without replacing native input (%s)",
       async (lang) => {
         props.lang = lang
         const base = { ...snap, effectiveLevel: "xhigh", supportedLevels: ["off", "xhigh"] }
@@ -217,12 +219,16 @@ describe("running-session catalog identity", () => {
         read.mockResolvedValue(base)
         await draw()
         const control = thinking()
-        expectCaption(t(lang, "liveEffortChoose"), false)
+        const effective = t(lang, "liveEffortCurrent").replace(
+          "{level}",
+          thinkingLevelLabel(lang, "xhigh"),
+        )
+        expectCaption(effective, false)
         const reply = pending<effortApi.SessionEffortState>()
         set.mockReturnValueOnce(reply.promise)
         await act(async () => control.focus())
         choose("xhigh", control)
-        expectCaption(t(lang, "liveEffortChoose"), true)
+        expectCaption(effective, true)
         expect(control.getAttribute("aria-disabled")).toBe("true")
         expect(control.disabled).toBe(false)
         expect(document.activeElement).toBe(control)
@@ -488,10 +494,59 @@ describe("running-session catalog identity", () => {
       }
       expect(props.onSwitch).not.toHaveBeenCalled()
     })
+    it("keeps the active model and changes effort during a turn without waiting for idle", async () => {
+      const active: TerminalTab = {
+        ...current,
+        currentModel: undefined,
+        selection: {
+          phase: "bound",
+          generation: 1,
+          saved: {
+            model: initial.selector,
+            modelRole: null,
+            thinkingLevel: null,
+            configuredThinkingLevel: null,
+          },
+        },
+      }
+      const busy = { ...active, activity: "thinking" as const }
+      const high = { ...snap, configuredLevel: "high" }
+      const low = { ...snap, configuredLevel: "low", effectiveLevel: "low" }
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(high)
+      await draw(active)
+      const control = thinking()
+      await draw(busy)
+      expect(thinking()).toBe(control)
+      expect(select().selectedOptions[0].textContent).toBe(exact.name)
+      expect(control.disabled).toBe(false)
+      vi.mocked(effortApi.setSessionEffort).mockResolvedValueOnce(low)
+      await act(async () => choose("low", control))
+      expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(high, "low")
+      expect(control.value).toBe("low")
+      await tick(2500)
+      expect(control.value).toBe("high")
+      expect(props.onSwitch).not.toHaveBeenCalled()
+      await draw(active)
+      expect(thinking()).toBe(control)
+    })
+    it("disambiguates equal live names and switches model without relative effort input", async () => {
+      const other = { ...initial, name: exact.name }
+      props.ompConfig!.models = [other, exact]
+      vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({
+        ...snap,
+        configuredLevel: "high",
+      })
+      await draw({ ...current, activity: "thinking", currentThinking: "high" })
+      expect(container.querySelector(".session-model-provider")?.textContent).toBe(exact.provider)
+      choose(other.selector)
+      expect(props.onSwitch).toHaveBeenCalledExactlyOnceWith(current.id, other.selector, null)
+      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+    })
     it("has no background reads during inactive window, tool approval, fallback, model switch or recovery", async () => {
       await draw()
       await act(async () => window.dispatchEvent(new Event("blur")))
       expect(thinking().disabled).toBe(true)
+      expect(thinking().selectedOptions[0].textContent).toContain(thinkingLevelLabel("en", "high"))
       await tick(10_000)
       expect(effortApi.getSessionEffortState).toHaveBeenCalledTimes(1)
       await act(async () => window.dispatchEvent(new Event("focus")))
@@ -502,7 +557,7 @@ describe("running-session catalog identity", () => {
         { currentModelRole: "fallback" },
         { switching: true },
         { primaryProviderPinPending: true },
-        { activity: "thinking" as const },
+        { activity: "error" as const },
         { selection: { phase: "changing" as const } },
         {
           switchRecovery: {
