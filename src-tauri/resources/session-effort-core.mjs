@@ -1,0 +1,734 @@
+// Bundled OMP Desktop extension. Only the authenticated, per-process, local
+// control transport may ask for a snapshot or an explicit fixed selector.
+import { createConnection } from "node:net"
+
+const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"]
+const MAX_FRAME = 16 * 1024
+// The only exported operation registers host lifecycle callbacks. The controller,
+// credential, model receipts and transport are private to the module instance.
+let controller = null
+export function register(pi, grant, loadCore, loadPolicy) {
+  if (grant) {
+    if (controller || !grant.endpoint || !/^[0-9a-f]{32}$/.test(grant.token)) return
+    controller = createController(grant.endpoint, grant.token)
+  }
+  controller?.(pi, !!grant, loadCore, loadPolicy)
+}
+
+function createController(endpoint, token) {
+  let pi = null
+  let agentCore = null
+  let fallbackPolicy = null
+  let policyBaseline = null
+  let journal = null
+  let journalRevision = 0
+  const modern = () => pi?.pi.VERSION === "19.8.15"
+  const audited = () => pi?.pi.VERSION === "19.8.14" || pi?.pi.VERSION === "19.8.15"
+  let registration = null
+  let suspended = null
+  let rebindPending = null
+  let launched = false
+  let ctx = null
+  let socket = null
+  let generation = 0
+  let changing = true
+  let transitionOrigin = null
+  let pendingResume = null
+  let handoffReadback = null
+  let owner = null
+  let unsubscribe = null
+  let settledModel = null
+  let pendingModel = null
+  let modelRevision = 0
+  let writing = false
+  let committing = null
+  let pendingClear = null
+  let frame = ""
+  let lastRequest = 0
+  let stopped = false
+
+  const active = (c) => c?.agent?.kind === "main" && c?.mode === "tui"
+  function advance(c, inTransition) {
+    if (!active(c)) return
+    ++generation
+    handoffReadback = null
+    // A before-event may be cancelled by a later extension. Keep the actual
+    // outgoing logical binding, invalidating the old epoch immediately. No
+    // timer guesses whether a transition completed.
+    if (inTransition && !changing) {
+      transitionOrigin = { id: c.sessionManager.getSessionId(), path: c.sessionManager.getSessionFile() ?? null }
+    } else if (!inTransition) {
+      transitionOrigin = null
+      pendingResume = null
+    }
+    changing = inTransition
+    ctx = c
+    if (!inTransition) bindOwner()
+  }
+  function supported(m) {
+    if (!m?.reasoning) return []
+    const declared = Array.isArray(m.thinking?.efforts) ? m.thinking.efforts : []
+    const result = LEVELS.filter((v) => v !== "off" && declared.includes(v))
+    // The upstream picker exposes off even for a reasoning model with no
+    // positive fixed depths, provided the model can turn thinking off.
+    if (!m.thinking?.requiresEffort || m.thinking?.suppressWhenOff === true) result.unshift("off")
+    return result
+  }
+  // Never follow the terminal's focused agent. Only the local session that
+  // owns this extension's manager may supply runtime guards or accept writes.
+  function mainSession(c = ctx, api = pi) {
+    const session = api?.pi.AgentRegistry?.global().get(c?.agent.id)?.session
+    return session && !session.isDisposed && session.sessionManager === c?.sessionManager
+      ? session : null
+  }
+  // Live project relocation holds the process pause gate before freezing the
+  // journal and releases it after thaw. Agent.isPaused only describes a
+  // parked run; an idle agent can have a frozen journal. Reject a duplicate
+  // agent-core package or an unavailable/malformed singleton.
+  function hostPauseState(session) {
+    try {
+      if (!audited() || !agentCore || !session?.agent ||
+          typeof agentCore.Agent !== "function" || session.agent.constructor !== agentCore.Agent ||
+          !(session.agent instanceof agentCore.Agent) || typeof agentCore.AgentPauseGate !== "function") return null
+      const gate = agentCore.agentPauseGate
+      if (!(gate instanceof agentCore.AgentPauseGate)) return null
+      const paused = gate.paused
+      return typeof paused === "boolean" ? paused : null
+    } catch { return null }
+  }
+  // Match OMP's formatModelStringWithRouting. An @ in a literal catalog ID
+  // is part of that ID, not permission to accept an arbitrary route suffix.
+  function modelSelector(model) {
+    const base = model.provider + "/" + model.id
+    const compat = model.compat
+    if (!compat || typeof compat !== "object") return base
+    let only
+    if ("vercelGatewayRouting" in compat &&
+        (model.provider === "vercel-ai-gateway" || /ai-gateway\.vercel\.sh/i.test(model.baseUrl))) {
+      only = compat.vercelGatewayRouting?.only
+    } else if (model.provider === "openrouter" || /openrouter\.ai/i.test(model.baseUrl)) {
+      only = compat.openRouterRouting?.only
+    }
+    return Array.isArray(only) && only.length === 1 && typeof only[0] === "string" && only[0]
+      ? base + "@" + only[0] : base
+  }
+  // Only .15 admits the new policy proof. Read actual layered OMP settings
+  // through the canonical host's resolver, not a reconstruction of user config.
+  // A monotonic revision protects against even an unseen away-and-back edit
+  // during a prompt. Capture the policy only when the native host is quiescent.
+  function policySafe(session) {
+    if (!modern()) return true
+    try {
+      const settings = session?.settings
+      const Settings = pi.pi.Settings
+      const [chainsModule, settingsModule] = fallbackPolicy ?? []
+      if (typeof Settings !== "function" || !settings || settings.constructor !== Settings ||
+          !(settings instanceof Settings) || typeof chainsModule?.getRetryFallbackChains !== "function" ||
+          typeof settingsModule?.cfgRetryModelFallback?.get !== "function" ||
+          typeof settingsModule?.cfgRetryUsageAwareFallback?.get !== "function") return false
+      const revision = settings.revision
+      if (!Number.isSafeInteger(revision) || revision < 0 ||
+          typeof session.reloadWouldWait !== "boolean") return false
+      if (session.reloadWouldWait === false && session.isSessionTransitioning === false) {
+        const chains = chainsModule.getRetryFallbackChains(settings)
+        const modelFallback = settingsModule.cfgRetryModelFallback.get(settings)
+        const usageAware = settingsModule.cfgRetryUsageAwareFallback.get(settings)
+        if (!chains || Object.prototype.toString.call(chains) !== "[object Object]" ||
+            Reflect.ownKeys(chains).some(key => typeof key !== "string") ||
+            !Object.values(chains).every(chain => Array.isArray(chain) && chain.every(x => typeof x === "string")) ||
+            typeof modelFallback !== "boolean" || typeof usageAware !== "boolean" ||
+            settings.revision !== revision) {
+          policyBaseline = null
+          return false
+        }
+        policyBaseline = { session, settings, revision, modelFallback, usageAware,
+          empty: Object.values(chains).every(chain => chain.length === 0) }
+        return true
+      }
+      const baseline = policyBaseline
+      if (!baseline || baseline.session !== session || baseline.settings !== settings ||
+          baseline.revision !== revision || settings.revision !== revision) return false
+      if (!baseline.modelFallback || baseline.empty) return true
+      // An unjournaled same-routed-model fallback during usage-aware preflight
+      // is invisible even while the core streams. Missing-credential fallback
+      // is pre-dispatch. Ordinary streaming without usage-aware preflight can
+      // continue; the existing retry and actual journal gates still apply.
+      return !baseline.usageAware && session.agent?.state?.isStreaming === true
+    } catch { return false }
+  }
+  function bindJournal(session) {
+    policyBaseline = null
+    if (!modern()) return
+    try {
+      const manager = session.sessionManager
+      const id = manager.getSessionId()
+      const path = manager.getSessionFile() ?? null
+      // A same-binding /clear must not forget a previously observed fallback.
+      if (journal?.session === session && journal.manager === manager &&
+          journal.id === id && journal.path === path) return
+      ++journalRevision
+      const entries = manager.getEntriesView()
+      journal = { session, manager, id, path, entries, cursor: entries.length,
+        tail: entries.at(-1), last: null, fallback: !!session.retryFallbackPrimary(), damaged: false }
+    } catch { journal = null; ++journalRevision }
+  }
+  function fallbackEntry(entry) {
+    return entry?.resolvedModelIsFallback === true || entry?.role === "fallback"
+  }
+  function journalSafe(session, model) {
+    if (!modern()) return true
+    try {
+      const j = journal
+      if (!j || j.session !== session || j.manager !== session.sessionManager ||
+          j.id !== j.manager.getSessionId()) return false
+      const entries = j.manager.getEntriesView()
+      // Stock returns the live array; native rewrites can retain the old tail
+      // while replacing the array. Invalidate any outstanding selection even
+      // when a subsequent quiescent branch readback recovers the ledger.
+      if (!j.damaged && (j.entries !== entries || j.cursor > entries.length ||
+          (j.cursor && entries[j.cursor - 1] !== j.tail))) {
+        ++journalRevision
+        j.damaged = true
+      }
+      if (j.damaged) {
+        // Compaction can replace entry objects. Recover only from the actual
+        // active branch at a quiescent, exact non-fallback receipt.
+        if (session.reloadWouldWait !== false || session.isSessionTransitioning !== false || pendingModel ||
+            session.retryFallbackPrimary()) return false
+        const current = j.manager.getBranchView?.()?.findLast(e => e.type === "model_change")
+        if (!current || fallbackEntry(current) || current.model !== modelSelector(model)) return false
+        j.entries = entries
+        j.cursor = entries.length
+        j.tail = entries.at(-1)
+        j.last = current
+        j.damaged = false
+        j.fallback = false
+      }
+      while (j.cursor < entries.length) {
+        const e = entries[j.cursor++]
+        if (e.type === "model_change") {
+          j.last = e
+          j.lastWriteRevision = ++journalRevision
+          if (fallbackEntry(e)) j.fallback = true
+        }
+      }
+      j.tail = entries.at(-1)
+      if (session.retryFallbackPrimary()) j.fallback = true
+      if (session.retryFallbackPrimary() || (j.last &&
+          (fallbackEntry(j.last) || j.last.model !== modelSelector(model)))) return false
+      if (j.fallback) {
+        // A temporary explicit receipt can precede a still-in-flight primary
+        // return's later journal append. Only a genuinely quiescent host with
+        // a current exact non-fallback receipt may settle this episode.
+        if (!j.last || pendingModel || session.reloadWouldWait !== false ||
+            session.isSessionTransitioning !== false) return false
+        j.fallback = false
+      }
+      return true
+    } catch { return false }
+  }
+  function bindOwner() {
+    unsubscribe?.()
+    owner = mainSession()
+    settledModel = owner?.model
+    pendingModel = null
+    bindJournal(owner)
+    const subscribed = owner
+    unsubscribe = subscribed?.subscribe((event) => {
+      if (stopped || owner !== subscribed || event.type !== "model_changed") return
+      ++modelRevision
+      // OMP has already published the incoming object. Settle the PREVIOUS
+      // one first, even if an inactive tab never polled between the swaps.
+      if (pendingModel) consumeModelChanges(owner)
+      // A speculative fallback can reinstall the exact previous object
+      // without appending either change. A lookalike is not a rollback.
+      pendingModel = owner.model === settledModel ? null : {
+        model: owner.model, cursor: owner.sessionManager.getEntriesView().length,
+      }
+    })
+  }
+  function consumeModelChanges(session) {
+    const entries = session.sessionManager.getEntriesView()
+    let latest
+    while (pendingModel.cursor < entries.length) {
+      const entry = entries[pendingModel.cursor++]
+      if (entry.type === "model_change") latest = entry
+    }
+    if (!latest) return
+    const model = pendingModel.model
+    if (!model || latest.resolvedModelIsFallback || latest.role === "fallback" ||
+        latest.model !== modelSelector(model)) {
+      settledModel = null
+      return
+    }
+    settledModel = model
+    pendingModel = null
+  }
+  function modelSettled(session, model) {
+    if (pendingModel) consumeModelChanges(session)
+    const journalSettled = journalSafe(session, model)
+    if (pendingModel || session.retryFallbackPrimary() || !journalSettled) return false
+    settledModel = model
+    return true
+  }
+  // These before-hooks run INSIDE OMP's native transition. Its drain includes
+  // veto, rollback and nested requests. Never wait inline (we are one of the
+  // hooks it must finish), nor use this as a receipt for pre-dispatch /clear.
+  async function observeOutgoingHandoff(c) {
+    const session = owner
+    if (!audited() || !session || mainSession() !== session ||
+        session.isSessionTransitioning !== true || typeof session.waitForSessionTransition !== "function") return
+    const origin = transitionOrigin
+    const model = session.model
+    const manager = session.sessionManager
+    if (!origin || manager !== c.sessionManager || manager.getSessionId() !== origin.id ||
+        (manager.getSessionFile() ?? null) !== origin.path || !model || !modelSettled(session, model)) return
+    const ticket = { epoch: generation }
+    handoffReadback = ticket
+    try {
+      await session.waitForSessionTransition()
+      if (handoffReadback !== ticket || generation !== ticket.epoch || stopped || !changing ||
+          session.isSessionTransitioning !== false || owner !== session || mainSession() !== session ||
+          ctx?.sessionManager !== manager || manager.getSessionId() !== origin.id ||
+          (manager.getSessionFile() ?? null) !== origin.path || session.model !== model ||
+          settledModel !== model || pendingModel || session.retryFallbackPrimary()) return
+      // Only recover the already verified outgoing binding. The incoming file
+      // keeps its normal activation proof. Do not rebind the model subscriber,
+      // forget a fallback receipt, release a clear, or retry a user's write.
+      ++generation
+      changing = false
+      transitionOrigin = null
+      pendingResume = null
+    } finally {
+      if (handoffReadback === ticket) handoffReadback = null
+    }
+  }
+  function beginResume(c) {
+    if (!active(c)) return
+    // OMP 19.8.14 emits this hook before installing the target model and
+    // restoring its configured effort. Its candidate is NOT a live selection.
+    ++generation
+    if (handoffReadback?.epoch === generation - 1) handoffReadback.epoch = generation
+    changing = true
+    ctx = c
+    pendingResume = {
+      id: c.sessionManager.getSessionId(),
+      path: c.sessionManager.getSessionFile() ?? null,
+      cursor: c.sessionManager.getLeafId() ?? null,
+      different: !!transitionOrigin && (transitionOrigin.id !== c.sessionManager.getSessionId() || transitionOrigin.path !== (c.sessionManager.getSessionFile() ?? null)),
+    }
+  }
+  function activationAfter(cursor) {
+    // Official OMP records session_activation on a different-file resume
+    // after restoring model/effort and settling the generation. Inspect ONLY
+    // the in-process branch's metadata, not on-disk rows or archived markers.
+    // Prove the captured baseline is an ancestor (or the branch was empty).
+    let entry = ctx.sessionManager.getLeafEntry()
+    let found = false
+    for (let i = 0; i < 128; i++) {
+      if ((entry?.id ?? null) === cursor) return found
+      if (!entry || !entry.id) return false
+      if (entry.type === "custom" && entry.customType === "session_activation") found = true
+      entry = entry.parentId ? ctx.sessionManager.getEntry(entry.parentId) : null
+    }
+    return false
+  }
+  function snapshot(ownWrite = false) {
+    if (stopped || !registration || !active(ctx) || !Number.isSafeInteger(generation) || generation < 1) return null
+    if (rebindPending) {
+      // session_start is replayed during reload, before the host's reload gate
+      // opens. Require actual owner and identity, never use that hook as a
+      // receipt for a clear, a model publication or a new conversation.
+      if (!sameBinding(rebindPending, ctx, pi)) { closeChannel(); return null }
+      if (owner.reloadWouldWait !== false || owner.isSessionTransitioning !== false) return null
+      if (pendingModel ? pendingModel.model !== owner.model : settledModel !== owner.model) {
+        closeChannel()
+        return null
+      }
+      rebindPending = null
+    }
+    const sessionId = ctx.sessionManager.getSessionId()
+    const sessionPath = ctx.sessionManager.getSessionFile() ?? null
+    if (pendingResume) {
+      // No new or old binding may use an early resume hook as a completion.
+      // A same-file reload has no activation marker: only the observed native
+      // handoff drain or a subsequent genuine lifecycle can recover it.
+      if (handoffReadback || !pendingResume.different || pendingResume.id !== sessionId || pendingResume.path !== sessionPath ||
+          !activationAfter(pendingResume.cursor)) return null
+      advance(ctx, false)
+    }
+    // The outgoing caption can still be displayed during a handoff, but
+    // neither generation may write until the new session is established.
+    if (changing && (!transitionOrigin || transitionOrigin.id !== sessionId || transitionOrigin.path !== sessionPath)) return null
+    const m = ctx.models.current()
+    if (!m || typeof m.provider !== "string" || typeof m.id !== "string") return null
+    const supportedLevels = supported(m)
+    const actual = pi.getThinkingLevel()
+    const effectiveLevel = LEVELS.includes(actual) ? actual : null
+    if (!owner && !changing) bindOwner()
+    const session = owner && mainSession() === owner ? owner : null
+    const configured = session?.configuredThinkingLevel()
+    // Streaming and queued user messages are not transitions. Neither setter
+    // touches the composer, the approval dialog or the input queue.
+    const writable = !!session && (!writing || ownWrite) && !changing && !stopped && session.model === m &&
+      session.isSessionTransitioning === false &&
+      session.isCompacting === false && session.isBackgroundCompacting === false &&
+      session.isRetrying === false && session.isAborting === false && modelSettled(session, m) &&
+      ctx.getPendingToolApprovals?.()?.length === 0 && typeof ctx.getPendingPlanReview === "function" &&
+      !ctx.getPendingPlanReview()
+    const paused = hostPauseState(session)
+    const modernSafe = !modern() || paused === false && policySafe(session)
+    const effortSafe = modern() ? modernSafe : paused !== true && (!pendingClear || paused === false)
+    return {
+      runtimeGeneration: generation,
+      sessionId,
+      sessionPath,
+      provider: m.provider,
+      modelId: m.id,
+      effectiveLevel,
+      configuredLevel: configured === "auto" || configured === effectiveLevel ? configured : null,
+      supportedLevels,
+      clearPending: pendingClear !== null,
+      // The fixed effort setter and its transcript append finish on this stack.
+      // A pending /clear blocks the async model setter. Relax its effort
+      // fence only with a verified unpaused host; a move can hold reset
+      // admission outside isSessionTransitioning while its writer is frozen.
+      canSet: writable && effortSafe && supportedLevels.length > 0,
+      // .15 additionally requires the exact host policy, active journal
+      // receipt and verified unpaused singleton on every admission.
+      canSetModel: writable && paused !== true && !pendingClear && audited() && modernSafe &&
+        typeof session.setModelTemporary === "function" &&
+        typeof session.modelRegistry?.refreshSelectedModelMetadata === "function",
+    }
+  }
+  function matches(s, target, provider = target?.provider, modelId = target?.modelId) {
+    return target && s && s.runtimeGeneration === target.runtimeGeneration &&
+      s.sessionId === target.sessionId && s.sessionPath === target.sessionPath &&
+      s.provider === provider && s.modelId === modelId
+  }
+  function respond(req, ok, state = null) {
+    if (socket && !socket.destroyed && !stopped) {
+      const row = JSON.stringify({ id: req.id, ok, state }) + "\n"
+      if (Buffer.byteLength(row) <= MAX_FRAME) socket.write(row)
+      else socket.destroy()
+    }
+  }
+  const liveDeadline = (req) => Number.isSafeInteger(req.deadline) &&
+    req.deadline >= Date.now() && req.deadline <= Date.now() + (req.op === "model" ? 15000 : 1000)
+  const offline = { segments: ["models", "offline"], definition: {} }
+  function exactTarget(session, target) {
+    const { nextProvider, nextModelId } = target
+    if (nextProvider !== target.provider) {
+      if (typeof session.settings?.rawValue !== "function") return null
+      const restricted = session.settings.rawValue(offline)
+      if (restricted !== undefined && restricted !== false) return null
+    }
+    let found = null
+    for (const candidate of ctx.models.list()) {
+      if (candidate.provider !== nextProvider || candidate.id !== nextModelId) continue
+      if (found) return null
+      found = candidate
+    }
+    return found
+  }
+  async function changeModel(req) {
+    const { nextProvider, nextModelId } = req.target
+    const session = owner
+    const candidate = exactTarget(session, req.target)
+    if (!candidate || (nextProvider === req.target.provider && nextModelId === req.target.modelId)) return null
+    const selector = modelSelector(candidate)
+    const revision = modelRevision
+    const modernWrite = modern()
+    // The initial writable snapshot already consumed the live journal. A
+    // native same-route selection may append without a model_changed event.
+    const journalAtAdmission = journalRevision
+    const sourceModel = session.model, sourceSettings = session.settings
+    const settingsRevision = modernWrite ? sourceSettings?.revision : null
+    writing = true
+    try {
+      const model = await session.modelRegistry.refreshSelectedModelMetadata(candidate)
+      // Comparing IDs alone misses A → C → A while the probe is pending.
+      if (revision !== modelRevision || owner !== session || mainSession() !== session ||
+          modernWrite && (session.model !== sourceModel || session.settings !== sourceSettings ||
+            sourceSettings?.revision !== settingsRevision) ||
+          model?.provider !== nextProvider || model.id !== nextModelId || modelSelector(model) !== selector) return null
+      const available = exactTarget(session, req.target)
+      if (!available || modelSelector(available) !== selector) return null
+      const fresh = snapshot(true)
+      if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req) ||
+          (modernWrite ? hostPauseState(session) !== false || !policySafe(session) ||
+            sourceSettings?.revision !== settingsRevision || !modelSettled(session, session.model) ||
+            journalRevision !== journalAtAdmission
+            : hostPauseState(session) === true)) return null
+      // 19.8.14: bypass pattern resolution and its second, asynchronous probe.
+      // No yield between the live binding check and publication of this object.
+      // The setter publishes synchronously but appends the model and effort
+      // AFTER reconciliation. Install the barrier before even that first emit.
+      committing = Promise.withResolvers()
+      await session.setModelTemporary(model, undefined, { metadataResolved: true })
+    } finally {
+      committing?.resolve(true)
+      committing = null
+      writing = false
+    }
+    if (stopped || owner !== session || mainSession() !== session || !liveDeadline(req) ||
+        modernWrite && modelRevision !== revision + 1) return null
+    const after = snapshot()
+    // Compaction can block the NEXT write without invalidating this receipt.
+    // A competing B@west can have its own valid receipt while B@north
+    // is still reconciling. Never acknowledge one route as the other.
+    if (!matches(after, req.target, nextProvider, nextModelId) || session.model !== ctx.models.current() ||
+        modelSelector(session.model) !== selector) return null
+    if (!modernWrite) return after.canSetModel || modelSettled(session, session.model) ? after : null
+    // The .15 setter appends exactly one temporary non-fallback receipt when
+    // it lands. Report that write even when unrelated work blocks the NEXT
+    // selection, but never attribute another same-route receipt (or a
+    // rewritten ledger) to this pending request. A rewrite is not a write.
+    return modelSettled(session, session.model) && journalRevision === journalAtAdmission + 1 &&
+      journal?.lastWriteRevision === journalRevision && journal.last?.role === "temporary" &&
+      journal.last.resolvedModelIsFallback === false ? after : null
+  }
+  async function request(raw) {
+    let req
+    try { req = JSON.parse(raw) } catch { socket.destroy(); return }
+    if (!req || req.token !== token || !Number.isSafeInteger(req.id) || req.id <= lastRequest ||
+        !["get", "set", "model"].includes(req.op)) {
+      socket.destroy()
+      return
+    }
+    lastRequest = req.id
+    if (!liveDeadline(req)) { respond(req, false); return }
+    try {
+      const before = snapshot()
+      if (req.op === "get") { respond(req, !!before, before); return }
+      const target = req.target
+      if (!matches(before, target)) { respond(req, false); return }
+      if (req.op === "model") {
+        const after = before.canSetModel ? await changeModel(req) : null
+        respond(req, !!after, after)
+        return
+      }
+      if (!before.canSet || !before.supportedLevels.includes(target.level) || !liveDeadline(req)) {
+        respond(req, false)
+        return
+      }
+      // The public ExtensionAPI's synchronous setter is session-only. Even a
+      // request equal to the effective level matters if Auto was configured.
+      // No await or terminal/editor access between validation and mutation.
+      const paused = hostPauseState(owner)
+      if (modern() ? paused !== false || !owner || mainSession() !== owner ||
+            owner.model !== ctx.models.current() || !policySafe(owner) || !modelSettled(owner, owner.model)
+          : paused === true || (pendingClear && paused !== false)) {
+        respond(req, false)
+        return
+      }
+      pi.setThinkingLevel(target.level)
+      const after = snapshot()
+      const confirmed = matches(after, target) && after.canSet && after.effectiveLevel === target.level &&
+        after.configuredLevel === target.level
+      respond(req, !!confirmed, confirmed ? after : null)
+    } catch { respond(req, false) }
+  }
+  function connect() {
+    if (stopped || socket) return
+    try {
+      socket = createConnection(endpoint)
+      socket.unref()
+      socket.setEncoding("utf8")
+      socket.on("error", () => { socket?.destroy() })
+      socket.on("data", (chunk) => {
+        frame += chunk
+        if (Buffer.byteLength(frame) > MAX_FRAME) { socket.destroy(); return }
+        const rows = frame.split("\n")
+        frame = rows.pop()
+        // The host serializes requests; unsolicited multiple frames are invalid.
+        if (rows.length > 1) { socket.destroy(); return }
+        if (rows.length === 1) void request(rows[0])
+      })
+    } catch { /* optional channel; never prevent the TUI from launching */ }
+  }
+  function identity(c) {
+    return { owner, manager: c.sessionManager, agentId: c.agent.id,
+      id: c.sessionManager.getSessionId(), path: c.sessionManager.getSessionFile() ?? null }
+  }
+  function sameBinding(binding, c, api) {
+    return active(c) && binding.owner === owner && mainSession(c, api) === owner &&
+      binding.manager === c.sessionManager && binding.agentId === c.agent.id &&
+      binding.id === c.sessionManager.getSessionId() && binding.path === (c.sessionManager.getSessionFile() ?? null)
+  }
+  function closeChannel() {
+    ++generation
+    stopped = true
+    registration = suspended = rebindPending = null
+    handoffReadback = null
+    try { unsubscribe?.() }
+    finally {
+      unsubscribe = null
+      socket?.destroy()
+    }
+  }
+  function start(next, initial, c, loadCore, loadPolicy) {
+    if (!active(c) || stopped || next.used) return
+    next.used = true
+    if (!launched) {
+      if (!initial) return
+      launched = true
+      registration = next
+      pi = next.api
+      if (audited()) {
+        try {
+          void loadCore().then(core => { agentCore = core }, () => {})
+        } catch { /* Remain conservative if host namespace is unavailable. */ }
+      }
+      if (modern()) {
+        try {
+          void loadPolicy().then(policy => { fallbackPolicy = policy }, () => {})
+        } catch { /* No policy proof; .15 writes stay fenced. */ }
+      }
+      advance(c, false)
+      connect()
+      return
+    }
+    // A subagent's forwarded factory or duplicate registration cannot replace
+    // a live main binding. Only the exact .15 reload shutdown opens this gate.
+    if (!suspended || registration || initial || next.reloadOrigin !== suspended) return
+    if (next.api.pi.VERSION !== "19.8.15" || !sameBinding(suspended, c, next.api) || changing || pendingResume) {
+      closeChannel()
+      return
+    }
+    pi = next.api
+    ctx = c
+    registration = next
+    rebindPending = suspended
+    suspended = null
+    ++generation
+    // Do NOT advance()/bindOwner(): that would discard pending model receipts,
+    // a suspended subscriber, or an unresolved reset. Keep the original socket.
+  }
+  // OMP stops waiting for an extension after 30 s. Cancel the command
+  // before that limit, without releasing the setter or retrying the write.
+  async function waitForCommit() {
+    let timer
+    try {
+      return await Promise.race([
+        committing.promise,
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), 12000) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  const bareCommands = { segments: ["input", "bareSlashCommands"], definition: {} }
+  function clearBlocked(session) {
+    if (!session || session !== owner || changing || session.isSessionTransitioning) {
+      return "Session change in progress. Wait for it to finish before retrying /clear."
+    }
+    if (session.isCompacting || session.isBackgroundCompacting) {
+      return "Context compaction in progress. Wait for it to finish before retrying /clear."
+    }
+  }
+  function refuseClear(c, message) {
+    c.ui.notify(message, "warning")
+    return { handled: true }
+  }
+  return function attach(api, initial, loadCore, loadPolicy) {
+    const next = { api, used: false, reloadOrigin: suspended }
+    const current = () => !stopped && registration === next
+    api.on("session_start", (_event, c) => start(next, initial, c, loadCore, loadPolicy))
+    const on = (name, handler) => api.on(name, (event, c) => {
+      if (!current()) {
+        // A final exit can arrive before a replacement factory is bound. The
+        // exact outgoing registration may retire its channel, never mutate
+        // the owner. Once a replacement attaches, even this authority ends.
+        if (name === "session_shutdown" && event.reason === "shutdown" &&
+            suspended?.prior === next && active(c) &&
+            c.sessionManager === suspended.manager && c.agent.id === suspended.agentId) closeChannel()
+        return
+      }
+      return handler(event, c)
+    })
+    on("input", async (event, c) => {
+      if (!active(c) || event.source !== "interactive" || c.sessionManager !== ctx?.sessionManager) return
+      // OMP 19.8.14 trims input before this hook. With bare commands enabled,
+      // " clear" (message) and "clear" (possible reset) are indistinguishable.
+      // Consume neither as a reset nor as a prompt. Never arm a speculative gate.
+      if (/^clear$/i.test(event.text) && !event.images?.length && owner?.settings?.rawValue?.(bareCommands) === true) {
+        return refuseClear(c, '"clear" was not sent. Use /clear to reset the context, or rephrase the message.')
+      }
+      if (!/^\/clear:?\s*$/.test(event.text)) return
+      // OMP waits for compaction cancellation BEFORE entering a native reset.
+      // Do not queue a reset in that gap, or replace a gate still owned by one.
+      const session = mainSession()
+      const blocked = clearBlocked(session)
+      if (blocked) return refuseClear(c, blocked)
+      if (pendingClear) {
+        return refuseClear(c, "A previous /clear is unconfirmed. To change the model without restarting, use /switch in this session.")
+      }
+      const epoch = ++generation
+      // Only session_clear or our own pre-dispatch veto may release this epoch.
+      pendingClear = epoch
+      if (!committing) return
+      const id = c.sessionManager.getSessionId()
+      const complete = await waitForCommit()
+      if (!current()) return { handled: true }
+      const reason = clearBlocked(mainSession())
+      if (complete && generation === epoch && c.sessionManager.getSessionId() === id && !reason) return
+      if (pendingClear === epoch) pendingClear = null
+      return refuseClear(c, reason ?? "Context not cleared. Check the active session and retry /clear after the model switch.")
+    })
+    for (const event of ["session_before_switch", "session_before_branch", "session_before_tree"]) {
+      on(event, async (_event, c) => {
+        if (!active(c)) return
+        advance(c, true)
+        void observeOutgoingHandoff(c).catch(() => {})
+        if (!committing) return // Metadata probes are invalidated, not awaited.
+        const epoch = generation
+        const complete = await waitForCommit()
+        if (!current()) return { cancel: true }
+        if (complete) return
+        if (generation === epoch) {
+          changing = false
+          transitionOrigin = null
+        }
+        return { cancel: true }
+      })
+    }
+    on("session_switch", (event, c) => {
+      if (event.reason === "resume") beginResume(c)
+      else advance(c, false)
+    })
+    on("session_clear", (_event, c) => {
+      if (!active(c) || c.sessionManager !== ctx?.sessionManager) return
+      pendingClear = null
+      advance(c, false)
+    })
+    for (const event of ["session_branch", "session_tree"]) {
+      on(event, (_event, c) => advance(c, false))
+    }
+    // A new admitted turn also settles a handoff cancelled by another extension.
+    on("agent_start", (_event, c) => {
+      if (active(c) && changing && !handoffReadback) advance(c, false)
+    })
+    on("session_shutdown", (event, c) => {
+      if (!active(c)) return
+      if (event.reason === "reload" && pi.pi.VERSION === "19.8.15") {
+        // Freeze before OMP detaches old hooks. Keep the event subscription,
+        // pending clear, model publication receipt, commit promise and wire IDs.
+        if (!owner || c.agent.id !== ctx?.agent.id || c.sessionManager !== ctx.sessionManager ||
+            !sameBinding(identity(c), c, pi) || changing || pendingResume ||
+            owner.isSessionTransitioning !== false ||
+            (rebindPending && !sameBinding(rebindPending, c, pi))) {
+          closeChannel()
+          return
+        }
+        suspended = { ...identity(c), prior: next }
+        rebindPending = null
+        ++generation
+        handoffReadback = null
+        registration = null
+        return
+      }
+      closeChannel()
+    })
+  }
+}

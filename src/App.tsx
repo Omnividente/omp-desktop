@@ -93,6 +93,7 @@ import {
 } from "./sessionModelSelection"
 import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { prepareSessionDeletionConfirmation } from "./sessionDeletionConfirmation"
+import { SessionDeletionDialog, type SessionDeletionDetails } from "./SessionDeletionDialog"
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import { ProjectSwitcher } from "./ProjectSwitcher"
@@ -209,6 +210,7 @@ import {
   tabMatchesSession,
 } from "./uiUtils"
 import { useClientUpdater } from "./useClientUpdater"
+import { useExtensionUpdates } from "./extensions"
 import { useWindowActivity } from "./useWindowActivity"
 import { useTranscript } from "./useTranscript"
 import packageMetadata from "../package.json"
@@ -327,7 +329,7 @@ async function runWithSessionLeaseReclaim<T>(
   language: Lang,
   confirmationKey: UiKey,
   operation: (forceSessionLease: boolean) => Promise<T>,
-  formatConfirmation?: (warning: string) => string,
+  confirmReclaim?: (warning: string) => Promise<boolean>,
 ): Promise<T | null> {
   try {
     return await operation(false)
@@ -338,10 +340,12 @@ async function runWithSessionLeaseReclaim<T>(
       ? t(language, "sessionLeaseOwnerPid").replace("{pid}", String(conflict.ownerPid))
       : t(language, "unknownSessionLeaseOwner")
     const warning = t(language, confirmationKey).replace("{owner}", owner)
-    const accepted = await confirm(formatConfirmation ? formatConfirmation(warning) : warning, {
-      title: t(language, "reclaimSessionLeaseTitle"),
-      kind: "warning",
-    })
+    const accepted = confirmReclaim
+      ? await confirmReclaim(warning)
+      : await confirm(warning, {
+          title: t(language, "reclaimSessionLeaseTitle"),
+          kind: "warning",
+        })
     if (!accepted) return null
     return operation(true)
   }
@@ -432,6 +436,23 @@ function visibleDialogueSession(
   )
 }
 
+type TerminalCloseReason = "ordinary" | "acknowledged-delete"
+
+type SessionDeletionPrompt = {
+  id: number
+  sessionId: string
+  details: SessionDeletionDetails
+  language: Lang
+  warning: string
+  reclaim: boolean
+}
+
+type DeletionReturnFocus = {
+  element: HTMLElement | null
+  workspaceRequest: number
+  selectionRequest: number
+}
+
 function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null)
   // An automatic discovery refresh overlays just one live row onto the real
@@ -442,6 +463,7 @@ function App() {
   const mountedRef = useRef(false)
   const payloadRevisionRef = useRef(0)
   const refreshRequestRef = useRef(0)
+  const activeRefreshesRef = useRef(new Map<number, Promise<void>>())
   useEffect(() => {
     ++refreshRequestRef.current
     mountedRef.current = true
@@ -672,6 +694,25 @@ function App() {
   const favoriteRequestRef = useRef<string | null>(null)
   const [favoriteBusyKey, setFavoriteBusyKey] = useState<string | null>(null)
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null)
+  const [deletionPrompt, setDeletionPrompt] = useState<SessionDeletionPrompt | null>(null)
+  const deletionTransaction = useRef<symbol | null>(null)
+  const deletionPromptSequence = useRef(0)
+  const pendingDeletionPrompt = useRef<{
+    prompt: SessionDeletionPrompt
+    resolve: (accepted: boolean) => void
+    focus: DeletionReturnFocus
+  } | null>(null)
+  const deletionReturnFocus = useRef<DeletionReturnFocus | null>(null)
+  useEffect(
+    () => () => {
+      const pending = pendingDeletionPrompt.current
+      pendingDeletionPrompt.current = null
+      deletionTransaction.current = null
+      deletionReturnFocus.current = null
+      pending?.resolve(false)
+    },
+    [],
+  )
   const [updateInfo, setUpdateInfo] = useState<OmpUpdateInfo | null>(null)
   const [updateSourceTerminalId, setUpdateSourceTerminalId] = useState<string | null>(null)
   const pendingUpdateRestartRef = useRef<PendingUpdateRestart | null>(null)
@@ -1008,6 +1049,14 @@ function App() {
     (message: string) => pushToast({ kind: "notice", message }),
     [pushToast],
   )
+  const extensionProject =
+    selectedWorkspace?.pinned && !selectedWorkspace.directoryMissing ? selectedWorkspace.path : null
+  useExtensionUpdates(
+    Boolean(payload?.runtime.ompAvailable) && !settingsOpen,
+    extensionProject,
+    lang,
+    showNotice,
+  )
 
   useEffect(
     () =>
@@ -1213,29 +1262,63 @@ function App() {
     [acceptRuntimeIdentity, acceptStartupWorkspaceWarning, showNotice],
   )
 
-  const recheckRuntime = useCallback(async () => {
-    if (refreshing || runtimeRecheckInFlight.current) return
-    const revision = payloadRevisionRef.current
-    const refreshRequest = refreshRequestRef.current
-    const current = () =>
-      mountedRef.current &&
-      revision === payloadRevisionRef.current &&
-      refreshRequest === refreshRequestRef.current
-    runtimeRecheckInFlight.current = true
-    setRecheckingRuntime(true)
-    try {
-      const runtime = await recheckOmpRuntime()
-      if (!current()) return
+  const acceptCheckedRuntime = useCallback(
+    (runtime: BootstrapPayload["runtime"]) => {
       acceptedRuntimeRecheckRef.current = runtime
       acceptRuntimeIdentity(runtime)
       setPayload((previous) => (previous ? { ...previous, runtime } : previous))
-    } catch (error) {
-      if (current()) showError(errorMessage(error, langRef.current))
-    } finally {
-      runtimeRecheckInFlight.current = false
-      if (mountedRef.current) setRecheckingRuntime(false)
-    }
-  }, [acceptRuntimeIdentity, refreshing, showError])
+    },
+    [acceptRuntimeIdentity],
+  )
+
+  const recheckRuntime = useCallback(
+    async (beforePublish?: (next: BootstrapPayload["runtime"]) => void) => {
+      if (refreshing || runtimeRecheckInFlight.current) return
+      const revision = payloadRevisionRef.current
+      const refreshRequest = refreshRequestRef.current
+      const current = () =>
+        mountedRef.current &&
+        revision === payloadRevisionRef.current &&
+        refreshRequest === refreshRequestRef.current
+      runtimeRecheckInFlight.current = true
+      setRecheckingRuntime(true)
+      try {
+        const runtime = await recheckOmpRuntime()
+        if (!current()) return
+        beforePublish?.(runtime)
+        acceptCheckedRuntime(runtime)
+      } catch (error) {
+        if (current()) showError(errorMessage(error, langRef.current))
+      } finally {
+        runtimeRecheckInFlight.current = false
+        if (mountedRef.current) setRecheckingRuntime(false)
+      }
+    },
+    [acceptCheckedRuntime, refreshing, showError],
+  )
+
+  const acceptExtensionVersion = useCallback(
+    (version: string) => {
+      const runtime = payload?.runtime
+      if (
+        !runtime?.ompAvailable ||
+        !version ||
+        runtime.ompVersion === version ||
+        runtimeRecheckInFlight.current ||
+        refreshing
+      )
+        return
+      // Extension requests can pin a bare command on a different PATH.
+      // Only a fixed executable can share the extension's version directly.
+      const absolute =
+        runtime.platform === "windows"
+          ? /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(runtime.ompExecutable)
+          : runtime.ompExecutable.startsWith("/")
+      if (absolute) acceptCheckedRuntime({ ...runtime, ompVersion: version })
+      else void recheckRuntime()
+    },
+    [acceptCheckedRuntime, payload?.runtime, recheckRuntime, refreshing],
+  )
 
   const handleSettingsSaved = useCallback(
     (result: SettingsSavePayload, generation?: number) => {
@@ -1376,15 +1459,23 @@ function App() {
   }, [])
 
   const refresh = useCallback(
-    async (reconcile?: (next: BootstrapPayload) => BootstrapPayload) => {
+    async (reconcile?: (next: BootstrapPayload) => BootstrapPayload, publishIf?: () => boolean) => {
       ++settingsRecoveryActionRef.current.request
       setSettingsRecoveryBusy(settingsRecoveryActionRef.current.active !== null)
       const request = ++refreshRequestRef.current
       const revision = payloadRevisionRef.current
+      let finish: () => void = () => {}
+      const completion = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      // Track completion without changing admission or ordering of ordinary
+      // refreshes. A deletion readback can wait rather than supersede one.
+      activeRefreshesRef.current.set(request, completion)
       const current = () =>
         mountedRef.current &&
         request === refreshRequestRef.current &&
-        revision === payloadRevisionRef.current
+        revision === payloadRevisionRef.current &&
+        (publishIf?.() ?? true)
       setRefreshing(true)
       try {
         const next = await loadBootstrap()
@@ -1408,6 +1499,8 @@ function App() {
           else showError(message)
         }
       } finally {
+        activeRefreshesRef.current.delete(request)
+        finish()
         if (mountedRef.current && request === refreshRequestRef.current) setRefreshing(false)
       }
     },
@@ -4437,7 +4530,7 @@ function App() {
   }, [tabs])
 
   const performCloseTab = useCallback(
-    (terminalId: string, nativeAlreadyClosed = false) => {
+    (terminalId: string, nativeAlreadyClosed = false, reason: TerminalCloseReason = "ordinary") => {
       forgetTerminalContinuity(terminalId)
       rememberEndedRuntimeTerminal(endedRuntimeTerminalIdsRef.current, terminalId)
       setRuntimeIncidentState((current) =>
@@ -4458,7 +4551,12 @@ function App() {
         void refresh()
       } else {
         void closeTerminal(terminalId)
-          .then(() => refresh())
+          .then(() => {
+            // An acknowledged history deletion already owns its catalog
+            // receipt/readback. Closing its inactive terminal only releases
+            // native process state; an independent scan would race that read.
+            if (reason === "ordinary") return refresh()
+          })
           .catch((error) => showError(errorMessage(error, lang)))
       }
       setTabs((current) => {
@@ -4486,16 +4584,19 @@ function App() {
   }, [performCloseTab])
 
   const closeTab = useCallback(
-    (terminalId: string, rememberSavedSession = true) => {
+    (terminalId: string, rememberSavedSession = true, reason: TerminalCloseReason = "ordinary") => {
       const target = tabsRef.current.find((tab) => tab.id === terminalId)
       if (!target || target.switching || target.primaryProviderPinPending) return
+      if (reason === "acknowledged-delete" && (rememberSavedSession || target.status === "running"))
+        return
       const close = () => {
         const current = tabsRef.current.find((tab) => tab.id === terminalId)
         if (!current || current.switching || current.primaryProviderPinPending) return
+        if (reason === "acknowledged-delete" && current.status === "running") return
         if (closingSavedTerminalIds.current.has(terminalId)) return
         const closedSession = rememberSavedSession ? closedSavedTab(current) : null
         if (!closedSession) {
-          performCloseTab(terminalId)
+          performCloseTab(terminalId, false, reason)
           return
         }
         const sequence = ++closedSavedTabSequenceRef.current
@@ -4565,45 +4666,288 @@ function App() {
     }
   }, [tabs])
 
+  const settleDeletionPrompt = useCallback((id: number, accepted: boolean) => {
+    const current = pendingDeletionPrompt.current
+    if (current?.prompt.id !== id) return
+    // Consume this exact prompt before either React or IPC can run. A stale
+    // click or callback cannot answer the next (lease-reclaim) prompt.
+    pendingDeletionPrompt.current = null
+    const active = document.activeElement
+    if (active === document.body || active?.closest(".session-deletion-dialog")) {
+      deletionReturnFocus.current = current.focus
+    }
+    if (accepted && !current.prompt.reclaim) setDeletingSessionId(current.prompt.sessionId)
+    setDeletionPrompt(null)
+    current.resolve(accepted)
+  }, [])
+
+  useLayoutEffect(() => {
+    const pending = deletionReturnFocus.current
+    if (deletionPrompt || !pending) return
+    deletionReturnFocus.current = null
+    if (
+      pending.workspaceRequest !== workspaceSelectionRequestRef.current ||
+      pending.selectionRequest !== sessionSelectionRequestRef.current ||
+      document.activeElement !== document.body ||
+      document.querySelector('[aria-modal="true"]')
+    )
+      return
+    for (const candidate of [
+      pending.element,
+      document.querySelector<HTMLElement>(".session-list"),
+      document.getElementById("workspace-main"),
+    ]) {
+      if (
+        !candidate?.isConnected ||
+        candidate.matches(":disabled") ||
+        candidate.closest("[inert], [hidden]")
+      )
+        continue
+      if (candidate === document.body) continue
+      let visible = true
+      for (let node: HTMLElement | null = candidate; node; node = node.parentElement) {
+        const style = getComputedStyle(node)
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          style.visibility === "collapse"
+        ) {
+          visible = false
+          break
+        }
+      }
+      if (!visible) continue
+      candidate.focus({ preventScroll: true })
+      if (document.activeElement === candidate) break
+    }
+  }, [deletionPrompt])
+
+  useEffect(() => {
+    if (deletionPrompt && (startupWorkspaceWarning || settingsRecovery || installingClientUpdate)) {
+      settleDeletionPrompt(deletionPrompt.id, false)
+    }
+  }, [
+    deletionPrompt,
+    startupWorkspaceWarning,
+    settingsRecovery,
+    installingClientUpdate,
+    settleDeletionPrompt,
+  ])
+
   const deleteOmpSession = useCallback(
     async (session: SessionSummary) => {
+      if (
+        deletionTransaction.current ||
+        launchingRef.current ||
+        startupWorkspaceWarningRef.current ||
+        settingsRecoveryRef.current ||
+        isInstallingClientUpdate() ||
+        document.querySelector('[aria-modal="true"]')
+      )
+        return
+      const requested = { ...session }
       const platform = payload?.runtime.platform ?? "windows"
-      const matchingTabs = tabs.filter((tab) => tabMatchesSession(tab, session, platform))
+      const sessionRoot = payload?.runtime.sessionRoot
+      const workspacePath = currentWorkspacePathRef.current
+      const workspaceRequest = workspaceSelectionRequestRef.current
+      const selectionRequest = sessionSelectionRequestRef.current
+      const matchingTabs = tabsRef.current.filter((tab) =>
+        tabMatchesSession(tab, requested, platform),
+      )
       if (matchingTabs.some((tab) => tab.status === "running")) {
         showError(t(lang, "closeSessionBeforeDelete"))
         return
       }
-      const confirmation = prepareSessionDeletionConfirmation(session, lang)
+      const confirmation = prepareSessionDeletionConfirmation(requested, lang)
       if (!confirmation) {
         showError(t(lang, "deleteSessionPathTooLong"))
         return
       }
-      try {
-        const accepted = await confirm(confirmation.message, {
-          title: t(lang, "deleteSession"),
-          kind: "warning",
+      const transaction = Symbol("session-deletion")
+      deletionTransaction.current = transaction
+      const sentAttempt: { current: { revision: number; refreshRequest: number } | null } = {
+        current: null,
+      }
+
+      const sameRecordedIdentity = (row: SessionSummary) =>
+        row.filePath === requested.filePath &&
+        row.id === requested.id &&
+        row.cwd === requested.cwd &&
+        row.projectKey === requested.projectKey &&
+        row.createdAt === requested.createdAt &&
+        row.source === requested.source
+
+      const currentTarget = () => {
+        const latest = titlePayloadRef.current
+        const rows = latest?.sessions.filter((row) => row.filePath === requested.filePath)
+        const row = rows?.[0]
+        if (
+          !mountedRef.current ||
+          deletionTransaction.current !== transaction ||
+          workspaceRequest !== workspaceSelectionRequestRef.current ||
+          selectionRequest !== sessionSelectionRequestRef.current ||
+          currentWorkspacePathRef.current !== workspacePath ||
+          launchingRef.current ||
+          startupWorkspaceWarningRef.current ||
+          settingsRecoveryRef.current ||
+          isInstallingClientUpdate() ||
+          latest?.runtime.platform !== platform ||
+          latest?.runtime.sessionRoot !== sessionRoot ||
+          rows?.length !== 1 ||
+          !row ||
+          !sameRecordedIdentity(row) ||
+          row.title !== requested.title
+        ) {
+          if (mountedRef.current && deletionTransaction.current === transaction) {
+            showError(t(lang, "deleteSessionTargetChanged"))
+          }
+          return false
+        }
+        if (
+          tabsRef.current.some(
+            (tab) => tab.status === "running" && tabMatchesSession(tab, requested, platform),
+          )
+        ) {
+          showError(t(lang, "closeSessionBeforeDelete"))
+          return false
+        }
+        return true
+      }
+
+      const ask = (warning: string, reclaim: boolean): Promise<boolean> => {
+        if (
+          !currentTarget() ||
+          pendingDeletionPrompt.current ||
+          document.querySelector('[aria-modal="true"]:not(.session-deletion-dialog)')
+        ) {
+          return Promise.resolve(false)
+        }
+        const prompt: SessionDeletionPrompt = {
+          id: ++deletionPromptSequence.current,
+          sessionId: requested.id,
+          details: confirmation,
+          language: lang,
+          warning,
+          reclaim,
+        }
+        const focus: DeletionReturnFocus = {
+          element: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+          workspaceRequest,
+          selectionRequest,
+        }
+        return new Promise((resolve) => {
+          pendingDeletionPrompt.current = { prompt, resolve, focus }
+          setDeletionPrompt(prompt)
         })
-        if (!accepted) return
-        setDeletingSessionId(session.id)
+      }
+
+      try {
+        if (!(await ask(confirmation.warning, false))) return
         const next = await runWithSessionLeaseReclaim(
           lang,
           "reclaimSessionLeaseDeleteConfirm",
-          (forceSessionLease) => deleteSession(session.filePath, forceSessionLease),
-          confirmation.withWarning,
+          async (forceSessionLease) => {
+            if (!currentTarget()) return null
+            // Stamp each actual IPC attempt, including the separately approved
+            // force. A stale-lease rejection is not the final receipt.
+            sentAttempt.current = {
+              revision: payloadRevisionRef.current,
+              refreshRequest: refreshRequestRef.current,
+            }
+            return deleteSession(requested.filePath, forceSessionLease)
+          },
+          (warning) => ask(warning, true),
         )
-        if (!next) return
-        for (const tab of matchingTabs) closeTab(tab.id, false)
-        // An acknowledged deletion is authoritative even if other files failed discovery.
-        setSelectedSessionPath((current) => (current === session.filePath ? null : current))
-        applyPayload(next)
+        if (!next || !mountedRef.current) return
+        for (const tab of matchingTabs) {
+          const latest = tabsRef.current.find((item) => item.id === tab.id)
+          if (
+            latest &&
+            latest.status !== "running" &&
+            tabMatchesSession(latest, requested, platform)
+          ) {
+            closeTab(latest.id, false, "acknowledged-delete")
+          }
+        }
+        // The deletion acknowledgement is authoritative for the target, not
+        // for an older whole-catalog snapshot. Never roll back later workspace
+        // requests, a newer bootstrap, or a settings recovery screen.
+        const observed = sentAttempt.current
+        const safeToPublish = () =>
+          mountedRef.current &&
+          !startupWorkspaceWarningRef.current &&
+          !startupWorkspaceBusyRef.current &&
+          !settingsRecoveryRef.current &&
+          settingsRecoveryActionRef.current.active === null &&
+          !isInstallingClientUpdate()
+        if (
+          observed &&
+          observed.revision === payloadRevisionRef.current &&
+          observed.refreshRequest === refreshRequestRef.current &&
+          safeToPublish()
+        ) {
+          setSelectedSessionPath((current) => (current === requested.filePath ? null : current))
+          applyPayload(next)
+        } else {
+          const promptSequence = deletionPromptSequence.current
+          const currentSource = () => {
+            const latest = titlePayloadRef.current
+            return latest?.runtime.platform === platform &&
+              latest.runtime.sessionRoot === sessionRoot
+              ? latest
+              : null
+          }
+          const mayReconcile = () =>
+            safeToPublish() &&
+            deletionPromptSequence.current === promptSequence &&
+            (deletionTransaction.current === null || deletionTransaction.current === transaction) &&
+            currentSource() !== null
+          const latest = currentSource()
+          // A replacement row at the same spelling is not the acknowledged
+          // deletion's identity. Preserve its newer selection and catalog.
+          if (
+            mayReconcile() &&
+            latest &&
+            !latest.sessions.some(
+              (row) => row.filePath === requested.filePath && !sameRecordedIdentity(row),
+            )
+          ) {
+            setSelectedSessionPath((current) => (current === requested.filePath ? null : current))
+          }
+          // Reconcile in the background only if the acknowledged old row is
+          // still present after existing reads finish. One guarded reread; no
+          // retry of the mutation, and a newer deletion supersedes this readback.
+          const reconcileDeletion = async () => {
+            while (mayReconcile() && activeRefreshesRef.current.size > 0) {
+              await Promise.all([...activeRefreshesRef.current.values()])
+            }
+            if (mayReconcile() && currentSource()?.sessions.some(sameRecordedIdentity)) {
+              await refresh(undefined, mayReconcile)
+            }
+          }
+          void reconcileDeletion()
+        }
         showNotice(t(lang, "sessionDeleted"))
       } catch (error) {
-        showError(errorMessage(error, lang))
+        if (mountedRef.current) showError(errorMessage(error, lang))
       } finally {
-        setDeletingSessionId(null)
+        if (deletionTransaction.current === transaction) {
+          deletionTransaction.current = null
+          if (mountedRef.current) setDeletingSessionId(null)
+        }
       }
     },
-    [applyPayload, closeTab, lang, payload?.runtime.platform, showError, showNotice, tabs],
+    [
+      applyPayload,
+      closeTab,
+      lang,
+      payload?.runtime.platform,
+      payload?.runtime.sessionRoot,
+      refresh,
+      showError,
+      showNotice,
+      isInstallingClientUpdate,
+    ],
   )
 
   const updateSessionTitlePin = useCallback(
@@ -4954,6 +5298,7 @@ function App() {
     !codexOpen &&
     !ompFilePickerOpen &&
     !copySession &&
+    !deletionPrompt &&
     !pendingOmpImportPath &&
     !transcriptSession &&
     !dialogueSearchOpen &&
@@ -5041,7 +5386,8 @@ function App() {
         event.defaultPrevented ||
         event.isComposing ||
         startupWorkspaceWarningRef.current ||
-        settingsRecoveryRef.current
+        settingsRecoveryRef.current ||
+        pendingDeletionPrompt.current
       )
         return
       if (
@@ -5317,7 +5663,7 @@ function App() {
 
   return (
     <div
-      inert={startupWorkspaceWarning !== null}
+      inert={startupWorkspaceWarning !== null || deletionPrompt !== null}
       className={`app-shell${payload.runtime.platform === "linux" ? " is-linux" : ""}`}
       style={{ fontFamily: payload.settings.appFontFamily }}
     >
@@ -5517,6 +5863,7 @@ function App() {
             ompFilePickerOpen ||
             projectPromptDraft !== null ||
             copySession !== null ||
+            deletionPrompt !== null ||
             scheduleDialogOpen ||
             pinModalOpen ||
             pendingOmpImportPath !== null ||
@@ -6021,6 +6368,7 @@ function App() {
       {settingsOpenedAt !== null && (
         <SettingsPanel
           appVersion={appVersion}
+          extensionProject={extensionProject}
           initialOmpConfig={
             ompConfig &&
             ompConfigBaselineRef.current?.runtime.ompAvailable === payload.runtime.ompAvailable &&
@@ -6031,7 +6379,8 @@ function App() {
               : null
           }
           onClose={() => setSettingsOpenedAt(null)}
-          onConfigLoaded={(snapshot) => acceptOmpConfig(snapshot, payload.runtime)}
+          onConfigLoaded={acceptOmpConfig}
+          onRuntimeVersion={acceptExtensionVersion}
           onError={showError}
           onNotice={showNotice}
           onSaveStarted={() => {
@@ -6423,6 +6772,21 @@ function App() {
 
         <ToastContainer language={lang} onDismiss={dismissToast} toasts={toastState.items} />
       </div>
+      {deletionPrompt &&
+        !startupWorkspaceWarning &&
+        !settingsRecovery &&
+        createPortal(
+          <SessionDeletionDialog
+            key={deletionPrompt.id}
+            details={deletionPrompt.details}
+            warning={deletionPrompt.warning}
+            reclaim={deletionPrompt.reclaim}
+            language={deletionPrompt.language}
+            fontFamily={payload.settings.appFontFamily}
+            onDecision={(accepted) => settleDeletionPrompt(deletionPrompt.id, accepted)}
+          />,
+          document.body,
+        )}
       {startupWorkspaceWarning &&
         createPortal(
           <StartupWorkspaceRecovery

@@ -305,17 +305,18 @@ describe("SettingsPanel Save state", () => {
         tabs[expected].id,
       )
     }
-    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1, -1])
+    expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([tabs[0]])
     tabs[0].focus()
-    press("ArrowUp", 4)
+    press("ArrowUp", tabs.length - 1)
     press("ArrowDown", 0)
     press("ArrowRight", 1)
     press("ArrowLeft", 0)
-    press("End", 4)
+    press("End", tabs.length - 1)
     press("Home", 0)
-    act(() => tabs[3].click())
-    tabs[3].focus()
-    press("ArrowDown", 4)
+    const models = tabs.findIndex((tab) => tab.id === "settings-tab-models")
+    act(() => tabs[models].click())
+    tabs[models].focus()
+    press("ArrowDown", models + 1)
     expect(saveSettingsBundleMock).not.toHaveBeenCalled()
   })
 
@@ -688,7 +689,8 @@ describe("SettingsPanel Save state", () => {
       clientLeft: { value: 2 },
       clientTop: { value: 3 },
     })
-    vi.spyOn(tabs[4], "getBoundingClientRect").mockReturnValue({
+    const last = tabs[tabs.length - 1]
+    vi.spyOn(last, "getBoundingClientRect").mockReturnValue({
       left: 350,
       right: 430,
       top: 340,
@@ -704,7 +706,7 @@ describe("SettingsPanel Save state", () => {
       top: 150,
       bottom: 186,
     } as DOMRect)
-    act(() => tabs[4].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })))
+    act(() => last.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })))
     expect(nav.scrollLeft).toBe(126)
     expect(nav.scrollTop).toBe(70)
     expect(dialog.scrollTop).toBe(71)
@@ -1886,23 +1888,29 @@ describe("SettingsPanel configuration generations", () => {
     },
   )
 
-  it("resets old-runtime pending drafts when Save returns a different runtime", async () => {
-    const pending = deferred<SettingsSavePayload>()
-    saveSettingsBundleMock.mockReturnValueOnce(pending.promise)
-    await renderPanel(runtime, settings, true, pendingConfig)
-    changeModelDraft()
-    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
-    act(() => save.click())
-    expectAdvisorDraft(false)
-    act(() => container.querySelector<HTMLInputElement>(".settings-options input")!.click())
-    const nextRuntime = { ...runtime, ompExecutable: "synthetic-new-runtime.exe" }
-    await act(async () => pending.resolve(saveResult(committedConfig, nextRuntime)))
-    await renderPanel(nextRuntime, settings, true, committedConfig)
-    expectAdvisorDraft(false)
-    expect(save.disabled).toBe(true)
-    expect(onSaved).toHaveBeenCalledOnce()
-    expect(loadOmpConfigMock).not.toHaveBeenCalled()
-  })
+  it.each(["path", "version"])(
+    "keeps pending drafts only for the same executable when Save changes its %s",
+    async (change) => {
+      const pending = deferred<SettingsSavePayload>()
+      saveSettingsBundleMock.mockReturnValueOnce(pending.promise)
+      await renderPanel(runtime, settings, true, pendingConfig)
+      changeModelDraft()
+      const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+      act(() => save.click())
+      expectAdvisorDraft(false)
+      act(() => container.querySelector<HTMLInputElement>(".settings-options input")!.click())
+      const nextRuntime =
+        change === "path"
+          ? { ...runtime, ompExecutable: "synthetic-new-runtime.exe" }
+          : { ...runtime, ompVersion: "19.8.15" }
+      await act(async () => pending.resolve(saveResult(committedConfig, nextRuntime)))
+      await renderPanel(nextRuntime, settings, true, committedConfig)
+      expectAdvisorDraft(change === "version")
+      expect(save.disabled).toBe(change === "path")
+      expect(onSaved).toHaveBeenCalledOnce()
+      expect(loadOmpConfigMock).not.toHaveBeenCalled()
+    },
+  )
 
   it("opens a cached role baseline as clean and editable in Strict Mode", async () => {
     const model = {
@@ -3412,7 +3420,7 @@ describe("SettingsPanel configuration generations", () => {
     await act(async () =>
       container.querySelector<HTMLButtonElement>(".runtime-card button")!.click(),
     )
-    expect(onConfigLoaded).toHaveBeenLastCalledWith(acceptedCatalog)
+    expect(onConfigLoaded).toHaveBeenLastCalledWith(acceptedCatalog, current)
     expect(readCatalogProfile()).toBe("Catalog B")
     expect(container.querySelector(".provider-credential-list")?.textContent).toContain("fixture-b")
 

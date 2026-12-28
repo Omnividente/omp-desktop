@@ -24,7 +24,7 @@ function encoded(value: string, escape: boolean): string {
   }).join("")
 }
 
-function exactPath(value: string, language: Lang): string | null {
+function exactPath(value: string, language: Lang) {
   if (!value || value.length > DELETION_PATH_DISPLAY_LIMIT) return null
   const escape = special.test(value)
   const display = escape ? '"' + encoded(value, true) + '"' : value
@@ -34,7 +34,7 @@ function exactPath(value: string, language: Lang): string | null {
   const label =
     t(language, "sessionDetailsFile") +
     (escape ? " (" + t(language, "deleteSessionEscaped") + ")" : "")
-  return label + ": " + display
+  return { label, value: display }
 }
 
 function completePrefix(value: string, limit: number): string {
@@ -87,9 +87,15 @@ export function prepareSessionDeletionConfirmation(
     t(language, "sessionDetailsCreated") +
     ": " +
     metadata(session.createdAt, DATE_DISPLAY_LIMIT, language)
-  const withWarning = (warning: string) => [path, "", warning, "", folder, created].join("\n")
+  const warning = t(language, "deleteSessionConfirm").replace("{title}", () => title)
+  const withWarning = (message: string) =>
+    [path.label + ": " + path.value, "", message, "", folder, created].join("\n")
   return {
-    message: withWarning(t(language, "deleteSessionConfirm").replace("{title}", () => title)),
+    path,
+    warning,
+    folder,
+    created,
+    message: withWarning(warning),
     withWarning,
   }
 }

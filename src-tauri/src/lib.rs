@@ -2,9 +2,12 @@
 #![allow(clippy::result_large_err)]
 
 mod content_links;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod contract_child;
 mod desktop_updater;
 mod diagnostics;
 mod dialogue_export;
+mod extensions;
 mod model_context;
 mod model_context_patch;
 mod model_file_access;
@@ -3071,6 +3074,7 @@ pub fn run() {
             project_worktrees::read_project_worktree_registration,
             project_prompts::read_project_prompt,
             load_omp_config,
+            extensions::extension_request,
             refresh_omp_config,
             model_context::preview_model_context,
             model_context::apply_model_context,
@@ -3086,6 +3090,7 @@ pub fn run() {
             terminal::switch_terminal,
             terminal::get_session_effort_state,
             terminal::set_session_effort,
+            terminal::set_session_model,
             terminal::send_switch_input_recovery,
             terminal::discard_switch_input_recovery,
             terminal::set_terminal_primary_provider_pin,

@@ -718,8 +718,8 @@ fn signature_metadata(
     }
     Ok(())
 }
-pub(crate) fn metadata_client() -> Result<reqwest::Client, String> {
-    // restore_update bypasses SDK check(), which normally initializes the shared TLS provider.
+pub(crate) fn ensure_tls_provider() {
+    // Background requests can precede SDK check(), which normally initializes the shared TLS provider.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Match the updater SDK's configured ring provider. A concurrent initializer may win.
         #[expect(
@@ -729,6 +729,10 @@ pub(crate) fn metadata_client() -> Result<reqwest::Client, String> {
         let provider = rustls::crypto::ring::default_provider();
         let _ = provider.install_default();
     }
+}
+
+pub(crate) fn metadata_client() -> Result<reqwest::Client, String> {
+    ensure_tls_provider();
     reqwest::Client::builder()
         .user_agent(concat!("OMP-Desktop/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))

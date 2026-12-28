@@ -611,6 +611,33 @@ pub struct TerminalState {
 
 type SharedTerminalOutput = Arc<Mutex<TerminalOutputState>>;
 
+enum SessionControl {
+    Legacy,
+    Unavailable,
+    Direct(Arc<effort_bridge::EffortBridge>),
+}
+
+impl SessionControl {
+    fn for_launch(required: bool, bridge: Option<effort_bridge::EffortBridge>) -> Self {
+        match bridge {
+            Some(bridge) => Self::Direct(Arc::new(bridge)),
+            None if required => Self::Unavailable,
+            None => Self::Legacy,
+        }
+    }
+
+    fn requires_bridge(&self) -> bool {
+        !matches!(self, Self::Legacy)
+    }
+
+    fn bridge(&self) -> Option<&Arc<effort_bridge::EffortBridge>> {
+        match self {
+            Self::Direct(bridge) => Some(bridge),
+            _ => None,
+        }
+    }
+}
+
 struct TerminalProcess {
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Option<Arc<TerminalWriter>>,
@@ -619,7 +646,7 @@ struct TerminalProcess {
     launched_at: OffsetDateTime,
     tool_approval_scope: u64,
     scoped_selection: bool,
-    effort_bridge: Option<Arc<effort_bridge::EffortBridge>>,
+    control: SessionControl,
     selection_invalidated: bool,
     selector_generation: u64,
     temporary_model: bool,
@@ -1858,8 +1885,8 @@ fn pin_target(
     }
     if process.switch_pending
         || process
-            .effort_bridge
-            .as_ref()
+            .control
+            .bridge()
             .is_some_and(|bridge| bridge.mutating())
     {
         return Err("Сначала дождитесь завершения смены модели".to_owned());
@@ -2011,6 +2038,20 @@ pub struct SessionEffortSetRequest {
     model_id: String,
     level: String,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionModelSetRequest {
+    terminal_id: String,
+    expected_scope: u64,
+    expected_generation: u64,
+    runtime_generation: u64,
+    session_id: String,
+    session_path: Option<String>,
+    provider: String,
+    model_id: String,
+    next_provider: String,
+    next_model_id: String,
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEffortState {
@@ -2036,6 +2077,7 @@ fn effort_process_matches(process: &TerminalProcess, query: &SessionEffortQuery)
 }
 const EFFORT_REJECTED: &str =
     "OMP не подтвердил изменение уровня рассуждений. Проверьте уровень в терминале.";
+const MODEL_REJECTED: &str = "OMP не подтвердил смену модели. Проверьте модель в терминале.";
 
 fn session_effort_blocking(
     terminals: &TerminalState,
@@ -2043,6 +2085,10 @@ fn session_effort_blocking(
     target: Option<effort_bridge::EffortTarget>,
 ) -> Result<Option<SessionEffortState>, String> {
     let _operation = terminals.close_gate.terminal_operation()?;
+    let rejected = match target.as_ref().map(|t| &t.change) {
+        Some(effort_bridge::Change::Model { .. }) => MODEL_REJECTED,
+        _ => EFFORT_REJECTED,
+    };
     // Capture only the owner/stamp under the global lock. A blocked CLI or
     // delayed GET can never delay another tab's PTY input or resize.
     let (bridge, pid, binding, _mutation) = {
@@ -2053,18 +2099,11 @@ fn session_effort_blocking(
         else {
             return Ok(None);
         };
-        let (Some(bridge), Some(pid)) = (process.effort_bridge.as_ref(), process.process_id) else {
+        let (Some(bridge), Some(pid)) = (process.control.bridge(), process.process_id) else {
             return Ok(None);
         };
-        if target.is_some() && process.thinking {
-            return Err(EFFORT_REJECTED.to_owned());
-        }
         let mutation = if target.is_some() {
-            Some(
-                bridge
-                    .begin_mutation()
-                    .ok_or_else(|| EFFORT_REJECTED.to_owned())?,
-            )
+            Some(bridge.begin_mutation().ok_or_else(|| rejected.to_owned())?)
         } else {
             if bridge.mutating() {
                 return Ok(None);
@@ -2085,14 +2124,14 @@ fn session_effort_blocking(
         Ok(Some(runtime)) => runtime,
         Ok(None) => return Ok(None),
         Err(_) if target.is_none() => return Ok(None),
-        Err(_) => return Err(EFFORT_REJECTED.to_owned()),
+        Err(_) => return Err(rejected.to_owned()),
     };
     let processes = lock_processes(terminals);
     let Some(process) = processes.get(&query.terminal_id).filter(|p| {
         effort_process_matches(p, &query)
             && p.process_id == Some(pid)
-            && p.effort_bridge
-                .as_ref()
+            && p.control
+                .bridge()
                 .is_some_and(|active| Arc::ptr_eq(active, &bridge))
     }) else {
         return Ok(None);
@@ -2106,15 +2145,11 @@ fn session_effort_blocking(
     {
         return Ok(None);
     }
-    if let Some(target) = target.as_ref() {
-        if !runtime.matches(target)
-            || runtime.configured_level.as_deref() != Some(&target.level)
-            || runtime.effective_level.as_deref() != Some(&target.level)
-        {
-            return Err(EFFORT_REJECTED.to_owned());
-        }
+    // A mutation may have started while this GET was in flight.
+    if target.is_none() && bridge.mutating() {
+        runtime.can_set = false;
+        runtime.can_set_model = false;
     }
-    runtime.can_set &= !process.thinking && (target.is_some() || !bridge.mutating());
     Ok(Some(SessionEffortState {
         terminal_id: query.terminal_id,
         scope: query.expected_scope,
@@ -2164,10 +2199,45 @@ pub async fn set_session_effort(
                 session_path: request.session_path,
                 provider: request.provider,
                 model_id: request.model_id,
-                level: request.level,
+                change: effort_bridge::Change::Effort {
+                    level: request.level,
+                },
             };
             session_effort_blocking(&app.state::<TerminalState>(), query, Some(target))?
                 .ok_or_else(|| EFFORT_REJECTED.to_owned())
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_session_model(
+    request: SessionModelSetRequest,
+    app: AppHandle,
+) -> Result<SessionEffortState, crate::models::AppError> {
+    crate::run_blocking(
+        "setting session model",
+        "terminal_model_unconfirmed",
+        MODEL_REJECTED,
+        move || {
+            let query = SessionEffortQuery {
+                terminal_id: request.terminal_id,
+                expected_scope: request.expected_scope,
+                expected_generation: request.expected_generation,
+            };
+            let target = effort_bridge::EffortTarget {
+                runtime_generation: request.runtime_generation,
+                session_id: request.session_id,
+                session_path: request.session_path,
+                provider: request.provider,
+                model_id: request.model_id,
+                change: effort_bridge::Change::Model {
+                    next_provider: request.next_provider,
+                    next_model_id: request.next_model_id,
+                },
+            };
+            session_effort_blocking(&app.state::<TerminalState>(), query, Some(target))?
+                .ok_or_else(|| MODEL_REJECTED.to_owned())
         },
     )
     .await
@@ -2219,6 +2289,7 @@ fn switch_terminal_blocking(
                 "Эта служебная вкладка не поддерживает смену модели",
             ));
         }
+        require_legacy_switch(process)?;
         if process.switch_pending {
             return Err(TerminalSwitchError::new(
                 "terminal_switch_busy",
@@ -2340,6 +2411,16 @@ fn verify_switch_target(
     Ok(())
 }
 
+fn require_legacy_switch(process: &TerminalProcess) -> Result<(), TerminalSwitchError> {
+    if process.control.requires_bridge() {
+        return Err(TerminalSwitchError::new(
+            "terminal_switch_bridge_required",
+            "В этой сессии модель можно сменить только через API OMP.",
+        ));
+    }
+    Ok(())
+}
+
 fn begin_terminal_switch(
     request: &SwitchRequest,
     resume_path: &str,
@@ -2353,12 +2434,8 @@ fn begin_terminal_switch(
             format!("Терминал не найден: {}", request.terminal_id),
         )
     })?;
-    if process.switch_pending
-        || process
-            .effort_bridge
-            .as_ref()
-            .is_some_and(|bridge| bridge.mutating())
-    {
+    require_legacy_switch(process)?;
+    if process.switch_pending {
         return Err(TerminalSwitchError::new(
             "terminal_switch_busy",
             "Смена модели уже выполняется",
@@ -3484,13 +3561,13 @@ fn spawn_terminal_process(
         None
     };
     let mut command = build_omp_command(executable, &cwd, &terminal_id, provider_env, &args);
-    let effort_bridge = if restartable && bridge_supported {
+    // Select the control path by capability, not by whether setup succeeded.
+    let bridge_required = restartable && bridge_supported;
+    let effort_bridge = if bridge_required {
         effort_bridge::EffortBridge::create(&mut command).ok()
     } else {
         None
     };
-    #[cfg(not(windows))]
-    let injected_effort_bridge = effort_bridge.is_some();
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(size)
@@ -3552,16 +3629,15 @@ fn spawn_terminal_process(
     }
     let process_id = child.process_id();
     #[cfg(windows)]
-    let (effort_bridge, injected_effort_bridge) = {
+    let effort_bridge = {
         let mut bridge = effort_bridge;
-        let ready = if let (Some(bridge), Some(pid)) = (bridge.as_mut(), process_id) {
-            bridge.bind_windows_owner(pid, &containment)
-        } else {
-            false
-        };
-        (bridge, ready)
+        if let (Some(bridge), Some(pid)) = (bridge.as_mut(), process_id) {
+            bridge.bind_windows_owner(pid, &containment);
+        }
+        bridge
     };
-    let effort_bridge = effort_bridge.map(Arc::new);
+    let control = SessionControl::for_launch(bridge_required, effort_bridge);
+    let requires_bridge = control.requires_bridge();
     let killer = child.clone_killer();
     let reader = match pair.master.try_clone_reader() {
         Ok(reader) => reader,
@@ -3650,7 +3726,7 @@ fn spawn_terminal_process(
         launched_at,
         tool_approval_scope,
         scoped_selection,
-        effort_bridge,
+        control,
         selection_invalidated: false,
         selector_generation: 0,
         temporary_model: false,
@@ -3726,7 +3802,7 @@ fn spawn_terminal_process(
         terminal_id,
         tool_approval_scope,
         scoped_selection,
-        effort_bridge: injected_effort_bridge,
+        effort_bridge: requires_bridge,
         restoring_selection: false,
         process_id,
         cwd,
@@ -6610,7 +6686,7 @@ fn finalize_terminal_exit_in_state(
         process.switch_input_buffer.clear();
         process.switch_input_overflow_notified = false;
         process.switch_recovery = None;
-        process.effort_bridge = None;
+        process.control = SessionControl::Unavailable;
         process.session_lease.take()
     };
     drop(session_lease);
@@ -7200,16 +7276,22 @@ mod tests {
         );
         let mut process = terminal_process(None, None);
         process.process_id = Some(std::process::id());
-        process.effort_bridge = Some(bridge);
+        process.control = super::SessionControl::Direct(bridge);
         process.pending_resume_path = Some(actual.into());
         lock_processes(&state).insert("fresh".into(), process);
         let peer = std::thread::spawn(move || {
             let mut reader = BufReader::new(peer);
-            for _ in 0..2 {
+            for op in ["get", "get", "set"] {
                 let mut input = String::new();
                 reader.read_line(&mut input).unwrap();
                 let req: serde_json::Value = serde_json::from_str(&input).unwrap();
-                let reply = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":actual,"provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"canSet":true}});
+                assert_eq!(req["op"], op);
+                let level = req["target"]["level"].as_str();
+                let reply = serde_json::json!({"id":req["id"],"ok":true,"state":{
+                    "runtimeGeneration":1,"sessionId":"fixture","sessionPath":actual,
+                    "provider":"fixture","modelId":"model","effectiveLevel":level.unwrap_or("low"),
+                    "configuredLevel":level,"supportedLevels":["low","high"],"clearPending":false,"canSet":true,"canSetModel":false
+                }});
                 writeln!(reader.get_mut(), "{reply}").unwrap();
             }
             let mut rest = [0];
@@ -7233,12 +7315,29 @@ mod tests {
             p.effort_renderer_path =
                 super::effort_renderer_path_for_launch(Some(actual), Some(alias));
             p.tool_approval_scope = 1;
+            p.thinking = true;
         }
         let bound = super::session_effort_blocking(&state, query(1), None)
             .unwrap()
             .unwrap();
         assert_eq!(bound.bound_session_path.as_deref(), Some(alias));
         assert_eq!(bound.runtime.session_path.as_deref(), Some(actual));
+        assert!(bound.runtime.can_set);
+        let target = super::effort_bridge::EffortTarget {
+            runtime_generation: bound.runtime.runtime_generation,
+            session_id: bound.runtime.session_id,
+            session_path: bound.runtime.session_path,
+            provider: bound.runtime.provider,
+            model_id: bound.runtime.model_id,
+            change: super::effort_bridge::Change::Effort {
+                level: "high".into(),
+            },
+        };
+        let changed = super::session_effort_blocking(&state, query(1), Some(target))
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed.runtime.configured_level.as_deref(), Some("high"));
+        assert!(lock_processes(&state)["fresh"].thinking);
         assert!(super::session_effort_blocking(&state, query(0), None)
             .unwrap()
             .is_none());
@@ -7276,6 +7375,159 @@ mod tests {
         assert_ne!(resolved, requested.to_str().unwrap());
     }
 
+    #[test]
+    fn bridged_model_channel_setup_failure_never_enables_terminal_input() {
+        let state = TerminalState::default();
+        let path = "/fixture/session.jsonl";
+        let mut process = terminal_process(Some(path.into()), None);
+        process.control = super::SessionControl::for_launch(false, None);
+        assert!(super::require_legacy_switch(&process).is_ok());
+        process.control = super::SessionControl::for_launch(true, None);
+        assert!(process.control.requires_bridge());
+        lock_processes(&state).insert("terminal-1".into(), process);
+        assert_eq!(
+            begin_terminal_switch(&switch_request(), path, &state)
+                .unwrap_err()
+                .code,
+            "terminal_switch_bridge_required"
+        );
+        assert!(!lock_processes(&state)["terminal-1"].switch_pending);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn bridged_model_switch_requires_exact_receipt_without_pty_fallback() {
+        use super::effort_bridge::{Change, EffortBridge, EffortTarget};
+        use super::{session_effort_blocking, SessionEffortQuery};
+        use std::io::{BufRead, BufReader, Read};
+
+        let state = Arc::new(TerminalState::default());
+        let mut command = CommandBuilder::new("fixture");
+        let bridge = Arc::new(EffortBridge::create(&mut command).unwrap());
+        let pid = std::process::id();
+        assert!(bridge.request(pid, None, None).unwrap().is_none());
+        let endpoint = command.get_env("OMP_DESKTOP_EFFORT_ENDPOINT").unwrap();
+        #[cfg(target_os = "linux")]
+        let peer = std::os::unix::net::UnixStream::connect(Path::new(endpoint)).unwrap();
+        #[cfg(windows)]
+        let peer = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(endpoint)
+            .unwrap();
+        let path = "/fixture/session.jsonl";
+        let mut process = terminal_process(Some(path.into()), None);
+        process.process_id = Some(pid);
+        process.control = super::SessionControl::Direct(bridge);
+        lock_processes(&state).insert("terminal-1".into(), process);
+        let assert_no_legacy = || {
+            assert_eq!(
+                begin_terminal_switch(&switch_request(), path, &state)
+                    .unwrap_err()
+                    .code,
+                "terminal_switch_bridge_required"
+            );
+            assert!(!lock_processes(&state)["terminal-1"].switch_pending);
+        };
+        assert_no_legacy();
+        let (sent, received) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let mut reader = BufReader::new(peer);
+            let original = serde_json::json!({
+                "runtimeGeneration":1,"sessionId":"fixture","sessionPath":path,
+                "provider":"source","modelId":"old","effectiveLevel":null,
+                "configuredLevel":null,"supportedLevels":[],"clearPending":false,"canSet":false,"canSetModel":true
+            });
+            for id in 1..=5 {
+                let mut input = String::new();
+                reader.read_line(&mut input).unwrap();
+                let req: serde_json::Value = serde_json::from_str(&input).unwrap();
+                assert_eq!(req["id"], id);
+                let mut snapshot = original.clone();
+                if id == 2 || id == 4 {
+                    assert_eq!(req["op"], "model");
+                    assert_eq!(
+                        req["target"],
+                        serde_json::json!({
+                            "runtimeGeneration":1,"sessionId":"fixture","sessionPath":path,
+                            "provider":"source","modelId":"old",
+                            "nextProvider":"destination","nextModelId":"new"
+                        })
+                    );
+                    snapshot["modelId"] = "new".into();
+                    if id == 4 {
+                        sent.send(()).unwrap();
+                        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                    }
+                } else {
+                    assert_eq!(req["op"], "get");
+                }
+                // The first acknowledgement has the requested model ID but
+                // still names the source provider. It must not be published.
+                if id >= 4 {
+                    snapshot["provider"] = "destination".into();
+                    snapshot["modelId"] = "new".into();
+                }
+                let reply = serde_json::json!({"id":id,"ok":true,"state":snapshot});
+                writeln!(reader.get_mut(), "{reply}").unwrap();
+            }
+            let mut rest = [0];
+            let _ = reader.get_mut().read(&mut rest);
+        });
+        let query = || SessionEffortQuery {
+            terminal_id: "terminal-1".into(),
+            expected_scope: 0,
+            expected_generation: 0,
+        };
+        let target = || EffortTarget {
+            runtime_generation: 1,
+            session_id: "fixture".into(),
+            session_path: Some("/fixture/session.jsonl".into()),
+            provider: "source".into(),
+            model_id: "old".into(),
+            change: Change::Model {
+                next_provider: "destination".into(),
+                next_model_id: "new".into(),
+            },
+        };
+        let get = || session_effort_blocking(&state, query(), None).unwrap();
+        let initial = get().unwrap();
+        assert!(initial.runtime.can_set_model && !initial.runtime.can_set);
+        let mut stale = target();
+        stale.model_id = "other".into();
+        assert!(session_effort_blocking(&state, query(), Some(stale))
+            .unwrap()
+            .is_none());
+        assert!(session_effort_blocking(&state, query(), Some(target()))
+            .unwrap()
+            .is_none());
+        assert_no_legacy();
+        assert_eq!(get().unwrap().runtime.model_id, "old");
+        let running = state.clone();
+        let setter =
+            thread::spawn(move || session_effort_blocking(&running, query(), Some(target())));
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(get().is_none());
+        let mut competing = target();
+        competing.change = Change::Effort {
+            level: "high".into(),
+        };
+        assert!(session_effort_blocking(&state, query(), Some(competing)).is_err());
+        assert!(session_effort_blocking(&state, query(), Some(target())).is_err());
+        // Longer than the GET/effort deadline, while a model setter is pending.
+        thread::sleep(Duration::from_millis(750));
+        release.send(()).unwrap();
+        let changed = setter.join().unwrap().unwrap().unwrap();
+        assert_eq!(changed.generation, initial.generation);
+        assert_eq!(changed.runtime.runtime_generation, 1);
+        assert_eq!(changed.runtime.provider, "destination");
+        assert_eq!(changed.runtime.model_id, "new");
+        assert_eq!(get().unwrap().runtime.model_id, "new");
+        drop(state);
+        server.join().unwrap();
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn delayed_effort_read_does_not_hold_unrelated_terminal_state() {
@@ -7305,7 +7557,7 @@ mod tests {
             .unwrap();
         let mut first = terminal_process(None, None);
         first.process_id = Some(std::process::id());
-        first.effort_bridge = Some(bridge);
+        first.control = super::SessionControl::Direct(bridge);
         {
             let mut processes = lock_processes(&state);
             processes.insert("first".into(), first);
@@ -7323,7 +7575,7 @@ mod tests {
             let req: serde_json::Value = serde_json::from_str(&input).unwrap();
             got_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            let response = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":"/fixture/p","provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"canSet":true}});
+            let response = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":"/fixture/p","provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"clearPending":false,"canSet":true,"canSetModel":true}});
             writeln!(peer.get_mut(), "{response}").unwrap();
             let mut byte = [0];
             let _ = peer.get_mut().read(&mut byte);
@@ -8523,7 +8775,7 @@ mod tests {
             launched_at: super::OffsetDateTime::UNIX_EPOCH,
             tool_approval_scope: 0,
             scoped_selection: true,
-            effort_bridge: None,
+            control: super::SessionControl::Legacy,
             selection_invalidated: false,
             selector_generation: 0,
             temporary_model: false,

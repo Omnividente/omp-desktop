@@ -311,6 +311,8 @@ export interface SessionEffortState {
   configuredLevel: string | null
   supportedLevels: string[]
   canSet: boolean
+  canSetModel: boolean
+  clearPending: boolean
 }
 
 export function getSessionEffortState(
@@ -319,32 +321,33 @@ export function getSessionEffortState(
   return invoke("get_session_effort_state", { request })
 }
 
+function sessionWriteTarget(state: SessionEffortState) {
+  return {
+    terminalId: state.terminalId,
+    expectedScope: state.scope,
+    expectedGeneration: state.generation,
+    runtimeGeneration: state.runtimeGeneration,
+    sessionId: state.sessionId,
+    sessionPath: state.sessionPath,
+    provider: state.provider,
+    modelId: state.modelId,
+  }
+}
+
 export function setSessionEffort(
   state: SessionEffortState,
   level: string,
 ): Promise<SessionEffortState> {
-  const {
-    terminalId,
-    scope: expectedScope,
-    generation: expectedGeneration,
-    runtimeGeneration,
-    sessionId,
-    sessionPath,
-    provider,
-    modelId,
-  } = state
-  return invoke("set_session_effort", {
-    request: {
-      terminalId,
-      expectedScope,
-      expectedGeneration,
-      runtimeGeneration,
-      sessionId,
-      sessionPath,
-      provider,
-      modelId,
-      level,
-    },
+  return invoke("set_session_effort", { request: { ...sessionWriteTarget(state), level } })
+}
+
+export function setSessionModel(
+  state: SessionEffortState,
+  nextProvider: string,
+  nextModelId: string,
+): Promise<SessionEffortState> {
+  return invoke("set_session_model", {
+    request: { ...sessionWriteTarget(state), nextProvider, nextModelId },
   })
 }
 
@@ -713,16 +716,24 @@ export function loadOmpConfig(runtime: OmpConfigRuntime): Promise<OmpConfigSnaps
   ) {
     return ompConfigFlight.request
   }
-  const request = invoke<OmpConfigSnapshot>("load_omp_config").finally(() => {
+  return requestOmpConfig(runtime, "load_omp_config")
+}
+
+export function refreshOmpConfig(runtime: OmpConfigRuntime): Promise<OmpConfigSnapshot> {
+  // A changed runtime also triggers App's ordinary load. Let it share this
+  // fresh request, but never let a manual refresh reuse an earlier read.
+  return requestOmpConfig(runtime, "refresh_omp_config")
+}
+
+function requestOmpConfig(
+  runtime: OmpConfigRuntime,
+  command: "load_omp_config" | "refresh_omp_config",
+): Promise<OmpConfigSnapshot> {
+  const request = invoke<OmpConfigSnapshot>(command).finally(() => {
     if (ompConfigFlight?.request === request) ompConfigFlight = null
   })
   ompConfigFlight = { runtime, request }
   return request
-}
-
-export function refreshOmpConfig(): Promise<OmpConfigSnapshot> {
-  ompConfigFlight = null
-  return invoke("refresh_omp_config")
 }
 
 export interface ModelContextPreview {

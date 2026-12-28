@@ -146,6 +146,40 @@ function titleSource(session: PtySessionEvent["session"], scope = 1) {
   return { scope, sessionPath, sourceIdentity: { id, cwd, createdAt, filePath: sessionPath } }
 }
 
+function deletionDialog(): HTMLElement {
+  const panel = document.querySelector<HTMLElement>(".session-deletion-dialog")
+  if (!panel) throw new Error("Missing session deletion dialog")
+  return panel
+}
+
+function deletionMessage(): string {
+  const panel = deletionDialog()
+  return [
+    panel.querySelector(".session-deletion-target")?.textContent,
+    "",
+    panel.querySelector(".session-deletion-warning")?.textContent,
+    "",
+    panel.querySelector(".session-deletion-folder")?.textContent,
+    panel.querySelector(".session-deletion-created")?.textContent,
+  ].join("\n")
+}
+
+async function answerDeletion(accepted: boolean, reclaim = false) {
+  const panel = deletionDialog()
+  if (accepted && reclaim) {
+    await act(async () =>
+      panel.querySelector<HTMLInputElement>(".session-deletion-reclaim-check input")!.click(),
+    )
+  }
+  await act(async () =>
+    panel
+      .querySelector<HTMLButtonElement>(
+        accepted ? ".session-deletion-accept" : ".session-deletion-cancel",
+      )!
+      .click(),
+  )
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (reason: unknown) => void
@@ -815,6 +849,7 @@ describe("App lifecycle serialization", () => {
       await act(async () => select(older.title).click())
       const row = select(older.title).closest(".session-item")!
       await act(async () => row.querySelector<HTMLButtonElement>(".session-delete")!.click())
+      await answerDeletion(mode !== "cancel")
       if (mode === "cancel") {
         expect(api.deleteSession).not.toHaveBeenCalled()
       } else {
@@ -1834,6 +1869,8 @@ describe("App lifecycle serialization", () => {
           configuredLevel: null,
           supportedLevels: ["low", "high"],
           canSet: true,
+          canSetModel: true,
+          clearPending: false,
         }
         const ack = deferred<api.SessionEffortState>()
         invokeMock.mockImplementation((cmd) =>
@@ -1841,7 +1878,9 @@ describe("App lifecycle serialization", () => {
             ? Promise.resolve(read)
             : cmd === "set_session_effort"
               ? ack.promise
-              : undefined,
+              : cmd === "set_session_model"
+                ? Promise.resolve({ ...read, modelId: "Initial", configuredLevel: "low" })
+                : undefined,
         )
         if (mode === "fresh") await start()
         else await mountAndResume()
@@ -1885,6 +1924,26 @@ describe("App lifecycle serialization", () => {
         expect(effort().disabled).toBe(false)
         expect(effort().hasAttribute("aria-disabled")).toBe(false)
         expect(document.activeElement).toBe(held)
+        await choose(model(), initialModel)
+        expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "set_session_model")).toEqual([
+          [
+            "set_session_model",
+            {
+              request: {
+                ...request,
+                runtimeGeneration: 1,
+                sessionId: read.sessionId,
+                sessionPath: read.sessionPath,
+                provider: "provider",
+                modelId: "Actual",
+                nextProvider: "provider",
+                nextModelId: "Initial",
+              },
+            },
+            undefined,
+          ],
+        ])
+        expect(pair()).toEqual([initialModel, "low"])
         expect(element<HTMLElement>("[data-active=true]").dataset.runtimeModel).toBe("")
         expect(api.startTerminal).toHaveBeenCalledTimes(1)
         expect(api.switchTerminal).not.toHaveBeenCalled()
@@ -2342,9 +2401,10 @@ describe("App lifecycle serialization", () => {
               ...originalProfile,
               resumeProfileScope: { ...originalProfile.resumeProfileScope, catalogProfile: "B" },
             }
-            invokeMock.mockImplementation((command) =>
-              Promise.resolve(command === "refresh_omp_config" ? newProfile : undefined),
-            )
+            invokeMock.mockImplementation((command) => {
+              if (command === "recheck_omp_runtime") return Promise.resolve(initial.runtime)
+              return Promise.resolve(command === "refresh_omp_config" ? newProfile : undefined)
+            })
             await act(async () => element(".runtime-card > button").click())
             expect(invokeMock).toHaveBeenCalledWith("refresh_omp_config", undefined, undefined)
           } else {
@@ -9972,6 +10032,107 @@ describe("App lifecycle serialization", () => {
     })
   }
 
+  it.each(["extensions", "models"])(
+    "updates both OMP versions after a same-path replacement via %s and keeps the config draft",
+    async (source) => {
+      const runtime = {
+        ...bootstrap.runtime,
+        ompExecutable: "C:/fixture/omp.exe",
+        ompVersion: "19.8.14",
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime })
+      invokeMock.mockImplementation(async (command, args) => {
+        if (command === "recheck_omp_runtime") return { ...runtime, ompVersion: "19.8.15" }
+        if (command === "refresh_omp_config") return config("Updated")
+        if (command === "extension_request" && args.request.op === "list") {
+          return { items: [], warnings: [], history: [], checkedAt: 0, runtimeVersion: "19.8.15" }
+        }
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".runtime-pill").click())
+      expect(element(".runtime-card").textContent).toContain("19.8.14")
+      act(() => element("#settings-tab-behavior").click())
+      act(() => element<HTMLInputElement>(".settings-options input").click())
+      act(() => element("#settings-tab-general").click())
+      if (source === "extensions") {
+        await act(async () => element("#settings-tab-extensions").click())
+        act(() => element("#settings-tab-general").click())
+      } else {
+        await act(async () => element(".runtime-card > button").click())
+      }
+      expect(element(".runtime-pill").textContent).toContain("19.8.15")
+      expect(element(".runtime-card").textContent).toContain("19.8.15")
+      act(() => element("#settings-tab-behavior").click())
+      expect(element<HTMLInputElement>(".settings-options input").checked).toBe(true)
+      expect(element(".settings-actions .primary").disabled).toBe(false)
+      expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+      expect(api.bootstrap).toHaveBeenCalledTimes(1)
+      for (const command of ["recheck_omp_runtime", "refresh_omp_config"]) {
+        expect(invokeMock.mock.calls.filter(([name]) => name === command)).toHaveLength(
+          source === "models" ? 1 : 0,
+        )
+      }
+    },
+  )
+
+  it("does not show an extension PATH's version for Desktop's bare OMP command", async () => {
+    const runtime = { ...bootstrap.runtime, ompExecutable: "omp", ompVersion: "19.8.14" }
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime })
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "recheck_omp_runtime") return runtime
+      if (command === "extension_request" && args.request.op === "list")
+        return { items: [], history: [], checkedAt: 0, runtimeVersion: "19.8.15" }
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    await act(async () => element("#settings-tab-extensions").click())
+    expect(element(".runtime-pill").textContent).toContain("19.8.14")
+    expect(element(".runtime-card").textContent).toContain("19.8.14")
+    expect(invokeMock.mock.calls.filter(([name]) => name === "recheck_omp_runtime")).toHaveLength(1)
+  })
+
+  it("waits for the new extension list before accepting a version after a capability event", async () => {
+    const authority = "a".repeat(64)
+    const list = {
+      items: [],
+      warnings: [],
+      history: [],
+      checkedAt: 0,
+      capabilityAuthority: authority,
+      capabilityGeneration: 0,
+      runtimeVersion: "19.8.14",
+    }
+    const pending = deferred<typeof list>()
+    let lists = 0
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      runtime: {
+        ...bootstrap.runtime,
+        ompExecutable: "C:/fixture/omp.exe",
+        ompVersion: list.runtimeVersion,
+      },
+    })
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "extension_request" && args.request.op === "list")
+        return ++lists === 1 ? list : pending.promise
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    await act(async () => element("#settings-tab-extensions").click())
+    const event = "extensions:capability"
+    const notify = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1]
+    await act(async () =>
+      notify({ event, id: 1, payload: { authority, generation: 1, runtimeVersion: "99.0.0" } }),
+    )
+    expect(lists).toBe(2)
+    expect(element(".runtime-pill").textContent).toContain("19.8.14")
+    await act(async () =>
+      pending.resolve({ ...list, capabilityGeneration: 1, runtimeVersion: "19.8.15" }),
+    )
+    expect(element(".runtime-pill").textContent).toContain("19.8.15")
+    expect(lists).toBe(2)
+  })
+
   it("rechecks a missing OMP runtime without saving or resetting a settings draft", async () => {
     const pending = deferred<BootstrapPayload["runtime"]>()
     const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
@@ -13234,6 +13395,7 @@ describe("App lifecycle serialization", () => {
       button.focus()
       button.click()
     })
+    await answerDeletion(true)
     await act(async () => deletion.resolve({ ...bootstrap, sessions: [] }))
     expect(button.isConnected).toBe(false)
     expect(document.activeElement).toBe(element(".session-list"))
@@ -13249,6 +13411,7 @@ describe("App lifecycle serialization", () => {
       button.focus()
       button.click()
     })
+    await answerDeletion(true)
     const search = element<HTMLInputElement>(".project-sessions input")
     act(() => {
       search.focus()
@@ -14680,6 +14843,7 @@ describe("App lifecycle serialization", () => {
           if (operation === "save" && bootstrapRequests === 2) return Promise.reject(unavailable)
           return Promise.resolve(bootstrapRequests === 1 ? bootstrap : restored)
         }
+        if (command === "recheck_omp_runtime") return Promise.resolve(bootstrap.runtime)
         if (command === (operation === "save" ? "save_settings_bundle" : "refresh_omp_config")) {
           return pending.promise
         }
@@ -15481,6 +15645,54 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
+  it.each(["en", "ru", "zh"] as const)(
+    "renders a complete 1024-unit deletion identity before explicit consent (%s)",
+    async (language) => {
+      const filePath =
+        "/fixture/" + "p".repeat(1024 - "/fixture/".length - ".jsonl".length) + ".jsonl"
+      const session = { ...bootstrap.sessions[0], filePath, title: "Long synthetic target" }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        settings: { ...bootstrap.settings, language },
+        sessions: [session],
+      })
+      vi.mocked(confirm).mockResolvedValue(false)
+      await act(async () => root.render(<App />))
+      const opener = element<HTMLButtonElement>(".session-delete")
+      await act(async () => {
+        opener.focus()
+        opener.click()
+      })
+      const dialog = deletionDialog()
+      const path = dialog.querySelector(".session-deletion-path")
+      expect(path?.textContent).toBe(filePath)
+      expect(path?.getAttribute("dir")).toBe("ltr")
+      expect(dialog.getAttribute("role")).toBe("alertdialog")
+      expect(dialog.getAttribute("aria-modal")).toBe("true")
+      expect(dialog.querySelector("h2")?.textContent).toBe(t(language, "deleteSession"))
+      expect(container.querySelector(".app-shell")?.hasAttribute("inert")).toBe(true)
+      expect(document.activeElement).toBe(dialog)
+      expect(api.deleteSession).not.toHaveBeenCalled()
+      expect(confirm).not.toHaveBeenCalled()
+      // The first Tab is the scrollable exact identity, not the Delete button.
+      await act(async () =>
+        dialog.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+        ),
+      )
+      expect(document.activeElement).toBe(dialog.querySelector(".session-deletion-scroll"))
+      await act(async () =>
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        ),
+      )
+      expect(document.querySelector(".session-deletion-dialog")).toBeNull()
+      expect(container.querySelector(".app-shell")?.hasAttribute("inert")).toBe(false)
+      expect(document.activeElement).toBe(opener)
+      expect(api.deleteSession).not.toHaveBeenCalled()
+    },
+  )
+
   function expectedDeletionMessage(
     session: SessionSummary,
     language: Parameters<typeof t>[0],
@@ -15504,7 +15716,7 @@ describe("App lifecycle serialization", () => {
         "Ordinary name",
         "Price $$5",
         "A $& B",
-        "A $` B",
+        "A $\` B",
         "A $' B",
         "Проект 👩🏽‍💻 {name} {title} $1",
       ]
@@ -15532,16 +15744,13 @@ describe("App lifecycle serialization", () => {
             t(language, "deleteSessionEscaped") +
             ")"
           : label
-        expect(confirm).toHaveBeenLastCalledWith(
+        expect(deletionMessage()).toBe(
           expectedDeletionMessage(bootstrap.sessions[0], language, sessionTemplate.join(displayed)),
-          {
-            title: t(language, "deleteSession"),
-            kind: "warning",
-          },
         )
+        await answerDeletion(false)
         await act(async () => root.render(null))
       }
-      expect(confirm).toHaveBeenCalledTimes(labels.length * 2)
+      expect(confirm).toHaveBeenCalledTimes(labels.length)
       expect(api.removeWorkspace).not.toHaveBeenCalled()
       expect(api.deleteSession).not.toHaveBeenCalled()
       expect(api.startTerminal).not.toHaveBeenCalled()
@@ -15551,7 +15760,7 @@ describe("App lifecycle serialization", () => {
   it.each(["en", "ru", "zh"] as const)(
     "keeps confirmed removal and deletion bound to their original paths (%s)",
     async (language) => {
-      const name = "Synthetic $& $$ $` $' {name} {title}"
+      const name = "Synthetic $& $$ $\` $' {name} {title}"
       const target = {
         ...bootstrap,
         settings: { ...bootstrap.settings, language },
@@ -15575,14 +15784,18 @@ describe("App lifecycle serialization", () => {
       await act(async () => root.render(null))
       await act(async () => root.render(<App />))
       await act(async () => element(".session-delete").click())
-      expect(confirm).toHaveBeenLastCalledWith(
+      expect(deletionMessage()).toBe(
         expectedDeletionMessage(
           target.sessions[0],
           language,
           t(language, "deleteSessionConfirm").split("{title}").join(name),
         ),
-        { title: t(language, "deleteSession"), kind: "warning" },
       )
+      const accept = deletionDialog().querySelector<HTMLButtonElement>(".session-deletion-accept")!
+      await act(async () => {
+        accept.click()
+        accept.click()
+      })
       expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(target.sessions[0].filePath, false)
       expect(api.startTerminal).not.toHaveBeenCalled()
     },
@@ -15599,22 +15812,22 @@ describe("App lifecycle serialization", () => {
         ...session,
         id: "shared-imported-id",
         title: "Repeated $& {title} session",
-        createdAt: `2026-12-0${index + 1}T08:00:00Z`,
-        filePath: `C:/fixture/sessions/${index ? "копия-B" : "原件-A"}-{$'}-$&.jsonl`,
+        createdAt: "2026-12-0" + (index + 1) + "T08:00:00Z",
+        filePath: "C:/fixture/sessions/" + (index ? "копия-B" : "原件-A") + "-{$'}-$&.jsonl",
       }))
       vi.mocked(api.bootstrap).mockResolvedValue(fixture)
-      vi.mocked(confirm).mockResolvedValue(false)
       await act(async () => root.render(<App />))
+      const messages: string[] = []
       for (const workspace of fixture.workspaces) {
         const project = [...container.querySelectorAll<HTMLButtonElement>(".project-item")].find(
           (item) => item.title.split("\n").includes(workspace.path),
         )!
         await act(async () => project.click())
         await act(async () => element(".session-delete").click())
+        messages.push(deletionMessage())
+        await answerDeletion(false)
       }
-      const messages = vi.mocked(confirm).mock.calls.map(([message]) => message)
       expect(messages).toHaveLength(2)
-      // The old title-only message is identical for both targets.
       expect(messages[0]).not.toBe(messages[1])
       for (const [index, session] of fixture.sessions.entries()) {
         expect(messages[index]).toContain(
@@ -15629,17 +15842,392 @@ describe("App lifecycle serialization", () => {
         expect(messages[index]).not.toContain(fixture.sessions[1 - index].filePath)
       }
       expect(api.deleteSession).not.toHaveBeenCalled()
-      vi.mocked(confirm).mockResolvedValue(true)
       vi.mocked(api.deleteSession).mockResolvedValue({
         ...fixture,
         sessions: [fixture.sessions[0]],
       })
       await act(async () => element(".session-delete").click())
+      await answerDeletion(true)
       expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(fixture.sessions[1].filePath, false)
       expect(api.startTerminal).not.toHaveBeenCalled()
       expect(api.removeWorkspace).not.toHaveBeenCalled()
     },
   )
+
+  function receiveDeletionRefresh() {
+    const receive = vi
+      .mocked(listen)
+      .mock.calls.find(
+        ([event]) => event === "single-instance",
+      )![1] as EventCallback<SingleInstanceEvent>
+    receive({ event: "single-instance", id: 1123, payload: { workspace: null, error: null } })
+  }
+
+  it.each([false, true] as const)(
+    "retains an already-updated newer single-instance workspace after late acknowledged deletion (force=%s)",
+    async (force) => {
+      const initial = workspacePayload("Alpha")
+      const updated = workspacePayload("Alpha", "Beta")
+      updated.sessions = updated.sessions.filter((row) => row.projectKey === "beta")
+      let fresh = initial
+      vi.mocked(api.bootstrap).mockImplementation(async () => fresh)
+      vi.mocked(api.addWorkspace).mockImplementation(async () => fresh)
+      const oldReceipt = deferred<BootstrapPayload>()
+      if (force)
+        vi.mocked(api.deleteSession).mockRejectedValueOnce(
+          staleDeletionLease(initial.sessions[0].filePath),
+        )
+      vi.mocked(api.deleteSession).mockReturnValueOnce(oldReceipt.promise)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".session-delete").click())
+      await answerDeletion(true)
+      if (force) await answerDeletion(true, true)
+      fresh = updated
+      await act(async () => requestWorkspace("Beta"))
+      expect(element(".project-item.is-active").textContent).toContain("Beta")
+      await act(async () => element(".session-select").click())
+      const reads = vi.mocked(api.bootstrap).mock.calls.length
+      await act(async () => oldReceipt.resolve({ ...initial, sessions: [] }))
+      expect(element(".project-item.is-active").textContent).toContain("Beta")
+      expect(element(".session-item.is-selected").textContent).toContain("Beta session")
+      expect(api.bootstrap).toHaveBeenCalledTimes(reads)
+      expect(vi.mocked(api.deleteSession).mock.calls).toEqual(
+        force
+          ? [
+              [initial.sessions[0].filePath, false],
+              [initial.sessions[0].filePath, true],
+            ]
+          : [[initial.sessions[0].filePath, false]],
+      )
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([false, true] as const)(
+    "reconciles once without applying a stale successful deletion snapshot (force=%s)",
+    async (force) => {
+      const initial = workspacePayload("Alpha")
+      const updated = workspacePayload("Alpha", "Beta")
+      const reconciled = {
+        ...updated,
+        sessions: updated.sessions.filter((row) => row.projectKey === "beta"),
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      vi.mocked(api.addWorkspace).mockResolvedValue(updated)
+      const oldReceipt = deferred<BootstrapPayload>()
+      const freshReceipt = deferred<BootstrapPayload>()
+      if (force)
+        vi.mocked(api.deleteSession).mockRejectedValueOnce(
+          staleDeletionLease(initial.sessions[0].filePath),
+        )
+      vi.mocked(api.deleteSession).mockReturnValueOnce(oldReceipt.promise)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".session-delete").click())
+      await answerDeletion(true)
+      if (force) await answerDeletion(true, true)
+      await act(async () => requestWorkspace("Beta"))
+      await act(async () => element(".session-select").click())
+      vi.mocked(api.bootstrap).mockReturnValueOnce(freshReceipt.promise)
+      const reads = vi.mocked(api.bootstrap).mock.calls.length
+      await act(async () => oldReceipt.resolve({ ...initial, sessions: [] }))
+      expect(element(".project-item.is-active").textContent).toContain("Beta")
+      expect(element(".session-item.is-selected").textContent).toContain("Beta session")
+      expect(api.bootstrap).toHaveBeenCalledTimes(reads + 1)
+      await act(async () => freshReceipt.resolve(reconciled))
+      expect(element(".project-item.is-active").textContent).toContain("Beta")
+      expect(element(".session-item.is-selected").textContent).toContain("Beta session")
+      expect(api.bootstrap).toHaveBeenCalledTimes(reads + 1)
+      expect(vi.mocked(api.deleteSession).mock.calls).toEqual(
+        force
+          ? [
+              [initial.sessions[0].filePath, false],
+              [initial.sessions[0].filePath, true],
+            ]
+          : [[initial.sessions[0].filePath, false]],
+      )
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([false, true] as const)(
+    "lets an in-flight bootstrap settle before one necessary deletion reconciliation (stale scan=%s)",
+    async (staleScan) => {
+      const initial = workspacePayload("Alpha", "Beta")
+      const scanned = workspacePayload("Alpha", "Beta", "Gamma")
+      const reconciled = {
+        ...scanned,
+        sessions: scanned.sessions.filter((row) => row.projectKey !== "alpha"),
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      const oldReceipt = deferred<BootstrapPayload>()
+      const pendingScan = deferred<BootstrapPayload>()
+      const reread = deferred<BootstrapPayload>()
+      vi.mocked(api.deleteSession).mockReturnValueOnce(oldReceipt.promise)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".session-delete").click())
+      await answerDeletion(true)
+      await act(async () => element('.project-item[aria-label^="Beta,"]').click())
+      await act(async () => element(".session-select").click())
+      vi.mocked(api.bootstrap)
+        .mockReturnValueOnce(pendingScan.promise)
+        .mockReturnValueOnce(reread.promise)
+      await act(async () => receiveDeletionRefresh())
+      const reads = vi.mocked(api.bootstrap).mock.calls.length
+      await act(async () =>
+        oldReceipt.resolve({
+          ...initial,
+          sessions: initial.sessions.filter((row) => row.projectKey === "beta"),
+        }),
+      )
+      expect(api.bootstrap).toHaveBeenCalledTimes(reads)
+      expect(element(".project-item.is-active").textContent).toContain("Beta")
+      expect(element(".session-item.is-selected").textContent).toContain("Beta session")
+      expect(element<HTMLButtonElement>(".session-delete").disabled).toBe(false)
+      await act(async () => pendingScan.resolve(staleScan ? scanned : reconciled))
+      expect(container.querySelector('.project-item[aria-label^="Gamma,"]')).not.toBeNull()
+      expect(api.bootstrap).toHaveBeenCalledTimes(reads + Number(staleScan))
+      if (staleScan) await act(async () => reread.resolve(reconciled))
+      expect(api.bootstrap).toHaveBeenCalledTimes(reads + Number(staleScan))
+      expect(element(".project-item.is-active").textContent).toContain("Beta")
+      expect(element(".session-item.is-selected").textContent).toContain("Beta session")
+      expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(initial.sessions[0].filePath, false)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it("uses the revision of the actual forced deletion attempt, not the failed initial attempt", async () => {
+    const fixture = workspacePayload("Alpha")
+    const updated = workspacePayload("Alpha", "Beta")
+    vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+    vi.mocked(api.deleteSession).mockRejectedValueOnce(
+      staleDeletionLease(fixture.sessions[0].filePath),
+    )
+    const receipt = deferred<BootstrapPayload>()
+    vi.mocked(api.deleteSession).mockReturnValueOnce(receipt.promise)
+    await act(async () => root.render(<App />))
+    await act(async () => element(".session-delete").click())
+    await answerDeletion(true)
+    vi.mocked(api.bootstrap).mockResolvedValueOnce(updated)
+    await act(async () => receiveDeletionRefresh())
+    expect(container.querySelector('.project-item[aria-label^="Beta,"]')).not.toBeNull()
+    await answerDeletion(true, true)
+    const reads = vi.mocked(api.bootstrap).mock.calls.length
+    await act(async () =>
+      receipt.resolve({
+        ...updated,
+        sessions: updated.sessions.filter((row) => row.projectKey === "beta"),
+      }),
+    )
+    expect(api.bootstrap).toHaveBeenCalledTimes(reads)
+    expect(container.querySelector(".session-item")).toBeNull()
+    expect(container.querySelector('.project-item[aria-label^="Beta,"]')).not.toBeNull()
+    expect(vi.mocked(api.deleteSession).mock.calls).toEqual([
+      [fixture.sessions[0].filePath, false],
+      [fixture.sessions[0].filePath, true],
+    ])
+  })
+
+  it("keeps an active settings recovery screen after a late successful deletion receipt", async () => {
+    const fixture = workspacePayload("Alpha")
+    vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+    const receipt = deferred<BootstrapPayload>()
+    vi.mocked(api.deleteSession).mockReturnValueOnce(receipt.promise)
+    await act(async () => root.render(<App />))
+    await act(async () => element(".session-delete").click())
+    await answerDeletion(true)
+    vi.mocked(api.bootstrap).mockRejectedValueOnce({
+      code: "settings_unavailable",
+      message: "Settings unavailable",
+      details: "Synthetic active recovery",
+      settingsPath: "C:/fixture/settings.json",
+      backupPath: null,
+      failureStage: "read",
+    })
+    await act(async () => receiveDeletionRefresh())
+    expect(container.querySelector(".settings-recovery-card")?.textContent).toContain(
+      "Synthetic active recovery",
+    )
+    const reads = vi.mocked(api.bootstrap).mock.calls.length
+    await act(async () => receipt.resolve({ ...fixture, sessions: [] }))
+    expect(container.querySelector(".settings-recovery-card")?.textContent).toContain(
+      "Synthetic active recovery",
+    )
+    expect(api.bootstrap).toHaveBeenCalledTimes(reads)
+    expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(fixture.sessions[0].filePath, false)
+  })
+
+  it("a newer deletion prompt supersedes the older in-flight deletion readback", async () => {
+    const initial = workspacePayload("Alpha")
+    const updated = workspacePayload("Alpha", "Beta")
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    vi.mocked(api.addWorkspace).mockResolvedValue(updated)
+    const receipt = deferred<BootstrapPayload>()
+    const readback = deferred<BootstrapPayload>()
+    vi.mocked(api.deleteSession).mockReturnValueOnce(receipt.promise)
+    await act(async () => root.render(<App />))
+    await act(async () => element(".session-delete").click())
+    await answerDeletion(true)
+    await act(async () => requestWorkspace("Beta"))
+    vi.mocked(api.bootstrap).mockReturnValueOnce(readback.promise)
+    const reads = vi.mocked(api.bootstrap).mock.calls.length
+    await act(async () => receipt.resolve({ ...initial, sessions: [] }))
+    expect(api.bootstrap).toHaveBeenCalledTimes(reads + 1)
+    await act(async () => element(".session-delete").click())
+    expect(deletionDialog().querySelector(".session-deletion-path")?.textContent).toBe(
+      updated.sessions[1].filePath,
+    )
+    await act(async () => readback.resolve(workspacePayload("Gamma")))
+    expect(element(".project-item.is-active").textContent).toContain("Beta")
+    expect(deletionDialog().querySelector(".session-deletion-path")?.textContent).toBe(
+      updated.sessions[1].filePath,
+    )
+    await answerDeletion(false)
+    expect(api.bootstrap).toHaveBeenCalledTimes(reads + 1)
+    expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(initial.sessions[0].filePath, false)
+  })
+
+  it("a late receipt preserves a newer selected replacement at the same literal path", async () => {
+    const initial = workspacePayload("Alpha")
+    const row = initial.sessions[0]
+    const replacement = {
+      ...row,
+      id: "replacement-id",
+      createdAt: "2026-12-27T09:00:00Z",
+      title: "Replacement",
+    }
+    const updated = { ...initial, sessions: [replacement] }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    const receipt = deferred<BootstrapPayload>()
+    vi.mocked(api.deleteSession).mockReturnValueOnce(receipt.promise)
+    await act(async () => root.render(<App />))
+    await act(async () => element(".session-delete").click())
+    await answerDeletion(true)
+    vi.mocked(api.bootstrap).mockResolvedValueOnce(updated)
+    await act(async () => receiveDeletionRefresh())
+    await act(async () => element(".session-select").click())
+    expect(element(".session-item.is-selected").textContent).toContain("Replacement")
+    const reads = vi.mocked(api.bootstrap).mock.calls.length
+    await act(async () => receipt.resolve({ ...initial, sessions: [] }))
+    expect(element(".session-item.is-selected").textContent).toContain("Replacement")
+    expect(api.bootstrap).toHaveBeenCalledTimes(reads)
+    expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(row.filePath, false)
+  })
+
+  it.each(["current", "stale-needs-read", "stale-already-updated"] as const)(
+    "acknowledged deletion of a completed tab has only its necessary catalog read (%s)",
+    async (mode) => {
+      const initial = workspacePayload("Alpha")
+      const updated = workspacePayload("Alpha", "Beta")
+      const reconciled = {
+        ...updated,
+        sessions: updated.sessions.filter((row) => row.projectKey === "beta"),
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      vi.mocked(api.addWorkspace).mockResolvedValue(
+        mode === "stale-already-updated" ? reconciled : updated,
+      )
+      vi.mocked(api.startTerminal).mockResolvedValue({
+        ...started,
+        cwd: initial.workspaces[0].path,
+      })
+      const oldReceipt = deferred<BootstrapPayload>()
+      const readback = deferred<BootstrapPayload>()
+      const close = deferred<undefined>()
+      const originalInvoke = invokeMock.getMockImplementation()
+      invokeMock.mockImplementation((command, args) =>
+        command === "close_terminal" ? close.promise : originalInvoke?.(command, args),
+      )
+      vi.mocked(api.deleteSession).mockReturnValueOnce(oldReceipt.promise)
+      await act(async () => root.render(<App />))
+      await act(async () => element(".session-select").click())
+      await act(async () => element(".workspace-resume").click())
+      await act(async () =>
+        terminalExits.get(started.terminalId)!({
+          terminalId: started.terminalId,
+          exitCode: 0,
+          success: true,
+          error: null,
+        }),
+      )
+      expect(element<HTMLButtonElement>(".session-delete").disabled).toBe(false)
+      await act(async () => element(".session-delete").click())
+      await answerDeletion(true)
+      if (mode !== "current") await act(async () => requestWorkspace("Beta"))
+      if (mode === "stale-needs-read")
+        vi.mocked(api.bootstrap).mockReturnValueOnce(readback.promise)
+      const reads = vi.mocked(api.bootstrap).mock.calls.length
+      await act(async () => oldReceipt.resolve({ ...initial, sessions: [] }))
+      expect(invokeMock).toHaveBeenCalledWith(
+        "close_terminal",
+        { terminalId: started.terminalId },
+        undefined,
+      )
+      expect(container.querySelector(".tab-close")).toBeNull()
+      const expectedReads = reads + Number(mode === "stale-needs-read")
+      expect(api.bootstrap).toHaveBeenCalledTimes(expectedReads)
+      await act(async () => close.resolve(undefined))
+      expect(api.bootstrap).toHaveBeenCalledTimes(expectedReads)
+      if (mode === "stale-needs-read") await act(async () => readback.resolve(reconciled))
+      if (mode !== "current") {
+        expect(element(".project-item.is-active").textContent).toContain("Beta")
+        expect(element(".session-item").textContent).toContain("Beta session")
+      } else {
+        expect(container.querySelector(".session-item")).toBeNull()
+      }
+      expect(api.bootstrap).toHaveBeenCalledTimes(expectedReads)
+      expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(initial.sessions[0].filePath, false)
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "close_terminal")).toHaveLength(1)
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "close_saved_terminal")).toHaveLength(
+        0,
+      )
+    },
+  )
+
+  it("ordinary completed tab still refreshes the catalog once after native close", async () => {
+    const initial = workspacePayload("Alpha")
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    vi.mocked(api.startTerminal).mockResolvedValue({ ...started, cwd: initial.workspaces[0].path })
+    const close = deferred<undefined>()
+    const originalInvoke = invokeMock.getMockImplementation()
+    invokeMock.mockImplementation((command, args) =>
+      command === "close_terminal" ? close.promise : originalInvoke?.(command, args),
+    )
+    await act(async () => root.render(<App />))
+    await act(async () => element(".workspace-new").click())
+    await act(async () =>
+      terminalExits.get(started.terminalId)!({
+        terminalId: started.terminalId,
+        exitCode: 0,
+        success: true,
+        error: null,
+      }),
+    )
+    const reads = vi.mocked(api.bootstrap).mock.calls.length
+    await act(async () => element(".tab-close").click())
+    expect(invokeMock).toHaveBeenCalledWith(
+      "close_terminal",
+      { terminalId: started.terminalId },
+      undefined,
+    )
+    expect(api.bootstrap).toHaveBeenCalledTimes(reads)
+    await act(async () => close.resolve(undefined))
+    expect(api.bootstrap).toHaveBeenCalledTimes(reads + 1)
+    expect(api.deleteSession).not.toHaveBeenCalled()
+  })
+
+  function staleDeletionLease(filePath: string) {
+    return {
+      code: "session_lease_stale",
+      message: "Synthetic stale lease",
+      details: JSON.stringify({
+        metadataState: "valid",
+        ownerPid: 230,
+        ownerStartedAt: null,
+        acquiredAt: null,
+        sessionPath: filePath,
+      }),
+    }
+  }
 
   it.each([
     ["en", false],
@@ -15662,23 +16250,19 @@ describe("App lifecycle serialization", () => {
         sessions: [session],
       }
       vi.mocked(api.bootstrap).mockResolvedValue(fixture)
-      vi.mocked(api.deleteSession).mockRejectedValueOnce({
-        code: "session_lease_stale",
-        message: "Synthetic stale lease",
-        details: JSON.stringify({
-          metadataState: "valid",
-          ownerPid: 230,
-          ownerStartedAt: null,
-          acquiredAt: null,
-          sessionPath: session.filePath,
-        }),
-      })
+      vi.mocked(api.deleteSession).mockRejectedValueOnce(staleDeletionLease(session.filePath))
       vi.mocked(api.deleteSession).mockResolvedValueOnce({ ...fixture, sessions: [] })
-      vi.mocked(confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(retry)
       await act(async () => root.render(<App />))
       await act(async () => element(".session-delete").click())
-      expect(confirm).toHaveBeenCalledTimes(2)
-      expect(vi.mocked(confirm).mock.calls[1]).toEqual([
+      const firstPath = deletionDialog().querySelector(".session-deletion-path")?.textContent
+      const oldAccept = deletionDialog().querySelector<HTMLButtonElement>(
+        ".session-deletion-accept",
+      )!
+      await answerDeletion(true)
+      const second = deletionDialog()
+      expect(second.querySelector(".session-deletion-path")?.textContent).toBe(firstPath)
+      expect(second.querySelector("h2")?.textContent).toBe(t(language, "reclaimSessionLeaseTitle"))
+      expect(deletionMessage()).toBe(
         expectedDeletionMessage(
           session,
           language,
@@ -15691,8 +16275,15 @@ describe("App lifecycle serialization", () => {
             t(language, "deleteSessionEscaped") +
             '): "C:/fixture/sessions/target-$&-{owner}\\u{200b}.jsonl"',
         ),
-        { title: t(language, "reclaimSessionLeaseTitle"), kind: "warning" },
-      ])
+      )
+      const retryButton = second.querySelector<HTMLButtonElement>(".session-deletion-accept")!
+      expect(retryButton.disabled).toBe(true)
+      await act(async () => {
+        oldAccept.click()
+        retryButton.click()
+      })
+      expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(session.filePath, false)
+      await answerDeletion(retry, true)
       expect(vi.mocked(api.deleteSession).mock.calls).toEqual(
         retry
           ? [
@@ -15701,6 +16292,7 @@ describe("App lifecycle serialization", () => {
             ]
           : [[session.filePath, false]],
       )
+      expect(confirm).not.toHaveBeenCalled()
       expect(api.startTerminal).not.toHaveBeenCalled()
     },
   )
@@ -15718,11 +16310,9 @@ describe("App lifecycle serialization", () => {
       sessions: [session],
     }
     vi.mocked(api.bootstrap).mockResolvedValue(fixture)
-    vi.mocked(confirm).mockResolvedValue(false)
     await act(async () => root.render(<App />))
     await act(async () => element(".session-delete").click())
-    const message = vi.mocked(confirm).mock.calls[0][0]
-    expect(message!.split("\n")).toEqual([
+    expect(deletionMessage().split("\n")).toEqual([
       "History file: " + session.filePath,
       "",
       'Delete session “"Test\\u{000a}History file: imitation\\u{0000}\\u{202e}" (escaped)”? Its JSONL file and related artifacts will be permanently removed.',
@@ -15730,6 +16320,7 @@ describe("App lifecycle serialization", () => {
       "Recorded project folder: " + session.cwd,
       "Recorded creation timestamp: Not recorded",
     ])
+    await answerDeletion(false)
     expect(api.deleteSession).not.toHaveBeenCalled()
   })
 
@@ -15746,16 +16337,17 @@ describe("App lifecycle serialization", () => {
         filePath: index ? "/fixture/copy\u200b.jsonl" : "/fixture/copy.jsonl",
       }))
       vi.mocked(api.bootstrap).mockResolvedValue(fixture)
-      vi.mocked(confirm).mockResolvedValue(false)
       await act(async () => root.render(<App />))
+      const messages: string[] = []
       for (const workspace of fixture.workspaces) {
         const project = [...container.querySelectorAll<HTMLButtonElement>(".project-item")].find(
           (item) => item.title.split("\n").includes(workspace.path),
         )!
         await act(async () => project.click())
         await act(async () => element(".session-delete").click())
+        messages.push(deletionMessage().split("\n")[0])
+        await answerDeletion(false)
       }
-      const messages = vi.mocked(confirm).mock.calls.map(([message]) => message.split("\n")[0])
       expect(messages).toEqual([
         t(language, "sessionDetailsFile") + ": /fixture/copy.jsonl",
         t(language, "sessionDetailsFile") +
@@ -15764,12 +16356,12 @@ describe("App lifecycle serialization", () => {
           '): "/fixture/copy\\u{200b}.jsonl"',
       ])
       expect(api.deleteSession).not.toHaveBeenCalled()
-      vi.mocked(confirm).mockResolvedValue(true)
       vi.mocked(api.deleteSession).mockResolvedValue({
         ...fixture,
         sessions: [fixture.sessions[0]],
       })
       await act(async () => element(".session-delete").click())
+      await answerDeletion(true)
       expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(fixture.sessions[1].filePath, false)
       expect(api.startTerminal).not.toHaveBeenCalled()
     },
@@ -15791,14 +16383,14 @@ describe("App lifecycle serialization", () => {
         sessions: [session],
       }
       vi.mocked(api.bootstrap).mockResolvedValue(fixture)
-      vi.mocked(confirm).mockResolvedValue(false)
       await act(async () => root.render(<App />))
       await act(async () => element(".session-delete").click())
-      const message = vi.mocked(confirm).mock.calls[0][0]
+      const message = deletionMessage()
       expect(message.split("\n")[0]).toBe(t(language, "sessionDetailsFile") + ": " + path)
       expect(message.match(/…/g)).toHaveLength(2)
       expect(message.length).toBeLessThan(1600)
       expect(api.deleteSession).not.toHaveBeenCalled()
+      await answerDeletion(false)
       await act(async () => root.render(null))
       vi.mocked(api.bootstrap).mockResolvedValue({
         ...fixture,
@@ -15806,12 +16398,124 @@ describe("App lifecycle serialization", () => {
       })
       await act(async () => root.render(<App />))
       await act(async () => element(".session-delete").click())
-      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(document.querySelector(".session-deletion-dialog")).toBeNull()
+      expect(confirm).not.toHaveBeenCalled()
       expect(container.textContent).toContain(t(language, "deleteSessionPathTooLong"))
       expect(api.deleteSession).not.toHaveBeenCalled()
       expect(api.startTerminal).not.toHaveBeenCalled()
     },
   )
+
+  it.each(["initial", "before-reclaim", "during-reclaim"] as const)(
+    "refuses stale deletion consent after workspace selection changes (%s)",
+    async (stage) => {
+      const fixture = workspacePayload("Alpha", "Beta")
+      vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+      const deletion = deferred<BootstrapPayload>()
+      vi.mocked(api.deleteSession).mockReturnValueOnce(deletion.promise)
+      await act(async () => root.render(<App />))
+      const target = fixture.sessions[0]
+      await act(async () => element(".session-delete").click())
+      const other = [...container.querySelectorAll<HTMLButtonElement>(".project-item")].find(
+        (item) => item.title.split("\n").includes(fixture.workspaces[1].path),
+      )!
+      if (stage !== "initial") {
+        await answerDeletion(true)
+        expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith(target.filePath, false)
+        if (stage === "during-reclaim")
+          await act(async () => deletion.reject(staleDeletionLease(target.filePath)))
+      }
+      // Equivalent to an external workspace intent while the modal/IPC is active.
+      // jsdom does not implement native pointer suppression for inert.
+      await act(async () => other.click())
+      if (stage === "initial") await answerDeletion(true)
+      else if (stage === "before-reclaim")
+        await act(async () => deletion.reject(staleDeletionLease(target.filePath)))
+      else await answerDeletion(true, true)
+      expect(document.querySelector(".session-deletion-dialog")).toBeNull()
+      expect(vi.mocked(api.deleteSession).mock.calls).toEqual(
+        stage === "initial" ? [] : [[target.filePath, false]],
+      )
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([false, true] as const)(
+    "refuses a replaced catalog identity at the same literal path (reclaim=%s)",
+    async (reclaim) => {
+      const session = { ...bootstrap.sessions[0], title: "Same visible title" }
+      let snapshot = { ...bootstrap, sessions: [session] }
+      vi.mocked(api.bootstrap).mockImplementation(async () => snapshot)
+      if (reclaim)
+        vi.mocked(api.deleteSession).mockRejectedValueOnce(staleDeletionLease(session.filePath))
+      await act(async () => root.render(<App />))
+      await act(async () => element(".session-delete").click())
+      if (reclaim) await answerDeletion(true)
+      snapshot = {
+        ...snapshot,
+        sessions: [{ ...session, id: "replacement-id", createdAt: "2026-12-27T09:30:00Z" }],
+      }
+      const subscription = vi
+        .mocked(listen)
+        .mock.calls.find(([event]) => event === "single-instance")
+      const receive = subscription![1] as EventCallback<SingleInstanceEvent>
+      await act(async () =>
+        receive({ event: "single-instance", id: 920, payload: { workspace: null, error: null } }),
+      )
+      expect(deletionDialog().querySelector(".session-deletion-path")?.textContent).toBe(
+        session.filePath,
+      )
+      await answerDeletion(true, reclaim)
+      expect(document.querySelector(".session-deletion-dialog")).toBeNull()
+      expect(vi.mocked(api.deleteSession).mock.calls).toEqual(
+        reclaim ? [[session.filePath, false]] : [],
+      )
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it("does not replay Enter, an old consent or desktop shortcuts through the deletion dialog", async () => {
+    const fixture = workspacePayload("Alpha", "Beta")
+    vi.mocked(api.bootstrap).mockResolvedValue(fixture)
+    const deletion = deferred<BootstrapPayload>()
+    vi.mocked(api.deleteSession).mockReturnValueOnce(deletion.promise)
+    await act(async () => root.render(<App />))
+    await act(async () => element(".session-delete").click())
+    const dialog = deletionDialog()
+    const accept = dialog.querySelector<HTMLButtonElement>(".session-deletion-accept")!
+    await act(async () => {
+      accept.focus()
+      const repeat = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      accept.dispatchEvent(repeat)
+      expect(repeat.defaultPrevented).toBe(true)
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          ctrlKey: true,
+          code: "KeyN",
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      accept.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }))
+    })
+    expect(api.deleteSession).not.toHaveBeenCalled()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+    await answerDeletion(true)
+    expect(api.deleteSession).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      accept.click()
+      element(".session-delete").click()
+    })
+    expect(api.deleteSession).toHaveBeenCalledTimes(1)
+    expect(document.querySelector(".session-deletion-dialog")).toBeNull()
+    await act(async () => deletion.reject(new Error("synthetic refused")))
+    expect(element<HTMLButtonElement>(".session-delete").disabled).toBe(false)
+  })
 
   it("reports a rejected workspace removal dialog without mutating the workspace", async () => {
     const projects = workspacePayload("A", "B")

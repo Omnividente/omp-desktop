@@ -7,6 +7,7 @@ const SECTIONS = {
   general: "settingsGeneralTab",
   behavior: "settingsBehaviorTab",
   operations: "operationsTab",
+  extensions: "settingsExtensionsTab",
   models: "settingsModelsTab",
   providers: "settingsProvidersTab",
 } as const satisfies Record<string, UiKey>
@@ -57,6 +58,12 @@ const DESTINATIONS: readonly CommonDestination[] = [
   { section: "behavior", id: "terminal-font-family", label: "terminalFontFamily" },
   { section: "behavior", id: "terminal-font-size", label: "terminalFontSize" },
   { section: "operations", id: "settings-operation-search", label: "operationsSearch" },
+  {
+    section: "extensions",
+    id: "settings-extensions",
+    label: "settingsExtensionsTab",
+    aliases: "MCP skills plugins навыки плагины 扩展 技能 插件",
+  },
   { section: "models", id: "settings-model-roles-label", label: "primaryModelRoles" },
   { section: "providers", id: "settings-accounts-label", label: "connectedAccounts" },
 ]
