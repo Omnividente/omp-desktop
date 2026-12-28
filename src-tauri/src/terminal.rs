@@ -7509,9 +7509,11 @@ mod tests {
         assert!(initial.runtime.can_set_model && !initial.runtime.can_set);
         let mut old_selection = target();
         old_selection.selection_revision -= 1;
-        assert!(session_effort_blocking(&state, query(), Some(old_selection))
-            .unwrap()
-            .is_none());
+        assert!(
+            session_effort_blocking(&state, query(), Some(old_selection))
+                .unwrap()
+                .is_none()
+        );
         let mut stale = target();
         stale.model_id = "other".into();
         assert!(session_effort_blocking(&state, query(), Some(stale))
