@@ -2,10 +2,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import test from "node:test"
-import {
-  createProductionEvidenceTransport,
-  productionDeliveryHosts,
-} from "./production-evidence-transport.mjs"
+import { createProductionEvidenceTransport } from "./production-evidence-transport.mjs"
 
 const project = "Omnividente/omp-desktop"
 const api = `https://api.github.com/repos/${project}/actions`
@@ -18,6 +15,12 @@ const runPath = `/repos/${project}/actions/runs/51/attempts/2/jobs?per_page=2&pa
 const stepPath = `/repos/${project}/actions/jobs/101/steps/11/logs`
 const token = "FAKE_CREDENTIAL_FOR_TEST_ONLY"
 const storage = "approved-storage.example"
+const storageHost = (id) => `productionresultssa${id}.blob.core.windows.net`
+const fixtureDeliveryHosts = {
+  step: [7, 13, 18].map(storageHost),
+  archive: [7, 9, 13, 14, 16, 18].map(storageHost),
+  manifest: ["release-assets.githubusercontent.com"],
+}
 const signed = `https://${storage}/signed/file?temporary=FAKE_LOCATION_PROOF`
 const expires = "2026-12-20T00:00:00Z"
 const eligible = { repositoryId: 11, harnessSha: "a".repeat(40) }
@@ -169,8 +172,8 @@ for (const [label, location, hosts] of [
 }
 
 for (const account of [7, 13, 18]) {
-  test(`reviewed account ${account} serves logs and receipts but not release manifests`, async () => {
-    const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
+  test(`injected role policy account ${account} serves logs and receipts but not release manifests`, async () => {
+    const f = fixture({ redirectHosts: [], redirectHostsByKind: fixtureDeliveryHosts })
     const location = signed.replace(storage, `productionresultssa${account}.blob.core.windows.net`)
     const redirect = () => new Response(null, { status: 302, headers: { location } })
     f.routes.set(`https://api.github.com${stepPath}`, redirect)
@@ -199,9 +202,9 @@ for (const account of [7, 13, 18]) {
   })
 }
 
-test("keeps artifact-only accounts 9, 14 and 16 outside the step role", async () => {
+test("explicit test policy keeps artifact-only accounts 9, 14 and 16 outside the step role", async () => {
   for (const account of [9, 14, 16]) {
-    const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
+    const f = fixture({ redirectHosts: [], redirectHostsByKind: fixtureDeliveryHosts })
     const location = signed.replace(storage, `productionresultssa${account}.blob.core.windows.net`)
     const redirect = () => new Response(null, { status: 302, headers: { location } })
     f.routes.set(`https://api.github.com${stepPath}`, redirect)
@@ -233,7 +236,7 @@ test("step account 13 still rejects foreign and malformed signed locations", asy
     [location + "#fragment", /Invalid GitHub download redirect/],
     ["/synthetic-container/opaque-step-log", /Invalid GitHub download redirect/],
   ]) {
-    const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
+    const f = fixture({ redirectHosts: [], redirectHostsByKind: fixtureDeliveryHosts })
     f.routes.set(
       `https://api.github.com${stepPath}`,
       () => new Response(null, { status: 302, headers: { location: url } }),
@@ -244,7 +247,7 @@ test("step account 13 still rejects foreign and malformed signed locations", asy
 })
 
 test("step account 13 cannot forward credentials or cause a second redirect", async () => {
-  const f = fixture({ redirectHosts: [], redirectHostsByKind: productionDeliveryHosts })
+  const f = fixture({ redirectHosts: [], redirectHostsByKind: fixtureDeliveryHosts })
   const step = `https://api.github.com${stepPath}`
   const location =
     "https://productionresultssa13.blob.core.windows.net/synthetic-container/opaque-step-log?temporary=FAKE_LOCATION_PROOF"
@@ -520,4 +523,184 @@ for (const [label, entries] of [
 test("rejects authentic bytes that are not a ZIP at all", async () => {
   const f = fixture({ bytes: Buffer.from("Not an archive") })
   await assert.rejects(load(f), /archive/)
+})
+
+const officialMeta = "https://api.github.com/meta"
+const officialHost = (account) => `productionresultssa${account}.blob.core.windows.net`
+const officialMetaBody = (actions, full = actions) => ({
+  domains: { actions, actions_inbound: { full_domains: full } },
+})
+const stepURL = `https://api.github.com${stepPath}`
+function officialFixture(host, options = {}) {
+  const f = fixture({ redirectHosts: [], officialActionsMetadata: true, ...options })
+  const location = `https://${host}/synthetic-container/opaque-proof?temporary=FAKE_LOCATION_PROOF`
+  f.routes.set(officialMeta, () => Response.json(officialMetaBody([host])))
+  f.routes.set(stepURL, () => new Response(null, { status: 302, headers: { location } }))
+  f.routes.set(archivePath, () => new Response(null, { status: 303, headers: { location } }))
+  f.routes.set(location, () => new Response("log bytes"))
+  return { ...f, location }
+}
+
+test("official delivery snapshot admits exact new STEP/ARCHIVE hosts and never refreshes within a transport", async () => {
+  for (const account of [33, 49, 100, 199]) {
+    const host = officialHost(account)
+    const f = officialFixture(host)
+    assert.equal((await f.transport.readStepLog(stepPath, { maxBytes: 64 })).toString(), "log bytes")
+    f.routes.set(officialMeta, () => Response.json(officialMetaBody([officialHost(13)])))
+    f.routes.set(f.location, () => new Response(normalZip))
+    assert.deepEqual(await load(f), JSON.parse(jsonReceipt))
+    assert.equal(f.calls.filter(({ url }) => url === officialMeta).length, 1)
+    const meta = f.calls.find(({ url }) => url === officialMeta).opts
+    assert.equal(meta.redirect, "manual")
+    assert.equal(meta.credentials, "omit")
+    assert.equal(meta.cache, "no-store")
+    assert.equal(meta.headers["x-github-api-version"], "2026-03-10")
+    assert(!Object.keys(meta.headers).some((k) => /authorization|cookie/i.test(k)))
+    for (const call of f.calls.filter(({ url }) => url === f.location)) {
+      assert.deepEqual(call.opts.headers, { "accept-encoding": "identity" })
+      assert.equal(call.opts.redirect, "manual")
+    }
+  }
+})
+
+test("official snapshot is lazy, does not expose /meta as a public request route, and keeps manifest host separate", async () => {
+  const f = officialFixture(officialHost(100))
+  const manifestPath = `https://api.github.com/repos/${project}/releases/assets/85`
+  const manifest = "manifest"
+  const pin = { assetId: 85, maxBytes: manifest.length, digest: `sha256:${sha256(manifest)}` }
+  const manifestLocation = "https://release-assets.githubusercontent.com/published?temporary=synthetic"
+  f.routes.set(`https://api.github.com${runPath}`, () => Response.json({}))
+  f.routes.set(manifestPath, () => new Response(null, { status: 302, headers: { location: manifestLocation } }))
+  f.routes.set(manifestLocation, () => new Response(manifest))
+  await assert.rejects(f.transport.requestJson("/meta"), /Unapproved/)
+  await assert.rejects(f.transport.readStepLog(stepPath + "?wrong=1", { maxBytes: 64 }), /Unapproved/)
+  await f.transport.requestJson(runPath)
+  assert.equal((await f.transport.readPublishedManifestAsset(pin)).toString(), manifest)
+  assert(!f.calls.some(({ url }) => url === officialMeta))
+  f.metadata.id++
+  await assert.rejects(load(f), /metadata/)
+  assert(!f.calls.some(({ url }) => url === officialMeta))
+  f.routes.set(manifestPath, () => new Response(null, { status: 302, headers: { location: f.location } }))
+  await assert.rejects(f.transport.readPublishedManifestAsset(pin), /manifest redirect/)
+  assert(!f.calls.some(({ url }) => url === officialMeta || url === f.location))
+  f.routes.set(stepURL, () => new Response(null, { status: 302, headers: { location: manifestLocation } }))
+  await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), /step redirect/)
+  assert.equal(f.calls.filter(({ url }) => url === manifestLocation).length, 1)
+})
+
+test("official policy admits only the exact intersection, never a resulting host pattern or unrelated domain", async () => {
+  const good = officialHost(100)
+  for (const host of [
+    officialHost(13), officialHost(99), officialHost(999), "productionresultssa0100.blob.core.windows.net",
+    `alias.${good}`, `${good}.example`, "release-assets.githubusercontent.com",
+  ]) {
+    const f = officialFixture(host)
+    // The host may be in one list or another service, but both must list the
+    // canonical exact storage name. Even colluding lookalikes in both lists
+    // are not names from the supported storage family.
+    const canonical = host === officialHost(13) || host === officialHost(99) || host === officialHost(999)
+    f.routes.set(officialMeta, () => Response.json({
+      domains: {
+        ...officialMetaBody([good, host, "*.blob.core.windows.net"], canonical ? [good] : [good, host]).domains,
+        artifact_attestations: [host],
+      },
+    }))
+    await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), /step redirect/)
+    assert(!f.calls.some(({ url }) => url === f.location))
+  }
+  const f = officialFixture(officialHost(101))
+  f.routes.set(officialMeta, () => Response.json(officialMetaBody([good], [good, officialHost(101)])))
+  await assert.rejects(load(f), /archive redirect/)
+  assert(!f.calls.some(({ url }) => url === f.location))
+})
+
+for (const [label, makeResponse] of [
+  ["missing schema", () => Response.json({ domains: { actions: [officialHost(100)] } })],
+  ["malformed array", () => Response.json(officialMetaBody([officialHost(100), 101]))],
+  ["malformed name", () => Response.json(officialMetaBody([officialHost(100), "bad..com"]))],
+  ["wildcard exact list", () => Response.json(officialMetaBody([officialHost(100)], [officialHost(100), "*.blob.core.windows.net"]))],
+  ["empty intersection", () => Response.json(officialMetaBody([officialHost(100)], [officialHost(101)]))],
+  ["duplicate decoded authority key", () => new Response('{"domains":{},"d\\u006fmains":' + JSON.stringify(officialMetaBody([officialHost(100)]).domains) + '}')],
+  ["malformed JSON", () => new Response("{")],
+  ["invalid UTF-8", () => new Response(Uint8Array.of(255))],
+  ["redirect", () => new Response(null, { status: 302, headers: { location: "https://api.github.com/another" } })],
+  ["server error", () => new Response(null, { status: 503 })],
+  ["oversized header", () => new Response("short", { headers: { "content-length": String(1024 * 1024 + 1) } })],
+  ["oversized stream", () => new Response(new Uint8Array(1024 * 1024 + 1))],
+  ["compressed response", () => new Response("x", { headers: { "content-encoding": "gzip" } })],
+  ["network failure", () => { throw new Error(token + signed) }],
+]) {
+  test(`official metadata ${label} fails closed with no static fallback or retry`, async () => {
+    const f = officialFixture(officialHost(13))
+    f.routes.set(officialMeta, makeResponse)
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), (e) => {
+        assert(!e.message.includes(token) && !e.message.includes(signed))
+        return /GitHub (Actions delivery metadata|evidence|response)/.test(e.message)
+      })
+    }
+    assert.deepEqual(f.calls.map(({ url }) => url), [officialMeta])
+  })
+}
+
+test("official mode cannot be supplemented with injected hosts", () => {
+  for (const options of [{ redirectHosts: [storage] }, { redirectHostsByKind: fixtureDeliveryHosts }]) {
+    assert.throws(() => officialFixture(officialHost(100), options), /configuration/)
+  }
+})
+
+test("official approved storage still rejects unsafe URLs and second redirects", async () => {
+  const good = officialHost(100)
+  const f = officialFixture(good)
+  for (const location of [
+    f.location.replace("https:", "http:"),
+    f.location.replace(good, good + ":443"),
+    f.location.replace(good, "user:pass@" + good),
+    f.location.replace(good, "127.0.0.1"),
+    f.location + "#fragment",
+  ]) {
+    f.routes.set(stepURL, () => new Response(null, { status: 302, headers: { location } }))
+    await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), /redirect/)
+  }
+  assert(!f.calls.some(({ url }) => url === f.location))
+  f.routes.set(stepURL, () => new Response(null, { status: 302, headers: { location: f.location } }))
+  f.routes.set(f.location, () => new Response(null, { status: 302, headers: { location: stepURL } }))
+  await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), /status/)
+  assert.equal(f.calls.filter(({ url }) => url === officialMeta).length, 1)
+  assert.deepEqual(f.calls.at(-1).opts.headers, { "accept-encoding": "identity" })
+  assert.equal(f.calls.at(-1).opts.credentials, "omit")
+  assert.equal(f.calls.at(-1).opts.redirect, "manual")
+})
+
+test("concurrent first step reads share one pending snapshot with the later archive read", async () => {
+  const f = officialFixture(officialHost(100))
+  let release
+  f.routes.set(officialMeta, () => new Promise((resolve) => { release = resolve }))
+  const first = f.transport.readStepLog(stepPath, { maxBytes: 64 })
+  const second = f.transport.readStepLog(stepPath, { maxBytes: 64 })
+  assert.deepEqual(f.calls.map(({ url }) => url), [officialMeta])
+  release(Response.json(officialMetaBody([officialHost(100)])))
+  const values = await Promise.all([first, second])
+  assert.deepEqual(values.map((value) => value.toString()), ["log bytes", "log bytes"])
+  f.routes.set(f.location, () => new Response(normalZip))
+  assert.deepEqual(await load(f), JSON.parse(jsonReceipt))
+  assert.equal(f.calls.filter(({ url }) => url === officialMeta).length, 1)
+})
+
+test("official snapshot timeout rejects all later reads without reading a late response or retrying", async () => {
+  const f = officialFixture(officialHost(13), { timeoutMs: 10 })
+  let release
+  f.routes.set(officialMeta, () => new Promise((resolve) => { release = resolve }))
+  await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), /timed out/)
+  assert(f.calls[0].opts.signal.aborted)
+  let reads = 0, cancels = 0
+  release(new Response(new ReadableStream({
+    pull() { reads++ },
+    cancel() { cancels++ },
+  }, { highWaterMark: 0 })))
+  await new Promise((resolve) => setImmediate(resolve))
+  await assert.rejects(f.transport.readStepLog(stepPath, { maxBytes: 64 }), /timed out/)
+  assert.equal(reads, 0)
+  assert.equal(cancels, 1)
+  assert.deepEqual(f.calls.map(({ url }) => url), [officialMeta])
 })

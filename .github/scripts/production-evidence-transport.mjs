@@ -8,6 +8,10 @@ const repositoryRoute = "/repos/Omnividente/omp-desktop"
 const releases = `${repositoryRoute}/releases`
 const actions = `${repositoryRoute}/actions`
 const apiVersion = "2026-03-10" // Includes the per-job-step log endpoint.
+const actionsMetaPath = "/meta"
+const manifestHosts = Object.freeze(["release-assets.githubusercontent.com"])
+// The pattern only filters published DNS names; it does not authorize an account.
+const actionStorageName = /^productionresultssa(?:0|[1-9][0-9]*)\.blob\.core\.windows\.net(?![\s\S])/
 const apiJsonLimit = 1024 * 1024
 const stepLogLimit = 64 * 1024
 const archiveLimit = 256 * 1024
@@ -203,11 +207,77 @@ function artifactMetadata(row, pin, repositoryId, harnessSha, headBranch, now) {
   return { size: row.size_in_bytes, expiresAt }
 }
 
-// Trusted caller supplies the pinned repository ID and harness SHA, and must
-// review the exact redirect hostnames before allowing them. GitHub documents
-// the signed Location, not a fixed host list; do not guess from suffixes.
+// JSON.parse alone hides duplicate object properties. The Meta response is a
+// new trust input; reject ambiguous values even when a later key would look valid.
+function requireUniqueMetaKeys(text) {
+  const stack = []
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') {
+      const start = i++
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") i++
+        i++
+      }
+      let next = i + 1
+      while (next < text.length && /[ \r\n\t]/.test(text[next])) next++
+      if (text[next] === ":") {
+        const key = JSON.parse(text.slice(start, i + 1))
+        const keys = stack.at(-1)
+        if (!(keys instanceof Set) || keys.has(key)) throw new Error()
+        keys.add(key)
+      }
+    } else if (text[i] === "{" || text[i] === "[") {
+      stack.push(text[i] === "{" ? new Set() : null)
+      if (stack.length > 64) throw new Error()
+    } else if (text[i] === "}" || text[i] === "]") {
+      stack.pop()
+    }
+  }
+}
+
+function exactActionsStorageHosts(bytes) {
+  let metadata
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    metadata = JSON.parse(text)
+    requireUniqueMetaKeys(text)
+  } catch {
+    throw new TransportRejection("Invalid GitHub Actions delivery metadata")
+  }
+  const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+  const exactDns =
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?![\s\S])/
+  const validList = (list, wildcardAllowed) =>
+    Array.isArray(list) &&
+    list.length > 0 &&
+    list.length <= 4096 &&
+    list.every((host) => {
+      if (typeof host !== "string" || host.length === 0 || host.length > 253) return false
+      return exactDns.test(wildcardAllowed && host.startsWith("*.") ? host.slice(2) : host)
+    })
+  const domains = metadata?.domains
+  const actions = domains?.actions
+  const exact = domains?.actions_inbound?.full_domains
+  requireThat(
+    object(metadata) &&
+      object(domains) &&
+      object(domains.actions_inbound) &&
+      validList(actions, true) &&
+      validList(exact, false),
+    "Invalid GitHub Actions delivery metadata",
+  )
+  const published = new Set(actions.filter((host) => actionStorageName.test(host)))
+  const hosts = new Set(exact.filter((host) => actionStorageName.test(host) && published.has(host)))
+  requireThat(hosts.size > 0, "Invalid GitHub Actions delivery metadata")
+  return hosts
+}
+
+// The production caller selects one fresh official Actions delivery snapshot.
+// Explicit host sets remain available for isolated/legacy transport fixtures,
+// and cannot supplement or substitute for the official snapshot.
 export function createProductionEvidenceTransport({
   token,
+  officialActionsMetadata = false,
   redirectHosts = [],
   redirectHostsByKind,
   fetchImpl = globalThis.fetch,
@@ -234,6 +304,9 @@ export function createProductionEvidenceTransport({
       positiveId(timeoutMs) &&
       timeoutMs <= 30000 &&
       validHosts(redirectHosts) &&
+      typeof officialActionsMetadata === "boolean" &&
+      (!officialActionsMetadata ||
+        (redirectHosts.length === 0 && redirectHostsByKind === undefined)) &&
       (redirectHostsByKind === undefined ||
         (redirectHosts.length === 0 &&
           redirectHostsByKind &&
@@ -245,8 +318,25 @@ export function createProductionEvidenceTransport({
     "Invalid GitHub evidence transport configuration",
   )
   const hosts = new Map(
-    kinds.map((kind) => [kind, new Set(redirectHostsByKind?.[kind] ?? redirectHosts)]),
+    kinds.map((kind) => [
+      kind,
+      new Set(
+        officialActionsMetadata && kind === "manifest"
+          ? manifestHosts
+          : redirectHostsByKind?.[kind] ?? redirectHosts,
+      ),
+    ]),
   )
+
+  // Share the first result (including a rejection) within this evidence reader.
+  // Never reuse it across processes or retry with a stale hard-coded list.
+  let actionStorageSnapshot
+  function readActionStorageSnapshot() {
+    actionStorageSnapshot ??= get(actionsMetaPath, apiJsonLimit, false, false, true).then(
+      exactActionsStorageHosts,
+    )
+    return actionStorageSnapshot
+  }
 
   function clock() {
     try {
@@ -258,7 +348,11 @@ export function createProductionEvidenceTransport({
     throw new TransportRejection("GitHub evidence clock unavailable")
   }
 
-  async function get(path, maxBytes, download = false, missingOK = false) {
+  async function get(path, maxBytes, download = false, missingOK = false, publicMeta = false) {
+    const allowedHosts =
+      officialActionsMetadata && (download === "step" || download === "archive")
+        ? await readActionStorageSnapshot()
+        : hosts.get(download)
     const controller = new AbortController()
     let timer
     const deadline = new Promise((_, reject) => {
@@ -274,17 +368,25 @@ export function createProductionEvidenceTransport({
           const options = { method: "GET", redirect: "manual", signal: controller.signal }
           const apiResponse = await fetchImpl(origin + path, {
             ...options,
+            ...(publicMeta && { credentials: "omit", cache: "no-store" }),
             headers: {
               accept:
                 download === "manifest"
                   ? "application/octet-stream"
                   : "application/vnd.github+json",
               "accept-encoding": "identity",
-              authorization: `Bearer ${token}`,
+              ...(!publicMeta && { authorization: `Bearer ${token}` }),
               "x-github-api-version": apiVersion,
             },
           })
           checkActiveResponse(apiResponse, controller.signal)
+          if (
+            publicMeta &&
+            (apiResponse.redirected || (apiResponse.url && apiResponse.url !== origin + actionsMetaPath))
+          ) {
+            abandon(apiResponse.body)
+            throw new TransportRejection("Invalid GitHub Actions delivery metadata")
+          }
           if (missingOK && apiResponse.status === 404) {
             abandon(apiResponse.body)
             return null
@@ -299,7 +401,7 @@ export function createProductionEvidenceTransport({
             )
             url = ordinaryHttpsRedirect(
               apiResponse.headers.get("location"),
-              hosts.get(download),
+              allowedHosts,
               download,
             )
           } finally {
@@ -310,6 +412,7 @@ export function createProductionEvidenceTransport({
             ...options,
             // A signed URL conveys its own temporary access. No API credentials, even
             // if the downstream host returns another redirect or an error.
+            credentials: "omit",
             headers: { "accept-encoding": "identity" },
           })
           checkActiveResponse(downloadResponse, controller.signal)
@@ -444,14 +547,3 @@ export function createProductionEvidenceTransport({
     },
   }
 }
-
-// Exact, separately observed hosts from hosted, no-follow scope checks for
-// original step logs, native receipt ZIPs and the immutable release manifest.
-// Host rotation requires fresh independent review; never add a suffix wildcard.
-const resultHosts = (accounts) =>
-  Object.freeze(accounts.map((id) => `productionresultssa${id}.blob.core.windows.net`))
-export const productionDeliveryHosts = Object.freeze({
-  step: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13, 15, 18, 19, 30, 31, 32]),
-  archive: resultHosts([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 18, 19, 30, 31, 32]),
-  manifest: Object.freeze(["release-assets.githubusercontent.com"]),
-})
