@@ -1,0 +1,230 @@
+# Proof-only branch. Start only after independent witness review. Never merge/release this branch.
+name: One-shot native next-step workflow acceptance
+on:
+  push:
+    branches: [dot/proof-next-steps-native-w7-once]
+    paths: ['.github/workflows/native-next-steps-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-next-steps-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-next-steps-native-w7-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'b903849d0c99eeabd03a00f76bc990d5b4c97e3c' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: 'b903849d0c99eeabd03a00f76bc990d5b4c97e3c'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact PR head, product tree, parent and only reviewed witness blobs
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = 3c627486fae8e0b839fb44ec97ddd68e30d233b7
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "23af6ff836cc5a873d1830535a375b73c3af8868"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/next-steps-acl-files.mjs' $'A\t.github/scripts/native-smoke/next-steps-host.mjs' $'A\t.github/scripts/native-smoke/next-steps-native.mjs' $'A\t.github/scripts/native-smoke/next-steps-observer.test.mjs' $'A\t.github/scripts/native-smoke/next-steps-observer.ts' $'A\t.github/scripts/native-smoke/next-steps-prepare.mjs' $'A\t.github/scripts/native-smoke/next-steps-receipt.mjs' $'A\t.github/scripts/native-smoke/next-steps-x11-press.py' $'A\t.github/scripts/native-smoke/next-steps-x11-press.test.py' $'A\t.github/scripts/native-smoke/next-steps-x11-proof.mjs' $'A\t.github/scripts/native-smoke/workset-known-folder-probe.cs' $'A\t.github/workflows/native-next-steps-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          31f05ebe4cfea51446b123231ecda35d1d0e8280f712538e94570e90f7d225ac  .github/scripts/native-smoke/next-steps-acl-files.mjs
+          754c453be5a32f7a010a402cf8000d916c9257f1614679973e176028ce97937f  .github/scripts/native-smoke/next-steps-host.mjs
+          0670166a42fd23c149992b1b216fc3526080fd7e87cb1f2b20d1a55fc3727141  .github/scripts/native-smoke/next-steps-native.mjs
+          9048779decf9b5bc798dff315f57dfcd2f046429a16e37e59afdae7f43642820  .github/scripts/native-smoke/next-steps-observer.test.mjs
+          55c0a363811d4db08bd42328215c34cd1045eff36ca0b8f17b4cfdb63d53dca8  .github/scripts/native-smoke/next-steps-observer.ts
+          23a0f4ddda18aee861ac20c20fa9e92e680c2d94ba9c39c73aaec29b08fbb672  .github/scripts/native-smoke/next-steps-prepare.mjs
+          59667f588cd95112e874709e3a0364edfe7d8a2baf3cb4b5c7c7bc460d2e6f18  .github/scripts/native-smoke/next-steps-receipt.mjs
+          3e0eda7a384fec25d7e9a2277d774af45895d63d5b74ce2940c7339d808fd588  .github/scripts/native-smoke/next-steps-x11-press.py
+          cf3efba8dfe54aa9e824179cdf810b6caa82081de02c5470e5d1ba0ff6f22200  .github/scripts/native-smoke/next-steps-x11-press.test.py
+          2c3484b5a0d921fc8918a22218939b0e0784c98be5cffcf848005e79e453c45f  .github/scripts/native-smoke/next-steps-x11-proof.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/workset-known-folder-probe.cs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=2 origin refs/pull/642/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = 3c627486fae8e0b839fb44ec97ddd68e30d233b7
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tooling
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool x11-utils imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact Desktop with preboot observer and independently verified narrowed ACL
+        shell: bash
+        timeout-minutes: 31
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cd product
+          npm ci --no-audit --no-fund
+          node --experimental-strip-types --test ../.github/scripts/native-smoke/next-steps-observer.test.mjs
+          if [ "$RUNNER_OS" = Linux ]; then python3 -B ../.github/scripts/native-smoke/next-steps-x11-press.test.py; fi
+          node ../.github/scripts/native-smoke/next-steps-prepare.mjs
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          node ../.github/scripts/native-smoke/next-steps-prepare.mjs --verify-built
+      - name: Native Windows witness with a pinned WebView2 runtime and effective outbound block
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 17
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:GITHUB_REPOSITORY -cne 'Omnividente/omp-desktop' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/proof-next-steps-native-w7-once' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+            throw 'not the disposable Windows witness job'
+          }
+          # Use a private copy of the runner's installed Microsoft WebView2 files, never
+          # change the installed runtime, default firewall policy, or any user's profile.
+          $homePath=Join-Path "${env:ProgramFiles(x86)}" 'Microsoft\EdgeWebView\Application'
+          $source=Get-ChildItem -LiteralPath $homePath -Directory | Where-Object {
+            $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'msedgewebview2.exe') -PathType Leaf)
+          } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$source -or $source.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+              @(Get-ChildItem -LiteralPath $source.FullName -Recurse -Force -Attributes ReparsePoint).Count) {
+            throw 'no plain installed WebView2 directory'
+          }
+          $original=Join-Path $source.FullName 'msedgewebview2.exe'
+          $sig=Get-AuthenticodeSignature -LiteralPath $original
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+            throw 'unqualified Microsoft WebView2 executable'
+          }
+          $token=[guid]::NewGuid().ToString('N')
+          $runtime=Join-Path $env:RUNNER_TEMP "omp-nextsteps-wv2-$token"
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          Copy-Item -LiteralPath @(Get-ChildItem -LiteralPath $source.FullName -Force | ForEach-Object FullName) -Destination $runtime -Recurse -Force
+          $browser=(Resolve-Path -LiteralPath (Join-Path $runtime 'msedgewebview2.exe')).Path
+          if ((Get-FileHash -LiteralPath $browser).Hash -cne (Get-FileHash -LiteralPath $original).Hash) {
+            throw 'WebView2 copy mismatch'
+          }
+          # Microsoft's Fixed Version AppContainer ACLs, on the newly created runtime
+          # directory only. These are read/execute grants, not sandbox or policy changes.
+          & "$env:SystemRoot\System32\icacls.exe" $runtime '/grant' '*S-1-15-2-2:(OI)(CI)(RX)' '*S-1-15-2-1:(OI)(CI)(RX)' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'sealed runtime ACL setup failed' }
+          $programs=@((Resolve-Path -LiteralPath 'product/src-tauri/target/debug/omp-desktop.exe').Path
+            ) +
+            @(Get-ChildItem -LiteralPath $runtime -Recurse -File -Filter '*.exe' | ForEach-Object FullName)
+          if ($browser -notin $programs -or @($programs | Sort-Object -Unique).Count -ne $programs.Count) {
+            throw 'ambiguous executable scope'
+          }
+          $remote=@('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          function Normalize-IpRange([string]$value) {
+            $ends=@($value -split '-', 2)
+            if ($ends.Count -ne 2) { throw 'non-range firewall address' }
+            return (($ends | ForEach-Object { [IPAddress]::Parse($_).ToString() }) -join '-')
+          }
+          function Is-Any($value) { return @( $value ).Count -eq 1 -and [string]$value -eq 'Any' }
+          $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ((($profiles.Name | Sort-Object) -join ',') -ne 'Domain,Private,Public' -or
+              @($profiles | Where-Object {
+                $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' -or
+                @($_.DisabledInterfaceAliases | Where-Object { $_ -and $_ -notin @('None','NotConfigured') }).Count
+              }).Count) { throw 'unsuitable effective firewall profiles' }
+          $override=@(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Action Allow -Direction Outbound |
+            Get-NetFirewallSecurityFilter | Where-Object OverrideBlockRules -eq 'True')
+          if ($override.Count) { throw 'active outbound policy can override a block' }
+          $created=[System.Collections.Generic.List[string]]::new()
+          # Deliberately retain case-scoped block rules until the hosted VM is destroyed,
+          # on success, failure and cancellation. An orphan may outlive taskkill/Node.
+          # Removing a rule based on a parent exit or a process snapshot would race it.
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $id="OMPNextSteps-$env:GITHUB_RUN_ID-$token-$i"
+            $created.Add($id)
+            New-NetFirewallRule -Name $id -DisplayName $id -Direction Outbound -Program $programs[$i] `
+              -Action Block -Profile Any -Enabled True -Protocol Any -LocalAddress Any -RemoteAddress $remote | Out-Null
+          }
+          for ($i=0; $i -lt $programs.Count; $i++) {
+            $rules=@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $created[$i])
+            if ($rules.Count -ne 1) { throw 'ambiguous effective rule' }
+            $rule=$rules[0]
+            $app=$rule | Get-NetFirewallApplicationFilter
+            $addr=$rule | Get-NetFirewallAddressFilter
+            $port=$rule | Get-NetFirewallPortFilter
+            $iface=$rule | Get-NetFirewallInterfaceFilter
+            $net=$rule | Get-NetFirewallInterfaceTypeFilter
+            $service=$rule | Get-NetFirewallServiceFilter
+            $got=@($addr.RemoteAddress | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            $want=@($remote | ForEach-Object { Normalize-IpRange $_ } | Sort-Object)
+            if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or
+                $rule.Profile -ne 'Any' -or $app.Program -ine $programs[$i] -or !(Is-Any $addr.LocalAddress) -or
+                $got.Count -ne $want.Count -or ($got -join '|') -cne ($want -join '|') -or
+                !(Is-Any $port.Protocol) -or !(Is-Any $port.LocalPort) -or !(Is-Any $port.RemotePort) -or
+                !(Is-Any $iface.InterfaceAlias) -or !(Is-Any $net.InterfaceType) -or !(Is-Any $service.Service)) {
+              throw 'incorrect effective firewall scope'
+            }
+          }
+          # The Node host uses only this runtime folder, then verifies the executable
+          # path of the actual descendant that owns the loopback CDP listener.
+          $env:NATIVE_NEXT_STEPS_WV2=$browser
+          & node .github/scripts/native-smoke/next-steps-native.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'native Windows witness failed' }
+      - name: Actual Linux witness in isolated loopback-only native display
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 17
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" SOURCE_SHA="$SOURCE_SHA" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            umask 077
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/next-steps-native.mjs
+          '
+      - name: Verify native receipt and exact screenshots
+        shell: bash
+        timeout-minutes: 2
+        run: node .github/scripts/native-smoke/next-steps-receipt.mjs
+      - name: Retain isolated receipt and synthetic screenshots only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: next-steps-native-${{ matrix.os }}-1
+          path: |
+            ${{ runner.temp }}/native-evidence/next-steps-native.json
+            ${{ runner.temp }}/native-evidence/en-reader.png
+            ${{ runner.temp }}/native-evidence/en-notes.png
+            ${{ runner.temp }}/native-evidence/ru-hidden.png
+            ${{ runner.temp }}/native-evidence/ru-narrow-done.png
+            ${{ runner.temp }}/native-evidence/ru-narrow-editor.png
+            ${{ runner.temp }}/native-evidence/zh-wide-editor.png
+            ${{ runner.temp }}/native-evidence/zh-after-done.png
+            ${{ runner.temp }}/native-evidence/failure-fixture.png
+          if-no-files-found: error
+          retention-days: 7
