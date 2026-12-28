@@ -74,5 +74,10 @@
     "kind": "opt-in-prerelease",
     "releaseId": 499446123,
     "reason": "Keep the immutable v0.11.15 preview off Stable. Production acceptance runs 52102875828 and 52102879005 stopped before launching Desktop because the publication step log host was not admitted. Qualify v0.11.16 with the reviewed transport fix in #634 directly from Stable v0.11.13."
+  },
+  {
+    "tag": "v0.11.17",
+    "kind": "orphan-tag",
+    "reason": "Publication run 52301127813 was cancelled before platform builds and publication after a native runtime identity regression was identified (fixed by #646). Retain the immutable signed tag 0888379aee33f8f078a63d0d080257d85ba8e074 at 1d087ee06fff070e2408fd0d8ee484e9244dd232 and unpublished draft 500915725; qualify v0.11.18 directly from Stable v0.11.16."
   }
 ]
