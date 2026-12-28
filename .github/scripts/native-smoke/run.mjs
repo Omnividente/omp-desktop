@@ -20,10 +20,18 @@ if (local) {
   await mkdir('native-evidence')
   await mkdir('native-diagnostics')
 } else {
+  const proofPush = env.GITHUB_EVENT_NAME === 'push' &&
+    env.GITHUB_REF === 'refs/heads/dot/proof-visual-01117-full' &&
+    env.MAINTENANCE_SHA === '1e5a7cb672d1675c1dbb25202b7f4197efd66e4b' &&
+    env.SOURCE_BRANCH === 'main' && env.SOURCE_SHA === '38b82ccfebf24b6f0abd2a0a3359ba20cd956ab7' &&
+    env.SCENARIO === 'all' && env.GITHUB_RUN_ATTEMPT === '1'
+  const push = proofPush ? JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8')) : null
+  const visualProof = proofPush && push?.created === false && push.deleted === false && push.forced === false &&
+    push.before === env.MAINTENANCE_SHA && push.after === env.GITHUB_SHA && push.ref === env.GITHUB_REF
+  const normal = env.GITHUB_REF === 'refs/heads/main' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
+    (env.GITHUB_EVENT_NAME === 'schedule' && env.SOURCE_BRANCH === 'main' && env.SOURCE_SHA === env.GITHUB_SHA && env.SCENARIO === 'all'))
   requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
-    env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
-      (env.GITHUB_EVENT_NAME === 'schedule' && env.SOURCE_BRANCH === 'main' && env.SOURCE_SHA === env.GITHUB_SHA && env.SCENARIO === 'all')) &&
-    env.GITHUB_REF === 'refs/heads/main' && /^[a-f0-9]{40}$/.test(env.SOURCE_SHA) &&
+    env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (normal || visualProof) && /^[a-f0-9]{40}$/.test(env.SOURCE_SHA) &&
     (windows ? env.RUNNER_OS === 'Windows' : env.RUNNER_OS === 'Linux' && /^:\d+$/.test(env.DISPLAY)), 'hosted-only')
 }
 

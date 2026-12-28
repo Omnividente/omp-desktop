@@ -1,0 +1,179 @@
+name: One-shot v0.11.17 full native visual acceptance
+run-name: Proof both OS · product 38b82ccfebf24b6f0abd2a0a3359ba20cd956ab7
+
+on:
+  push:
+    branches: [dot/proof-visual-01117-full]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-01117-full-proof
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: >-
+      github.repository == 'Omnividente/omp-desktop' &&
+      github.ref == 'refs/heads/dot/proof-visual-01117-full' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.before == '1e5a7cb672d1675c1dbb25202b7f4197efd66e4b' &&
+      github.event.after == github.sha
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      MAINTENANCE_SHA: 1e5a7cb672d1675c1dbb25202b7f4197efd66e4b
+      SOURCE_BRANCH: main
+      SOURCE_SHA: 38b82ccfebf24b6f0abd2a0a3359ba20cd956ab7
+      SCENARIO: all
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: witness
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact maintenance witness and stage exact release product
+        id: admit
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" == github-hosted/X64 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_EVENT_NAME/$GITHUB_REF/$SOURCE_BRANCH/$SCENARIO/$GITHUB_RUN_ATTEMPT" == "push/refs/heads/dot/proof-visual-01117-full/main/all/1" ]]
+          [[ "$MAINTENANCE_SHA" == 1e5a7cb672d1675c1dbb25202b7f4197efd66e4b && "$SOURCE_SHA" == 38b82ccfebf24b6f0abd2a0a3359ba20cd956ab7 ]]
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $MAINTENANCE_SHA" ]]
+          [[ "$(git rev-list --parents -n 1 "$MAINTENANCE_SHA")" == "$MAINTENANCE_SHA $SOURCE_SHA" ]]
+          [[ "$(git rev-parse "$MAINTENANCE_SHA^{tree}")" == ed58545ed7174a537fec7b238aa21ae142f203d2 ]]
+          expected=$(printf '%s\t%s\n' \
+            M .github/scripts/native-smoke/run.mjs \
+            A .github/workflows/temporary-visual-01117-full-proof.yml | LC_ALL=C sort)
+          [[ "$(git diff --name-status --no-renames "$MAINTENANCE_SHA" "$GITHUB_SHA" | LC_ALL=C sort)" == "$expected" ]]
+          git worktree add --detach product "$SOURCE_SHA"
+          [[ "$(git -C product rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          [[ "$(git -C product rev-parse 'HEAD^{tree}')" == 357968b278b27184abe3c13c46a094ad0418275f ]]
+          mkdir "$RUNNER_TEMP/native-diagnostics" "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool xclip imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build locked Desktop with embedded frontend, without bundles
+        timeout-minutes: 32
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Exercise actual Desktop
+        id: exercise
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/run.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/run.mjs
+            '
+          fi
+      - name: Finalize native evidence even after interruption
+        id: finalize
+        if: always()
+        timeout-minutes: 1
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.witness.outcome }}
+          ADMISSION: ${{ steps.admit.outcome }}
+          EXERCISE: ${{ steps.exercise.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHECKOUT/$ADMISSION" != success/success ]]; then
+            # Admission failed: do not execute any branch witness script.
+            mkdir -p "$RUNNER_TEMP/native-evidence" "$RUNNER_TEMP/native-diagnostics"
+            printf '{"schema":1,"status":"failed","failure":"before-smoke","source":"%s","witness":"%s","platform":"%s","requested":"%s"}\n' \
+              "$SOURCE_SHA" "$GITHUB_SHA" "$RUNNER_OS" "$SCENARIO" > "$RUNNER_TEMP/native-evidence/result.json"
+            printf '[{"step":"before-smoke"}]\n' > "$RUNNER_TEMP/native-diagnostics/steps.json"
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs'
+          import { finalize } from './.github/scripts/native-smoke/report.mjs'
+          const env = process.env
+          const result = finalize(env, env.JOB_STATUS === 'cancelled' ? 'cancelled' : env.EXERCISE)
+          appendFileSync(env.GITHUB_OUTPUT, 'ready=true\n')
+          const rows = Object.entries(result.scenarios).map(([name, item]) => `${name} | ${item.status}`)
+          appendFileSync(env.GITHUB_STEP_SUMMARY, `## ${result.platform}: ${result.status}\n\nScenario | Result\n---|---\n${rows.join('\n')}\n`)
+          if (result.status !== 'passed') process.exitCode = 1
+          JS
+      - name: Retain structured result and app-only screenshots
+        if: ${{ always() && steps.finalize.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-evidence/interface-1040.png
+            ${{ runner.temp }}/native-evidence/interface-1400.png
+            ${{ runner.temp }}/native-evidence/ru-light-1040.png
+            ${{ runner.temp }}/native-evidence/zh-dark-1400.png
+            ${{ runner.temp }}/native-evidence/sessions-filtered.png
+            ${{ runner.temp }}/native-evidence/sessions-opened.png
+            ${{ runner.temp }}/native-evidence/markdown.png
+            ${{ runner.temp }}/native-evidence/settings-restarted.png
+            ${{ runner.temp }}/native-evidence/navigation-focus.png
+            ${{ runner.temp }}/native-evidence/terminal-unicode-exit.png
+          retention-days: 14
+          if-no-files-found: error
+      - name: Retain bounded diagnostics, never the profile or driver output
+        if: ${{ always() && steps.finalize.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-diagnostics-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-diagnostics/steps.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Compare native screenshots
+        id: visual
+        if: success() && env.SCENARIO == 'all'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd .github/scripts/native-smoke/visual
+          npm ci --ignore-scripts --no-audit --no-fund
+          node compare.mjs
+      - name: Retain native comparison and reviewable crops
+        if: always() && steps.visual.outputs.files != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ steps.visual.outputs.files }}
+          retention-days: 14
+          if-no-files-found: error
