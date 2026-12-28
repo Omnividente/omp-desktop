@@ -156,6 +156,74 @@ it("allows 1–16 exact choices above the save-all limit without closing any tab
   }
 })
 
+it("shares current exact catalogue matches between the saved row and chooser without writing or stale titles", () => {
+  const { sessions } = fixtures(3)
+  const target = saved(sessions[0])
+  expect(saveWorkTabs([target])).toBe("saved")
+  const h = setup()
+  const raw = localStorage.getItem(key)
+  const writes = vi.spyOn(Storage.prototype, "setItem")
+  const row = () => h.host.querySelector<HTMLButtonElement>(".saved-work-tabs-resume")!
+  try {
+    const first = { ...sessions[0], title: "First exact history" }
+    const later = { ...sessions[0], title: "Later exact history" }
+    const mismatch = { ...sessions[0], createdAt: "different", title: "Wrong history" }
+    let visited = 0
+    const observed = new Proxy([mismatch, first, sessions[1], sessions[2], later], {
+      get(rows, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) visited += 1
+        return Reflect.get(rows, key, receiver)
+      },
+    })
+    h.render(h.tabs, observed)
+    expect(visited).toBe(4)
+    expect(row().textContent).toContain(first.title)
+    expect(row().textContent).not.toContain(mismatch.title)
+    expect(row().textContent).not.toContain(later.title)
+    visited = 0
+    h.open()
+    // Opening the chooser does not scan the catalogue again for its own rows.
+    expect(visited).toBe(4)
+    expect(h.modal().textContent).toContain(first.title)
+    expect(h.modal().textContent).not.toContain(later.title)
+    const input = h.check(0)
+    input.focus()
+    act(() => input.click())
+    expect(visited).toBe(4)
+    expect(document.activeElement).toBe(h.check(0))
+    h.render(h.tabs, [mismatch, later, sessions[1], sessions[2], first])
+    expect(row().textContent).toContain(later.title)
+    expect(h.modal().textContent).toContain(later.title)
+    expect(h.modal().textContent).not.toContain(first.title)
+    expect(h.check(0).checked).toBe(true)
+    expect(document.activeElement).toBe(h.check(0))
+    // Hide the exact history while retaining a same-ID and same-path collision.
+    h.render(h.tabs, [mismatch, sessions[1], sessions[2]])
+    expect(row().disabled).toBe(true)
+    expect(row().textContent).not.toContain(target.cwd)
+    expect(row().textContent).not.toContain(first.title)
+    expect(row().textContent).not.toContain(later.title)
+    expect(h.modal().textContent).not.toContain(mismatch.title)
+    expect(h.inputs()).toHaveLength(2)
+    expect(h.inputs().every((checkbox) => !checkbox.checked)).toBe(true)
+    h.render(h.tabs, [later, sessions[1], sessions[2]])
+    expect(h.inputs()).toHaveLength(3)
+    expect(h.inputs().every((checkbox) => !checkbox.checked)).toBe(true)
+    act(() => h.cancel().click())
+    expect(document.activeElement).toBe(h.choose())
+    expect(row().disabled).toBe(false)
+    expect(captureSavedWorkTabStamps).not.toHaveBeenCalled()
+    expect(h.onResume).not.toHaveBeenCalled()
+    expect(writes).not.toHaveBeenCalled()
+    act(() => row().click())
+    expect(h.onResume).toHaveBeenCalledExactlyOnceWith(target)
+    expect(writes).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe(raw)
+  } finally {
+    h.cleanup()
+  }
+})
+
 it("captures only selected exact identities, replaces the previous list once after complete stamps, and leaves other tabs alone", async () => {
   const h = setup()
   try {

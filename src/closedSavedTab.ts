@@ -34,6 +34,46 @@ export function resolveClosedSavedTab(
   )
 }
 
+/** Resolve only the requested identities, in catalogue order, without indexing unrelated history. */
+export function resolveClosedSavedTabs(
+  targets: readonly SavedSessionIdentity[],
+  sessions: readonly SessionSummary[],
+): ReadonlyMap<SavedSessionIdentity, SessionSummary> {
+  const resolved = new Map<SavedSessionIdentity, SessionSummary>()
+  if (targets.length === 0 || sessions.length === 0) return resolved
+  if (targets.length === 1) {
+    const target = targets[0]
+    const session = resolveClosedSavedTab(target, sessions)
+    if (session) resolved.set(target, session)
+    return resolved
+  }
+
+  const pending = new Map<string, Set<SavedSessionIdentity>>()
+  for (const target of targets) {
+    let pathTargets = pending.get(target.filePath)
+    if (!pathTargets) pending.set(target.filePath, (pathTargets = new Set()))
+    pathTargets.add(target)
+  }
+  for (const session of sessions) {
+    const pathTargets = pending.get(session.filePath)
+    if (!pathTargets) continue
+    for (const target of pathTargets) {
+      if (
+        session.id !== target.id ||
+        session.cwd !== target.cwd ||
+        session.createdAt !== target.createdAt
+      )
+        continue
+      resolved.set(target, session)
+      // Like the single lookup, each exact target keeps its first catalogue match.
+      pathTargets.delete(target)
+    }
+    if (pathTargets.size === 0) pending.delete(session.filePath)
+    if (pending.size === 0) break
+  }
+  return resolved
+}
+
 export const RECENTLY_CLOSED_LIMIT = 8
 
 export interface RecentlyClosedTab {

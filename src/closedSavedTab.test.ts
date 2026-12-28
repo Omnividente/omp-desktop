@@ -3,6 +3,7 @@ import {
   closedSavedTab,
   recordClosedTab,
   resolveClosedSavedTab,
+  resolveClosedSavedTabs,
   savedSessionIdentity,
 } from "./closedSavedTab"
 import type { SessionSummary, TerminalTab } from "./types"
@@ -70,6 +71,91 @@ describe("last closed saved tab identity", () => {
     expect(resolveClosedSavedTab(target, [{ ...saved, createdAt: "changed" }])).toBeNull()
     expect(resolveClosedSavedTab(target, [{ ...saved, id: "different" }])).toBeNull()
     expect(resolveClosedSavedTab(target, [{ ...saved, cwd: copied.cwd }])).toBeNull()
+  })
+})
+
+describe("batch resolution of exact saved work identities", () => {
+  it("matches the existing first-match resolver for copies, same-path collisions and repeated requests", () => {
+    const target = savedSessionIdentity(saved)!
+    const copy = savedSessionIdentity(copied)!
+    const wrongCase = { ...target, filePath: target.filePath.toUpperCase() }
+    const changedId = { ...target, id: "another" }
+    const changedCwd = { ...target, cwd: target.cwd + "/" }
+    const changedTime = { ...target, createdAt: "different creation" }
+    const composed = { ...target, filePath: "/sessions/\u00e9.jsonl" }
+    const decomposed = { ...composed, filePath: "/sessions/e\u0301.jsonl" }
+    const first = { ...saved, title: "First exact" }
+    const next = { ...saved, title: "Later exact" }
+    const other = { ...saved, ...decomposed }
+    const catalog = [
+      { ...saved, ...changedTime },
+      copied,
+      { ...saved, ...changedCwd },
+      first,
+      { ...saved, ...changedId },
+      next,
+      other,
+    ]
+    const targets = [
+      target,
+      { ...target },
+      target,
+      copy,
+      changedId,
+      changedCwd,
+      changedTime,
+      wrongCase,
+      composed,
+      decomposed,
+    ]
+    for (const sessions of [catalog, [...catalog].reverse(), [], [next], [copied]]) {
+      const resolved = resolveClosedSavedTabs(targets, sessions)
+      for (const identity of targets) {
+        expect(resolved.get(identity) ?? null).toBe(resolveClosedSavedTab(identity, sessions))
+      }
+    }
+    const resolved = resolveClosedSavedTabs(targets, catalog)
+    expect(resolved.get(target)).toBe(first)
+    expect(resolved.get(copy)).toBe(copied)
+    expect(resolved.has(wrongCase)).toBe(false)
+    expect(resolved.has(composed)).toBe(false)
+    expect(resolved.get(decomposed)).toBe(other)
+  })
+
+  it("only visits the catalogue once for requested rows, stopping at the last match", () => {
+    const filler = Array.from({ length: 60 }, (_, i) => ({
+      ...saved,
+      filePath: "/sessions/filler/" + i,
+    }))
+    const catalog = [...filler.slice(0, 40), saved, copied, ...filler.slice(40)]
+    const target = savedSessionIdentity(saved)!
+    const copy = savedSessionIdentity(copied)!
+    const requests = [target, copy, { ...target }, { ...copy }]
+    let visited = 0
+    const observed = new Proxy(catalog, {
+      get(rows, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) visited += 1
+        return Reflect.get(rows, key, receiver)
+      },
+    })
+    expect(resolveClosedSavedTabs([], observed).size).toBe(0)
+    expect(visited).toBe(0)
+    expect(resolveClosedSavedTabs([target], observed).get(target)).toBe(saved)
+    expect(visited).toBe(41)
+
+    visited = 0
+    const baseline = requests.map((identity) => resolveClosedSavedTab(identity, observed))
+    expect(visited).toBe(166)
+    visited = 0
+    const resolved = resolveClosedSavedTabs(requests, observed)
+    expect(requests.map((identity) => resolved.get(identity))).toEqual(baseline)
+    expect(visited).toBe(42)
+
+    visited = 0
+    const missing = { ...target, id: "unavailable" }
+    const next = resolveClosedSavedTabs([...requests, missing], observed)
+    expect(next.has(missing)).toBe(false)
+    expect(visited).toBe(catalog.length)
   })
 })
 

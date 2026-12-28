@@ -1,6 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { captureSavedWorkTabStamps } from "./api"
-import { resolveClosedSavedTab } from "./closedSavedTab"
 import { Icon } from "./Icon"
 import { t, type Lang } from "./i18n"
 import { workSetNameIssue, WORK_SET_NAME_LIMIT, type WorkSetWriteStatus } from "./namedWorkSets"
@@ -10,7 +9,13 @@ import {
   saveWorkTabs,
   SAVED_WORK_TABS_LIMIT,
 } from "./savedWorkTabs"
-import type { SavedWorkTab, SessionSummary, TerminalTab, WorkTabStampRequest } from "./types"
+import type {
+  SavedSessionIdentity,
+  SavedWorkTab,
+  SessionSummary,
+  TerminalTab,
+  WorkTabStampRequest,
+} from "./types"
 import { useModalFocus } from "./useModalFocus"
 
 interface Choice {
@@ -22,11 +27,11 @@ interface Choice {
 function choicesFor(
   candidates: readonly WorkTabStampRequest[],
   tabs: readonly TerminalTab[],
-  sessions: readonly SessionSummary[],
+  resolvedSessions: ReadonlyMap<SavedSessionIdentity, SessionSummary>,
 ): Choice[] {
   return candidates.flatMap((request) => {
     const tab = tabs.find((item) => item.id === request.terminalId)
-    const session = resolveClosedSavedTab(request, sessions)
+    const session = resolvedSessions.get(request)
     if (!tab || !session) return []
     return [
       {
@@ -105,7 +110,7 @@ export function SavedWorkTabsChooser({
   lang,
   candidates,
   tabs,
-  sessions,
+  resolvedSessions,
   disabled,
   revision,
   namedSet,
@@ -115,7 +120,7 @@ export function SavedWorkTabsChooser({
   lang: Lang
   candidates: readonly WorkTabStampRequest[]
   tabs: readonly TerminalTab[]
-  sessions: readonly SessionSummary[]
+  resolvedSessions: ReadonlyMap<SavedSessionIdentity, SessionSummary>
   disabled: boolean
   revision: string | null
   namedSet?: NamedWorkSetCapture
@@ -127,8 +132,8 @@ export function SavedWorkTabsChooser({
   const nameId = useId()
   const modalKeys = useModalFocus(panelRef, onClose, { restoreFocus: false })
   const choices = useMemo(
-    () => choicesFor(candidates, tabs, sessions),
-    [candidates, tabs, sessions],
+    () => choicesFor(candidates, tabs, resolvedSessions),
+    [candidates, tabs, resolvedSessions],
   )
   const [picked, setPicked] = useState<string[]>([])
   const [name, setName] = useState(namedSet?.name ?? "")
