@@ -4,7 +4,7 @@ import { readEvidence } from './evidence.mjs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { crc32, inflateSync } from 'node:zlib'
-import { regions, validFrame, validScene } from './visual/regions.mjs'
+import { regions, measuredScenes, validFrame, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
 const plans = { all, Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
@@ -52,7 +52,7 @@ export function save(path, data) {
 const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-invalid result-missing diagnostics-invalid
   scenario-contract native-operation fixture launch saved-on-disk cleanup cleanup-failure failure complete
   nonempty-profile known-folders synthetic-surface action-ready owned-frame png viewport-overflow filtered-session
-  opened-history markdown-structure dom-code copy-confirmed clipboard-read clipboard-code initial-option option-changed
+  opened-history markdown-structure markdown-visibility dom-code copy-confirmed clipboard-read clipboard-code initial-option option-changed
   save-acknowledged option-persisted process-reused option-after-restart settings-closed resume-target terminal-focus
   pty-receipt input-focused pty-routing successful-exit buffer-focus unicode-roundtrip duplicate-pty picker-shortcut
   picker-open picker-closed tab-focus history-closed driver-request webview-probe-input webview-listener-address
@@ -126,9 +126,9 @@ const images = Object.keys(regions).map(name => name + '.png')
 function completeEvidence(result) {
   const expected = plans[result.requested]
   return result.binarySha256 && result.engine &&
-    (result.requested === 'all' ? isDeepStrictEqual(result.screenshots, images) &&
-      Object.keys(regions).every(name => validScene(result.visual?.[name], name)) :
+    (result.requested === 'all' ? isDeepStrictEqual(result.screenshots, images) :
       isDeepStrictEqual(result.screenshots, expected.flatMap(name => captures[name]))) &&
+    measuredScenes(result.requested).every(name => validScene(result.visual?.[name], name)) &&
     expected.every(name => name === 'Interface' ? result.scenarios.Interface.sizes?.length === 2 :
       isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...observations[name] }))
 }
@@ -211,7 +211,7 @@ export function finalize(env, outcome) {
       throw new Error('unsafe-image', { cause: error })
     }
     const name = image.slice(0, -4)
-    const scene = env.SCENARIO === 'all' && raw?.visual?.[name]
+    const scene = measuredScenes(env.SCENARIO).includes(name) && raw?.visual?.[name]
     const clean = bytes && cleanCapture(bytes, validScene(scene, name) && scene)
     if (!clean) {
       // Upload paths are explicit. Never leave damaged data under a published name.
@@ -226,9 +226,9 @@ export function finalize(env, outcome) {
   const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
   if (bound) {
     result.scenarios = cleanScenarios(raw.scenarios)
-    if (env.SCENARIO === 'all' && raw.visual) {
+    if (measuredScenes(env.SCENARIO).length && raw.visual) {
       result.visual = {}
-      for (const name of Object.keys(regions)) {
+      for (const name of measuredScenes(env.SCENARIO)) {
         if (validScene(raw.visual[name], name)) result.visual[name] = raw.visual[name]
       }
     }

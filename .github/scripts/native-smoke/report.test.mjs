@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { beginScenario, completeScenarios, finalize, identity, save } from './report.mjs'
-import { regions } from './visual/regions.mjs'
+import { regions, geometry, measuredScenes, prepareMarkdown } from './visual/regions.mjs'
 import { crc32, deflateSync } from 'node:zlib'
+import { runInNewContext } from 'node:vm'
 
 function chunk(name, bytes) {
   const data = Buffer.alloc(12 + bytes.length)
@@ -49,8 +50,8 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   const result = { ...identity(env), status: 'passed', scenarios: {}, screenshots: [],
     binarySha256: 'c'.repeat(64), terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
     ...platform === 'Linux' ? { engine: 'WebKitGTK', version: '2.50.4-0ubuntu0.24.04.1' } : { engine: 'WebView2', version: '142.0.3100.4' } }
-  if (requested === 'all') result.visual = Object.fromEntries(Object.entries(regions).map(([name, selectors]) =>
-    [name, { width: 400, height: 40, boxes: selectors.map((_, i) => [120 * i, 0, 100, 30]) }]))
+  if (measuredScenes(requested).length) result.visual = Object.fromEntries(measuredScenes(requested).map(name =>
+    [name, { width: 400, height: 40, boxes: regions[name].map((_, i) => [120 * i, 0, 100, 30]) }]))
   const steps = [{ step: 'fixture' }, { step: 'launch' }]
   for (const name of plans[requested]) {
     beginScenario(result, name)
@@ -267,4 +268,85 @@ test('an aliased screenshot blocks publication rather than uploading unrelated d
   const { log, evidence, finish } = fixture(t)
   linkSync(log, join(evidence, 'interface-1040.png'))
   assert.throws(() => finish(), /unsafe-image/)
+})
+
+test('targeted Markdown evidence requires the same measured and bounded screenshot', t => {
+  const { result, path, finish } = fixture(t)
+  delete result.visual.markdown
+  save(path, result)
+  assert.equal(finish().final.status, 'failed')
+})
+
+// The old center-point probe accepts a table whose second row is clipped.
+// Use a synthetic scrollport to test the DOM predicate independently of native screenshots.
+test('Markdown refuses clipped rows and exposes them using only reader scrolling', () => {
+  let offset = 0, obstructed = false
+  const rect = (left, top, width, height) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height })
+  function element(left, top, width, height) {
+    const node = {
+      getBoundingClientRect: () => rect(left, top - offset, width, height),
+      contains: target => target === node,
+      clientWidth: width, scrollWidth: width, clientHeight: height, scrollHeight: height, clientLeft: 0, clientTop: 0,
+    }
+    return node
+  }
+  const pre = element(10, 70, 180, 70)
+  const table = element(10, 150, 100, 60)
+  const cells = [element(10, 150, 50, 30), element(60, 150, 50, 30),
+    element(10, 180, 50, 30), element(60, 180, 50, 30)]
+  table.contains = item => item === table || cells.includes(item)
+  table.querySelectorAll = css => css === 'tr' ? [{}, {}] : cells
+  const reader = {
+    getBoundingClientRect: () => rect(0, 0, 240, 190),
+    clientWidth: 240, clientHeight: 190, clientLeft: 0, clientTop: 0,
+    get scrollTop() { return offset }, set scrollTop(value) { offset = value },
+    querySelectorAll: css => css.endsWith('pre') ? [pre] : [table],
+  }
+  const codeBlock = element(10, 70, 180, 70)
+  const tableWrapper = element(10, 150, 100, 60)
+  codeBlock.overflowX = codeBlock.overflowY = 'hidden'
+  tableWrapper.overflowX = tableWrapper.overflowY = 'auto'
+  pre.parentElement = codeBlock
+  table.parentElement = tableWrapper
+  codeBlock.parentElement = tableWrapper.parentElement = reader
+  for (const cell of cells) cell.parentElement = table
+  const context = {
+    innerWidth: 240, innerHeight: 240, devicePixelRatio: 1,
+    getComputedStyle: node => ({ visibility: 'visible', opacity: '1',
+      overflowX: node.overflowX ?? 'visible', overflowY: node.overflowY ?? 'visible' }),
+    document: {
+      fonts: { status: 'loaded' },
+      querySelectorAll: css => css.endsWith('pre') ? [pre] : css.endsWith('table') ? [table] : [reader],
+      elementFromPoint: (x, y) => {
+        if (y >= 190 || y < 0) return {}
+        for (const el of [...cells, table, pre]) {
+          const r = el.getBoundingClientRect()
+          if (x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+            return obstructed && el === cells[3] ? {} : el
+        }
+        return {}
+      },
+    },
+  }
+  const check = () => runInNewContext(geometry('markdown'), context)
+  const prepare = () => runInNewContext(prepareMarkdown(), context)
+  assert.equal(check(), false)
+  assert.equal(offset, 0, 'capture probe is read-only')
+  assert.equal(prepare(), false, 'remeasure after the scroll')
+  assert.equal(offset, 20, 'scroll only enough to fully display the table')
+  assert.equal(prepare(), true)
+  assert.deepEqual(JSON.parse(JSON.stringify(check())), {
+    width: 240, height: 240, boxes: [[10, 50, 180, 70], [10, 130, 100, 60]],
+  })
+  tableWrapper.clientWidth = 90
+  assert.equal(check(), false, 'nested table scrolling may clip edges while every center stays visible')
+  tableWrapper.clientWidth = 100
+  assert.ok(check())
+  codeBlock.clientHeight = 60
+  assert.equal(check(), false, 'a nested code wrapper may clip the bottom while the center stays visible')
+  codeBlock.clientHeight = 70
+  assert.ok(check())
+  obstructed = true
+  assert.equal(check(), false, 'an occluded body cell is still a failure')
+  assert.equal(offset, 20)
 })

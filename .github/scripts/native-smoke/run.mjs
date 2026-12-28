@@ -6,7 +6,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'n
 import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
-import { geometry } from './visual/regions.mjs'
+import { geometry, measuredScenes, prepareMarkdown } from './visual/regions.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
@@ -20,10 +20,17 @@ if (local) {
   await mkdir('native-evidence')
   await mkdir('native-diagnostics')
 } else {
+  const proofPush = env.GITHUB_EVENT_NAME === 'push' &&
+    env.GITHUB_REF === 'refs/heads/dot/proof-visual-01117-windows' &&
+    env.SOURCE_BRANCH === 'main' && env.SOURCE_SHA === '38b82ccfebf24b6f0abd2a0a3359ba20cd956ab7' &&
+    env.SCENARIO === 'Markdown' && windows && env.RUNNER_OS === 'Windows' && env.GITHUB_RUN_ATTEMPT === '1'
+  const push = proofPush ? JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8')) : null
+  const visualProof = proofPush && push?.created === false && push.deleted === false && push.forced === false &&
+    push.before === env.SOURCE_SHA && push.after === env.GITHUB_SHA && push.ref === env.GITHUB_REF
+  const normal = env.GITHUB_REF === 'refs/heads/main' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
+    (env.GITHUB_EVENT_NAME === 'schedule' && env.SOURCE_BRANCH === 'main' && env.SOURCE_SHA === env.GITHUB_SHA && env.SCENARIO === 'all'))
   requireThat(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
-    env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
-      (env.GITHUB_EVENT_NAME === 'schedule' && env.SOURCE_BRANCH === 'main' && env.SOURCE_SHA === env.GITHUB_SHA && env.SCENARIO === 'all')) &&
-    env.GITHUB_REF === 'refs/heads/main' && /^[a-f0-9]{40}$/.test(env.SOURCE_SHA) &&
+    env.GITHUB_REPOSITORY === 'Omnividente/omp-desktop' && (normal || visualProof) && /^[a-f0-9]{40}$/.test(env.SOURCE_SHA) &&
     (windows ? env.RUNNER_OS === 'Windows' : env.RUNNER_OS === 'Linux' && /^:\d+$/.test(env.DISPLAY)), 'hosted-only')
 }
 
@@ -142,7 +149,7 @@ async function capture(name, reference) {
   const origin = windows ? 'http://tauri.localhost/' : 'tauri://localhost/'
   await wait('owned-frame', `location.href.startsWith('${origin}') && (document.title === 'OMP Desktop' || document.title.endsWith(' — OMP Desktop')) && ${visible('.app-shell')}`)
   let bytes
-  if (env.SCENARIO === 'all') {
+  if (measuredScenes(env.SCENARIO).includes(name)) {
     result.visual ??= {}
     const expression = geometry(name)
     // WebKit can reflow after resize, between a successful DOM probe and the X11 capture.
@@ -233,6 +240,7 @@ async function markdown() {
   await click(copy)
   await wait('copy-confirmed', `${query(copy + ' [role=status]')}.textContent === 'Copied'`)
   requireThat(clipboardMatches(), 'clipboard-code')
+  await wait('markdown-visibility', prepareMarkdown())
   await capture('markdown')
   return { heading: true, fencedCode: true, table: true, clipboard: true }
 }
@@ -349,6 +357,8 @@ try {
   await seed()
   record('launch')
   await open()
+  // Match the final English viewport of layout() for a targeted Markdown capture.
+  if (env.SCENARIO === 'Markdown') await host.resize(1400, 880)
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
     await run('Sessions', sessions)
