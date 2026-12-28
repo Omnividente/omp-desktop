@@ -13,6 +13,19 @@ export function requireThat(condition, code) {
   if (!condition) throw new Error(code)
 }
 
+// Proof-only text selection in the owned deletion path (never a button).
+async function checkedDeletionDrag(evaluate, start, end) {
+  const points = [start,end].map(p => ({x:Math.round(p.x),y:Math.round(p.y)}))
+  requireThat(points.every(p => Number.isInteger(p.x) && Number.isInteger(p.y) &&
+    p.x>=0 && p.y>=0 && p.x<=3000 && p.y<=2500),'drag-point')
+  requireThat(await evaluate(`(() => {
+    const target=document.querySelector('.session-deletion-dialog .session-deletion-path')
+    return !!target && document.hasFocus() && ${JSON.stringify(points)}.every(p =>
+      p.x<innerWidth&&p.y<innerHeight&&target.contains(document.elementFromPoint(p.x,p.y)))
+  })()`),'drag-owner')
+  return points
+}
+
 export async function until(code, probe, ms = 15000) {
   const end = Date.now() + ms
   do {
@@ -170,13 +183,22 @@ async function attachWindows(app, port, base, stop) {
     },
     text: text => send('Input.insertText', { text }),
     async key(chord) {
-      const key = chord === 'Control+Shift+F6' ? 'F6' : chord
-      const vk = { Enter: 13, Escape: 27, F6: 117 }[key]
+      const key = chord === 'Control+Shift+F6' ? 'F6' : chord === 'Shift+Tab' ? 'Tab' : chord
+      const vk = { Enter: 13, Escape: 27, F6: 117, Tab: 9, ArrowDown: 40, Home: 36, End: 35, PageDown: 34 }[key]
       requireThat(vk, 'unsupported-key')
       for (const type of ['keyDown', 'keyUp']) {
         await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: vk,
-          nativeVirtualKeyCode: vk, modifiers: key === 'F6' ? 10 : 0,
+          nativeVirtualKeyCode: vk, modifiers: key === 'F6' ? 10 : chord === 'Shift+Tab' ? 8 : 0,
           text: type === 'keyDown' && key === 'Enter' ? '\r' : '' })
+      }
+    },
+    async deletionDrag(start,end) {
+      const [a,b]=await checkedDeletionDrag(evaluate,start,end)
+      await send('Input.dispatchMouseEvent',{type:'mousePressed',...a,button:'left',buttons:1,clickCount:1})
+      try {
+        await send('Input.dispatchMouseEvent',{type:'mouseMoved',...b,button:'none',buttons:1})
+      } finally {
+        await send('Input.dispatchMouseEvent',{type:'mouseReleased',...b,button:'left',buttons:0,clickCount:1})
       }
     },
     resize(width, height) {
@@ -236,10 +258,20 @@ async function attachLinux(driver, port, base, exe, stop) {
       else await post(await element('document.activeElement') + '/value', { text })
     },
     key(key) {
-      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
+      const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6',
+        Tab:'Tab', 'Shift+Tab':'shift+Tab', ArrowDown:'Down', Home:'Home', End:'End', PageDown:'Next' }[key]
       requireThat(chord, 'unsupported-key')
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       x('key', chord)
+    },
+    async deletionDrag(start,end) {
+      const [a,b]=await checkedDeletionDrag(evaluate,start,end)
+      requireThat(x('getwindowfocus') === window && Number(x('getwindowpid',window)) === pid, 'gtk-foreground')
+      x('mousemove','--window',window,a.x,a.y)
+      x('mousedown','1')
+      try { x('mousemove','--window',window,b.x,b.y) }
+      finally { x('mouseup','1') }
+      requireThat(x('getwindowfocus') === window, 'gtk-foreground')
     },
     resize: (width, height) => post('/window/rect', { x: 30, y: 30, width, height }),
     async screenshot() {
