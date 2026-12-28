@@ -9,7 +9,7 @@ import {
   verifiedNextStepTarget,
   SESSION_NEXT_STEPS_KEY,
   SESSION_NEXT_STEPS_LIMIT,
-} from "./sessionNextSteps"
+} from "./sessionNextStepStore"
 import { canUseProjectShortcut } from "./projectSessionShortcutStore"
 import type { SessionSummary, SessionTranscript, WorkspaceSummary } from "./types"
 

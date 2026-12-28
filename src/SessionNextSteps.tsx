@@ -14,7 +14,7 @@ import {
   type NextStepIdentity,
   type NextStepWrite,
   type NextStepsState,
-} from "./sessionNextSteps"
+} from "./sessionNextStepStore"
 import type { SessionSummary, WorkspaceSummary } from "./types"
 import "./SessionNextSteps.css"
 

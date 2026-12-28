@@ -218,7 +218,11 @@ import {
   SessionNextStepsPanel,
   useSessionNextSteps,
 } from "./SessionNextSteps"
-import { nextStepIdentityKey, resolveNextStep, verifiedNextStepTarget } from "./sessionNextSteps"
+import {
+  nextStepIdentityKey,
+  resolveNextStep,
+  verifiedNextStepTarget,
+} from "./sessionNextStepStore"
 import packageMetadata from "../package.json"
 import "./App.css"
 

@@ -14,7 +14,7 @@ import { installClientUpdate } from "./clientUpdater"
 import { t } from "./i18n"
 import { clearSavedWorkTabs, readSavedWorkTabs, saveWorkTabs } from "./savedWorkTabs"
 import { mutateNamedWorkSets, NAMED_WORK_SETS_KEY } from "./namedWorkSets"
-import { readNextSteps, SESSION_NEXT_STEPS_KEY, mutateNextSteps } from "./sessionNextSteps"
+import { readNextSteps, SESSION_NEXT_STEPS_KEY, mutateNextSteps } from "./sessionNextStepStore"
 import type { useProjectFolderDrop } from "./useProjectFolderDrop"
 import type {
   BootstrapPayload,
