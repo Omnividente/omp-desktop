@@ -1,0 +1,127 @@
+# One-shot exact dependency-only product proof; never build the witness overlay as product.
+name: Native Marked 18.4.4 render and terminal copy
+on:
+  push:
+    branches: [dot/proof-marked-18-4-4-once]
+    paths: ['.github/workflows/native-marked-18-4-4-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-marked-18-4-4-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-marked-18-4-4-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '70eb04020f18ab37bcb0636961b5ac26096f0ba6' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      SOURCE_SHA: '70eb04020f18ab37bcb0636961b5ac26096f0ba6'
+      BASE_SHA: '9b0d7a5eaa10c72f190b5486b89b5d3f4f2993f8'
+      PR_SHA: 'b6c9461683f6ff9834a16d4fcd5e5d021de3960a'
+      BASE_TREE: '004c8a34a7f35d1ef035364d55397c47d751b101'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact reviewed parent and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = 053213149429093150daeb19563013f86ac3574c
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$BASE_SHA $PR_SHA"
+          test "$(git rev-parse "$PR_SHA^{tree}")" = 053213149429093150daeb19563013f86ac3574c
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          test "$(git diff --no-renames --name-status "$BASE_SHA" "$SOURCE_SHA")" = "$(printf '%s\n' $'M\tpackage-lock.json' $'M\tpackage.json')"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/long-copy-host.mjs' $'A\t.github/scripts/native-smoke/long-copy-known-folder-probe.cs' $'A\t.github/scripts/native-smoke/long-copy-native.mjs' $'A\t.github/scripts/native-smoke/long-copy-receipt.mjs' $'A\t.github/scripts/native-smoke/long-copy-receiver.rs' $'A\t.github/workflows/native-marked-18-4-4-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          5e71c5d8d1786210ebac94bd180b4d316e99db34d6cc6f14dca96df67f966b9d  .github/scripts/native-smoke/long-copy-host.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/long-copy-known-folder-probe.cs
+          7776e666f9d1537ead204bf601743ebd11a47617615c9c06c20ed5b7332e2b0c  .github/scripts/native-smoke/long-copy-native.mjs
+          3d517c6558f256871295b105cf984db4960e06b31d47a6dc9e06df88bd8c75ec  .github/scripts/native-smoke/long-copy-receiver.rs
+          05819deee37b70ba94f9f38b8f03fc3a57b07962d49be49e629756c687967f5b  .github/scripts/native-smoke/long-copy-receipt.mjs
+          EXPECTED_SHA256
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = 053213149429093150daeb19563013f86ac3574c
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool xclip imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          case "$RUNNER_OS" in
+            Windows) receiver="$RUNNER_TEMP/receiver.exe" ;;
+            Linux) receiver="$RUNNER_TEMP/receiver" ;;
+            *) exit 1 ;;
+          esac
+          rustc +stable --edition 2021 -D warnings .github/scripts/native-smoke/long-copy-receiver.rs -o "$receiver"
+          cd product
+          npm ci --no-audit --no-fund
+          node -e 'const p=require("./node_modules/marked/package.json"),l=require("./package-lock.json");if(p.version!=="18.4.4"||l.packages["node_modules/marked"].version!==p.version)process.exit(1)'
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD^{tree})" = 053213149429093150daeb19563013f86ac3574c
+      - name: Exercise actual Desktop and isolated real PTY receiver
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/long-copy-native.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/long-copy-native.mjs
+            '
+          fi
+      - name: Validate exact native results and artifact set
+        shell: bash
+        timeout-minutes: 1
+        run: node .github/scripts/native-smoke/long-copy-receipt.mjs
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-marked-18-4-4-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/marked-native.json
+            ${{ runner.temp }}/native-evidence/open-good.png
+            ${{ runner.temp }}/native-evidence/markdown-render.png
+            ${{ runner.temp }}/native-evidence/duplicate-refused.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
