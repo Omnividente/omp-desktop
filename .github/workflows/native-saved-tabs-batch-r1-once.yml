@@ -1,0 +1,146 @@
+# Proof-only branch. Do not activate until independent witness review and exact product gates.
+name: One-shot native saved tabs batch proof R1
+on:
+  push:
+    branches: [dot/proof-saved-tabs-batch-r1-once]
+    paths: ['.github/workflows/native-saved-tabs-batch-r1-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-saved-tabs-batch-r1-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-saved-tabs-batch-r1-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'ff5a67d6020ded25e6c49de127ac503c659fd9e2' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: 'ff5a67d6020ded25e6c49de127ac503c659fd9e2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact reviewed parent and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = 004c8a34a7f35d1ef035364d55397c47d751b101
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/saved-tabs-batch-driver.mjs' $'A\t.github/scripts/native-smoke/saved-tabs-batch-fixture.tsx' $'A\t.github/scripts/native-smoke/saved-tabs-batch-prepare.mjs' $'A\t.github/workflows/native-saved-tabs-batch-r1-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          66b4fce27eea6e73039679d7d856ad521d99775b1f3a508666deeb102025b679  .github/scripts/native-smoke/saved-tabs-batch-driver.mjs
+          8514d3fb12e5103f8bc87f612b6cbd8811208e3cc5d1088efb85c4df968e27e7  .github/scripts/native-smoke/saved-tabs-batch-fixture.tsx
+          5ecd618f86dd90cd2680c9a2ea689ab2415a6342f54840ea6cfb97b7efbd60f2  .github/scripts/native-smoke/saved-tabs-batch-prepare.mjs
+          EXPECTED_SHA256
+          git fetch --no-tags --depth=2 origin refs/pull/638/head
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = 004c8a34a7f35d1ef035364d55397c47d751b101
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact components in restricted proof-only native shell
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          node .github/scripts/native-smoke/saved-tabs-batch-prepare.mjs
+          node --check saved-tabs-proof-host.generated.mjs
+          rustup toolchain install stable --profile minimal
+          cd product
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          ./node_modules/.bin/vite build --config proof-vite.config.ts
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          cd ..
+          node .github/scripts/native-smoke/saved-tabs-batch-prepare.mjs --verify
+      - name: Exercise actual native WebView component and paired resolver measurement
+        shell: bash
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/saved-tabs-batch-driver.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/saved-tabs-batch-driver.mjs
+            '
+          fi
+      - name: Validate structured result and capture hashes
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict"
+          import { createHash } from "node:crypto"
+          import { readFileSync } from "node:fs"
+          import { join } from "node:path"
+          const dir = join(process.env.RUNNER_TEMP, "native-evidence")
+          const r = JSON.parse(readFileSync(join(dir, "saved-tabs-native.json")))
+          assert.equal(r.status, "passed")
+          assert.equal(r.source, process.env.SOURCE_SHA)
+          assert.equal(r.tree, "004c8a34a7f35d1ef035364d55397c47d751b101")
+          assert.equal(r.witness, process.env.GITHUB_SHA)
+          assert.equal(r.run, process.env.GITHUB_RUN_ID)
+          assert.equal(r.attempt, "1")
+          assert.equal(r.platform, process.env.RUNNER_OS)
+          assert.equal(r.engine, r.platform === "Windows" ? "WebView2" : "WebKitGTK")
+          assert.equal(r.ownedTransportStopped, true)
+          assert.equal(r.states.length, 18)
+          assert.equal(r.measurements.length, 12)
+          assert.ok(r.measurements.every(m => m.oldHash === m.newHash && m.oldVisits >= m.newVisits))
+          assert.equal(r.finalLedger.writes, 0)
+          assert.equal(r.finalLedger.captures, 0)
+          assert.equal(r.finalLedger.sameStorage, true)
+          assert.equal(r.finalLedger.resumed.length, 1)
+          assert.deepEqual(r.screenshots.map(s => s.name), ["reordered-choice.png", "hidden-choice.png", "named-selection.png"])
+          for (const image of r.screenshots) {
+            const bytes = readFileSync(join(dir, image.name))
+            assert.equal(bytes.length, image.bytes)
+            assert.equal(createHash("sha256").update(bytes).digest("hex"), image.sha256)
+          }
+          JS
+      - name: Retain structured isolated result only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: saved-tabs-batch-native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/saved-tabs-native.json
+            ${{ runner.temp }}/native-evidence/reordered-choice.png
+            ${{ runner.temp }}/native-evidence/hidden-choice.png
+            ${{ runner.temp }}/native-evidence/named-selection.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
