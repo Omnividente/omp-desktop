@@ -41,6 +41,7 @@ describe("extension request status", () => {
     "lockContract",
     "pluginContract",
     "contractPending",
+    "mcpInstallDeferred",
     "npmPluginRoot",
   ])("preserves the exact allowed native status %s", async (status) => {
     vi.mocked(invoke).mockRejectedValueOnce(status)

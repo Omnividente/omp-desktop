@@ -307,11 +307,17 @@ function Editor({
   )
 }
 
-export function ExtensionsPanel({ language, project }: Props) {
-  return <Manager key={project} language={language} project={project} />
+type ManagerProps = Props & { onRuntimeVersion?: (version: string) => void }
+
+export function ExtensionsPanel(props: ManagerProps) {
+  return <Manager key={props.project} {...props} />
 }
 
-function Manager({ language, project }: Props) {
+function Manager({ language, project, onRuntimeVersion }: ManagerProps) {
+  const runtimeVersionHandler = useRef(onRuntimeVersion)
+  useEffect(() => {
+    runtimeVersionHandler.current = onRuntimeVersion
+  }, [onRuntimeVersion])
   const t = (key: string) => extensionLabel(language, key)
   const errorText = (error: unknown) => t(error instanceof Error ? error.message : "failed")
   const sourceLabel = (id: string) => {
@@ -375,6 +381,7 @@ function Manager({ language, project }: Props) {
         pendingCapabilities.current.delete(authority)
     }
     setData(list)
+    if (list.runtimeVersion) runtimeVersionHandler.current?.(list.runtimeVersion)
     // An early completion newer than this list's settled snapshot already
     // invalidated its install admission; never publish that stale allow.
     const newer =
@@ -613,7 +620,12 @@ function Manager({ language, project }: Props) {
         if (active === document.body) {
           if (focus?.isConnected && !focus.matches(":disabled"))
             focus.focus({ preventScroll: interacted })
-          else (inlineFeedback.current ?? feedback.current)?.focus({ preventScroll: interacted })
+          else {
+            const form = focus?.closest(".ext-editor")
+            const draft = form?.querySelector("textarea") ?? form?.querySelector("input")
+            const target = draft?.isConnected ? draft : (inlineFeedback.current ?? feedback.current)
+            target?.focus({ preventScroll: interacted })
+          }
         }
         const block = inlineFeedback.current
         if (
@@ -657,7 +669,15 @@ function Manager({ language, project }: Props) {
   function openEditor(initial: ExtensionRequest) {
     clear()
     setEditor(initial)
-    requestAnimationFrame(() => feedback.current?.focus())
+    const opener = document.activeElement
+    const runId = feedbackRun.current
+    requestAnimationFrame(() => {
+      if (
+        runId === feedbackRun.current &&
+        (document.activeElement === opener || document.activeElement === document.body)
+      )
+        feedback.current?.focus()
+    })
   }
   function inspect(item: ExtensionItem, configure = false) {
     void run(async () => {
@@ -760,6 +780,7 @@ function Manager({ language, project }: Props) {
       }
       let count = 0
       let attempted = 0
+      let keepDraft = false
       const failures: string[] = []
       const warnings: NonNullable<ExtensionResult["warnings"]> = []
       for (const request of requests) {
@@ -791,6 +812,17 @@ function Manager({ language, project }: Props) {
           // Reconcile before making additional changes in this batch.
           if (mutating && result.warnings?.some((w) => w.status === "metadata-failed")) break
         } catch (error) {
+          if (
+            editor &&
+            requests.length === 1 &&
+            op === "install" &&
+            request.kind === "mcp" &&
+            error instanceof Error &&
+            error.message === "mcpInstallDeferred"
+          ) {
+            keepDraft = true
+            break
+          }
           // A bare error code does not establish whether the native write
           // occurred. It may also describe a failed post-command readback.
           const uncertain = mutating
@@ -804,9 +836,11 @@ function Manager({ language, project }: Props) {
       if (mutating && attempted) {
         // Even a rejected command may have changed native state. Never leave a
         // stale editor or old revisions available for a blind retry.
-        if (op === "install") go("installed")
-        setEditor(undefined)
-        setExpanded(undefined)
+        if (!keepDraft) {
+          if (op === "install") go("installed")
+          setEditor(undefined)
+          setExpanded(undefined)
+        }
         const listRun = reserveList()
         setInstallAuthority(null)
         try {
@@ -817,7 +851,6 @@ function Manager({ language, project }: Props) {
           if (!alive.current) return
           setInventoryStale(true)
           setData(undefined)
-          setEditor(undefined)
         } finally {
           finishList(listRun)
         }
@@ -834,7 +867,11 @@ function Manager({ language, project }: Props) {
             ),
       )
       if (row) setActionWarnings(warnings)
-      setStatus(`${t(mutating ? "confirmed" : "done")}: ${count}/${requests.length}`)
+      setStatus(
+        keepDraft
+          ? t("draftKept")
+          : `${t(mutating ? "confirmed" : "done")}: ${count}/${requests.length}`,
+      )
       setErrors(failures)
     }, row)
   }
@@ -880,7 +917,10 @@ function Manager({ language, project }: Props) {
           ? t("noChecks")
           : t("empty")
 
-  const statusMessage = () => <div role="status">{status || (busy ? t(busy) : "")}</div>
+  const checking = !editor && !history && visible.some((item) => item.issue === "contractPending")
+  const statusMessage = () => (
+    <div role="status">{status || (busy ? t(busy) : checking ? t("contractChecking") : "")}</div>
+  )
   const errorMessages = () =>
     !!errors.length && (
       <div role="alert">
@@ -1192,7 +1232,7 @@ function Manager({ language, project }: Props) {
                           {item.modified && item.issue !== "modified" && (
                             <p className="ext-error">{t("modified")}</p>
                           )}
-                          {item.issue && (
+                          {item.issue && item.issue !== "contractPending" && (
                             <p
                               className={
                                 [

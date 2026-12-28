@@ -123,6 +123,8 @@ pub struct Response {
     capability_authority: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     capability_generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -508,31 +510,37 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
         std::env::var_os(PROJECT_TRUST_ENV).as_deref(),
         |p| crate::registered_instruction_root(&snapshot, p, &crate::path_key(p)),
         |env, project, raw| {
-            settings::resolve_extension_runtime(app, &snapshot, env, |candidate| {
-                let pin_ctx = Context {
-                    agent: PathBuf::new(),
-                    agent_raw: PathBuf::new(),
-                    #[cfg(test)]
-                    runtime_version: String::new(),
-                    #[cfg(not(test))]
-                    runtime_pinned: false,
-                    #[cfg(not(test))]
-                    project_dotenv_blocked: false,
-                    #[cfg(not(test))]
-                    profile_dotenv_blocked: false,
-                    project: project.map(Path::to_path_buf),
-                    project_raw: raw.map(Path::to_path_buf),
-                    data: base.clone(),
-                    executable: candidate.into(),
-                    env: env.clone(),
-                };
-                let path = runtime_contract::resolve_program(&pin_ctx, candidate)?;
-                #[cfg(windows)]
-                let path = crate::sessions::normalize_windows_verbatim_path(path);
-                path.to_str()
-                    .map(str::to_owned)
-                    .ok_or("lockContract".into())
-            })
+            settings::resolve_extension_runtime(
+                app,
+                &snapshot,
+                env,
+                req.op == "list",
+                |candidate| {
+                    let pin_ctx = Context {
+                        agent: PathBuf::new(),
+                        agent_raw: PathBuf::new(),
+                        #[cfg(test)]
+                        runtime_version: String::new(),
+                        #[cfg(not(test))]
+                        runtime_pinned: false,
+                        #[cfg(not(test))]
+                        project_dotenv_blocked: false,
+                        #[cfg(not(test))]
+                        profile_dotenv_blocked: false,
+                        project: project.map(Path::to_path_buf),
+                        project_raw: raw.map(Path::to_path_buf),
+                        data: base.clone(),
+                        executable: candidate.into(),
+                        env: env.clone(),
+                    };
+                    let path = runtime_contract::resolve_program(&pin_ctx, candidate)?;
+                    #[cfg(windows)]
+                    let path = crate::sessions::normalize_windows_verbatim_path(path);
+                    path.to_str()
+                        .map(str::to_owned)
+                        .ok_or("lockContract".into())
+                },
+            )
             .map_err(|_| "unavailable".into())
         },
         (
@@ -584,6 +592,9 @@ fn execute_request(
         resolve_runtime(&env, project.as_deref(), project_raw.as_deref())?;
     let agent = agent_raw.canonicalize().map_err(|_| "missing")?;
     let mut response = Response::default();
+    if req.op == "list" && !_runtime_version.is_empty() {
+        response.runtime_version = Some(_runtime_version.clone());
+    }
     let scopes: &[&str] = if grouped && req.project.is_some() {
         &["user", "project"]
     } else {
@@ -796,6 +807,7 @@ mod tests {
             )
         };
         let list = run(&request("list", "user", "")).unwrap();
+        assert_eq!(list.runtime_version.as_deref(), Some("omp/19.8.15"));
         let row = list.items.iter().find(|r| r.name == "demo").unwrap();
         assert_eq!(row.scope, "user");
         assert!(list.items.iter().all(|r| r.scope == "user"));

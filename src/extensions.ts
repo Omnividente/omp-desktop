@@ -68,6 +68,7 @@ export interface ExtensionResult {
   capabilities?: ExtensionCapability[]
   capabilityAuthority?: string
   capabilityGeneration?: number
+  runtimeVersion?: string
   warnings?: { kind: string; scope: string; status: string }[]
   items: ExtensionItem[]
   history: { time: number; op: string; name: string; scope: string; status: string }[]
@@ -88,6 +89,7 @@ const installBlockReasons = new Set([
 ])
 const nativeErrorCodes = new Set([
   ...installBlockReasons,
+  "mcpInstallDeferred",
   "busy",
   "conflict",
   "failed",
@@ -122,6 +124,8 @@ export function extensionInstallBlock(
   const capability = matches[0]
   if (capability.allowed === true && (capability.reason === undefined || capability.reason === ""))
     return null
+  if (capability.allowed === false && capability.reason === "contractPending")
+    return "contractChecking"
   return capability.allowed === false &&
     typeof capability.reason === "string" &&
     installBlockReasons.has(capability.reason)

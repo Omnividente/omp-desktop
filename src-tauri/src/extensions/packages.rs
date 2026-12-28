@@ -843,7 +843,7 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
             if item.is_some() {
                 return Err("conflict".into());
             }
-            mcp::check_installable(ctx, &r.scope, &r.name)?;
+            mcp::check_installable(ctx, &r.scope, &r.name).map_err(mcp::install_preflight_error)?;
             (
                 Package::new(&r.source, &r.value, "").ok_or("invalid")?,
                 json!({}),
@@ -871,7 +871,12 @@ pub(super) fn act(ctx: &Context, r: &Request, item: Option<&Item>) -> Result<Ite
     };
     // Validate the request and perform read-only checks before acquiring any
     // sidecar or creating any staging data. The check branch already returned.
-    mcp::preflight_write(ctx, &r.scope)?;
+    let preflight = mcp::preflight_write(ctx, &r.scope);
+    if r.op == "install" {
+        preflight.map_err(mcp::install_preflight_error)?;
+    } else {
+        preflight?;
+    }
     pkg.version = pkg.resolve(&r.version)?;
     let store = ctx.data.join(STORE);
     checked_dir(&ctx.data, &store)?;

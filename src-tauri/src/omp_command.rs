@@ -255,6 +255,19 @@ pub fn run_omp_command(
     run_omp_command_in(executable, args, env_map, operation, None)
 }
 
+pub(crate) fn probe_extension_version(
+    pinned: &str,
+    neutral: &Path,
+) -> Result<OmpCommandOutput, OmpCommandError> {
+    run_omp_command_in(
+        pinned,
+        &["--version"],
+        &HashMap::new(),
+        OmpOperation::Probe,
+        Some(neutral),
+    )
+}
+
 fn run_omp_command_in(
     executable: &str,
     args: &[&str],
@@ -267,6 +280,14 @@ fn run_omp_command_in(
     apply_omp_environment(&mut command, env_map, operation);
     if let Some(neutral) = neutral {
         command.current_dir(neutral).stdin(Stdio::null());
+        if operation == OmpOperation::Probe {
+            command.env_clear();
+            for key in ["PATH", "SystemRoot", "TMP", "TEMP", "TMPDIR"] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+        }
     }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);

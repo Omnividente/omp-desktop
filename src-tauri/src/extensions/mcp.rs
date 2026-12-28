@@ -545,6 +545,16 @@ fn global_flags(ctx: &Context, path: &Path, name: &str, doc: &Value) -> Result<[
     }
 }
 
+// Only a refusal before the first write or package staging permits keeping
+// the install draft. Never infer this from an adapter's final error code.
+pub(super) fn install_preflight_error(error: String) -> String {
+    if error == "contractPending" {
+        "mcpInstallDeferred".into()
+    } else {
+        error
+    }
+}
+
 // Prevent a package install from executing or downloading anything if the
 // name is already claimed or subject to a global override.
 pub(super) fn check_installable(ctx: &Context, scope: &str, name: &str) -> Result<(), String> {
@@ -1406,7 +1416,12 @@ fn apply(
     let _lock = if matches!(r.op.as_str(), "probe" | "detail") {
         None
     } else {
-        Some(config_lock(ctx, &r.scope)?)
+        let lock = config_lock(ctx, &r.scope);
+        Some(if r.op == "install" && replacement.is_none() {
+            lock.map_err(install_preflight_error)?
+        } else {
+            lock?
+        })
     };
     let (path, mut doc) = locate(ctx, &r.scope, name)?;
     let flags = match global_flags(ctx, &path, name, &doc) {

@@ -278,15 +278,40 @@ struct OmpResolutionKey {
     home: Option<PathBuf>,
 }
 
+// A freshness hint, not a trust decision. Only the extension resolver may pin
+// a launcher; a file stamp never grants permission to run it.
+#[derive(PartialEq, Eq)]
+struct LauncherStamp {
+    identity: Option<String>,
+    modified: SystemTime,
+    length: u64,
+}
+
+fn launcher_stamp(executable: &str) -> Option<LauncherStamp> {
+    let path = Path::new(executable);
+    if !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    Some(LauncherStamp {
+        identity: crate::terminal::saved_work_file_stamp(&file, &metadata),
+        modified: metadata.modified().ok()?,
+        length: metadata.len(),
+    })
+}
+
 struct CachedOmpResolution {
     key: OmpResolutionKey,
     value: OmpResolution,
+    stamp: Option<LauncherStamp>,
     expires_at: Instant,
 }
 
 #[derive(Default)]
 struct OmpResolutionCache {
     entry: Option<CachedOmpResolution>,
+    revision: u64,
 }
 
 impl OmpResolutionCache {
@@ -297,10 +322,18 @@ impl OmpResolutionCache {
             .map(|entry| entry.value.clone())
     }
 
-    fn store(&mut self, key: OmpResolutionKey, value: OmpResolution, now: Instant) {
+    fn store(
+        &mut self,
+        key: OmpResolutionKey,
+        value: OmpResolution,
+        stamp: Option<LauncherStamp>,
+        now: Instant,
+    ) {
+        self.revision += 1;
         self.entry = Some(CachedOmpResolution {
             key,
             value,
+            stamp,
             expires_at: now + OMP_RESOLUTION_TTL,
         });
     }
@@ -1010,13 +1043,7 @@ pub fn resolve_omp(app: &AppHandle, settings: &AppSettings) -> OmpResolution {
 #[derive(Clone, Copy)]
 enum ResolutionCachePolicy {
     UseCached,
-    RetryUnavailable,
-}
-
-impl ResolutionCachePolicy {
-    fn accepts(self, resolution: &OmpResolution) -> bool {
-        matches!(self, Self::UseCached) || resolution.version.is_some()
-    }
+    Refresh,
 }
 
 fn resolve_omp_with_policy(
@@ -1045,26 +1072,79 @@ fn resolve_omp_cached<F>(
 where
     F: FnOnce() -> OmpResolution,
 {
-    let now = Instant::now();
-    if let Some(resolution) = cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&key, now)
-        .filter(|cached| policy.accepts(cached))
-    {
-        return resolution;
-    }
+    let revision = {
+        let cache = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(policy, ResolutionCachePolicy::UseCached) {
+            if let Some(resolution) = cache.get(&key, Instant::now()) {
+                return resolution;
+            }
+        }
+        cache.revision
+    };
 
     let resolution = resolve();
+    let stamp = resolution
+        .version
+        .as_ref()
+        .and_then(|_| launcher_stamp(&resolution.executable));
     let now = Instant::now();
     let mut cache = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(cached) = cache.get(&key, now).filter(|cached| policy.accepts(cached)) {
-        return cached;
+    if cache.revision != revision {
+        if let Some(cached) = cache.get(&key, now) {
+            if cached.version.is_some() || resolution.version.is_none() {
+                return cached;
+            }
+        }
     }
-    cache.store(key, resolution.clone(), now);
+    cache.store(key, resolution.clone(), stamp, now);
     resolution
+}
+
+// Never send launcher diagnostics through the extension inventory response.
+fn is_runtime_version(line: &str) -> bool {
+    let version = line.strip_prefix("omp/").unwrap_or(line);
+    semver::Version::parse(version.strip_prefix('v').unwrap_or(version)).is_ok()
+}
+
+fn pinned_runtime_version(
+    cache: &Mutex<OmpResolutionCache>,
+    runtime: &OmpResolution,
+    pinned: &str,
+    probe: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let version = runtime.version.as_ref()?;
+    let stamp = launcher_stamp(pinned)?;
+    let revision = {
+        let cache = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = cache.entry.as_ref().filter(|e| e.value == *runtime)?;
+        if entry.stamp.as_ref() == Some(&stamp) {
+            return is_runtime_version(version).then(|| version.clone());
+        }
+        cache.revision
+    };
+    // Do not hold the shared cache lock across IPC or file I/O. A concurrent
+    // recheck or a second replacement invalidates this observation.
+    let fresh = probe().filter(|value| is_runtime_version(value))?;
+    if launcher_stamp(pinned).as_ref() != Some(&stamp) {
+        return None;
+    }
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.revision != revision {
+        return None;
+    }
+    let entry = cache.entry.as_mut()?;
+    entry.value.version = Some(fresh.clone());
+    entry.stamp = Some(stamp);
+    cache.revision += 1;
+    Some(fresh)
 }
 
 fn resolve_configured_omp<F>(settings: &AppSettings, probe: F) -> Option<OmpResolution>
@@ -1154,6 +1234,7 @@ pub(crate) fn resolve_extension_runtime(
     app: &AppHandle,
     settings: &AppSettings,
     env: &std::collections::HashMap<String, String>,
+    list: bool,
     pin: impl Fn(&str) -> Result<String, String>,
 ) -> Result<(String, String, PathBuf, bool), String> {
     let runtime = resolve_omp(app, settings);
@@ -1173,7 +1254,17 @@ pub(crate) fn resolve_extension_runtime(
     match pin(&runtime.executable) {
         Ok(pinned) => {
             if let Ok(agent) = resolve(&pinned) {
-                return Ok((pinned, runtime.version.unwrap_or_default(), agent, true));
+                let version = if list {
+                    pinned_runtime_version(&OMP_RESOLUTION_CACHE, &runtime, &pinned, || {
+                        let output =
+                            crate::omp_command::probe_extension_version(&pinned, neutral.path())
+                                .ok()?;
+                        parse_probe_output(output).ok()
+                    })
+                } else {
+                    None
+                };
+                return Ok((pinned, version.unwrap_or_default(), agent, true));
             }
         }
         Err(_) if known => {
@@ -1182,12 +1273,7 @@ pub(crate) fn resolve_extension_runtime(
             // it (e.g. unavailable selected project). Never grant a new proof
             // or write authority from this unpinned resolution.
             if let Ok(agent) = resolve(&runtime.executable) {
-                return Ok((
-                    runtime.executable,
-                    runtime.version.unwrap_or_default(),
-                    agent,
-                    false,
-                ));
+                return Ok((runtime.executable, String::new(), agent, false));
             }
         }
         Err(_) => (),
@@ -1269,7 +1355,7 @@ pub fn runtime_info(app: &AppHandle, settings: &AppSettings) -> Result<RuntimeIn
 }
 
 pub fn recheck_omp_runtime(app: &AppHandle, settings: &AppSettings) -> Result<RuntimeInfo, String> {
-    runtime_info_with_policy(app, settings, ResolutionCachePolicy::RetryUnavailable)
+    runtime_info_with_policy(app, settings, ResolutionCachePolicy::Refresh)
 }
 
 fn runtime_info_with_policy(
@@ -1388,6 +1474,12 @@ fn probe_omp(executable: &str) -> Result<String, OmpProbeFailureReason> {
         | OmpCommandError::Wait { .. }
         | OmpCommandError::Reader { .. } => OmpProbeFailureReason::IoFailed,
     })?;
+    parse_probe_output(output)
+}
+
+fn parse_probe_output(
+    output: crate::omp_command::OmpCommandOutput,
+) -> Result<String, OmpProbeFailureReason> {
     if !output.status.success() {
         return Err(OmpProbeFailureReason::UnsuccessfulExit);
     }
@@ -1995,7 +2087,7 @@ mod tests {
         };
         let value = resolution("omp-a");
         let mut cache = OmpResolutionCache::default();
-        cache.store(key.clone(), value.clone(), now);
+        cache.store(key.clone(), value.clone(), None, now);
 
         assert_eq!(cache.get(&key, now), Some(value));
         assert!(cache.get(&key, now + super::OMP_RESOLUTION_TTL).is_none());
@@ -2013,14 +2105,14 @@ mod tests {
             ..OmpResolutionKey::default()
         };
         let mut cache = OmpResolutionCache::default();
-        cache.store(first, resolution("omp-a"), now);
+        cache.store(first, resolution("omp-a"), None, now);
 
         assert!(cache.get(&second, now).is_none());
     }
 
     #[test]
     fn manual_runtime_recheck_replaces_a_cached_miss() {
-        use super::ResolutionCachePolicy::{RetryUnavailable, UseCached};
+        use super::ResolutionCachePolicy::{Refresh, UseCached};
         let cache = std::sync::Mutex::new(OmpResolutionCache::default());
         let key = OmpResolutionKey::default();
         let mut missing = resolution("omp");
@@ -2034,28 +2126,66 @@ mod tests {
             missing
         );
         assert_eq!(
-            resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || resolution("omp")),
+            resolve_omp_cached(&cache, key.clone(), Refresh, || resolution("omp")),
             resolution("omp")
         );
-        for policy in [UseCached, RetryUnavailable] {
-            assert_eq!(
-                resolve_omp_cached(&cache, key.clone(), policy, || panic!("positive hit")),
-                resolution("omp")
-            );
-        }
+        let mut updated = resolution("omp");
+        updated.version = Some("19.8.15".into());
+        assert_eq!(
+            resolve_omp_cached(&cache, key.clone(), Refresh, || updated.clone()),
+            updated
+        );
+        assert_eq!(
+            resolve_omp_cached(&cache, key, UseCached, || panic!("positive hit")),
+            updated
+        );
+    }
+
+    #[test]
+    fn extension_list_refreshes_only_a_replaced_pinned_launcher() {
+        use super::{pinned_runtime_version, ResolutionCachePolicy::UseCached};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("omp");
+        let pinned = path.to_str().unwrap();
+        fs::write(&path, "original").unwrap();
+        let cache = std::sync::Mutex::new(OmpResolutionCache::default());
+        let key = OmpResolutionKey::default();
+        let old = resolve_omp_cached(&cache, key.clone(), UseCached, || OmpResolution {
+            version: Some("19.8.14".into()),
+            ..resolution(pinned)
+        });
+        let no_probe = || panic!("unchanged launcher");
+        assert_eq!(
+            pinned_runtime_version(&cache, &old, pinned, no_probe),
+            old.version
+        );
+        fs::rename(&path, dir.path().join("previous")).unwrap();
+        fs::write(&path, "replacement").unwrap();
+        assert_eq!(pinned_runtime_version(&cache, &old, pinned, || None), None);
+        assert_eq!(
+            pinned_runtime_version(&cache, &old, pinned, || Some("warning: 19.8.15".into())),
+            None
+        );
+        let fresh = pinned_runtime_version(&cache, &old, pinned, || Some("19.8.15".into()));
+        assert_eq!(fresh.as_deref(), Some("19.8.15"));
+        let current = resolve_omp_cached(&cache, key, UseCached, || panic!("lost cache"));
+        assert_eq!(current.version, fresh);
+        assert_eq!(
+            pinned_runtime_version(&cache, &current, pinned, no_probe),
+            fresh
+        );
     }
 
     #[test]
     fn failed_manual_runtime_recheck_cannot_overwrite_a_concurrent_success() {
-        use super::ResolutionCachePolicy::{RetryUnavailable, UseCached};
+        use super::ResolutionCachePolicy::{Refresh, UseCached};
         let cache = std::sync::Mutex::new(OmpResolutionCache::default());
         let key = OmpResolutionKey::default();
         let mut missing = resolution("omp");
         missing.version = None;
         resolve_omp_cached(&cache, key.clone(), UseCached, || missing.clone());
-        let result = resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || {
-            let found =
-                resolve_omp_cached(&cache, key.clone(), RetryUnavailable, || resolution("omp"));
+        let result = resolve_omp_cached(&cache, key.clone(), Refresh, || {
+            let found = resolve_omp_cached(&cache, key.clone(), Refresh, || resolution("omp"));
             assert_eq!(found, resolution("omp"));
             missing
         });

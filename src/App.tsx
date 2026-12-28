@@ -1219,29 +1219,56 @@ function App() {
     [acceptRuntimeIdentity, acceptStartupWorkspaceWarning, showNotice],
   )
 
-  const recheckRuntime = useCallback(async () => {
-    if (refreshing || runtimeRecheckInFlight.current) return
-    const revision = payloadRevisionRef.current
-    const refreshRequest = refreshRequestRef.current
-    const current = () =>
-      mountedRef.current &&
-      revision === payloadRevisionRef.current &&
-      refreshRequest === refreshRequestRef.current
-    runtimeRecheckInFlight.current = true
-    setRecheckingRuntime(true)
-    try {
-      const runtime = await recheckOmpRuntime()
-      if (!current()) return
+  const acceptCheckedRuntime = useCallback(
+    (runtime: BootstrapPayload["runtime"]) => {
       acceptedRuntimeRecheckRef.current = runtime
       acceptRuntimeIdentity(runtime)
       setPayload((previous) => (previous ? { ...previous, runtime } : previous))
-    } catch (error) {
-      if (current()) showError(errorMessage(error, langRef.current))
-    } finally {
-      runtimeRecheckInFlight.current = false
-      if (mountedRef.current) setRecheckingRuntime(false)
-    }
-  }, [acceptRuntimeIdentity, refreshing, showError])
+    },
+    [acceptRuntimeIdentity],
+  )
+
+  const acceptExtensionVersion = useCallback(
+    (version: string) => {
+      const runtime = payload?.runtime
+      if (
+        !runtime?.ompAvailable ||
+        !version ||
+        runtime.ompVersion === version ||
+        runtimeRecheckInFlight.current ||
+        refreshing
+      )
+        return
+      acceptCheckedRuntime({ ...runtime, ompVersion: version })
+    },
+    [acceptCheckedRuntime, payload?.runtime, refreshing],
+  )
+
+  const recheckRuntime = useCallback(
+    async (beforePublish?: (next: BootstrapPayload["runtime"]) => void) => {
+      if (refreshing || runtimeRecheckInFlight.current) return
+      const revision = payloadRevisionRef.current
+      const refreshRequest = refreshRequestRef.current
+      const current = () =>
+        mountedRef.current &&
+        revision === payloadRevisionRef.current &&
+        refreshRequest === refreshRequestRef.current
+      runtimeRecheckInFlight.current = true
+      setRecheckingRuntime(true)
+      try {
+        const runtime = await recheckOmpRuntime()
+        if (!current()) return
+        beforePublish?.(runtime)
+        acceptCheckedRuntime(runtime)
+      } catch (error) {
+        if (current()) showError(errorMessage(error, langRef.current))
+      } finally {
+        runtimeRecheckInFlight.current = false
+        if (mountedRef.current) setRecheckingRuntime(false)
+      }
+    },
+    [acceptCheckedRuntime, refreshing, showError],
+  )
 
   const handleSettingsSaved = useCallback(
     (result: SettingsSavePayload, generation?: number) => {
@@ -6032,7 +6059,8 @@ function App() {
               : null
           }
           onClose={() => setSettingsOpenedAt(null)}
-          onConfigLoaded={(snapshot) => acceptOmpConfig(snapshot, payload.runtime)}
+          onConfigLoaded={acceptOmpConfig}
+          onRuntimeVersion={acceptExtensionVersion}
           onError={showError}
           onNotice={showNotice}
           onSaveStarted={() => {

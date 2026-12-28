@@ -620,6 +620,78 @@ describe("ExtensionsPanel", () => {
     expect(confirm).not.toHaveBeenCalled()
   })
 
+  it("keeps a deferred MCP draft across a runtime replacement and requires fresh confirmation", async () => {
+    const version = vi.fn()
+    const list = (generation: number, allowed: boolean) => ({
+      ...capabilityList(authorityB, generation, allowed, allowed ? undefined : "contractPending"),
+      runtimeVersion: "omp/19.8.15",
+    })
+    request.mockResolvedValueOnce({
+      ...capabilityList(authorityA, 2, true),
+      runtimeVersion: "omp/19.8.14",
+    })
+    await act(async () =>
+      root.render(<ExtensionsPanel language="en" project={project} onRuntimeVersion={version} />),
+    )
+    expect(version).toHaveBeenLastCalledWith("omp/19.8.14")
+    const editor = await openManualMcp()
+    const field = editor.querySelector("textarea")!
+    const draft = field.value
+    vi.mocked(confirm).mockResolvedValue(true)
+    request
+      .mockRejectedValueOnce(new Error("mcpInstallDeferred"))
+      .mockResolvedValueOnce(list(0, false))
+    await click("Install", editor)
+    expect(version).toHaveBeenLastCalledWith("omp/19.8.15")
+    expect(host.querySelector(".ext-editor")).toBe(editor)
+    expect(host.textContent).toContain("Checking compatibility with OMP")
+    expect(host.textContent).not.toContain("Refresh the list")
+    expect(host.textContent).not.toContain("Confirmed: 0/1")
+    expect(installButton(editor).disabled).toBe(true)
+    await act(async () => field.focus())
+    request.mockResolvedValueOnce(list(3, true))
+    await capabilityNotice(authorityB, 3)
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "install", "list", "list"])
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(field)
+    expect(field.value).toBe(draft)
+    expect(installButton(editor).disabled).toBe(false)
+    request
+      .mockResolvedValueOnce({ items: [server], history: [], checkedAt: 0 })
+      .mockResolvedValueOnce(list(3, true))
+    await click("Install", editor)
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls.filter(([r]) => r.op === "install").map(([r]) => r)).toEqual([
+      expect.objectContaining({ name: "fixture", scope: "user", value: draft }),
+      expect.objectContaining({ name: "fixture", scope: "user", value: draft }),
+    ])
+    expect(host.querySelector(".ext-editor")).toBeNull()
+    expect(host.textContent).toContain("Confirmed: 1/1")
+  })
+
+  it("keeps the editor through a failed reload only for a proven preflight refusal", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 1, true))
+    await show([])
+    const editor = await openManualMcp()
+    vi.mocked(confirm).mockResolvedValue(true)
+    request
+      .mockRejectedValueOnce(new Error("mcpInstallDeferred"))
+      .mockRejectedValueOnce(new Error("network"))
+    await click("Install", editor)
+    expect(host.querySelector(".ext-editor")).toBe(editor)
+    expect(installButton(editor).disabled).toBe(true)
+    request.mockResolvedValueOnce(capabilityList(authorityB, 2, true))
+    await click("Refresh list")
+    expect(installButton(editor).disabled).toBe(false)
+    request
+      .mockRejectedValueOnce(new Error("contractPending"))
+      .mockResolvedValueOnce(capabilityList(authorityB, 3, true))
+    await click("Install", editor)
+    expect(host.querySelector(".ext-editor")).toBeNull()
+    expect(host.textContent).toContain("The change was not confirmed")
+    expect(confirm).toHaveBeenCalledTimes(2)
+  })
+
   it("rejects a stale enabled install click when the proof event invalidates its authority", async () => {
     request.mockResolvedValueOnce(capabilityList(authorityA, 0, true))
     await show([])

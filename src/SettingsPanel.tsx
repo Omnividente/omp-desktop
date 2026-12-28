@@ -278,13 +278,14 @@ interface SettingsPanelProps {
   runtime: RuntimeInfo
   initialOmpConfig: OmpConfigSnapshot | null
   onClose: () => void
-  onRecheckRuntime?: () => Promise<void>
+  onRecheckRuntime?: (beforePublish?: (next: RuntimeInfo) => void) => Promise<void>
+  onRuntimeVersion?: (version: string) => void
   recheckingRuntime?: boolean
   runtimeRefreshPending?: boolean
   onSaveStarted?: () => number
   onSaved: (payload: SettingsSavePayload, generation?: number) => void
   onReconciled?: (payload: BootstrapPayload, generation?: number) => void
-  onConfigLoaded?: (snapshot: OmpConfigSnapshot) => void
+  onConfigLoaded?: (snapshot: OmpConfigSnapshot, source: RuntimeInfo) => void
   onError: (message: string) => void
   onNotice?: (message: string) => void
 }
@@ -556,6 +557,7 @@ export function SettingsPanel({
   onClose,
   onSaveStarted,
   onRecheckRuntime,
+  onRuntimeVersion,
   recheckingRuntime = false,
   runtimeRefreshPending = false,
   onReconciled,
@@ -787,14 +789,29 @@ export function SettingsPanel({
       setRefreshCooldownUntil(requestedAt + CONFIG_REFRESH_COOLDOWN_MS)
     }
     try {
-      const snapshot = forceCatalog ? await refreshOmpConfig() : await loadOmpConfig(requestRuntime)
+      let request: Promise<OmpConfigSnapshot> | undefined
+      if (forceCatalog && onRecheckRuntime) {
+        // Start the forced read before App publishes the version. Otherwise
+        // the ordinary runtime effect can supersede this request with a cached read.
+        await onRecheckRuntime((checked) => {
+          if (!isCurrent() || !checked.ompAvailable) return
+          if (checked.ompExecutable !== requestRuntime.ompExecutable) return
+          requestRuntime = checked
+          configRuntimeRef.current = checked
+          request = refreshOmpConfig(checked)
+        })
+        if (!request) return
+      } else {
+        request = forceCatalog ? refreshOmpConfig(requestRuntime) : loadOmpConfig(requestRuntime)
+      }
+      const snapshot = await request
       if (isCurrent()) {
         if (ompConfig && !resetDrafts) acceptCatalog(snapshot)
         else acceptConfig(snapshot)
         if (forceCatalog && snapshot.modelCatalogRefreshed === true) {
           setCatalogConfirmedGeneration(generation)
         }
-        onConfigLoaded?.(snapshot)
+        onConfigLoaded?.(snapshot, requestRuntime)
       }
     } catch (error) {
       if (!isCurrent()) return
@@ -828,8 +845,10 @@ export function SettingsPanel({
       acceptConfig(initialOmpConfig)
       return
     }
-    acceptConfig(null)
-    void refreshConfig(false, runtime, true)
+    // A replacement at the same path changes the catalog, not the user's draft.
+    const resetDrafts = previous?.ompExecutable !== runtime.ompExecutable
+    if (resetDrafts) acceptConfig(null)
+    void refreshConfig(false, runtime, resetDrafts)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runtime.ompAvailable, runtime.ompExecutable, runtime.ompVersion, initialOmpConfig])
 
@@ -1446,8 +1465,7 @@ export function SettingsPanel({
       const nextRuntime = result.bootstrap.runtime
       const sameRuntime =
         runtime.ompAvailable === nextRuntime.ompAvailable &&
-        runtime.ompExecutable === nextRuntime.ompExecutable &&
-        runtime.ompVersion === nextRuntime.ompVersion
+        runtime.ompExecutable === nextRuntime.ompExecutable
       configRuntimeRef.current = nextRuntime
       if (!disposedRef.current) {
         for (const [field, revision] of submittedDraftRevisions) {
@@ -1489,6 +1507,8 @@ export function SettingsPanel({
       } else if (!sameRuntime || !ompConfig) {
         acceptConfig(null)
         void refreshConfig(false, nextRuntime, true)
+      } else if (runtime.ompVersion !== nextRuntime.ompVersion) {
+        void refreshConfig(false, nextRuntime)
       }
       if (providerEnvChanged) {
         setProviderEnv((current) => {
@@ -1549,7 +1569,7 @@ export function SettingsPanel({
     invalidateConfig()
     setLoadingConfig(false)
     setOmpConfig(next)
-    onConfigLoaded?.(next)
+    onConfigLoaded?.(next, runtime)
   }
 
   const renderRole = (role: OmpRoleInfo) => (
@@ -1808,8 +1828,9 @@ export function SettingsPanel({
             {activeSection === "extensions" && (
               <div id="settings-extensions" tabIndex={-1}>
                 <ExtensionsPanel
-                  key={extensionProject}
+                  key={JSON.stringify([extensionProject, runtime.ompExecutable])}
                   language={language}
+                  onRuntimeVersion={saving ? undefined : onRuntimeVersion}
                   project={extensionProject}
                 />
               </div>
@@ -1993,9 +2014,11 @@ export function SettingsPanel({
                   }
                   disabled={
                     saving ||
+                    recheckingRuntime ||
+                    runtimeRefreshPending ||
                     (runtime.ompAvailable
                       ? loadingConfig || refreshCooldownSeconds > 0
-                      : recheckingRuntime || runtimeRefreshPending || waitForExecutableSave)
+                      : waitForExecutableSave)
                   }
                   type="button"
                 >

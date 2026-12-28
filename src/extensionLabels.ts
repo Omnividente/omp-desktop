@@ -184,6 +184,21 @@ const labels = {
     "Plugin changes are unavailable: safe operation of OMP package management has not been established.",
     "暂时无法更改插件：尚未确认 OMP 软件包管理机制能够安全工作。",
   ],
+  contractChecking: [
+    "Проверяем совместимость с OMP…",
+    "Checking compatibility with OMP…",
+    "正在检查与 OMP 的兼容性…",
+  ],
+  mcpInstallDeferred: [
+    "Установка не началась: шла проверка совместимости с OMP.",
+    "Installation did not start while OMP compatibility was being checked.",
+    "正在检查与 OMP 的兼容性，安装尚未开始。",
+  ],
+  draftKept: [
+    "Сервер не установлен. Данные остались в форме. Когда кнопка «Установить» станет доступна, нажмите её ещё раз.",
+    "The server was not installed. Your draft is still here. Select Install again when it becomes available.",
+    "服务器未安装。已保留表单内容。安装按钮可用后，请再次点击安装。",
+  ],
   contractPending: [
     "Доступность этого действия для выбранного источника и области не подтверждена. Обновите список.",
     "This action has not been confirmed for the selected source and scope. Refresh the list.",

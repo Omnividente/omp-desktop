@@ -1888,23 +1888,29 @@ describe("SettingsPanel configuration generations", () => {
     },
   )
 
-  it("resets old-runtime pending drafts when Save returns a different runtime", async () => {
-    const pending = deferred<SettingsSavePayload>()
-    saveSettingsBundleMock.mockReturnValueOnce(pending.promise)
-    await renderPanel(runtime, settings, true, pendingConfig)
-    changeModelDraft()
-    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
-    act(() => save.click())
-    expectAdvisorDraft(false)
-    act(() => container.querySelector<HTMLInputElement>(".settings-options input")!.click())
-    const nextRuntime = { ...runtime, ompExecutable: "synthetic-new-runtime.exe" }
-    await act(async () => pending.resolve(saveResult(committedConfig, nextRuntime)))
-    await renderPanel(nextRuntime, settings, true, committedConfig)
-    expectAdvisorDraft(false)
-    expect(save.disabled).toBe(true)
-    expect(onSaved).toHaveBeenCalledOnce()
-    expect(loadOmpConfigMock).not.toHaveBeenCalled()
-  })
+  it.each(["path", "version"])(
+    "keeps pending drafts only for the same executable when Save changes its %s",
+    async (change) => {
+      const pending = deferred<SettingsSavePayload>()
+      saveSettingsBundleMock.mockReturnValueOnce(pending.promise)
+      await renderPanel(runtime, settings, true, pendingConfig)
+      changeModelDraft()
+      const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+      act(() => save.click())
+      expectAdvisorDraft(false)
+      act(() => container.querySelector<HTMLInputElement>(".settings-options input")!.click())
+      const nextRuntime =
+        change === "path"
+          ? { ...runtime, ompExecutable: "synthetic-new-runtime.exe" }
+          : { ...runtime, ompVersion: "19.8.15" }
+      await act(async () => pending.resolve(saveResult(committedConfig, nextRuntime)))
+      await renderPanel(nextRuntime, settings, true, committedConfig)
+      expectAdvisorDraft(change === "version")
+      expect(save.disabled).toBe(change === "path")
+      expect(onSaved).toHaveBeenCalledOnce()
+      expect(loadOmpConfigMock).not.toHaveBeenCalled()
+    },
+  )
 
   it("opens a cached role baseline as clean and editable in Strict Mode", async () => {
     const model = {
@@ -3414,7 +3420,7 @@ describe("SettingsPanel configuration generations", () => {
     await act(async () =>
       container.querySelector<HTMLButtonElement>(".runtime-card button")!.click(),
     )
-    expect(onConfigLoaded).toHaveBeenLastCalledWith(acceptedCatalog)
+    expect(onConfigLoaded).toHaveBeenLastCalledWith(acceptedCatalog, current)
     expect(readCatalogProfile()).toBe("Catalog B")
     expect(container.querySelector(".provider-credential-list")?.textContent).toContain("fixture-b")
 

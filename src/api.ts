@@ -713,16 +713,24 @@ export function loadOmpConfig(runtime: OmpConfigRuntime): Promise<OmpConfigSnaps
   ) {
     return ompConfigFlight.request
   }
-  const request = invoke<OmpConfigSnapshot>("load_omp_config").finally(() => {
+  return requestOmpConfig(runtime, "load_omp_config")
+}
+
+export function refreshOmpConfig(runtime: OmpConfigRuntime): Promise<OmpConfigSnapshot> {
+  // A changed runtime also triggers App's ordinary load. Let it share this
+  // fresh request, but never let a manual refresh reuse an earlier read.
+  return requestOmpConfig(runtime, "refresh_omp_config")
+}
+
+function requestOmpConfig(
+  runtime: OmpConfigRuntime,
+  command: "load_omp_config" | "refresh_omp_config",
+): Promise<OmpConfigSnapshot> {
+  const request = invoke<OmpConfigSnapshot>(command).finally(() => {
     if (ompConfigFlight?.request === request) ompConfigFlight = null
   })
   ompConfigFlight = { runtime, request }
   return request
-}
-
-export function refreshOmpConfig(): Promise<OmpConfigSnapshot> {
-  ompConfigFlight = null
-  return invoke("refresh_omp_config")
 }
 
 export interface ModelContextPreview {
