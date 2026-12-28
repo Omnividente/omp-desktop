@@ -14,6 +14,7 @@ import { installClientUpdate } from "./clientUpdater"
 import { t } from "./i18n"
 import { clearSavedWorkTabs, readSavedWorkTabs, saveWorkTabs } from "./savedWorkTabs"
 import { mutateNamedWorkSets, NAMED_WORK_SETS_KEY } from "./namedWorkSets"
+import { readNextSteps, SESSION_NEXT_STEPS_KEY, mutateNextSteps } from "./sessionNextStepStore"
 import type { useProjectFolderDrop } from "./useProjectFolderDrop"
 import type {
   BootstrapPayload,
@@ -4528,6 +4529,724 @@ describe("App lifecycle serialization", () => {
       expect(label).toBe(language === "en" ? "Resume selected" : "Продолжить выбранную")
     },
   )
+
+  describe("session next steps: draft lifetime", () => {
+    it.each(["refresh", "branch", "suspend", "project-hide-show", "project-switch"] as const)(
+      "retains unsaved draft only for the same verified history after %s",
+      async (kind) => {
+        const fixture = workspacePayload("Alpha", "Beta")
+        const [alpha, beta] = fixture.sessions
+        const base = {
+          ...fixture,
+          settings: {
+            ...fixture.settings,
+            language: "en" as const,
+            lastWorkspace: fixture.workspaces[0].path,
+          },
+        }
+        let current = base
+        vi.mocked(api.bootstrap).mockImplementation(async () => current)
+        vi.mocked(api.addWorkspace).mockImplementation(async () => current)
+        const snapshot: SessionTranscript = {
+          session: alpha,
+          entries: [
+            {
+              id: "m",
+              role: "user",
+              timestamp: alpha.createdAt,
+              text: "Original user prompt",
+              dialogueText: "Original user prompt",
+              category: "dialogue",
+            },
+          ],
+          updatedAt: 1,
+          truncated: false,
+          malformedRecords: 0,
+          incompleteLastRecord: false,
+          sourceIdentityVerified: true,
+        }
+        let reads = 0
+        const next = deferred<SessionTranscript>()
+        invokeMock.mockImplementation((command) => {
+          if (command === "read_session_transcript") {
+            reads++
+            return reads === 2 && kind === "refresh" ? next.promise : Promise.resolve(snapshot)
+          }
+          if (command === "read_scoped_session_transcript") return Promise.resolve(snapshot)
+          return undefined
+        })
+        expect(
+          mutateNextSteps(null, { kind: "save", identity: alpha, text: "original saved" }),
+        ).toBe("saved")
+        const raw = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+        await act(async () => root.render(<App />))
+        await act(async () => element(".workspace-continuation button[aria-label]").click())
+        await act(async () => element(".next-step-trigger").click())
+        const field = element<HTMLTextAreaElement>(".next-step-form textarea")
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            field,
+            "new unsaved review draft",
+          )
+          field.dispatchEvent(new Event("input", { bubbles: true }))
+        })
+        const receive = vi
+          .mocked(listen)
+          .mock.calls.filter(([event]) => event === "single-instance")
+          .at(-1)![1] as EventCallback<SingleInstanceEvent>
+        if (kind === "refresh") {
+          await act(async () =>
+            element(`.transcript-header button[title="${t("en", "transcriptRefresh")}"]`).click(),
+          )
+          expect(container.querySelector(".next-step-form")).toBeNull()
+          await act(async () => next.resolve(snapshot))
+        } else if (kind === "branch") {
+          const branch = [
+            ...container.querySelectorAll<HTMLButtonElement>(".transcript-filter button"),
+          ].find((b) => b.textContent === t("en", "transcriptSavedBranch"))!
+          expect(branch).toBeDefined()
+          await act(async () => branch.click())
+          expect(container.querySelector(".next-step-form")).toBeNull()
+          const all = [
+            ...container.querySelectorAll<HTMLButtonElement>(".transcript-filter button"),
+          ].find((b) => b.textContent === t("en", "transcriptWithService"))!
+          expect(all).toBeDefined()
+          await act(async () => all.click())
+        } else if (kind === "suspend") {
+          await act(async () => element('[aria-label="Use text as project draft"]').click())
+          expect(container.querySelector(".transcript-panel")?.closest("[inert]")).not.toBeNull()
+          expect(container.querySelector(".next-step-form")).toBeNull()
+          await act(async () => element('.project-prompt-draft [aria-label="Close"]').click())
+          const discard = [
+            ...container.querySelectorAll<HTMLButtonElement>(".project-prompt-draft button"),
+          ].find((b) => b.textContent === "Close without saving")!
+          expect(discard).toBeDefined()
+          await act(async () => discard.click())
+        } else if (kind === "project-hide-show") {
+          current = { ...base, settings: { ...base.settings, hiddenWorkspaces: [alpha.cwd] } }
+          await act(async () =>
+            receive({
+              event: "single-instance",
+              id: 8801,
+              payload: { workspace: null, error: null },
+            }),
+          )
+          expect(container.querySelector(".next-step-form")).toBeNull()
+          expect(container.querySelector(".next-step-preview")).toBeNull()
+          current = base
+          await act(async () =>
+            receive({
+              event: "single-instance",
+              id: 8802,
+              payload: { workspace: null, error: null },
+            }),
+          )
+        } else {
+          await act(async () =>
+            receive({
+              event: "single-instance",
+              id: 8803,
+              payload: { workspace: beta.cwd, error: null },
+            }),
+          )
+          expect(element(".project-item.is-active").textContent).toContain("Beta")
+        }
+        expect(element(".transcript-header small").textContent).toBe(alpha.filePath)
+        expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(raw)
+        const remained = container.querySelector<HTMLTextAreaElement>(".next-step-form textarea")
+        if (!remained) {
+          expect(element(".next-step-preview").textContent).toBe("original saved")
+          await act(async () => element(".next-step-trigger").click())
+        }
+        const after = element<HTMLTextAreaElement>(".next-step-form textarea").value
+        expect({ open: !!remained, text: after }).toEqual({
+          open: true,
+          text: "new unsaved review draft",
+        })
+      },
+    )
+  })
+
+  describe("session next steps", () => {
+    it.each(["ru", "en", "zh"] as const)(
+      "keeps the saved note preview in the reader modal's native Tab chain after cancelling (%s)",
+      async (language) => {
+        const history = bootstrap.sessions[0]
+        const note = "界".repeat(240)
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          settings: { ...bootstrap.settings, language },
+        })
+        invokeMock.mockImplementation((cmd) =>
+          cmd === "read_session_transcript"
+            ? Promise.resolve({
+                session: history,
+                entries: [
+                  {
+                    id: "msg",
+                    timestamp: history.createdAt,
+                    role: "user",
+                    category: "dialogue",
+                    text: "Synthetic history",
+                    dialogueText: "Synthetic history",
+                  },
+                ],
+                sourceIdentityVerified: true,
+                updatedAt: 1,
+                truncated: false,
+                malformedRecords: 0,
+                incompleteLastRecord: false,
+              } satisfies SessionTranscript)
+            : undefined,
+        )
+        expect(mutateNextSteps(null, { kind: "save", identity: history, text: note })).toBe("saved")
+        const raw = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+        await act(async () => root.render(<App />))
+        await act(async () => element(".workspace-continuation button[aria-label]").click())
+        const trigger = element(".next-step-trigger")
+        await act(async () => {
+          trigger.focus()
+          trigger.click()
+        })
+        const field = element<HTMLTextAreaElement>(".next-step-form textarea")
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            field,
+            "Unsaved draft",
+          )
+          field.dispatchEvent(new Event("input", { bubbles: true }))
+        })
+        await act(async () => element(".next-step-form .secondary").click())
+        expect(document.activeElement).toBe(trigger)
+        const panel = element<HTMLElement>(".transcript-panel")
+        const preview = element<HTMLElement>(".next-step-preview")
+        const summary = element<HTMLElement>(".transcript-panel .session-details > summary")
+        const reader = element<HTMLElement>(".transcript-scroll")
+        const tab = async (target: HTMLElement, shiftKey = false) => {
+          const event = new KeyboardEvent("keydown", {
+            key: "Tab",
+            shiftKey,
+            bubbles: true,
+            cancelable: true,
+          })
+          await act(async () => target.dispatchEvent(event))
+          expect(event.defaultPrevented).toBe(false)
+        }
+        // Chromium can implicitly focus a plain overflow:auto scroller. JSDOM
+        // does not do native Tab traversal, so simulate just the active node
+        // and assert the REAL modal handler does not send it to a boundary.
+        const implicitFocus = vi.spyOn(document, "activeElement", "get").mockReturnValue(preview)
+        try {
+          await tab(preview)
+          await tab(preview, true)
+        } finally {
+          implicitFocus.mockRestore()
+        }
+        expect(preview.tabIndex).toBe(0)
+        expect(preview.getAttribute("role")).toBe("group")
+        expect(preview.getAttribute("aria-label")).toBe(t(language, "nextStepLabel"))
+        expect(preview.textContent).toBe(note)
+        const order = Array.from(
+          panel.querySelectorAll<HTMLElement>(
+            "button, input, select, textarea, a[href], summary, [tabindex], [contenteditable='true']",
+          ),
+        )
+        const triggerIndex = order.indexOf(trigger)
+        expect(triggerIndex).toBeGreaterThan(0)
+        expect(order[triggerIndex + 1]).toBe(preview)
+        expect(order.indexOf(summary)).toBeGreaterThan(triggerIndex + 1)
+        expect(order.indexOf(reader)).toBeGreaterThan(order.indexOf(summary))
+        // Each interior control leaves both directions to the browser. Actual
+        // physical Tab/Shift+Tab + scroll are part of native acceptance.
+        for (const control of [trigger, preview, summary, reader]) {
+          control.focus()
+          expect(document.activeElement).toBe(control)
+          if (control !== reader) await tab(control)
+          await tab(control, true)
+          expect(document.activeElement).toBe(control)
+        }
+        expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(raw)
+        expect(
+          invokeMock.mock.calls.filter(([cmd]) => cmd === "read_session_transcript"),
+        ).toHaveLength(1)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+      },
+    )
+
+    it("retires an unsaved draft only when its active reader closes or changes identity", async () => {
+      const original = bootstrap.sessions[0]
+      let returned = original
+      invokeMock.mockImplementation((cmd) =>
+        cmd === "read_session_transcript"
+          ? Promise.resolve({
+              session: returned,
+              entries: [],
+              sourceIdentityVerified: true,
+              updatedAt: 1,
+              truncated: false,
+              malformedRecords: 0,
+              incompleteLastRecord: false,
+            })
+          : undefined,
+      )
+      expect(mutateNextSteps(null, { kind: "save", identity: original, text: "saved" })).toBe(
+        "saved",
+      )
+      const raw = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+      await act(async () => root.render(<App />))
+      const open = () =>
+        act(async () => element(".workspace-continuation button[aria-label]").click())
+      const edit = async (text: string) => {
+        await act(async () => element(".next-step-trigger").click())
+        const field = element<HTMLTextAreaElement>(".next-step-form textarea")
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            field,
+            text,
+          )
+          field.dispatchEvent(new Event("input", { bubbles: true }))
+        })
+        return field
+      }
+      await open()
+      const invalid = await edit("invalid \u202e character")
+      expect(invalid.getAttribute("aria-invalid")).toBe("true")
+      expect(element<HTMLButtonElement>(".next-step-form .primary").disabled).toBe(true)
+      const error = document.getElementById(invalid.id.replace(/-text$/, "-error"))
+      expect(error?.textContent).toBe(t("ru", "nextStepInvalid"))
+      await act(async () =>
+        element(`.transcript-header button[title="${t("ru", "close")}"]`).click(),
+      )
+      await open()
+      expect(container.querySelector(".next-step-form")).toBeNull()
+      expect(element(".next-step-preview").textContent).toBe("saved")
+      await edit("retire on identity change")
+      returned = { ...original, id: "replacement" }
+      await act(async () =>
+        element(`.transcript-header button[title="${t("ru", "transcriptRefresh")}"]`).click(),
+      )
+      expect(container.querySelector(".next-step-form")).toBeNull()
+      expect(container.querySelector(".next-step-preview")).toBeNull()
+      expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(raw)
+    })
+
+    it.each(["editor", "done"] as const)(
+      "refuses an observed foreign storage ABA during %s without losing the draft or original note",
+      async (mode) => {
+        const history = bootstrap.sessions[0]
+        expect(mutateNextSteps(null, { kind: "save", identity: history, text: "original" })).toBe(
+          "saved",
+        )
+        const rawA = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+        invokeMock.mockImplementation((cmd) =>
+          cmd === "read_session_transcript"
+            ? Promise.resolve({
+                session: history,
+                entries: [],
+                sourceIdentityVerified: true,
+                updatedAt: 1,
+                truncated: false,
+                malformedRecords: 0,
+                incompleteLastRecord: false,
+              })
+            : undefined,
+        )
+        await act(async () => root.render(<App />))
+        if (mode === "editor") {
+          await act(async () => element(".workspace-continuation button[aria-label]").click())
+          await act(async () => element(".next-step-trigger").click())
+          const field = element<HTMLTextAreaElement>(".next-step-form textarea")
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+              field,
+              "stale draft",
+            )
+            field.dispatchEvent(new Event("input", { bubbles: true }))
+          })
+        } else {
+          await act(async () => element(".session-next-steps summary").click())
+          await act(async () => element(".next-step-actions button[aria-expanded]").click())
+        }
+        await act(async () => {
+          expect(mutateNextSteps(rawA, { kind: "save", identity: history, text: "foreign" })).toBe(
+            "saved",
+          )
+          const rawB = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+          window.dispatchEvent(
+            new StorageEvent("storage", {
+              key: SESSION_NEXT_STEPS_KEY,
+              oldValue: rawA,
+              newValue: rawB,
+            }),
+          )
+          localStorage.setItem(SESSION_NEXT_STEPS_KEY, rawA!)
+          window.dispatchEvent(
+            new StorageEvent("storage", {
+              key: SESSION_NEXT_STEPS_KEY,
+              oldValue: rawB,
+              newValue: rawA,
+            }),
+          )
+        })
+        const writes = vi.spyOn(Storage.prototype, "setItem")
+        await act(async () =>
+          element(
+            mode === "editor" ? ".next-step-form .primary" : ".next-step-confirm button",
+          ).click(),
+        )
+        expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(rawA)
+        expect(writes.mock.calls.filter(([key]) => key === SESSION_NEXT_STEPS_KEY)).toHaveLength(0)
+        if (mode === "editor") {
+          expect(element<HTMLTextAreaElement>(".next-step-form textarea").value).toBe("stale draft")
+          expect(element(".next-step-feedback").textContent).toBe(t("ru", "nextStepsChanged"))
+        } else {
+          expect(element(".next-step-row").textContent).toContain("original")
+          expect(element(".session-next-steps [role=status]").textContent).toBe(
+            t("ru", "nextStepsChanged"),
+          )
+        }
+      },
+    )
+
+    it.each(["denied", "invalid"] as const)(
+      "withdraws stale visible title/text/path/read after %s mutation and offers actual reload",
+      async (mode) => {
+        const history = bootstrap.sessions[0]
+        expect(
+          mutateNextSteps(null, { kind: "save", identity: history, text: "Private note canary" }),
+        ).toBe("saved")
+        const original = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+        await act(async () => root.render(<App />))
+        await act(async () => element(".session-next-steps summary").click())
+        await act(async () => element(".next-step-actions button[aria-expanded]").click())
+        const get = Storage.prototype.getItem
+        const denial =
+          mode === "denied"
+            ? vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+                this: Storage,
+                key: string,
+              ) {
+                if (key === SESSION_NEXT_STEPS_KEY) throw new Error("denied")
+                return get.call(this, key)
+              })
+            : null
+        if (mode === "invalid") localStorage.setItem(SESSION_NEXT_STEPS_KEY, "invalid record")
+        await act(async () => element(".next-step-confirm button").click())
+        expect(container.querySelector(".next-step-row")).toBeNull()
+        expect(element(".session-next-steps").textContent).not.toContain("Private note canary")
+        expect(element(".session-next-steps").textContent).not.toContain(history.filePath)
+        const refresh = [
+          ...container.querySelectorAll<HTMLButtonElement>(".session-next-steps button"),
+        ].find((button) => button.textContent === t("ru", "refresh"))!
+        expect(refresh).toBeDefined()
+        denial?.mockRestore()
+        expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(
+          mode === "denied" ? original : "invalid record",
+        )
+        if (mode === "invalid") localStorage.setItem(SESSION_NEXT_STEPS_KEY, original!)
+        await act(async () => refresh.click())
+        expect(element(".next-step-row").textContent).toContain("Private note canary")
+        expect(element<HTMLButtonElement>(".next-step-actions > button").disabled).toBe(false)
+      },
+    )
+
+    it("keeps editor draft and actual readback after an uncertain completed write; never repeats it against the old revision", async () => {
+      const history = bootstrap.sessions[0]
+      expect(mutateNextSteps(null, { kind: "save", identity: history, text: "original" })).toBe(
+        "saved",
+      )
+      invokeMock.mockImplementation((cmd) =>
+        cmd === "read_session_transcript"
+          ? Promise.resolve({
+              session: history,
+              entries: [],
+              sourceIdentityVerified: true,
+              updatedAt: 1,
+              truncated: false,
+              malformedRecords: 0,
+              incompleteLastRecord: false,
+            })
+          : undefined,
+      )
+      await act(async () => root.render(<App />))
+      await act(async () => element(".workspace-continuation button[aria-label]").click())
+      await act(async () => element(".next-step-trigger").click())
+      const field = element<HTMLTextAreaElement>(".next-step-form textarea")
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          field,
+          "uncertain draft",
+        )
+        field.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      let reads = 0
+      const get = Storage.prototype.getItem
+      const readback = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+      ) {
+        if (key === SESSION_NEXT_STEPS_KEY && ++reads === 2) throw new Error("uncertain readback")
+        return get.call(this, key)
+      })
+      const writes = vi.spyOn(Storage.prototype, "setItem")
+      await act(async () => element(".next-step-form .primary").click())
+      readback.mockRestore()
+      expect(field.value).toBe("uncertain draft")
+      expect(element(".next-step-feedback").textContent).toBe(t("ru", "nextStepsUnavailable"))
+      expect(readNextSteps().notes[0].text).toBe("uncertain draft")
+      await act(async () => element(".next-step-form .primary").click())
+      expect(field.value).toBe("uncertain draft")
+      expect(element(".next-step-feedback").textContent).toBe(t("ru", "nextStepsChanged"))
+      expect(writes.mock.calls.filter(([key]) => key === SESSION_NEXT_STEPS_KEY)).toHaveLength(1)
+    })
+
+    it("does not offer an editor from a loaded header-only history even with stale catalog messages", async () => {
+      invokeMock.mockImplementation((cmd) =>
+        cmd === "read_session_transcript"
+          ? Promise.resolve({
+              session: { ...bootstrap.sessions[0], hasMessages: false },
+              entries: [],
+              sourceIdentityVerified: true,
+              updatedAt: 1,
+              truncated: false,
+              malformedRecords: 0,
+              incompleteLastRecord: false,
+            })
+          : undefined,
+      )
+      await act(async () => root.render(<App />))
+      await act(async () => element(".workspace-continuation button[aria-label]").click())
+      expect(container.querySelector(".next-step-trigger")).toBeNull()
+      expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBeNull()
+    })
+
+    it.each(["ru", "en", "zh"] as const)(
+      "keeps next steps in two exact histories, reloads, hides unavailable entries and reads only the selected history (%s)",
+      async (language) => {
+        const fixture = workspacePayload("Alpha", "Beta")
+        fixture.sessions.forEach((session) => {
+          session.id = "same-id"
+          session.title = "Same title"
+        })
+        const [alpha, beta] = fixture.sessions
+        const complete = {
+          ...fixture,
+          settings: { ...fixture.settings, language, lastWorkspace: fixture.workspaces[0].path },
+        }
+        let current = complete
+        vi.mocked(api.bootstrap).mockImplementation(async () => current)
+        invokeMock.mockImplementation((command, args) => {
+          if (command !== "read_session_transcript") return undefined
+          const session = fixture.sessions.find((candidate) => candidate.filePath === args.path)
+          if (!session) throw new Error("unexpected history")
+          return Promise.resolve({
+            session,
+            entries: [
+              {
+                id: "msg",
+                role: "user",
+                text: `History ${session.cwd}`,
+                dialogueText: `History ${session.cwd}`,
+                category: "dialogue",
+                timestamp: session.createdAt,
+              },
+            ],
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+            sourceIdentityVerified: true,
+          } satisfies SessionTranscript)
+        })
+        await act(async () => root.render(<App />))
+        const close = async () =>
+          act(async () =>
+            element(`.transcript-header button[title="${t(language, "close")}"]`).click(),
+          )
+        const edit = async (text: string) => {
+          const trigger = element(".next-step-trigger")
+          await act(async () => {
+            trigger.focus()
+            trigger.click()
+          })
+          const input = element<HTMLTextAreaElement>(".next-step-form textarea")
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+              input,
+              text,
+            )
+            input.dispatchEvent(new Event("input", { bubbles: true }))
+          })
+          return input
+        }
+        const openHistory = async () =>
+          act(async () => element(".workspace-continuation button[aria-label]").click())
+        await openHistory()
+        expect(element(".next-step-trigger").textContent).toBe(t(language, "nextStepAdd"))
+        const firstText = "Alpha: проверить импорт <literal>"
+        await edit(firstText)
+        await act(async () => element(".next-step-form .primary").click())
+        expect(document.activeElement).toBe(element(".next-step-trigger"))
+        expect(element(".next-step-preview").textContent).toBe(firstText)
+        await close()
+        await act(async () => element('.project-item[aria-label^="Beta,"]').click())
+        await openHistory()
+        const secondText = "Beta: 比较输出"
+        await edit(secondText)
+        await act(async () => element(".next-step-form .primary").click())
+        await close()
+        const raw = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+        expect(readNextSteps().notes.map((note) => note.text)).toEqual([firstText, secondText])
+        await act(async () => root.unmount())
+        root = createRoot(container)
+        await act(async () => root.render(<App />))
+        const panel = element<HTMLDetailsElement>(".session-next-steps")
+        await act(async () => panel.querySelector("summary")!.click())
+        expect(panel.querySelectorAll(".next-step-row")).toHaveLength(2)
+        expect(panel.textContent).toContain(firstText)
+        expect(panel.textContent).toContain(secondText)
+        const row = (index: number) =>
+          panel.querySelectorAll<HTMLLIElement>(".next-step-row")[index]
+        const read = (index: number) =>
+          row(index).querySelector<HTMLButtonElement>(".next-step-actions > button")!
+        invokeMock.mockClear()
+        await act(async () => read(1).click())
+        expect(invokeMock).toHaveBeenLastCalledWith(
+          "read_session_transcript",
+          {
+            path: beta.filePath,
+            expectedIdentity: { id: beta.id, cwd: beta.cwd, createdAt: beta.createdAt },
+          },
+          undefined,
+        )
+        expect(element(".transcript-header small").textContent).toBe(beta.filePath)
+        expect(element(".next-step-preview").textContent).toBe(secondText)
+        expect(container.querySelector(".transcript-reread-button")).toBeNull()
+        await close()
+        expect(document.activeElement).toBe(read(1))
+        // A same-ID history in another project cannot replace the original row.
+        const refresh = async () =>
+          act(async () => {
+            const receive = vi
+              .mocked(listen)
+              .mock.calls.filter(([event]) => event === "single-instance")
+              .at(-1)![1] as EventCallback<SingleInstanceEvent>
+            await receive({
+              event: "single-instance",
+              id: 1212,
+              payload: { workspace: null, error: null },
+            })
+          })
+        current = { ...complete, workspaces: [complete.workspaces[0]], sessions: [alpha, beta] }
+        await refresh()
+        const hidden = row(1)
+        expect(hidden.textContent).not.toContain(secondText)
+        expect(hidden.textContent).not.toContain(beta.filePath)
+        expect(hidden.textContent).not.toContain(beta.cwd)
+        expect(hidden.textContent).toContain(
+          t(language, "nextStepUnavailableRow").replace("{number}", "2"),
+        )
+        expect(read(1).disabled).toBe(true)
+        expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(raw)
+        current = { ...complete, settings: { ...complete.settings, hiddenWorkspaces: [beta.cwd] } }
+        await refresh()
+        expect(row(1).textContent).not.toContain(secondText)
+        expect(read(1).disabled).toBe(true)
+        current = { ...complete, sessions: [alpha] }
+        await refresh()
+        expect(row(1).textContent).not.toContain(secondText)
+        expect(read(1).disabled).toBe(true)
+        current = complete
+        await refresh()
+        expect(row(1).textContent).toContain(secondText)
+        expect(read(1).disabled).toBe(false)
+        const done = row(1).querySelectorAll<HTMLButtonElement>(".next-step-actions > button")[1]
+        await act(async () => done.click())
+        expect(document.activeElement).toBe(done)
+        const confirm = () => row(1).querySelector<HTMLButtonElement>(".next-step-confirm button")!
+        const cancel = () =>
+          row(1).querySelectorAll<HTMLButtonElement>(".next-step-confirm button")[1]
+        await act(async () => cancel().click())
+        expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(raw)
+        await act(async () => done.click())
+        await act(async () => confirm().click())
+        expect(readNextSteps().notes.map((note) => note.text)).toEqual([firstText])
+        expect(document.activeElement).toBe(panel.querySelector("summary"))
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        expect(api.deleteSession).not.toHaveBeenCalled()
+        expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+        expect(
+          invokeMock.mock.calls.some(([cmd]) =>
+            /terminal|clipboard|delete_session|rename_session/i.test(cmd),
+          ),
+        ).toBe(false)
+      },
+    )
+
+    it("keeps editor text after a stale save or storage failure and never overwrites an external update", async () => {
+      const session = bootstrap.sessions[0]
+      invokeMock.mockImplementation((command) =>
+        command === "read_session_transcript"
+          ? Promise.resolve({
+              session,
+              entries: [],
+              updatedAt: 1,
+              truncated: false,
+              malformedRecords: 0,
+              incompleteLastRecord: false,
+              sourceIdentityVerified: true,
+            })
+          : undefined,
+      )
+      expect(mutateNextSteps(null, { kind: "save", identity: session, text: "original" })).toBe(
+        "saved",
+      )
+      await act(async () => root.render(<App />))
+      await act(async () => element(".workspace-continuation button[aria-label]").click())
+      await act(async () => element(".next-step-trigger").click())
+      const field = element<HTMLTextAreaElement>(".next-step-form textarea")
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          field,
+          "my new draft",
+        )
+        field.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      const raw = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+      const quota = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("quota")
+      })
+      await act(async () => element(".next-step-form .primary").click())
+      quota.mockRestore()
+      expect(field.value).toBe("my new draft")
+      expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(raw)
+      expect(element(".next-step-feedback").textContent).toBe(t("ru", "nextStepsUnavailable"))
+      expect(mutateNextSteps(raw, { kind: "save", identity: session, text: "external" })).toBe(
+        "saved",
+      )
+      const external = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+      await act(async () =>
+        window.dispatchEvent(
+          new StorageEvent("storage", { key: SESSION_NEXT_STEPS_KEY, newValue: external }),
+        ),
+      )
+      await act(async () => element(".next-step-form .primary").click())
+      expect(field.value).toBe("my new draft")
+      expect(element(".next-step-feedback").textContent).toBe(t("ru", "nextStepsChanged"))
+      expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(external)
+      await act(async () => {
+        field.focus()
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }),
+        )
+      })
+      expect(container.querySelector(".next-step-form")).toBeNull()
+      expect(container.querySelector(".transcript-panel")).not.toBeNull()
+      expect(document.activeElement).toBe(element(".next-step-trigger"))
+      expect(element(".next-step-preview").textContent).toBe("external")
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    })
+  })
 
   describe("saved work tabs across restart", () => {
     const panel = ".saved-work-tabs"

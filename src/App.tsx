@@ -213,6 +213,16 @@ import { useClientUpdater } from "./useClientUpdater"
 import { useExtensionUpdates } from "./extensions"
 import { useWindowActivity } from "./useWindowActivity"
 import { useTranscript } from "./useTranscript"
+import {
+  SessionNextStepEditor,
+  SessionNextStepsPanel,
+  useSessionNextSteps,
+} from "./SessionNextSteps"
+import {
+  nextStepIdentityKey,
+  resolveNextStep,
+  verifiedNextStepTarget,
+} from "./sessionNextStepStore"
 import packageMetadata from "../package.json"
 import "./App.css"
 
@@ -964,14 +974,77 @@ function App() {
     setSearch: setTranscriptSearch,
     setMode: setTranscriptMode,
   } = useTranscript(lang)
+  const nextStepCatalogue = payload?.sessions
+  const allNextStepWorkspaces = payload?.workspaces
+  const nextStepHiddenPaths = payload?.settings.hiddenWorkspaces
+  const nextStepPlatform = payload?.runtime.platform
+  const nextStepWorkspaces = useMemo(() => {
+    if (!allNextStepWorkspaces || !nextStepHiddenPaths || !nextStepPlatform) return []
+    const hidden = new Set(
+      nextStepHiddenPaths.map((path) => normalizedPath(path, nextStepPlatform)),
+    )
+    return allNextStepWorkspaces.filter(
+      (workspace) => !hidden.has(normalizedPath(workspace.path, nextStepPlatform)),
+    )
+  }, [allNextStepWorkspaces, nextStepHiddenPaths, nextStepPlatform])
+  const nextStepTarget = useMemo(
+    () =>
+      !transcriptLoading &&
+      !transcriptError &&
+      nextStepCatalogue &&
+      transcriptSession &&
+      transcriptRequestedPath === transcriptSession.filePath &&
+      transcriptMode !== "savedBranch"
+        ? verifiedNextStepTarget(
+            transcript,
+            transcriptSession,
+            nextStepCatalogue,
+            nextStepWorkspaces,
+          )
+        : null,
+    [
+      transcriptLoading,
+      transcriptError,
+      nextStepCatalogue,
+      nextStepWorkspaces,
+      transcriptSession,
+      transcriptRequestedPath,
+      transcriptMode,
+      transcript,
+    ],
+  )
+  // Keep the memory-only draft bound to the active reader, independently of
+  // the temporarily unavailable verified target (refresh, branch, hidden project).
+  const nextStepScope =
+    transcriptSession && transcriptRequestedPath === transcriptSession.filePath
+      ? nextStepIdentityKey(transcriptSession)
+      : null
+  const nextSteps = useSessionNextSteps(
+    nextStepScope,
+    nextStepTarget && !projectPromptDraft ? nextStepIdentityKey(nextStepTarget) : null,
+  )
   const [projectBookmarkScope, setProjectBookmarkScope] = useState<{
     workspacePath: string
     bookmark: TranscriptBookmark
   } | null>(null)
-  const otherProjectReadHidden =
-    otherProjectRead &&
-    transcriptSession !== null &&
-    !payload?.workspaces.some((workspace) => workspace.key === transcriptSession.projectKey)
+  const otherProjectReadHidden = useMemo(
+    () =>
+      otherProjectRead &&
+      transcriptSession !== null &&
+      (!allNextStepWorkspaces?.some(
+        (workspace) => workspace.key === transcriptSession.projectKey,
+      ) ||
+        (transcriptFromShortcut &&
+          !resolveNextStep(transcriptSession, nextStepCatalogue ?? [], nextStepWorkspaces))),
+    [
+      otherProjectRead,
+      transcriptSession,
+      allNextStepWorkspaces,
+      transcriptFromShortcut,
+      nextStepCatalogue,
+      nextStepWorkspaces,
+    ],
+  )
   useEffect(() => {
     if (otherProjectReadHidden) closeTranscript()
   }, [otherProjectReadHidden, closeTranscript])
@@ -6215,6 +6288,19 @@ function App() {
           selectedWorkspace={selectedWorkspace}
           tabs={tabs}
           fileJournalSessions={payload.sessions}
+          nextStepsPanel={
+            <SessionNextStepsPanel
+              {...nextSteps}
+              lang={lang}
+              sessions={payload.sessions}
+              workspaces={nextStepWorkspaces}
+              onRead={(identity) => {
+                const target = resolveNextStep(identity, payload.sessions, nextStepWorkspaces)
+                if (target && !isInstallingClientUpdate())
+                  void loadProjectShortcut(target.session, true)
+              }}
+            />
+          }
           savedWorkTabs={
             <SavedWorkTabsPanel
               lang={lang}
@@ -6547,6 +6633,16 @@ function App() {
               identity,
             )
           }}
+          nextStepEditor={
+            nextStepTarget && !installingClientUpdate ? (
+              <SessionNextStepEditor
+                key={nextStepIdentityKey(nextStepTarget)}
+                identity={nextStepTarget}
+                {...nextSteps}
+                lang={lang}
+              />
+            ) : undefined
+          }
           initialBookmarkEntryId={transcriptBookmarkEntryId}
           bookmarkReader={transcriptBookmarkReader}
           lang={lang}

@@ -72,6 +72,7 @@ interface TerminalWorkspaceProps {
   onSetTabWorkingLabel?: (terminalId: string, value: string | null) => void
   otherProjectHistory?: ReactNode
   fileJournalSessions?: readonly SessionSummary[]
+  nextStepsPanel?: ReactNode
   savedWorkTabs?: ReactNode
   onReorderTabs?: (draggedId: string, targetId: string) => void
   onDiscardSwitchRecovery: (terminalId: string) => void
@@ -204,6 +205,7 @@ export function TerminalWorkspace({
   workspaceSessions,
   otherProjectHistory,
   fileJournalSessions,
+  nextStepsPanel,
   savedWorkTabs,
   onDiscardSwitchRecovery,
   onCloseTab,
@@ -554,6 +556,7 @@ export function TerminalWorkspace({
           fileJournalSessions={fileJournalSessions}
           sessions={homeSessions}
           otherProjectHistory={otherProjectHistory}
+          nextStepsPanel={nextStepsPanel}
           savedWorkTabs={savedWorkTabs}
           workspace={selectedWorkspace}
         />
@@ -1142,6 +1145,7 @@ export function TerminalWorkspace({
               fileJournalSessions={fileJournalSessions}
               sessions={homeSessions}
               otherProjectHistory={otherProjectHistory}
+              nextStepsPanel={nextStepsPanel}
               savedWorkTabs={savedWorkTabs}
               workspace={selectedWorkspace}
             />

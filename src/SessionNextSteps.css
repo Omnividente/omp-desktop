@@ -1,0 +1,136 @@
+.session-next-steps > summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 650;
+}
+.session-next-steps > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.next-steps-list {
+  margin-top: 8px;
+  max-height: 18rem;
+  overflow: auto;
+}
+.session-next-steps .next-step-row {
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  align-items: start;
+}
+.next-step-row .recent-copy {
+  white-space: pre-wrap;
+}
+.next-step-path {
+  font-family: var(--font-mono, monospace);
+}
+.next-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.next-step-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-basis: 100%;
+}
+.next-step-confirm > span {
+  flex-basis: 100%;
+  max-width: 24ch;
+  color: var(--text-soft);
+}
+.session-next-step-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+/* Keep the editor's natural height before allocating the remaining space to
+   the independently scrollable toolbar and reader. Only oversized editor
+   contents need their own scroll area. */
+.session-next-step-editor.is-open {
+  flex-shrink: 0;
+  min-height: min(96px, 16vh);
+  max-height: min(36vh, 12rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.session-next-step-editor.is-open ~ .transcript-toolbar {
+  min-height: 50px;
+}
+.session-next-step-editor.is-open ~ .transcript-scroll {
+  min-height: clamp(64px, 12vh, 96px);
+}
+.next-step-label {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.next-step-preview {
+  flex: 1 1 12rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-height: 4em;
+  overflow: auto;
+}
+.next-step-preview:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.next-step-form {
+  display: grid;
+  flex-basis: 100%;
+  min-width: 0;
+  gap: 6px;
+}
+.next-step-form textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  max-height: 8rem;
+  font: inherit;
+  padding: 6px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-sizing: border-box;
+}
+.next-step-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.next-step-form-messages {
+  display: grid;
+  flex: 1 1 12rem;
+  min-width: 0;
+  gap: 4px;
+}
+.next-step-form small,
+.next-step-feedback {
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 740px) {
+  .session-next-steps .next-step-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .next-step-confirm > span {
+    max-width: none;
+  }
+}
+@container workspace-home (max-width: 430px) {
+  .session-next-steps .next-step-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .next-step-confirm > span {
+    max-width: none;
+  }
+}
