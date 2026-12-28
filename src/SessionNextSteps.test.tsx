@@ -214,3 +214,38 @@ it.each(["ru", "en", "zh"] as const)(
     }
   },
 )
+
+it("reserves the open note editor's natural size with a responsive scroll cap and keeps reader floors", async () => {
+  // CSSOM contract, not a pixel measurement: native WebViews verify the resulting
+  // editor/toolbar/reader geometry on the actual small window and large font.
+  const style = document.createElement("style")
+  const { readFileSync } = await vi.importActual<{
+    readFileSync(path: string, encoding: "utf8"): string
+  }>("node:fs")
+  style.textContent = readFileSync("src/SessionNextSteps.css", "utf8")
+  document.head.append(style)
+  try {
+    const rules = Array.from(style.sheet!.cssRules).filter(
+      (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule,
+    )
+    const property = (selector: string, name: string) =>
+      rules
+        .find((rule) => rule.selectorText === selector)!
+        .style.getPropertyValue(name)
+        .replace(/\s+/g, "")
+    expect(property(".session-next-step-editor", "flex-shrink")).toBe("")
+    expect(property(".session-next-step-editor", "max-height")).toBe("")
+    expect(property(".session-next-step-editor.is-open", "flex-shrink")).toBe("0")
+    expect(property(".session-next-step-editor.is-open", "max-height")).toBe("min(36vh,12rem)")
+    expect(property(".session-next-step-editor.is-open", "min-height")).toBe("min(96px,16vh)")
+    expect(property(".session-next-step-editor.is-open", "overflow")).toBe("auto")
+    expect(property(".session-next-step-editor.is-open ~ .transcript-toolbar", "min-height")).toBe(
+      "50px",
+    )
+    expect(property(".session-next-step-editor.is-open ~ .transcript-scroll", "min-height")).toBe(
+      "clamp(64px,12vh,96px)",
+    )
+  } finally {
+    style.remove()
+  }
+})

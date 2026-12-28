@@ -48,10 +48,13 @@
   border-bottom: 1px solid var(--line);
   min-width: 0;
 }
-/* The note editor is allowed to scroll, not consume the whole reader. Keep
-   the history and its independently scrollable toolbar usable at large fonts. */
+/* Keep the editor's natural height before allocating the remaining space to
+   the independently scrollable toolbar and reader. Only oversized editor
+   contents need their own scroll area. */
 .session-next-step-editor.is-open {
+  flex-shrink: 0;
   min-height: min(96px, 16vh);
+  max-height: min(36vh, 12rem);
   overflow: auto;
   overscroll-behavior: contain;
 }
