@@ -382,3 +382,94 @@
     max-height: 38vh;
   }
 }
+
+/* A destructive history identity must remain complete and selectable. The
+   scroll area owns overflow; neither long paths nor metadata move the actions
+   off-screen. No text ellipsis, cropping, or synthetic wrap characters. */
+.settings-backdrop.session-deletion-backdrop {
+  z-index: 230;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(6px, 2vw, 18px);
+}
+
+.settings-panel.session-deletion-dialog {
+  width: min(42rem, 100%);
+  max-width: 100%;
+  height: auto;
+  max-height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding: clamp(12px, 2vw, 24px);
+  border: 1px solid var(--chrome-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.session-deletion-dialog .settings-header {
+  margin-bottom: 12px;
+}
+
+.session-deletion-scroll {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 2px;
+}
+
+.session-deletion-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.session-deletion-target {
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--panel-raised);
+  padding: 10px;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.session-deletion-path {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 6px;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+  user-select: text;
+  font-size: 0.875rem;
+}
+
+.session-deletion-scroll p {
+  margin: 10px 0;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.session-deletion-reclaim-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.session-deletion-actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+  gap: 8px;
+}
+
+.session-deletion-actions .session-deletion-accept {
+  color: var(--chrome-danger-text);
+  border-color: var(--chrome-danger-border);
+  background: var(--chrome-danger-wash);
+  white-space: normal;
+}
