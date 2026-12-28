@@ -20,6 +20,9 @@ function createController(endpoint, token) {
   let agentCore = null
   let fallbackPolicy = null
   let policyBaseline = null
+  let unsubscribePolicy = null
+  let selectionRevision = 0
+  let selectedEffort
   let journal = null
   let journalRevision = 0
   const modern = () => pi?.pi.VERSION === "19.8.15"
@@ -31,6 +34,7 @@ function createController(endpoint, token) {
   let ctx = null
   let socket = null
   let generation = 0
+  let transportEpoch = 0
   let changing = true
   let transitionOrigin = null
   let pendingResume = null
@@ -40,10 +44,12 @@ function createController(endpoint, token) {
   let settledModel = null
   let pendingModel = null
   let modelRevision = 0
-  let writing = false
+  let writing = null
   let committing = null
   let pendingClear = null
-  let frame = ""
+  let reconnectTimer
+  let reconnectDelay = 100
+  let protocolFailed = false
   let lastRequest = 0
   let stopped = false
 
@@ -114,10 +120,12 @@ function createController(endpoint, token) {
   }
   // Only .15 admits the new policy proof. Read actual layered OMP settings
   // through the canonical host's resolver, not a reconstruction of user config.
-  // A monotonic revision protects against even an unseen away-and-back edit
-  // during a prompt. Capture the policy only when the native host is quiescent.
-  function policySafe(session) {
-    if (!modern()) return true
+  // .15 starts usage preflight BEFORE before_agent_start, and repeats it in
+  // queued-dequeue and before-model-call hooks. An agent_start or GET sample
+  // alone cannot rule out a same-route swap still awaiting reconciliation.
+  // Observe the actual merged settings from session_start. onLayersChange is
+  // synchronous after each rebuild; never bridge an unobserved revision gap.
+  function readPolicy(session) {
     try {
       const settings = session?.settings
       const Settings = pi.pi.Settings
@@ -125,40 +133,62 @@ function createController(endpoint, token) {
       if (typeof Settings !== "function" || !settings || settings.constructor !== Settings ||
           !(settings instanceof Settings) || typeof chainsModule?.getRetryFallbackChains !== "function" ||
           typeof settingsModule?.cfgRetryModelFallback?.get !== "function" ||
-          typeof settingsModule?.cfgRetryUsageAwareFallback?.get !== "function") return false
+          typeof settingsModule?.cfgRetryUsageAwareFallback?.get !== "function") return null
       const revision = settings.revision
-      if (!Number.isSafeInteger(revision) || revision < 0 ||
-          typeof session.reloadWouldWait !== "boolean") return false
-      if (session.reloadWouldWait === false && session.isSessionTransitioning === false) {
-        const chains = chainsModule.getRetryFallbackChains(settings)
-        const modelFallback = settingsModule.cfgRetryModelFallback.get(settings)
-        const usageAware = settingsModule.cfgRetryUsageAwareFallback.get(settings)
-        if (!chains || Object.prototype.toString.call(chains) !== "[object Object]" ||
-            Reflect.ownKeys(chains).some(key => typeof key !== "string") ||
-            !Object.values(chains).every(chain => Array.isArray(chain) && chain.every(x => typeof x === "string")) ||
-            typeof modelFallback !== "boolean" || typeof usageAware !== "boolean" ||
-            settings.revision !== revision) {
-          policyBaseline = null
-          return false
-        }
-        policyBaseline = { session, settings, revision, modelFallback, usageAware,
-          empty: Object.values(chains).every(chain => chain.length === 0) }
-        return true
-      }
-      const baseline = policyBaseline
-      if (!baseline || baseline.session !== session || baseline.settings !== settings ||
-          baseline.revision !== revision || settings.revision !== revision) return false
-      if (!baseline.modelFallback || baseline.empty) return true
-      // An unjournaled same-routed-model fallback during usage-aware preflight
-      // is invisible even while the core streams. Missing-credential fallback
-      // is pre-dispatch. Ordinary streaming without usage-aware preflight can
-      // continue; the existing retry and actual journal gates still apply.
-      return !baseline.usageAware && session.agent?.state?.isStreaming === true
-    } catch { return false }
+      const chains = chainsModule.getRetryFallbackChains(settings)
+      const enabled = settingsModule.cfgRetryModelFallback.get(settings)
+      const usageAware = settingsModule.cfgRetryUsageAwareFallback.get(settings)
+      if (!Number.isSafeInteger(revision) || revision < 0 || !chains ||
+          Object.prototype.toString.call(chains) !== "[object Object]" ||
+          !Reflect.ownKeys(chains).every(key => typeof key === "string" && Array.isArray(chains[key]) &&
+            chains[key].every(x => typeof x === "string")) ||
+          typeof enabled !== "boolean" || typeof usageAware !== "boolean" || settings.revision !== revision) return null
+      return { session, settings, revision, usageAware, disabled: !enabled ||
+        Object.values(chains).every(chain => chain.length === 0) }
+    } catch { return null }
+  }
+  function policySafe(session) {
+    if (!modern()) return true
+    const previous = policyBaseline
+    const settings = session?.settings
+    const idle = session?.reloadWouldWait === false && session.isSessionTransitioning === false
+    const same = previous && previous.session === session && previous.settings === settings
+    if (!same && !idle) return false
+    if (!same || previous.revision !== settings.revision) {
+      const next = readPolicy(session)
+      // A fallback-enabled interval can outlive the setting which allowed
+      // it. Only a continuous, provably inert chain of layer edits is safe.
+      policyBaseline = idle || (same && previous.disabled && next?.disabled &&
+        next.revision === previous.revision + 1) ? next : null
+    }
+    const proof = policyBaseline
+    return !!proof && !proof.loading && typeof session.reloadWouldWait === "boolean" && proof.revision === settings.revision &&
+      (idle || proof.disabled || (!proof.usageAware && session.agent?.state?.isStreaming === true))
+  }
+  function bindPolicy(session) {
+    unsubscribePolicy?.()
+    unsubscribePolicy = null
+    policyBaseline = null
+    if (!modern() || !session) return
+    const settings = session.settings
+    const revision = settings?.revision
+    const observe = () => {
+      if (!stopped && owner === session && settings === session.settings) policySafe(session)
+    }
+    // Overlay parent changes are forwarded as effective changes, not own
+    // layer rebuilds. In both paths revision gaps still fail closed.
+    const offLayers = settings?.onLayersChange?.(observe)
+    const offEffective = settings?.onAnyEffectiveChange?.(observe)
+    unsubscribePolicy = () => { offLayers?.(); offEffective?.() }
+    // The host imports can resolve after dispatch. Only attribute their
+    // values to session_start when no layer revision was missed meanwhile.
+    if (settings && generation === 1 && !fallbackPolicy && session.reloadWouldWait === false &&
+        session.isSessionTransitioning === false) {
+      policyBaseline = { session, settings, revision, loading: true }
+    } else policySafe(session)
   }
   function bindJournal(session) {
-    policyBaseline = null
-    if (!modern()) return
+    if (!audited()) return
     try {
       const manager = session.sessionManager
       const id = manager.getSessionId()
@@ -176,11 +206,11 @@ function createController(endpoint, token) {
     return entry?.resolvedModelIsFallback === true || entry?.role === "fallback"
   }
   function journalSafe(session, model) {
-    if (!modern()) return true
+    if (!audited()) return true
     try {
       const j = journal
       if (!j || j.session !== session || j.manager !== session.sessionManager ||
-          j.id !== j.manager.getSessionId()) return false
+          j.id !== j.manager.getSessionId()) return !modern()
       const entries = j.manager.getEntriesView()
       // Stock returns the live array; native rewrites can retain the old tail
       // while replacing the array. Invalidate any outstanding selection even
@@ -188,15 +218,16 @@ function createController(endpoint, token) {
       if (!j.damaged && (j.entries !== entries || j.cursor > entries.length ||
           (j.cursor && entries[j.cursor - 1] !== j.tail))) {
         ++journalRevision
+        ++selectionRevision
         j.damaged = true
       }
       if (j.damaged) {
         // Compaction can replace entry objects. Recover only from the actual
         // active branch at a quiescent, exact non-fallback receipt.
-        if (session.reloadWouldWait !== false || session.isSessionTransitioning !== false || pendingModel ||
-            session.retryFallbackPrimary()) return false
-        const current = j.manager.getBranchView?.()?.findLast(e => e.type === "model_change")
-        if (!current || fallbackEntry(current) || current.model !== modelSelector(model)) return false
+        if (modern() && (session.reloadWouldWait !== false || session.isSessionTransitioning !== false || pendingModel ||
+            session.retryFallbackPrimary())) return false
+        const current = modern() && j.manager.getBranchView?.()?.findLast(e => e.type === "model_change")
+        if (modern() && (!current || fallbackEntry(current) || current.model !== modelSelector(model))) return false
         j.entries = entries
         j.cursor = entries.length
         j.tail = entries.at(-1)
@@ -209,10 +240,16 @@ function createController(endpoint, token) {
         if (e.type === "model_change") {
           j.last = e
           j.lastWriteRevision = ++journalRevision
+          ++selectionRevision
           if (fallbackEntry(e)) j.fallback = true
+        } else if (e.type === "thinking_level_change" && e.configured !== "auto") {
+          // A receipt also covers an explicit ABA missed by a detached UI.
+          // Revisions are opaque invalidation tokens, not operation counts.
+          ++selectionRevision
         }
       }
       j.tail = entries.at(-1)
+      if (!modern()) return true
       if (session.retryFallbackPrimary()) j.fallback = true
       if (session.retryFallbackPrimary() || (j.last &&
           (fallbackEntry(j.last) || j.last.model !== modelSelector(model)))) return false
@@ -225,17 +262,32 @@ function createController(endpoint, token) {
         j.fallback = false
       }
       return true
-    } catch { return false }
+    } catch { return !modern() }
+  }
+  function observeEffort(configured) {
+    if (configured !== selectedEffort) {
+      selectedEffort = configured
+      ++selectionRevision
+    }
   }
   function bindOwner() {
     unsubscribe?.()
     owner = mainSession()
     settledModel = owner?.model
     pendingModel = null
+    selectedEffort = owner?.configuredThinkingLevel()
+    if (owner !== policyBaseline?.session || owner?.settings !== policyBaseline?.settings) bindPolicy(owner)
     bindJournal(owner)
     const subscribed = owner
     unsubscribe = subscribed?.subscribe((event) => {
-      if (stopped || owner !== subscribed || event.type !== "model_changed") return
+      if (stopped || owner !== subscribed) return
+      // Auto resolving to a different effective depth is not a user pick.
+      if (event.type === "thinking_level_changed") {
+        observeEffort(owner.configuredThinkingLevel())
+        return
+      }
+      if (event.type !== "model_changed") return
+      ++selectionRevision
       ++modelRevision
       // OMP has already published the incoming object. Settle the PREVIOUS
       // one first, even if an inactive tab never polled between the swaps.
@@ -368,19 +420,35 @@ function createController(endpoint, token) {
     if (!owner && !changing) bindOwner()
     const session = owner && mainSession() === owner ? owner : null
     const configured = session?.configuredThinkingLevel()
-    // Streaming and queued user messages are not transitions. Neither setter
-    // touches the composer, the approval dialog or the input queue.
-    const writable = !!session && (!writing || ownWrite) && !changing && !stopped && session.model === m &&
-      session.isSessionTransitioning === false &&
-      session.isCompacting === false && session.isBackgroundCompacting === false &&
-      session.isRetrying === false && session.isAborting === false && modelSettled(session, m) &&
-      ctx.getPendingToolApprovals?.()?.length === 0 && typeof ctx.getPendingPlanReview === "function" &&
-      !ctx.getPendingPlanReview()
+    if (session) observeEffort(configured)
+    // Consume receipts even during compaction/retry. These two reasons may
+    // defer a pick, so every non-deferrable guard must take precedence.
+    const settled = session && session.model === m && modelSettled(session, m)
+    const runtimeGeneration = generation + transportEpoch
+    if (!Number.isSafeInteger(selectionRevision) || !Number.isSafeInteger(runtimeGeneration)) return null
     const paused = hostPauseState(session)
-    const modernSafe = !modern() || paused === false && policySafe(session)
-    const effortSafe = modern() ? modernSafe : paused !== true && (!pendingClear || paused === false)
+    let block = null
+    if (!session || changing || session.model !== m || session.isSessionTransitioning !== false ||
+        session.isAborting !== false) block = "transition"
+    else if (writing && !ownWrite) block = "busy"
+    else if (ctx.getPendingToolApprovals?.()?.length !== 0 || typeof ctx.getPendingPlanReview !== "function" ||
+        ctx.getPendingPlanReview()) block = "approval"
+    else if (paused === true || modern() && paused !== false) block = "paused"
+    else if (!settled) block = session.retryFallbackPrimary() || modern() && journal?.fallback ? "fallback" : "journal"
+    else if (!policySafe(session)) block = "policy"
+    else if (typeof session.isRetrying !== "boolean" || typeof session.isCompacting !== "boolean" ||
+        typeof session.isBackgroundCompacting !== "boolean") block = "busy"
+    const temporary = !block && (session.isRetrying || session.isCompacting || session.isBackgroundCompacting)
+      ? pendingClear ? "clear" : session.isRetrying ? "retry" : "compaction"
+      : null
+    // Only the synchronous effort setter can finish before a pending reset.
+    const effortBlock = block ?? (pendingClear && paused !== false ? "paused" :
+      !supportedLevels.length ? "unsupported" : temporary)
+    const modelBlock = block ?? (pendingClear ? "clear" : !audited() ||
+      typeof session.setModelTemporary !== "function" ||
+      typeof session.modelRegistry?.refreshSelectedModelMetadata !== "function" ? "unsupported" : temporary)
     return {
-      runtimeGeneration: generation,
+      runtimeGeneration,
       sessionId,
       sessionPath,
       provider: m.provider,
@@ -389,16 +457,11 @@ function createController(endpoint, token) {
       configuredLevel: configured === "auto" || configured === effectiveLevel ? configured : null,
       supportedLevels,
       clearPending: pendingClear !== null,
-      // The fixed effort setter and its transcript append finish on this stack.
-      // A pending /clear blocks the async model setter. Relax its effort
-      // fence only with a verified unpaused host; a move can hold reset
-      // admission outside isSessionTransitioning while its writer is frozen.
-      canSet: writable && effortSafe && supportedLevels.length > 0,
-      // .15 additionally requires the exact host policy, active journal
-      // receipt and verified unpaused singleton on every admission.
-      canSetModel: writable && paused !== true && !pendingClear && audited() && modernSafe &&
-        typeof session.setModelTemporary === "function" &&
-        typeof session.modelRegistry?.refreshSelectedModelMetadata === "function",
+      selectionRevision,
+      effortBlock,
+      modelBlock,
+      canSet: effortBlock === null,
+      canSetModel: modelBlock === null,
     }
   }
   function matches(s, target, provider = target?.provider, modelId = target?.modelId) {
@@ -406,11 +469,14 @@ function createController(endpoint, token) {
       s.sessionId === target.sessionId && s.sessionPath === target.sessionPath &&
       s.provider === provider && s.modelId === modelId
   }
+  function currentSelection(s, target) {
+    return matches(s, target) && target.selectionRevision === s.selectionRevision
+  }
   function respond(req, ok, state = null) {
-    if (socket && !socket.destroyed && !stopped) {
+    if (socket === req.connection && !socket.destroyed && !stopped) {
       const row = JSON.stringify({ id: req.id, ok, state }) + "\n"
       if (Buffer.byteLength(row) <= MAX_FRAME) socket.write(row)
-      else socket.destroy()
+      else failProtocol(socket)
     }
   }
   const liveDeadline = (req) => Number.isSafeInteger(req.deadline) &&
@@ -444,22 +510,23 @@ function createController(endpoint, token) {
     const journalAtAdmission = journalRevision
     const sourceModel = session.model, sourceSettings = session.settings
     const settingsRevision = modernWrite ? sourceSettings?.revision : null
-    writing = true
+    writing = req
     try {
       const model = await session.modelRegistry.refreshSelectedModelMetadata(candidate)
       // Comparing IDs alone misses A → C → A while the probe is pending.
-      if (revision !== modelRevision || owner !== session || mainSession() !== session ||
+      if (writing !== req || socket !== req.connection || socket.destroyed ||
+          revision !== modelRevision || owner !== session || mainSession() !== session ||
           modernWrite && (session.model !== sourceModel || session.settings !== sourceSettings ||
             sourceSettings?.revision !== settingsRevision) ||
           model?.provider !== nextProvider || model.id !== nextModelId || modelSelector(model) !== selector) return null
       const available = exactTarget(session, req.target)
       if (!available || modelSelector(available) !== selector) return null
       const fresh = snapshot(true)
-      if (!fresh?.canSetModel || !matches(fresh, req.target) || !liveDeadline(req) ||
+      if (!fresh?.canSetModel || !currentSelection(fresh, req.target) || !liveDeadline(req) ||
           (modernWrite ? hostPauseState(session) !== false || !policySafe(session) ||
             sourceSettings?.revision !== settingsRevision || !modelSettled(session, session.model) ||
             journalRevision !== journalAtAdmission
-            : hostPauseState(session) === true)) return null
+            : hostPauseState(session) === true) || selectionRevision !== req.target.selectionRevision) return null
       // 19.8.14: bypass pattern resolution and its second, asynchronous probe.
       // No yield between the live binding check and publication of this object.
       // The setter publishes synchronously but appends the model and effort
@@ -467,11 +534,13 @@ function createController(endpoint, token) {
       committing = Promise.withResolvers()
       await session.setModelTemporary(model, undefined, { metadataResolved: true })
     } finally {
-      committing?.resolve(true)
-      committing = null
-      writing = false
+      if (writing === req) {
+        committing?.resolve(true)
+        committing = null
+        writing = null
+      }
     }
-    if (stopped || owner !== session || mainSession() !== session || !liveDeadline(req) ||
+    if (stopped || socket !== req.connection || socket.destroyed || owner !== session || mainSession() !== session || !liveDeadline(req) ||
         modernWrite && modelRevision !== revision + 1) return null
     const after = snapshot()
     // Compaction can block the NEXT write without invalidating this receipt.
@@ -488,21 +557,27 @@ function createController(endpoint, token) {
       journal?.lastWriteRevision === journalRevision && journal.last?.role === "temporary" &&
       journal.last.resolvedModelIsFallback === false ? after : null
   }
-  async function request(raw) {
+  function failProtocol(connection) {
+    // Keep lifecycle barriers alive until any published setter drains.
+    protocolFailed = true
+    connection.destroy()
+  }
+  async function request(raw, connection) {
     let req
-    try { req = JSON.parse(raw) } catch { socket.destroy(); return }
+    try { req = JSON.parse(raw) } catch { return failProtocol(connection) }
     if (!req || req.token !== token || !Number.isSafeInteger(req.id) || req.id <= lastRequest ||
-        !["get", "set", "model"].includes(req.op)) {
-      socket.destroy()
-      return
+        !["get", "set", "model"].includes(req.op) || !Number.isSafeInteger(req.deadline)) {
+      return failProtocol(connection)
     }
+    reconnectDelay = 100
+    req.connection = connection
     lastRequest = req.id
     if (!liveDeadline(req)) { respond(req, false); return }
     try {
       const before = snapshot()
       if (req.op === "get") { respond(req, !!before, before); return }
       const target = req.target
-      if (!matches(before, target)) { respond(req, false); return }
+      if (!currentSelection(before, target)) { respond(req, false); return }
       if (req.op === "model") {
         const after = before.canSetModel ? await changeModel(req) : null
         respond(req, !!after, after)
@@ -516,36 +591,62 @@ function createController(endpoint, token) {
       // request equal to the effective level matters if Auto was configured.
       // No await or terminal/editor access between validation and mutation.
       const paused = hostPauseState(owner)
-      if (modern() ? paused !== false || !owner || mainSession() !== owner ||
+      if ((modern() ? paused !== false || !owner || mainSession() !== owner ||
             owner.model !== ctx.models.current() || !policySafe(owner) || !modelSettled(owner, owner.model)
-          : paused === true || (pendingClear && paused !== false)) {
+          : paused === true || (pendingClear && paused !== false)) || selectionRevision !== target.selectionRevision) {
         respond(req, false)
         return
       }
       pi.setThinkingLevel(target.level)
+      // Stock emits nothing for a repeated fixed pick. It still supersedes
+      // an older deferred choice made against the same selection.
+      if (selectionRevision === target.selectionRevision) ++selectionRevision
       const after = snapshot()
       const confirmed = matches(after, target) && after.canSet && after.effectiveLevel === target.level &&
         after.configuredLevel === target.level
       respond(req, !!confirmed, confirmed ? after : null)
     } catch { respond(req, false) }
   }
+  function reconnect() {
+    if (stopped || protocolFailed || reconnectTimer) return
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      connect()
+    }, reconnectDelay)
+    reconnectTimer.unref()
+    reconnectDelay = Math.min(5000, reconnectDelay * 2)
+  }
   function connect() {
-    if (stopped || socket) return
-    try {
-      socket = createConnection(endpoint)
-      socket.unref()
-      socket.setEncoding("utf8")
-      socket.on("error", () => { socket?.destroy() })
-      socket.on("data", (chunk) => {
-        frame += chunk
-        if (Buffer.byteLength(frame) > MAX_FRAME) { socket.destroy(); return }
-        const rows = frame.split("\n")
-        frame = rows.pop()
-        // The host serializes requests; unsolicited multiple frames are invalid.
-        if (rows.length > 1) { socket.destroy(); return }
-        if (rows.length === 1) void request(rows[0])
-      })
-    } catch { /* optional channel; never prevent the TUI from launching */ }
+    if (stopped || protocolFailed || socket) return
+    let connection
+    try { connection = createConnection(endpoint) } catch { reconnect(); return }
+    socket = connection
+    let frame = ""
+    connection.unref()
+    connection.setEncoding("utf8")
+    connection.on("error", () => connection.destroy())
+    connection.once("end", () => connection.destroy())
+    connection.once("close", () => {
+      if (socket !== connection) return
+      socket = null
+      if (stopped || protocolFailed) return
+      // A transport loss invalidates old picks and unpublished probes, not
+      // host-side lifecycle observations. Never replay a request or reset seq.
+      if (!committing) writing = null
+      ++transportEpoch
+      reconnect()
+    })
+    connection.on("data", chunk => {
+      if (socket !== connection || stopped || connection.destroyed) return
+      frame += chunk
+      if (Buffer.byteLength(frame) > MAX_FRAME) return failProtocol(connection)
+      const end = frame.indexOf("\n")
+      if (end === -1) return
+      if (end !== frame.length - 1) return failProtocol(connection)
+      const row = frame.slice(0, end)
+      frame = ""
+      void request(row, connection)
+    })
   }
   function identity(c) {
     return { owner, manager: c.sessionManager, agentId: c.agent.id,
@@ -564,6 +665,9 @@ function createController(endpoint, token) {
     try { unsubscribe?.() }
     finally {
       unsubscribe = null
+      unsubscribePolicy?.()
+      unsubscribePolicy = null
+      clearTimeout(reconnectTimer)
       socket?.destroy()
     }
   }
@@ -582,7 +686,13 @@ function createController(endpoint, token) {
       }
       if (modern()) {
         try {
-          void loadPolicy().then(policy => { fallbackPolicy = policy }, () => {})
+          void loadPolicy().then(policy => {
+            fallbackPolicy = policy
+            const initial = policyBaseline
+            if (initial?.loading && initial.session === owner && initial.settings === owner?.settings &&
+                initial.revision === owner?.settings?.revision) policyBaseline = readPolicy(owner)
+            else if (!stopped && owner && owner.reloadWouldWait === false) policySafe(owner)
+          }, () => { policyBaseline = null })
         } catch { /* No policy proof; .15 writes stay fenced. */ }
       }
       advance(c, false)
@@ -649,6 +759,12 @@ function createController(endpoint, token) {
     })
     on("input", async (event, c) => {
       if (!active(c) || event.source !== "interactive" || c.sessionManager !== ctx?.sessionManager) return
+      if (modern() && !changing) {
+        // The registry can become visible after session_start. Bind before
+        // dispatch, not at the first Desktop GET or the later agent_start.
+        if (!owner) bindOwner()
+        if (owner && owner.reloadWouldWait === false) policySafe(owner)
+      }
       // OMP 19.8.14 trims input before this hook. With bare commands enabled,
       // " clear" (message) and "clear" (possible reset) are indistinguishable.
       // Consume neither as a reset nor as a prompt. Never arm a speculative gate.

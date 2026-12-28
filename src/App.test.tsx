@@ -1858,6 +1858,9 @@ describe("App lifecycle serialization", () => {
           scope: 1,
           generation: 0,
           runtimeGeneration: 1,
+          selectionRevision: 7,
+          modelBlock: null,
+          effortBlock: null,
           sessionId: mode === "fresh" ? "unmaterialized" : session.id,
           sessionPath:
             mode === "fresh"
@@ -1910,6 +1913,7 @@ describe("App lifecycle serialization", () => {
               request: {
                 ...request,
                 runtimeGeneration: 1,
+                selectionRevision: 7,
                 sessionId: read.sessionId,
                 sessionPath: read.sessionPath,
                 provider: "provider",
@@ -1933,6 +1937,7 @@ describe("App lifecycle serialization", () => {
               request: {
                 ...request,
                 runtimeGeneration: 1,
+                selectionRevision: 7,
                 sessionId: read.sessionId,
                 sessionPath: read.sessionPath,
                 provider: "provider",

@@ -2032,6 +2032,7 @@ pub struct SessionEffortSetRequest {
     expected_scope: u64,
     expected_generation: u64,
     runtime_generation: u64,
+    selection_revision: u64,
     session_id: String,
     session_path: Option<String>,
     provider: String,
@@ -2045,6 +2046,7 @@ pub struct SessionModelSetRequest {
     expected_scope: u64,
     expected_generation: u64,
     runtime_generation: u64,
+    selection_revision: u64,
     session_id: String,
     session_path: Option<String>,
     provider: String,
@@ -2149,6 +2151,8 @@ fn session_effort_blocking(
     if target.is_none() && bridge.mutating() {
         runtime.can_set = false;
         runtime.can_set_model = false;
+        runtime.effort_block = Some(effort_bridge::SelectionBlock::Busy);
+        runtime.model_block = Some(effort_bridge::SelectionBlock::Busy);
     }
     Ok(Some(SessionEffortState {
         terminal_id: query.terminal_id,
@@ -2195,6 +2199,7 @@ pub async fn set_session_effort(
             };
             let target = effort_bridge::EffortTarget {
                 runtime_generation: request.runtime_generation,
+                selection_revision: request.selection_revision,
                 session_id: request.session_id,
                 session_path: request.session_path,
                 provider: request.provider,
@@ -2227,6 +2232,7 @@ pub async fn set_session_model(
             };
             let target = effort_bridge::EffortTarget {
                 runtime_generation: request.runtime_generation,
+                selection_revision: request.selection_revision,
                 session_id: request.session_id,
                 session_path: request.session_path,
                 provider: request.provider,
@@ -7289,6 +7295,7 @@ mod tests {
                 let level = req["target"]["level"].as_str();
                 let reply = serde_json::json!({"id":req["id"],"ok":true,"state":{
                     "runtimeGeneration":1,"sessionId":"fixture","sessionPath":actual,
+                    "selectionRevision":u64::from(level.is_some()),"effortBlock":null,"modelBlock":"unsupported",
                     "provider":"fixture","modelId":"model","effectiveLevel":level.unwrap_or("low"),
                     "configuredLevel":level,"supportedLevels":["low","high"],"clearPending":false,"canSet":true,"canSetModel":false
                 }});
@@ -7325,6 +7332,7 @@ mod tests {
         assert!(bound.runtime.can_set);
         let target = super::effort_bridge::EffortTarget {
             runtime_generation: bound.runtime.runtime_generation,
+            selection_revision: bound.runtime.selection_revision,
             session_id: bound.runtime.session_id,
             session_path: bound.runtime.session_path,
             provider: bound.runtime.provider,
@@ -7337,6 +7345,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(changed.runtime.configured_level.as_deref(), Some("high"));
+        assert_eq!(changed.runtime.selection_revision, 1);
         assert!(lock_processes(&state)["fresh"].thinking);
         assert!(super::session_effort_blocking(&state, query(0), None)
             .unwrap()
@@ -7437,6 +7446,7 @@ mod tests {
             let original = serde_json::json!({
                 "runtimeGeneration":1,"sessionId":"fixture","sessionPath":path,
                 "provider":"source","modelId":"old","effectiveLevel":null,
+                "selectionRevision":7,"effortBlock":"unsupported","modelBlock":null,
                 "configuredLevel":null,"supportedLevels":[],"clearPending":false,"canSet":false,"canSetModel":true
             });
             for id in 1..=5 {
@@ -7452,6 +7462,7 @@ mod tests {
                         serde_json::json!({
                             "runtimeGeneration":1,"sessionId":"fixture","sessionPath":path,
                             "provider":"source","modelId":"old",
+                            "selectionRevision":7,
                             "nextProvider":"destination","nextModelId":"new"
                         })
                     );
@@ -7467,6 +7478,7 @@ mod tests {
                 // still names the source provider. It must not be published.
                 if id >= 4 {
                     snapshot["provider"] = "destination".into();
+                    snapshot["selectionRevision"] = 8.into();
                     snapshot["modelId"] = "new".into();
                 }
                 let reply = serde_json::json!({"id":id,"ok":true,"state":snapshot});
@@ -7482,6 +7494,7 @@ mod tests {
         };
         let target = || EffortTarget {
             runtime_generation: 1,
+            selection_revision: 7,
             session_id: "fixture".into(),
             session_path: Some("/fixture/session.jsonl".into()),
             provider: "source".into(),
@@ -7494,6 +7507,11 @@ mod tests {
         let get = || session_effort_blocking(&state, query(), None).unwrap();
         let initial = get().unwrap();
         assert!(initial.runtime.can_set_model && !initial.runtime.can_set);
+        let mut old_selection = target();
+        old_selection.selection_revision -= 1;
+        assert!(session_effort_blocking(&state, query(), Some(old_selection))
+            .unwrap()
+            .is_none());
         let mut stale = target();
         stale.model_id = "other".into();
         assert!(session_effort_blocking(&state, query(), Some(stale))
@@ -7521,6 +7539,7 @@ mod tests {
         let changed = setter.join().unwrap().unwrap().unwrap();
         assert_eq!(changed.generation, initial.generation);
         assert_eq!(changed.runtime.runtime_generation, 1);
+        assert_eq!(changed.runtime.selection_revision, 8);
         assert_eq!(changed.runtime.provider, "destination");
         assert_eq!(changed.runtime.model_id, "new");
         assert_eq!(get().unwrap().runtime.model_id, "new");
@@ -7575,7 +7594,13 @@ mod tests {
             let req: serde_json::Value = serde_json::from_str(&input).unwrap();
             got_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            let response = serde_json::json!({"id":req["id"],"ok":true,"state":{"runtimeGeneration":1,"sessionId":"fixture","sessionPath":"/fixture/p","provider":"fixture","modelId":"model","effectiveLevel":"low","configuredLevel":null,"supportedLevels":["low"],"clearPending":false,"canSet":true,"canSetModel":true}});
+            let response = serde_json::json!({"id":req["id"],"ok":true,"state":{
+                "runtimeGeneration":1,"sessionId":"fixture","sessionPath":"/fixture/p",
+                "selectionRevision":0,"effortBlock":null,"modelBlock":null,
+                "provider":"fixture","modelId":"model","effectiveLevel":"low",
+                "configuredLevel":null,"supportedLevels":["low"],"clearPending":false,
+                "canSet":true,"canSetModel":true
+            }});
             writeln!(peer.get_mut(), "{response}").unwrap();
             let mut byte = [0];
             let _ = peer.get_mut().read(&mut byte);

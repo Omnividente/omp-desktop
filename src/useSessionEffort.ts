@@ -92,6 +92,8 @@ function matches(state: SessionEffortState | null, b: Binding): state is Session
     state.generation === b.expectedGeneration &&
     Number.isSafeInteger(state.runtimeGeneration) &&
     state.runtimeGeneration > 0 &&
+    Number.isSafeInteger(state.selectionRevision) &&
+    state.selectionRevision >= 0 &&
     typeof state.sessionId === "string" &&
     state.sessionId.length > 0 &&
     // Rust attests the Desktop-owned bound path separately from the raw
@@ -129,15 +131,31 @@ type View = {
   status: "loading" | "ready" | "unavailable" | "setting" | "settingModel" | "refreshing"
   rejected: Change["kind"] | null
   modelKey: number
+  queued: Change | null
 }
 
 type Change =
   { kind: "effort"; level: string } | { kind: "model"; provider: string; modelId: string }
 
+// A compaction or retry can delay a choice, but never authorizes a write.
+// A reset, handoff, provisional model or lost connection cannot hold an intent.
+export function canChoose(state: SessionEffortState, kind: Change["kind"]) {
+  if (kind === "model" ? state.canSetModel : state.canSet) return true
+  const reason = kind === "model" ? state.modelBlock : state.effortBlock
+  return !state.clearPending && (reason === "compaction" || reason === "retry")
+}
+
 function allowed(state: SessionEffortState, change: Change) {
-  return change.kind === "model"
-    ? state.canSetModel && (state.provider !== change.provider || state.modelId !== change.modelId)
-    : state.canSet && state.supportedLevels.includes(change.level) && fixedLevels.has(change.level)
+  return (
+    canChoose(state, change.kind) &&
+    (change.kind === "model"
+      ? state.provider !== change.provider || state.modelId !== change.modelId
+      : state.supportedLevels.includes(change.level) && fixedLevels.has(change.level))
+  )
+}
+
+function selectionStamp(state: SessionEffortState) {
+  return JSON.stringify([effortIdentity(state), state.selectionRevision, state.configuredLevel])
 }
 
 function acknowledges(from: SessionEffortState, to: SessionEffortState, change: Change) {
@@ -174,6 +192,7 @@ type EffortActions = {
   ) => void
   end: (element: HTMLSelectElement) => void
   cancel: (element: HTMLSelectElement) => void
+  cancelQueued: () => void
 }
 
 // This channel describes the running extension. Its snapshots are never fed to
@@ -250,6 +269,7 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     // window focus. It must not be used as write authority until re-read.
     let confirmed = false
     let pick: NativePick | null = null
+    let queued: { stamp: string; change: Change; canSet: () => boolean } | null = null
     let cancelledElement: HTMLSelectElement | null = null
     let rejected: View["rejected"] = null
     let modelKey = 0
@@ -257,13 +277,22 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     let returnTimer: ReturnType<typeof setTimeout> | undefined
     const publish = (status: View["status"], preview: SessionEffortState | null = null) => {
       if (!live) return
-      const next = { binding, state: last, preview, status, rejected, modelKey }
+      const next = {
+        binding,
+        state: last,
+        preview,
+        status,
+        rejected,
+        modelKey,
+        queued: queued?.change ?? null,
+      }
       setView((previous) =>
         previous?.binding === binding &&
         previous.status === status &&
         previous.preview === preview &&
         previous.rejected === next.rejected &&
         previous.modelKey === next.modelKey &&
+        previous.queued === next.queued &&
         JSON.stringify(previous.state) === JSON.stringify(next.state)
           ? previous
           : next,
@@ -323,6 +352,18 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
         return false
       cancelPick(false)
       cancelledElement = null
+      if (!(change.kind === "model" ? current.canSetModel : current.canSet)) {
+        queued = { stamp: selectionStamp(current), change, canSet: choice.canSet }
+        rejected = null
+        publish("ready")
+        schedule(500)
+        return true
+      }
+      return send(current, change)
+    }
+
+    function send(current: SessionEffortState, change: Change) {
+      queued = null
       // A fixed level matching the effective value may still override Auto.
       clearTimeout(timer)
       const seq = ++sequence
@@ -380,7 +421,10 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       const previous = last
       last = matches(received, binding!) ? received : null
       const changed =
-        last && previous ? effortIdentity(last) !== effortIdentity(previous) : last !== previous
+        last && previous
+          ? last.selectionRevision !== previous.selectionRevision ||
+            effortIdentity(last) !== effortIdentity(previous)
+          : last !== previous
       if (changed) {
         ++modelKey
         // Show an unconfirmed write through its immediate readback. A later
@@ -394,8 +438,8 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       if (
         pick &&
         (!last ||
-          pick.identity !== effortIdentity(last) ||
-          !(pick.kind === "model" ? last.canSetModel : last.canSet) ||
+          pick.identity !== selectionStamp(last) ||
+          !canChoose(last, pick.kind) ||
           (pick.suspended && !ownsNative(pick.element)) ||
           (pick.intent ? !intentAlive(pick) : !returnWindowOpen(pick)))
       )
@@ -406,8 +450,26 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
         if (returned && intentAlive(pick) && startWrite(change, choice, true)) return
         cancelPick()
       }
+      // Only a new GET for the original, still-active binding can release a
+      // deferred choice. Consume it before invoking native code, even on failure.
+      if (queued) {
+        const { stamp, change, canSet } = queued
+        if (
+          !last ||
+          selectionStamp(last) !== stamp ||
+          last.clearPending ||
+          !allowed(last, change) ||
+          !canSet()
+        ) {
+          queued = null
+          rejected = change.kind
+        } else if (!pick && (change.kind === "model" ? last.canSetModel : last.canSet)) {
+          send(last, change)
+          return
+        }
+      }
       publish(last ? "ready" : "unavailable")
-      schedule(last ? 2500 : 5000)
+      schedule(queued ? 500 : last ? 2500 : 5000)
     }
 
     actions.current = {
@@ -433,7 +495,7 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
             !choice.canSet() ||
             held.element !== choice.element ||
             held.kind !== change.kind ||
-            held.identity !== effortIdentity(from) ||
+            held.identity !== selectionStamp(from) ||
             document.hidden ||
             !ownsNative(choice.element)
           )
@@ -477,7 +539,7 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           pick = {
             element,
             kind,
-            identity: effortIdentity(last),
+            identity: selectionStamp(last),
             suspended: false,
             returned: false,
           }
@@ -492,6 +554,11 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       },
       cancel(element) {
         if (pick?.element === element) cancelPick()
+      },
+      cancelQueued() {
+        if (!queued) return
+        queued = null
+        if (last) publish("ready")
       },
     }
 
@@ -519,7 +586,7 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           pick &&
           !pick.suspended &&
           last &&
-          pick.identity === effortIdentity(last) &&
+          pick.identity === selectionStamp(last) &&
           ownsNative(pick.element)
         ) {
           pick.suspended = true
@@ -591,5 +658,6 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     ) => actions.current?.begin(state, element, mayOpen, kind),
     endNative: (element: HTMLSelectElement) => actions.current?.end(element),
     cancelNative: (element: HTMLSelectElement) => actions.current?.cancel(element),
+    cancelQueued: () => actions.current?.cancelQueued(),
   }
 }

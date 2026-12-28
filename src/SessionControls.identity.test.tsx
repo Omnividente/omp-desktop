@@ -129,6 +129,9 @@ describe("running-session catalog identity", () => {
       scope: 4,
       generation: 1,
       runtimeGeneration: 3,
+      selectionRevision: 0,
+      modelBlock: null,
+      effortBlock: null,
       sessionId: current.sessionId!,
       sessionPath: current.sessionPath,
       boundSessionPath: current.sessionPath,
@@ -815,6 +818,115 @@ describe("running-session catalog identity", () => {
       }
       expect(props.onSwitch).not.toHaveBeenCalled()
     })
+    const compacting: effortApi.SessionEffortState = {
+      ...snap,
+      canSet: false,
+      canSetModel: false,
+      effortBlock: "compaction",
+      modelBlock: "compaction",
+    }
+    const queueLabel = () => container.querySelector(".session-live-effort-hint")?.textContent
+    const cancelButton = () =>
+      Array.from(container.querySelectorAll("button")).find(
+        (button) => button.textContent === t(props.lang, "liveCancelChoice"),
+      )
+
+    it.each(["ru", "en", "zh"] as const)(
+      "keeps the confirmed selection during compaction and sends only the last choice (%s)",
+      async (lang) => {
+        props.lang = lang
+        const read = vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(compacting)
+        await draw({ ...current, activity: "thinking" })
+        expect(queueLabel()).toBe(t(lang, "liveBlockCompaction"))
+        expect(select().disabled).toBe(false)
+        expect(thinking().disabled).toBe(false)
+        choose(initial.selector)
+        expect(queueLabel()).toContain(initial.selector)
+        expect(select().value).toBe(exact.selector)
+        choose("low", thinking())
+        expect(queueLabel()).toContain(thinkingLevelLabel(lang, "low"))
+        expect(thinking().value).toBe("")
+        await tick(500)
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+        const ready = { ...snap, canSetModel: false, modelBlock: "journal" as const }
+        read.mockResolvedValue(ready)
+        vi.mocked(effortApi.setSessionEffort).mockResolvedValue({
+          ...ready,
+          selectionRevision: 1,
+          configuredLevel: "low",
+          effectiveLevel: "low",
+        })
+        await tick(500)
+        expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(ready, "low")
+        expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        expect(thinking().value).toBe("low")
+        expect(cancelButton()).toBeUndefined()
+        expect(select().disabled).toBe(true)
+        expect(queueLabel()).toBe(t(lang, "liveBlockJournal"))
+      },
+    )
+
+    it.each([
+      "cancel",
+      "revision",
+      "generation",
+      "level",
+      "tab",
+      "reset",
+      "disconnect",
+      "approval",
+      "catalog",
+      "fallback",
+    ] as const)("discards a deferred model choice without a write after %s", async (why) => {
+      const read = vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(compacting)
+      await draw()
+      choose(initial.selector)
+      expect(cancelButton()).toBeDefined()
+      if (why === "cancel") act(() => cancelButton()!.click())
+      if (why === "tab") await draw({ ...current, id: "second", processId: 99 })
+      if (why === "catalog") render([exact], current)
+      if (why === "approval") await draw({ ...current, toolApprovalPendingScope: 4 })
+      const after = { ...snap }
+      if (why === "reset")
+        Object.assign(after, { clearPending: true, modelBlock: "clear", canSetModel: false })
+      if (why === "revision") after.selectionRevision += 2
+      if (why === "generation") after.runtimeGeneration++
+      if (why === "level") after.configuredLevel = "high"
+      if (why === "fallback") Object.assign(after, { modelBlock: "fallback", canSetModel: false })
+      read.mockResolvedValue(why === "disconnect" ? null : after)
+      await tick(500)
+      expect(cancelButton()).toBeUndefined()
+      read.mockResolvedValue(snap)
+      await draw()
+      await tick(5000)
+      expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+      expect(props.onSwitch).not.toHaveBeenCalled()
+    })
+
+    it("revalidates a queued model on focus return and never replays an ambiguous write", async () => {
+      const read = vi
+        .mocked(effortApi.getSessionEffortState)
+        .mockResolvedValue({ ...compacting, modelBlock: "retry" })
+      await draw()
+      choose(initial.selector)
+      await act(async () => window.dispatchEvent(new Event("blur")))
+      expect(select().disabled).toBe(true)
+      read.mockResolvedValue(snap)
+      await tick(10000)
+      expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+      vi.mocked(effortApi.setSessionModel).mockRejectedValueOnce(new Error("unconfirmed"))
+      await act(async () => window.dispatchEvent(new Event("focus")))
+      await tick(5000)
+      expect(effortApi.setSessionModel).toHaveBeenCalledExactlyOnceWith(
+        snap,
+        initial.provider,
+        initial.id,
+      )
+      expect(cancelButton()).toBeUndefined()
+      expect(select().value).toBe(exact.selector)
+      expect(select().disabled).toBe(false)
+    })
+
     it("keeps the active model and changes effort during a turn without waiting for idle", async () => {
       const active: TerminalTab = {
         ...current,
@@ -1102,9 +1214,9 @@ describe("running-session catalog identity", () => {
 
         // A known temporary busy state still uses the original wait hint.
         await draw({ ...current, toolApprovalPendingScope: 4 })
-        expect(select().title).toContain(modelBusy)
+        expect(select().title).toContain(t(lang, "liveBlockApproval"))
         expect(select().title).not.toContain(modelManual)
-        expect(thinking().title).toBe(effortBusy)
+        expect(thinking().title).toBe(t(lang, "liveBlockApproval"))
         await draw()
 
         // Read a verified independent capability, then two enabled controls.

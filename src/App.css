@@ -4628,7 +4628,8 @@ label.project-dialogue-workspace {
   font-variant-numeric: tabular-nums;
 }
 
-.terminal-meta > .button {
+.terminal-meta > .button,
+.session-queued-choice > .button {
   min-height: 32px;
   gap: 6px;
   padding: 3px 8px;
@@ -4830,6 +4831,14 @@ label.project-dialogue-workspace {
   }
 }
 
+.session-queued-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  padding-inline-start: 4px;
+}
 .session-live-effort-hint {
   max-width: 22em;
   color: var(--chrome-text-soft, #b8c2b4);

@@ -53,6 +53,9 @@ const snap: api.SessionEffortState = {
   scope: 4,
   generation: 1,
   runtimeGeneration: 3,
+  selectionRevision: 0,
+  modelBlock: null,
+  effortBlock: null,
   sessionId: tab.sessionId!,
   sessionPath: tab.sessionPath,
   boundSessionPath: tab.sessionPath,
@@ -171,7 +174,7 @@ describe("native effort popup focus revalidation", () => {
     return element
   }
 
-  it.each(["allowed", "blocked", "source", "generation", "guard"] as const)(
+  it.each(["allowed", "blocked", "source", "generation", "revision", "guard"] as const)(
     "revalidates model picks independently of effort on focus return (%s)",
     async (mode) => {
       const from = { ...snap, canSet: false, supportedLevels: [] }
@@ -196,6 +199,7 @@ describe("native effort popup focus revalidation", () => {
       if (mode === "blocked") read.mockResolvedValue({ ...from, canSetModel: false })
       if (mode === "source") read.mockResolvedValue({ ...from, provider: "moved" })
       if (mode === "generation") read.mockResolvedValue({ ...from, runtimeGeneration: 4 })
+      if (mode === "revision") read.mockResolvedValue({ ...from, selectionRevision: 2 })
       if (mode === "guard") canSet = false
       await windowFocus()
       if (mode === "allowed") {

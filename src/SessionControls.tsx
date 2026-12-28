@@ -1,4 +1,4 @@
-import { useSessionEffort, effortIdentity, nativeEffortKey } from "./useSessionEffort"
+import { useSessionEffort, canChoose, effortIdentity, nativeEffortKey } from "./useSessionEffort"
 import { projectPresetEvidence } from "./ProjectLaunchPresetDialog"
 import {
   type ChangeEvent,
@@ -18,7 +18,21 @@ import { sessionControlSelection } from "./sessionModelSelection"
 import { isWaitingForToolApproval } from "./runtimeEvents"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { OmpConfigSnapshot, TerminalTab } from "./types"
-import type { SessionEffortState } from "./api"
+import type { SessionControlBlock, SessionEffortState } from "./api"
+
+const blockMessages = {
+  compaction: "liveBlockCompaction",
+  retry: "liveBlockRetry",
+  approval: "liveBlockApproval",
+  transition: "liveBlockTransition",
+  paused: "liveBlockPaused",
+  policy: "liveBlockPolicy",
+  fallback: "liveBlockFallback",
+  journal: "liveBlockJournal",
+  unsupported: "liveBlockUnsupported",
+  busy: "liveBlockBusy",
+  clear: "liveClearPending",
+} as const satisfies Record<SessionControlBlock, string>
 
 interface SessionControlsProps {
   tab: TerminalTab
@@ -520,8 +534,9 @@ export function SessionControls({
   )
 
   const recoveryPending = tab.switchRecovery !== null
+  const selectable = effort.view?.state
   const modelControlsDisabled = bridge
-    ? effortBusy || !live?.canSetModel || settingEffort
+    ? effortBusy || !selectable || !canChoose(selectable, "model") || settingEffort
     : tab.selection?.phase === "changing" ||
       tab.switching ||
       tab.primaryProviderPinPending ||
@@ -752,12 +767,33 @@ export function SessionControls({
             ? ""
             : startupMessage || savedPreview
   const showRequestedPair = requestedPairPending && statusMessage === startupMessage
+  const queued = effort.view?.queued
+  const queuedValue =
+    queued?.kind === "model"
+      ? queued.provider + "/" + queued.modelId
+      : queued && thinkingLevelLabel(lang, queued.level)
+  const localBlock = isWaitingForToolApproval(tab)
+    ? "approval"
+    : tab.selection?.phase === "temporary" || tab.currentModelRole === "fallback"
+      ? "fallback"
+      : tab.selection?.phase === "changing"
+        ? "transition"
+        : null
+  const reason = (block: SessionControlBlock | null | undefined) =>
+    block ? t(lang, blockMessages[block]) : ""
+  const modelReason = reason(localBlock ?? selectable?.modelBlock)
+  const effortReason = reason(localBlock ?? selectable?.effortBlock)
+  const visibleReason =
+    !writing && !refreshingEffort && !live?.clearPending && !showFallback && !effort.view?.rejected
+      ? modelReason || (live?.supportedLevels.length ? effortReason : "")
+      : ""
   const clearEffortHint =
     live?.clearPending && !live.canSet && live.supportedLevels.length
       ? t(lang, "liveClearEffortPending")
       : ""
   const liveHint =
     clearEffortHint ||
+    (!writing && live?.supportedLevels.length && effortReason) ||
     (effortBusy || settingModel
       ? t(lang, settingModel ? "liveModelSetting" : "liveEffortBusy")
       : settingEffort
@@ -800,11 +836,15 @@ export function SessionControls({
               effort.view?.status === "unavailable" ? "liveModelUnavailable" : "liveEffortLoading",
             )
           : ""
-  const modelHint = clearHint || modelStatus
+  const modelHint = clearHint || (!modelRejected && !writing && modelReason) || modelStatus
   const liveDescription =
     (effort.view?.rejected === "effort" ? t(lang, "liveEffortRejected") + " " : "") + liveHint
   const liveEffortDisabled =
-    effortBusy || settingModel || !live?.canSet || !live.supportedLevels.length
+    effortBusy ||
+    settingModel ||
+    !selectable ||
+    !canChoose(selectable, "effort") ||
+    !selectable.supportedLevels.length
   // A concrete depth may be the result of Auto. Keep the empty option so
   // choosing that same depth still explicitly sets it for the session.
   const liveEffortLabel = !live
@@ -972,7 +1012,11 @@ export function SessionControls({
               data-disabled={liveEffortDisabled || settingEffort}
             >
               <select
-                key={effort.view?.state ? effortIdentity(effort.view.state) : "unbound"}
+                key={
+                  effort.view?.state
+                    ? effortIdentity(effort.view.state) + ":" + effort.view.modelKey
+                    : "unbound"
+                }
                 ref={runtimeFocus.effort}
                 aria-describedby={liveHintId}
                 aria-label={t(lang, "sessionThinking")}
@@ -1008,6 +1052,20 @@ export function SessionControls({
                 <Icon name="chevron" size={13} />
               </span>
             </div>
+            {queuedValue ? (
+              <div className="session-queued-choice">
+                <span className="session-live-effort-hint" role="status">
+                  {t(lang, "liveQueued").replace("{value}", () => queuedValue)}
+                </span>
+                <button className="button secondary" type="button" onClick={effort.cancelQueued}>
+                  {t(lang, "liveCancelChoice")}
+                </button>
+              </div>
+            ) : visibleReason ? (
+              <span className="session-live-effort-hint" aria-hidden="true">
+                {visibleReason}
+              </span>
+            ) : null}
             <span
               className={modelRejected || clearHint ? "session-live-effort-hint" : "sr-only"}
               id={clearEffortHint ? undefined : modelHintId}
