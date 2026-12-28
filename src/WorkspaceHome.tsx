@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react"
+import { Fragment, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react"
 import type { AddWorktree } from "./ProjectWorktrees"
 import { CopyButton } from "./CopyButton"
 import { Icon } from "./Icon"
@@ -41,6 +41,7 @@ interface WorkspaceHomeProps {
   onAddWorktree?: AddWorktree
   otherProjectHistory?: ReactNode
   nextStepsPanel?: ReactNode
+  referenceSessions?: ReactNode
   savedWorkTabs?: ReactNode
   onOpenFolder: () => void
   onOpenProjectPromptDraft?: (template?: ProjectPromptTemplateDraft) => void
@@ -80,6 +81,7 @@ export function WorkspaceHome({
   onOpenFolder,
   otherProjectHistory,
   nextStepsPanel,
+  referenceSessions,
   savedWorkTabs,
   onOpenProjectPromptDraft,
   onReconnectWorkspace,
@@ -97,7 +99,7 @@ export function WorkspaceHome({
   }, [selectedPath])
   if (!workspace) {
     return (
-      <section className="empty-workspace">
+      <div className="empty-workspace" ref={homeRef}>
         <div className="workspace-sheet">
           <Icon name="folderOpen" size={32} />
           <h1>{t(lang, "emptyTitle")}</h1>
@@ -115,9 +117,14 @@ export function WorkspaceHome({
             <kbd>{formatShortcut("Ctrl + Shift + O", runtime.platform)}</kbd>
           </div>
           {nextStepsPanel}
+          {referenceSessions && (
+            <section className="recent-card project-saved-history" key="saved-history">
+              <Fragment key="reference-sessions">{referenceSessions}</Fragment>
+            </section>
+          )}
           {savedWorkTabs}
         </div>
-      </section>
+      </div>
     )
   }
 
@@ -340,18 +347,24 @@ export function WorkspaceHome({
 
         {nextStepsPanel}
 
-        {onOpenBookmark && bookmarkSessions ? (
-          <ProjectTranscriptBookmarks
-            key={"project-bookmarks:" + workspace.path}
-            language={lang}
-            sessions={bookmarkSessions}
-            readerOpen={transcriptReaderOpen}
-            onOpen={onOpenBookmark}
-            sessionShortcut={sessionShortcut}
-          />
-        ) : (
-          sessionShortcut
-        )}
+        {(onOpenBookmark && bookmarkSessions) || sessionShortcut || referenceSessions ? (
+          <section className="recent-card project-saved-history" key="saved-history">
+            {onOpenBookmark && bookmarkSessions ? (
+              <ProjectTranscriptBookmarks
+                key={"project-bookmarks:" + workspace.path}
+                language={lang}
+                sessions={bookmarkSessions}
+                readerOpen={transcriptReaderOpen}
+                onOpen={onOpenBookmark}
+                sessionShortcut={sessionShortcut}
+              />
+            ) : (
+              sessionShortcut
+            )}
+            {/* Keep the global shelf outside the project-keyed bookmark subtree. */}
+            <Fragment key="reference-sessions">{referenceSessions}</Fragment>
+          </section>
+        ) : null}
 
         {(recentSessions.length > 0 || !focusSession || compareSavedAnswers) && (
           <section className="workspace-recent">

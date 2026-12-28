@@ -2,10 +2,7 @@ import * as publicationSource from "./future-production-source.mjs"
 import { isDeepStrictEqual } from "node:util"
 import { harnessRefName } from "./production-harness-ref.mjs"
 import * as publicationManifest from "./release-publication-provenance.mjs"
-import {
-  createProductionEvidenceTransport,
-  productionDeliveryHosts,
-} from "./production-evidence-transport.mjs"
+import { createProductionEvidenceTransport } from "./production-evidence-transport.mjs"
 
 const project = "Omnividente/omp-desktop"
 const apiRoot = "https://api.github.com/repos/" + project
@@ -45,7 +42,7 @@ export function productionSmokeOriginReader(candidateCheckout, selection, option
       transport ??
       createProductionEvidenceTransport({
         token,
-        redirectHostsByKind: productionDeliveryHosts,
+        officialActionsMetadata: true,
       })
     const { tag, commit, releaseId, releaseRunId } = selection
     need(

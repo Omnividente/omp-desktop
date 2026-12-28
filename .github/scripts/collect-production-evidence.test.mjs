@@ -15,16 +15,24 @@ import {
   readOriginalPublicationBinding,
 } from "./future-promotion-acceptance.mjs"
 import { productionApprovalComment } from "./future-publication-preflight.mjs"
-import {
-  createProductionEvidenceTransport,
-  productionDeliveryHosts,
-} from "./production-evidence-transport.mjs"
+import { createProductionEvidenceTransport } from "./production-evidence-transport.mjs"
 import {
   productionStableApprovalComment,
   requireFutureStablePromotion,
 } from "./future-stable-promotion.mjs"
 
 const project = "Omnividente/omp-desktop"
+const fixtureDeliveryHosts = {
+  step: ["productionresultssa100.blob.core.windows.net"],
+  archive: ["productionresultssa199.blob.core.windows.net"],
+  manifest: ["release-assets.githubusercontent.com"],
+}
+const fixtureMeta = {
+  domains: {
+    actions: [...fixtureDeliveryHosts.step, ...fixtureDeliveryHosts.archive],
+    actions_inbound: { full_domains: [...fixtureDeliveryHosts.step, ...fixtureDeliveryHosts.archive] },
+  },
+}
 const api = `https://api.github.com/repos/${project}/actions`
 const storage = "reviewed-synthetic-storage.example"
 const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
@@ -1159,7 +1167,7 @@ function stableFixture(t, options) {
   )
   routes.set(p + "/git/ref/heads/" + hName, () => new Response(null, { status: 404 }))
   const fixtureManifest = routes.get(f.assetUrl)
-  const manifestURL = `https://${productionDeliveryHosts.manifest[0]}/immutable?temporary=synthetic`
+  const manifestURL = `https://${fixtureDeliveryHosts.manifest[0]}/immutable?temporary=synthetic`
   routes.set(
     f.assetUrl,
     () => new Response(null, { status: 302, headers: { location: manifestURL } }),
@@ -1200,6 +1208,10 @@ function stableFixture(t, options) {
       const url = new URL(value)
       reads.push(url)
       assert.equal(options.method, "GET")
+      if (url.href === "https://api.github.com/meta") {
+        assert(!Object.keys(options.headers).some((key) => /authorization|cookie/i.test(key)))
+        return Response.json(fixtureMeta)
+      }
       const key = url.href
       let route = routes.get(key)
       if (url.origin === "https://api.github.com") {
@@ -1221,8 +1233,8 @@ function stableFixture(t, options) {
       const redirect = fetched.headers.get("location")
       if (!redirect?.startsWith(`https://${storage}/`)) return fetched
       const host = url.pathname.endsWith("/logs")
-        ? config.wrongStepHost ? "unapproved.blob.core.windows.net" : productionDeliveryHosts.step[0]
-        : productionDeliveryHosts.archive[0]
+        ? config.wrongStepHost ? "unapproved.blob.core.windows.net" : fixtureDeliveryHosts.step[0]
+        : fixtureDeliveryHosts.archive[0]
       return new Response(null, {
         status: fetched.status,
         headers: { location: redirect.replace(storage, host) },
@@ -1257,8 +1269,8 @@ test("protected future Stable gate verifies the exact original and all five rece
   assert.equal(summary.match(/: [a-f0-9]{64}$/gm)?.length, 5)
   assert.deepEqual(f.patches, [String(f.expected.candidate.releaseId)])
   assert.equal(f.reads.filter(({ pathname }) => /^\/artifact-[0-9]+$/.test(pathname)).length, 5)
-  assert(f.reads.some(({ hostname }) => hostname === productionDeliveryHosts.manifest[0]))
-  assert(f.reads.some(({ hostname }) => hostname === productionDeliveryHosts.step[0]))
+  assert(f.reads.some(({ hostname }) => hostname === fixtureDeliveryHosts.manifest[0]))
+  assert(f.reads.some(({ hostname }) => hostname === fixtureDeliveryHosts.step[0]))
 })
 
 // A competing writer can still land during the final approval and E2E reads.

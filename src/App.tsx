@@ -145,6 +145,7 @@ import { TerminalTabPicker } from "./TerminalTabPicker"
 import { TerminalWorkspace } from "./TerminalWorkspace"
 import { Topbar } from "./Topbar"
 import { TranscriptModal } from "./TranscriptModal"
+import { ReferenceSessionsPanel } from "./ReferenceSessionsPanel"
 import {
   bookmarkMatchesSession,
   projectBookmarkCandidates,
@@ -959,6 +960,7 @@ function App() {
     transcriptBookmarkReader,
     transcriptBookmarkEntryId,
     transcriptFromShortcut,
+    transcriptFromReference,
     transcriptInitialSourceMode,
     transcriptSearchWorkspacePath,
     transcriptDialogueTarget,
@@ -1035,12 +1037,16 @@ function App() {
         (workspace) => workspace.key === transcriptSession.projectKey,
       ) ||
         (transcriptFromShortcut &&
-          !resolveNextStep(transcriptSession, nextStepCatalogue ?? [], nextStepWorkspaces))),
+          !resolveNextStep(transcriptSession, nextStepCatalogue ?? [], nextStepWorkspaces)) ||
+        (transcriptFromReference &&
+          nextStepWorkspaces.filter((workspace) => workspace.path === transcriptSession.cwd)
+            .length !== 1)),
     [
       otherProjectRead,
       transcriptSession,
       allNextStepWorkspaces,
       transcriptFromShortcut,
+      transcriptFromReference,
       nextStepCatalogue,
       nextStepWorkspaces,
     ],
@@ -6298,6 +6304,20 @@ function App() {
                 const target = resolveNextStep(identity, payload.sessions, nextStepWorkspaces)
                 if (target && !isInstallingClientUpdate())
                   void loadProjectShortcut(target.session, true)
+              }}
+            />
+          }
+          referenceSessions={
+            <ReferenceSessionsPanel
+              lang={lang}
+              sessions={payload.sessions}
+              workspaces={nextStepWorkspaces}
+              readerOpen={transcriptSession !== null}
+              onRead={(session) => {
+                const target = resolveNextStep(session, payload.sessions, nextStepWorkspaces)
+                if (!target || isInstallingClientUpdate()) return false
+                void loadProjectShortcut(target.session, true, "reference")
+                return true
               }}
             />
           }

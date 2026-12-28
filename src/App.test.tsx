@@ -15,6 +15,7 @@ import { t } from "./i18n"
 import { clearSavedWorkTabs, readSavedWorkTabs, saveWorkTabs } from "./savedWorkTabs"
 import { mutateNamedWorkSets, NAMED_WORK_SETS_KEY } from "./namedWorkSets"
 import { readNextSteps, SESSION_NEXT_STEPS_KEY, mutateNextSteps } from "./sessionNextStepStore"
+import { makeReferenceMark, referenceMarkKey, referenceMarksKey } from "./transcriptReferenceMarks"
 import type { useProjectFolderDrop } from "./useProjectFolderDrop"
 import type {
   BootstrapPayload,
@@ -5045,6 +5046,518 @@ describe("App lifecycle serialization", () => {
       await act(async () => element(".workspace-continuation button[aria-label]").click())
       expect(container.querySelector(".next-step-trigger")).toBeNull()
       expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBeNull()
+    })
+
+    it.each(["ru", "en", "zh"] as const)(
+      "opens pinned reference sessions across projects only on explicit Read, with exact pin navigation (%s)",
+      async (language) => {
+        const fixture = workspacePayload("Alpha", "Beta")
+        fixture.sessions.forEach((session) => {
+          session.id = "same-id"
+          session.title = "Same title"
+        })
+        const [alpha, beta] = fixture.sessions
+        const pinA = makeReferenceMark(alpha, "a")!,
+          pinB = makeReferenceMark(beta, "b")!,
+          pinA2 = makeReferenceMark(alpha, "b")!
+        const raw = JSON.stringify([pinA, pinB, pinA2])
+        localStorage.setItem(referenceMarksKey, raw)
+        const legacyKey = "omp-desktop:transcript-bookmarks-v1"
+        const legacy = JSON.stringify([pinA])
+        localStorage.setItem(legacyKey, legacy)
+        const writes = vi.spyOn(Storage.prototype, "setItem")
+        const complete = {
+          ...fixture,
+          settings: { ...fixture.settings, language, lastWorkspace: alpha.cwd },
+        }
+        let current = complete
+        let substitute = false
+        vi.mocked(api.bootstrap).mockImplementation(async () => current)
+        invokeMock.mockImplementation((command, args) => {
+          if (command !== "read_session_transcript") return undefined
+          const session = fixture.sessions.find((candidate) => candidate.filePath === args.path)
+          if (!session) throw new Error("unexpected history")
+          return Promise.resolve({
+            session: substitute ? alpha : session,
+            entries: ["a", "b"].map((id) => ({
+              id,
+              role: "assistant",
+              text: `Private ${session.cwd} ${id}`,
+              dialogueText: `Private ${session.cwd} ${id}`,
+              category: "dialogue",
+              timestamp: session.createdAt,
+              bookmarkable: true,
+            })),
+            sourceIdentityVerified: true,
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          } satisfies SessionTranscript)
+        })
+        await act(async () => root.render(<App />))
+        const shelf = () => element<HTMLElement>(".reference-session-shelf")
+        const disclosure = () => element<HTMLButtonElement>(".reference-session-shelf > button")
+        const rows = () => [
+          ...shelf().querySelectorAll<HTMLLIElement>(".reference-session-list li"),
+        ]
+        const read = (index: number) => rows()[index].querySelector("button")!
+        const reads = () =>
+          invokeMock.mock.calls.filter(([name]) => name === "read_session_transcript")
+        const close = async () =>
+          act(async () =>
+            element(`.transcript-header button[title="${t(language, "close")}"]`).click(),
+          )
+        expect(rows()).toHaveLength(0)
+        expect(reads()).toHaveLength(0)
+        await act(async () => disclosure().click())
+        expect(rows()).toHaveLength(2)
+        expect(rows()[0].textContent).toContain(alpha.filePath)
+        expect(rows()[0].textContent).toContain(
+          t(language, "referenceSessionsCount").replace("{count}", "2"),
+        )
+        expect(rows()[1].textContent).toContain(beta.filePath)
+        expect(shelf().textContent).not.toContain("Private")
+        expect(reads()).toHaveLength(0)
+        await act(async () => read(1).click())
+        expect(reads()).toEqual([
+          [
+            "read_session_transcript",
+            {
+              path: beta.filePath,
+              expectedIdentity: { id: beta.id, cwd: beta.cwd, createdAt: beta.createdAt },
+            },
+            undefined,
+          ],
+        ])
+        expect(element(".transcript-header small").textContent).toBe(beta.filePath)
+        expect(element(".project-item.is-active").textContent).toContain("Alpha")
+        expect(container.querySelector(".transcript-reread-button")).toBeNull()
+        const select = element<HTMLSelectElement>(".transcript-reference-bar select")
+        expect(select.options.length).toBe(2)
+        expect(select.options[1].value).toBe(referenceMarkKey(pinB))
+        expect(select.options[1].textContent).toContain(`Private ${beta.cwd} b`)
+        const jump = () => element<HTMLButtonElement>(".transcript-reference-bar button")
+        expect(jump().disabled).toBe(true)
+        await act(async () => {
+          select.value = referenceMarkKey(pinB)
+          select.dispatchEvent(new Event("change", { bubbles: true }))
+        })
+        expect(jump().disabled).toBe(false)
+        await act(async () => jump().click())
+        expect(document.activeElement?.textContent).toContain(`Private ${beta.cwd} b`)
+        expect(document.activeElement?.getAttribute("data-virtual-index")).toBe("1")
+        expect(reads()).toHaveLength(1)
+        await close()
+        expect(document.activeElement).toBe(read(1))
+        substitute = true
+        await act(async () => read(1).click())
+        expect(element(".transcript-panel").textContent).toContain(
+          t(language, "referenceSessionsReadFailed"),
+        )
+        expect(element(".transcript-panel").textContent).not.toContain(`Private ${beta.cwd}`)
+        // The existing chooser may display the pin's expected identity, but a
+        // failed read cannot preview another history or enable a jump.
+        const failedSelect = element<HTMLSelectElement>(".transcript-reference-bar select")
+        await act(async () => {
+          failedSelect.value = referenceMarkKey(pinB)
+          failedSelect.dispatchEvent(new Event("change", { bubbles: true }))
+        })
+        expect(jump().disabled).toBe(true)
+        await close()
+        substitute = false
+        const refresh = async () =>
+          act(async () => {
+            const receive = vi
+              .mocked(listen)
+              .mock.calls.filter(([event]) => event === "single-instance")
+              .at(-1)![1] as EventCallback<SingleInstanceEvent>
+            await receive({
+              event: "single-instance",
+              id: 8001,
+              payload: { workspace: null, error: null },
+            })
+          })
+        for (const hidden of [
+          { ...complete, settings: { ...complete.settings, hiddenWorkspaces: [beta.cwd] } },
+          { ...complete, workspaces: [complete.workspaces[0]] },
+          { ...complete, sessions: [alpha] },
+          { ...complete, sessions: [alpha, beta, { ...beta, id: "replacement" }] },
+        ]) {
+          current = hidden
+          await refresh()
+          expect(rows()).toHaveLength(1)
+          expect(shelf().outerHTML).not.toContain(beta.filePath)
+          expect(shelf().outerHTML).not.toContain(beta.cwd)
+          expect(shelf().textContent).toContain(
+            t(language, "referenceSessionsMissing").replace("{count}", "1"),
+          )
+          expect(reads()).toHaveLength(2)
+        }
+        current = complete
+        await refresh()
+        expect(rows()).toHaveLength(2)
+        await act(async () => root.unmount())
+        root = createRoot(container)
+        await act(async () => root.render(<App />))
+        expect(rows()).toHaveLength(0)
+        await act(async () => disclosure().click())
+        expect(rows()).toHaveLength(2)
+        expect(reads()).toHaveLength(2)
+        expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+        expect(localStorage.getItem(legacyKey)).toBe(legacy)
+        expect(
+          writes.mock.calls.filter(([key]) =>
+            [referenceMarksKey, legacyKey, SESSION_NEXT_STEPS_KEY].includes(key),
+          ),
+        ).toHaveLength(0)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        expect(api.deleteSession).not.toHaveBeenCalled()
+        expect(
+          invokeMock.mock.calls.some(([cmd]) =>
+            /terminal|clipboard|delete_session|rename_session/i.test(cmd),
+          ),
+        ).toBe(false)
+      },
+    )
+
+    it.each(["hidden", "duplicateFolder"] as const)(
+      "closes a restricted reference reader when the target loses catalog scope during a pending read (%s)",
+      async (mode) => {
+        const fixture = workspacePayload("Alpha", "Beta")
+        const [alpha, beta] = fixture.sessions
+        const complete = {
+          ...fixture,
+          settings: { ...fixture.settings, language: "en" as const, lastWorkspace: alpha.cwd },
+        }
+        const mark = makeReferenceMark(beta, "b")!
+        const raw = JSON.stringify([mark])
+        localStorage.setItem(referenceMarksKey, raw)
+        let current = complete
+        vi.mocked(api.bootstrap).mockImplementation(async () => current)
+        const pending = deferred<SessionTranscript>()
+        invokeMock.mockImplementation((command) =>
+          command === "read_session_transcript" ? pending.promise : undefined,
+        )
+        await act(async () => root.render(<App />))
+        const disclosure = element(".reference-session-shelf > button")
+        const scrollDisclosure = vi.fn()
+        disclosure.scrollIntoView = scrollDisclosure
+        await act(async () => disclosure.click())
+        await act(async () => element(".reference-session-list li button").click())
+        expect(scrollDisclosure).not.toHaveBeenCalled()
+        expect(container.querySelector(".transcript-panel")).not.toBeNull()
+        expect(
+          invokeMock.mock.calls.filter(([name]) => name === "read_session_transcript"),
+        ).toHaveLength(1)
+        current =
+          mode === "hidden"
+            ? { ...complete, settings: { ...complete.settings, hiddenWorkspaces: [beta.cwd] } }
+            : {
+                ...complete,
+                workspaces: [
+                  ...complete.workspaces,
+                  { ...complete.workspaces[1], key: "duplicate", name: "duplicate" },
+                ],
+              }
+        const receive = vi
+          .mocked(listen)
+          .mock.calls.filter(([event]) => event === "single-instance")
+          .at(-1)![1] as EventCallback<SingleInstanceEvent>
+        await act(async () =>
+          receive({
+            event: "single-instance",
+            id: 8002,
+            payload: { workspace: null, error: null },
+          }),
+        )
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        await act(async () =>
+          pending.resolve({
+            session: beta,
+            entries: [
+              {
+                id: "b",
+                role: "assistant",
+                text: "Private late reply",
+                dialogueText: "Private late reply",
+                category: "dialogue",
+                timestamp: beta.createdAt,
+                bookmarkable: true,
+              },
+            ],
+            sourceIdentityVerified: true,
+            updatedAt: 1,
+            truncated: false,
+            malformedRecords: 0,
+            incompleteLastRecord: false,
+          }),
+        )
+        expect(container.querySelector(".transcript-panel")).toBeNull()
+        expect(container.textContent).not.toContain("Private late reply")
+        expect(document.activeElement).toBe(element(".reference-session-shelf > button"))
+        expect(scrollDisclosure).toHaveBeenCalledExactlyOnceWith({ block: "nearest" })
+        expect(element(".reference-session-shelf").outerHTML).not.toContain(beta.filePath)
+        expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(["removed", "hidden", "offline", "invalid", "denied"] as const)(
+      "keeps empty Home pinned references available for neutral status and Refresh (%s)",
+      async (mode) => {
+        const fixture = workspacePayload("Private Alpha", "Private Beta")
+        fixture.sessions.forEach((session, index) => {
+          session.id = `private-${index}`
+        })
+        const marks = fixture.sessions.map((session) => makeReferenceMark(session, "ref")!)
+        const raw = JSON.stringify(marks)
+        const seed = mode === "invalid" ? "broken pin storage" : raw
+        localStorage.setItem(referenceMarksKey, seed)
+        const hidden = mode === "hidden"
+        const workspaces =
+          mode === "offline"
+            ? fixture.workspaces.map((item) => ({
+                ...item,
+                favorite: true,
+                favoriteUnavailable: true,
+                pinned: false,
+              }))
+            : []
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...fixture,
+          workspaces,
+          sessions: mode === "removed" ? [] : fixture.sessions,
+          settings: {
+            ...fixture.settings,
+            language: "en",
+            lastWorkspace: null,
+            hiddenWorkspaces: hidden ? fixture.workspaces.map((item) => item.path) : [],
+          },
+        })
+        const real = Storage.prototype.getItem
+        let denied = mode === "denied"
+        const reads = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+          this: Storage,
+          key: string,
+        ) {
+          if (denied && key === referenceMarksKey) throw Error("denied")
+          return real.call(this, key)
+        })
+        const writes = vi.spyOn(Storage.prototype, "setItem")
+        await act(async () => root.render(<App />))
+        expect(container.querySelector(".empty-workspace")).not.toBeNull()
+        const panel = element<HTMLElement>(
+          ".empty-workspace .project-saved-history .reference-session-shelf",
+        )
+        const disclosure = element<HTMLButtonElement>(".reference-session-shelf > button")
+        expect(disclosure.getAttribute("aria-expanded")).toBe("false")
+        expect(panel.querySelector(".reference-session-list")).toBeNull()
+        await act(async () => disclosure.click())
+        if (mode === "invalid" || mode === "denied") {
+          expect(panel.textContent).toContain(t("en", "referenceSessionsUnavailable"))
+          const refresh = [...panel.querySelectorAll<HTMLButtonElement>("button")].find(
+            (button) => button.textContent === t("en", "refresh"),
+          )!
+          expect(refresh).toBeDefined()
+          expect(writes.mock.calls.filter(([key]) => key === referenceMarksKey)).toHaveLength(0)
+          // Recovery is an external fixture change, not a browsing write.
+          if (mode === "invalid") {
+            localStorage.setItem(referenceMarksKey, raw)
+            writes.mockClear()
+          }
+          denied = false
+          await act(async () => refresh.click())
+          expect(document.activeElement).toBe(disclosure)
+        }
+        expect(panel.textContent).toContain(
+          t("en", "referenceSessionsMissing").replace("{count}", String(marks.length)),
+        )
+        for (const session of fixture.sessions) {
+          expect(panel.outerHTML).not.toContain(session.title)
+          expect(panel.outerHTML).not.toContain(session.cwd)
+          expect(panel.outerHTML).not.toContain(session.filePath)
+        }
+        expect(panel.querySelector(".reference-session-list")).toBeNull()
+        expect(
+          invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+        ).toHaveLength(0)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        expect(api.deleteSession).not.toHaveBeenCalled()
+        expect(writes.mock.calls.filter(([key]) => key === referenceMarksKey)).toHaveLength(0)
+        expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+        reads.mockRestore()
+      },
+    )
+
+    it("keeps empty Home pinned references after the selected project disappears", async () => {
+      const fixture = workspacePayload("Private Alpha")
+      fixture.sessions[0].id = "private-alpha"
+      const [session] = fixture.sessions
+      const full = {
+        ...fixture,
+        settings: { ...fixture.settings, language: "en" as const, lastWorkspace: session.cwd },
+      }
+      let current: BootstrapPayload = full
+      vi.mocked(api.bootstrap).mockImplementation(async () => current)
+      const raw = JSON.stringify([makeReferenceMark(session, "a")])
+      localStorage.setItem(referenceMarksKey, raw)
+      const writes = vi.spyOn(Storage.prototype, "setItem")
+      await act(async () => root.render(<App />))
+      const originalPanel = element<HTMLElement>(".reference-session-shelf")
+      const originalDisclosure = element(".reference-session-shelf > button")
+      await act(async () => originalDisclosure.click())
+      expect(element(".reference-session-list li").textContent).toContain(session.filePath)
+      current = {
+        ...full,
+        workspaces: [],
+        sessions: [],
+        settings: { ...full.settings, lastWorkspace: null, hiddenWorkspaces: [session.cwd] },
+      }
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.filter(([event]) => event === "single-instance")
+        .at(-1)![1] as EventCallback<SingleInstanceEvent>
+      await act(async () =>
+        receive({ event: "single-instance", id: 8003, payload: { workspace: null, error: null } }),
+      )
+      expect(container.querySelector(".empty-workspace")).not.toBeNull()
+      const panel = element<HTMLElement>(".empty-workspace .reference-session-shelf")
+      const disclosure = panel.querySelector<HTMLButtonElement>("button")!
+      expect(panel).toBe(originalPanel)
+      expect(disclosure).toBe(originalDisclosure)
+      expect(disclosure.getAttribute("aria-expanded")).toBe("true")
+      expect(panel.textContent).toContain(
+        t("en", "referenceSessionsMissing").replace("{count}", "1"),
+      )
+      expect(panel.outerHTML).not.toContain(session.filePath)
+      expect(panel.outerHTML).not.toContain(session.cwd)
+      expect(panel.outerHTML).not.toContain(session.title)
+      expect(panel.querySelector(".reference-session-list")).toBeNull()
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+      ).toHaveLength(0)
+      expect(writes.mock.calls.filter(([key]) => key === referenceMarksKey)).toHaveLength(0)
+      expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    })
+
+    it("keeps global pinned references focus across an external project selection while the reader stays open", async () => {
+      const fixture = workspacePayload("Alpha", "Beta")
+      const [alpha, beta] = fixture.sessions
+      const complete = {
+        ...fixture,
+        settings: { ...fixture.settings, language: "en" as const, lastWorkspace: alpha.cwd },
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(complete)
+      vi.mocked(api.addWorkspace).mockResolvedValue(complete)
+      const raw = JSON.stringify([makeReferenceMark(alpha, "ref")])
+      localStorage.setItem(referenceMarksKey, raw)
+      const legacyKey = "omp-desktop:transcript-bookmarks-v1"
+      const legacy = JSON.stringify([
+        makeReferenceMark(alpha, "ref"),
+        makeReferenceMark(beta, "ref"),
+      ])
+      localStorage.setItem(legacyKey, legacy)
+      const writes = vi.spyOn(Storage.prototype, "setItem")
+      invokeMock.mockImplementation((command, args) =>
+        command === "read_session_transcript"
+          ? Promise.resolve({
+              session: args.path === beta.filePath ? beta : alpha,
+              entries: [
+                {
+                  id: "ref",
+                  role: "assistant",
+                  text: "Alpha reference",
+                  dialogueText: "Alpha reference",
+                  category: "dialogue",
+                  timestamp: alpha.createdAt,
+                  bookmarkable: true,
+                },
+              ],
+              sourceIdentityVerified: true,
+              updatedAt: 1,
+              truncated: false,
+              malformedRecords: 0,
+              incompleteLastRecord: false,
+            } satisfies SessionTranscript)
+          : undefined,
+      )
+      await act(async () => root.render(<App />))
+      const localBefore = element(".project-bookmarks:not(.reference-session-shelf) > button")
+      await act(async () => localBefore.click())
+      expect(localBefore.getAttribute("aria-expanded")).toBe("true")
+      const shelf = element<HTMLElement>(".reference-session-shelf")
+      const disclosure = element(".reference-session-shelf > button")
+      await act(async () => disclosure.click())
+      const read = element(".reference-session-list li button")
+      const scrollRead = vi.fn()
+      const scrollDisclosure = vi.fn()
+      read.scrollIntoView = scrollRead
+      disclosure.scrollIntoView = scrollDisclosure
+      const home = element<HTMLElement>(".workspace-home")
+      await act(async () => {
+        read.focus()
+        read.click()
+      })
+      const receive = vi
+        .mocked(listen)
+        .mock.calls.filter(([event]) => event === "single-instance")
+        .at(-1)![1] as EventCallback<SingleInstanceEvent>
+      expect(element(".transcript-header small").textContent).toBe(alpha.filePath)
+      home.scrollTop = 500
+      await act(async () =>
+        receive({
+          event: "single-instance",
+          id: 8004,
+          payload: { workspace: beta.cwd, error: null },
+        }),
+      )
+      expect(element(".project-item.is-active").textContent).toContain("Beta")
+      expect(element(".transcript-header small").textContent).toBe(alpha.filePath)
+      expect(home.scrollTop).toBe(0)
+      expect(scrollRead).not.toHaveBeenCalled()
+      expect(scrollDisclosure).not.toHaveBeenCalled()
+      await act(async () => element('.transcript-header button[title="Close"]').click())
+      expect(document.activeElement).toBe(read)
+      expect(scrollRead).toHaveBeenCalledExactlyOnceWith({ block: "nearest" })
+      expect(scrollDisclosure).not.toHaveBeenCalled()
+      expect(element(".reference-session-shelf")).toBe(shelf)
+      expect(element(".reference-session-shelf > button")).toBe(disclosure)
+      expect(disclosure.getAttribute("aria-expanded")).toBe("true")
+      expect(element(".reference-session-list li button")).toBe(read)
+      const localAfter = element(".project-bookmarks:not(.reference-session-shelf) > button")
+      expect(localAfter).not.toBe(localBefore)
+      expect(localAfter.getAttribute("aria-expanded")).toBe("false")
+      expect(
+        invokeMock.mock.calls.filter(([command]) => command === "read_session_transcript"),
+      ).toEqual([
+        [
+          "read_session_transcript",
+          {
+            path: alpha.filePath,
+            expectedIdentity: { id: alpha.id, cwd: alpha.cwd, createdAt: alpha.createdAt },
+          },
+          undefined,
+        ],
+      ])
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(
+        writes.mock.calls.filter(([key]) => key === referenceMarksKey || key === legacyKey),
+      ).toHaveLength(0)
+      expect(localStorage.getItem(referenceMarksKey)).toBe(raw)
+      expect(localStorage.getItem(legacyKey)).toBe(legacy)
+      // A separate ordinary reader does not own the shelf's restore target.
+      const normalRead = element(".workspace-continuation button[aria-label]")
+      await act(async () => {
+        normalRead.focus()
+        normalRead.click()
+      })
+      expect(element(".transcript-header small").textContent).toBe(beta.filePath)
+      await act(async () => element('.transcript-header button[title="Close"]').click())
+      expect(document.activeElement).toBe(normalRead)
+      expect(scrollRead).toHaveBeenCalledTimes(1)
+      expect(scrollDisclosure).not.toHaveBeenCalled()
     })
 
     it.each(["ru", "en", "zh"] as const)(
