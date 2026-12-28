@@ -31,10 +31,42 @@ pub(super) fn supports_version(version: &str) -> bool {
         .is_some_and(|v| v.major == 19 && v >= semver::Version::new(19, 8, 14))
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum SelectionBlock {
+    Compaction,
+    Retry,
+    Approval,
+    Transition,
+    Paused,
+    Policy,
+    Fallback,
+    Journal,
+    Unsupported,
+    Busy,
+    Clear,
+}
+
+// Serde's default enum decoder also accepts {"compaction": null}. Only an
+// explicit string or null is valid here: the renderer may defer a selection.
+fn selection_block<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SelectionBlock>, D::Error> {
+    use serde::de::IntoDeserializer;
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Name<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+    Option::<Name>::deserialize(deserializer)?
+        .map(|name| SelectionBlock::deserialize(name.0.as_ref().into_deserializer()))
+        .transpose()
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeEffort {
     pub runtime_generation: u64,
+    pub selection_revision: u64,
     pub session_id: String,
     pub session_path: Option<String>,
     pub provider: String,
@@ -44,11 +76,19 @@ pub struct RuntimeEffort {
     pub supported_levels: Vec<String>,
     pub can_set: bool,
     pub can_set_model: bool,
+    // Both keys are required even when their value is null.
+    #[serde(deserialize_with = "selection_block")]
+    pub effort_block: Option<SelectionBlock>,
+    #[serde(deserialize_with = "selection_block")]
+    pub model_block: Option<SelectionBlock>,
     pub clear_pending: bool,
 }
 impl RuntimeEffort {
     fn valid(&self) -> bool {
         (1..=MAX_SAFE_INT).contains(&self.runtime_generation)
+            && self.selection_revision <= MAX_SAFE_INT
+            && self.can_set == self.effort_block.is_none()
+            && self.can_set_model == self.model_block.is_none()
             && valid_text(&self.session_id, 256)
             && self
                 .session_path
@@ -86,6 +126,7 @@ pub(super) enum Change {
 #[serde(rename_all = "camelCase")]
 pub(super) struct EffortTarget {
     pub runtime_generation: u64,
+    pub selection_revision: u64,
     pub session_id: String,
     pub session_path: Option<String>,
     pub provider: String,
@@ -106,6 +147,7 @@ impl EffortTarget {
         // Identity and supported levels are already validated on receipt.
         self.same_session(state)
             && self.same_model(state)
+            && self.selection_revision == state.selection_revision
             && match &self.change {
                 Change::Effort { level } => state.can_set && state.supported_levels.contains(level),
                 Change::Model {
@@ -169,6 +211,8 @@ pub(super) fn verified_path_matches(bound: Option<&str>, runtime: Option<&str>) 
 struct Reply {
     id: u64,
     ok: bool,
+    #[serde(default)]
+    busy: bool,
     state: Option<RuntimeEffort>,
 }
 #[derive(Serialize)]
@@ -284,6 +328,25 @@ impl EffortBridge {
             })),
         })
     }
+    #[cfg(target_os = "linux")]
+    pub(super) fn bind_linux_owner(mut self, pid: Option<u32>) -> Self {
+        // The child already has --extension in argv. On kernels without pidfd
+        // retire only the listener; keep its files alive until the child exits.
+        let channel = self.io.get_mut().expect("unpublished effort bridge");
+        if let Some(io) = channel {
+            if !pid.is_some_and(|pid| io.transport.bind_owner(pid).is_ok()) {
+                *channel = None;
+            }
+        }
+        self
+    }
+    #[cfg(test)]
+    pub(super) fn fixture(command: &mut CommandBuilder) -> Self {
+        let bridge = Self::create(command).unwrap();
+        #[cfg(target_os = "linux")]
+        let bridge = bridge.bind_linux_owner(Some(std::process::id()));
+        bridge
+    }
     #[cfg(windows)]
     pub(super) fn bind_windows_owner(&mut self, pid: u32, job: &super::WindowsJobObject) -> bool {
         match platform::PeerAuthority::create(pid, job.0) {
@@ -321,7 +384,10 @@ impl EffortBridge {
         let mut lock = if target.is_some() {
             self.io.lock().map_err(|_| error())?
         } else {
-            self.io.try_lock().map_err(|_| error())?
+            self.io.try_lock().map_err(|e| match e {
+                std::sync::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+                std::sync::TryLockError::Poisoned(_) => error(),
+            })?
         };
         let channel = lock.as_mut().ok_or_else(error)?;
         if let Some(target) = target {
@@ -345,20 +411,24 @@ impl EffortBridge {
         };
         match verify(&mut channel.transport) {
             Ok(false) => return Ok(None),
-            Err(_) => {
-                *lock = None;
+            Err(e) => {
+                if !channel.relisten(&e) {
+                    *lock = None;
+                }
                 return Err(error());
             }
             Ok(true) => {}
         }
-        // A GET or async model change may still have a response in flight.
+        // Any fully written request may still have a response in flight.
         // Drain ONLY that known ID, without sending a new frame or blocking.
         if let Some(id) = channel.deferred_reply {
             match channel.receive(id, None) {
                 Ok(Some(_)) => channel.deferred_reply = None,
-                Ok(None) => return Ok(None),
-                Err(_) => {
-                    *lock = None;
+                Ok(None) => return Err(io::ErrorKind::WouldBlock.into()),
+                Err(e) => {
+                    if !channel.relisten(&e) {
+                        *lock = None;
+                    }
                     return Err(error());
                 }
             }
@@ -372,18 +442,21 @@ impl EffortBridge {
                     .filter(|s| verified_path_matches(bound, s.session_path.as_deref()))
                     .filter(|s| target.is_none_or(|t| t.confirmed_by(s)));
                 channel.last = state.clone();
+                if target.is_none() && reply.busy {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
                 Ok(state)
             }
-            Ok(None) if target.is_none_or(|t| matches!(t.change, Change::Model { .. })) => {
+            Ok(None) => {
                 // No further mutation until a fresh GET after the late reply.
                 // Never replay the setter or publish its late result.
                 channel.last = None;
                 channel.deferred_reply = Some(channel.seq);
-                Ok(None)
+                Err(io::ErrorKind::WouldBlock.into())
             }
-            // An ambiguous effort SET, a framing error, or a partial write never
-            // replays a mutation or permits another request on this connection.
-            _ => {
+            Err(e) if channel.relisten(&e) => Err(error()),
+            // A framing error or partial write makes the connection unusable.
+            Err(_) => {
                 *lock = None;
                 Err(error())
             }
@@ -394,6 +467,22 @@ fn error() -> io::Error {
     io::Error::other("session effort channel unavailable")
 }
 impl Channel {
+    // Only an actual loss of the stream between frames is recoverable. Keep
+    // sequence and peer identity, but never retry or authorize from old state.
+    fn relisten(&mut self, e: &io::Error) -> bool {
+        if !matches!(
+            e.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+        ) || !self.input.is_empty()
+        {
+            return false;
+        }
+        self.last = None;
+        self.deferred_reply = None;
+        self.transport.relisten().is_ok()
+    }
     fn exchange(
         &mut self,
         token: &str,
@@ -439,7 +528,8 @@ impl Channel {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(5))
                 }
-                Err(_) => return Err(error()),
+                Err(e) if tail.len() == bytes.len() => return Err(e),
+                Err(_) => return Err(error()), // partial frame
             }
         }
         let reply = self.receive(self.seq, Some(deadline))?;
@@ -461,7 +551,9 @@ impl Channel {
                     serde_json::from_slice(&self.input[..pos]).map_err(|_| error())?;
                 self.input.clear();
                 if reply.id != id
-                    || (reply.ok && !reply.state.as_ref().is_some_and(RuntimeEffort::valid))
+                    || reply.ok != reply.state.is_some()
+                    || (reply.ok && reply.busy)
+                    || reply.state.as_ref().is_some_and(|s| !s.valid())
                 {
                     return Err(error());
                 }
@@ -476,7 +568,7 @@ impl Channel {
                     return Ok(None);
                 }
                 match self.transport.read(&mut chunk) {
-                    Ok(0) => return Err(error()),
+                    Ok(0) => return Err(io::ErrorKind::BrokenPipe.into()),
                     Ok(n) => {
                         self.input.extend_from_slice(&chunk[..n]);
                         if self.input.len() > MAX_FRAME {
@@ -490,7 +582,7 @@ impl Channel {
                         }
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    Err(_) => return Err(error()),
+                    Err(e) => return Err(e),
                 }
             }
         }
@@ -500,7 +592,7 @@ impl Channel {
 mod platform {
     use super::*;
     use std::os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
             fs::PermissionsExt,
             net::{UnixListener, UnixStream},
@@ -509,6 +601,7 @@ mod platform {
     pub struct Transport {
         listener: UnixListener,
         stream: Option<UnixStream>,
+        owner: Option<(u32, OwnedFd)>,
     }
     impl Transport {
         pub fn create(dir: &Path) -> io::Result<(Self, String)> {
@@ -520,11 +613,41 @@ mod platform {
                 Self {
                     listener,
                     stream: None,
+                    owner: None,
                 },
                 path.to_str().ok_or_else(error)?.to_owned(),
             ))
         }
+        pub fn bind_owner(&mut self, pid: u32) -> io::Result<()> {
+            if self.owner.is_some() {
+                return Err(error());
+            }
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            self.owner = Some((pid, unsafe { OwnedFd::from_raw_fd(fd as i32) }));
+            self.check_peer(pid)
+        }
+        pub fn relisten(&mut self) -> io::Result<()> {
+            self.stream = None;
+            Ok(())
+        }
+        fn check_peer(&self, pid: u32) -> io::Result<()> {
+            let (original, handle) = self.owner.as_ref().ok_or_else(error)?;
+            let mut poll = libc::pollfd {
+                fd: handle.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // A pidfd stays bound to the original process even after PID reuse.
+            if *original != pid || unsafe { libc::poll(&mut poll, 1, 0) } != 0 {
+                return Err(error());
+            }
+            Ok(())
+        }
         pub fn connect(&mut self, pid: u32) -> io::Result<bool> {
+            self.check_peer(pid)?;
             if self.stream.is_some() {
                 return Ok(true);
             }
@@ -547,6 +670,7 @@ mod platform {
                     if !verified {
                         return Err(error());
                     }
+                    self.check_peer(pid)?;
                     stream.set_nonblocking(true)?;
                     self.stream = Some(stream);
                     Ok(true)
@@ -577,8 +701,9 @@ mod platform {
     use std::{ffi::c_void, ptr};
     use windows_sys::Win32::{
         Foundation::{
-            CloseHandle, LocalFree, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING,
-            ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
+            CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
+            ERROR_PIPE_LISTENING, ERROR_PIPE_NOT_CONNECTED, ERROR_SUCCESS, HANDLE,
+            INVALID_HANDLE_VALUE,
         },
         Security::{
             Authorization::{
@@ -592,8 +717,8 @@ mod platform {
             ReadFile, WriteFile, FILE_ALL_ACCESS, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
         },
         System::Pipes::{
-            ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_NOWAIT,
-            PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+            PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
         },
     };
 
@@ -790,6 +915,7 @@ mod platform {
     pub struct Transport {
         handle: HANDLE,
         admitted: Option<AdmittedPeer>,
+        connected: bool,
     }
     // Unique non-inheritable HANDLE; all accesses are serialized by EffortBridge::io.
     unsafe impl Send for Transport {}
@@ -860,15 +986,30 @@ mod platform {
                 Self {
                     handle,
                     admitted: None,
+                    connected: false,
                 },
                 name,
             ))
         }
+        pub fn relisten(&mut self) -> io::Result<()> {
+            // Never replace the first instance or drop the admitted process handle.
+            if unsafe { DisconnectNamedPipe(self.handle) } == 0 {
+                return Err(error());
+            }
+            self.connected = false;
+            // PIPE_NOWAIT: the first call after disconnect arms the listener.
+            if unsafe { ConnectNamedPipe(self.handle, ptr::null_mut()) } == 0
+                && !matches!(
+                    io::Error::last_os_error().raw_os_error().map(|n| n as u32),
+                    Some(ERROR_PIPE_LISTENING | ERROR_PIPE_CONNECTED)
+                )
+            {
+                return Err(error());
+            }
+            Ok(())
+        }
         pub fn connect(&mut self, pid: u32, authority: Option<&PeerAuthority>) -> io::Result<bool> {
             if let Some(admitted) = self.admitted.as_ref() {
-                let mut peer = 0;
-                let bound = unsafe { GetNamedPipeClientProcessId(self.handle, &mut peer) } != 0
-                    && peer == admitted.pid;
                 let valid = match authority {
                     Some(auth) => auth.still_current(pid, admitted),
                     #[cfg(test)]
@@ -876,22 +1017,44 @@ mod platform {
                     #[cfg(not(test))]
                     None => false,
                 };
-                return if bound && valid {
-                    Ok(true)
-                } else {
-                    Err(error())
-                };
+                if !valid {
+                    return Err(error());
+                }
             }
-            if unsafe { ConnectNamedPipe(self.handle, ptr::null_mut()) } == 0 {
+            if !self.connected {
+                if unsafe { ConnectNamedPipe(self.handle, ptr::null_mut()) } != 0 {
+                    return Ok(false);
+                }
                 match io::Error::last_os_error().raw_os_error().map(|n| n as u32) {
                     Some(ERROR_PIPE_LISTENING) => return Ok(false),
+                    // The client closed before admission. Treat it as a lost
+                    // stream so the channel clears its snapshot and rearms.
+                    Some(ERROR_NO_DATA) => return Err(io::ErrorKind::BrokenPipe.into()),
                     Some(ERROR_PIPE_CONNECTED) => {}
                     _ => return Err(error()),
                 }
             }
             let mut peer = 0;
-            if unsafe { GetNamedPipeClientProcessId(self.handle, &mut peer) } == 0 || peer == 0 {
-                return Ok(false);
+            if unsafe { GetNamedPipeClientProcessId(self.handle, &mut peer) } == 0 {
+                let code = io::Error::last_os_error().raw_os_error().map(|n| n as u32);
+                if matches!(
+                    code,
+                    Some(ERROR_PIPE_NOT_CONNECTED | ERROR_BROKEN_PIPE | ERROR_NO_DATA)
+                ) {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                return Err(error());
+            }
+            if peer == 0 {
+                return Err(error());
+            }
+            if let Some(original) = &self.admitted {
+                if original.pid != peer {
+                    return Err(error());
+                }
+                if self.connected {
+                    return Ok(true);
+                }
             }
             let admitted = match authority {
                 Some(auth) => auth.admit(pid, peer),
@@ -905,18 +1068,26 @@ mod platform {
                 _ => None,
             }
             .ok_or_else(error)?;
+            self.connected = true;
             self.admitted = Some(admitted);
             Ok(true)
         }
     }
-    fn io_result(ok: i32, count: u32) -> io::Result<usize> {
-        if ok != 0 && count > 0 {
-            return Ok(count as usize);
+    fn io_result(ok: i32, count: u32, reading: bool) -> io::Result<usize> {
+        if ok != 0 {
+            return if count == 0 {
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(count as usize)
+            };
         }
-        if ok != 0 || io::Error::last_os_error().raw_os_error() == Some(ERROR_NO_DATA as i32) {
-            return Err(io::ErrorKind::WouldBlock.into());
+        match io::Error::last_os_error().raw_os_error().map(|n| n as u32) {
+            Some(ERROR_NO_DATA) if reading => Err(io::ErrorKind::WouldBlock.into()),
+            Some(ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED) => {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            _ => Err(error()),
         }
-        Err(error())
     }
     impl Read for Transport {
         fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
@@ -930,7 +1101,7 @@ mod platform {
                     ptr::null_mut(),
                 )
             };
-            io_result(ok, n)
+            io_result(ok, n, true)
         }
     }
     impl Write for Transport {
@@ -945,7 +1116,7 @@ mod platform {
                     ptr::null_mut(),
                 )
             };
-            io_result(ok, n)
+            io_result(ok, n, false)
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
@@ -959,6 +1130,9 @@ mod platform {
     pub struct Transport;
     impl Transport {
         pub fn create(_: &Path) -> io::Result<(Self, String)> {
+            Err(error())
+        }
+        pub fn relisten(&mut self) -> io::Result<()> {
             Err(error())
         }
         pub fn connect(&mut self, _: u32) -> io::Result<bool> {
@@ -1018,6 +1192,7 @@ mod tests {
     fn state() -> RuntimeEffort {
         RuntimeEffort {
             runtime_generation: 1,
+            selection_revision: 0,
             session_id: "fixture".into(),
             session_path: Some("/fixture/session".into()),
             provider: "fixture".into(),
@@ -1027,6 +1202,8 @@ mod tests {
             supported_levels: vec!["low".into(), "high".into()],
             can_set: true,
             can_set_model: true,
+            effort_block: None,
+            model_block: None,
             clear_pending: false,
         }
     }
@@ -1037,8 +1214,10 @@ mod tests {
         sample.clear_pending = true;
         assert!(!sample.valid());
         sample.can_set_model = false;
+        sample.model_block = Some(SelectionBlock::Clear);
         assert!(sample.valid()); // synchronous effort can settle before an unconfirmed reset
         sample.can_set = false;
+        sample.effort_block = Some(SelectionBlock::Busy);
         assert!(sample.valid());
         sample = state();
         sample.configured_level = Some("auto".into());
@@ -1057,10 +1236,40 @@ mod tests {
         assert!(supports_version("19.8.14"));
     }
     #[test]
+    fn selection_requires_safe_revision_and_consistent_block_reasons() {
+        let mut sample = state();
+        sample.selection_revision = MAX_SAFE_INT;
+        assert!(sample.valid());
+        sample.selection_revision += 1;
+        assert!(!sample.valid());
+        for field in ["selectionRevision", "effortBlock", "modelBlock"] {
+            let mut wire = serde_json::to_value(state()).unwrap();
+            wire.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<RuntimeEffort>(wire).is_err());
+        }
+        for (flag, reason) in [("canSet", "effortBlock"), ("canSetModel", "modelBlock")] {
+            let mut wire = serde_json::to_value(state()).unwrap();
+            let valid =
+                |value| serde_json::from_value::<RuntimeEffort>(value).is_ok_and(|s| s.valid());
+            wire[flag] = false.into();
+            assert!(!valid(wire.clone()));
+            wire[reason] = "unknown".into();
+            assert!(!valid(wire.clone()));
+            wire[reason] = serde_json::json!({"compaction": null});
+            assert!(!valid(wire.clone()));
+            wire[reason] = "compaction".into();
+            assert!(valid(wire.clone()));
+            wire[flag] = true.into();
+            assert!(!valid(wire));
+        }
+    }
+
+    #[test]
     fn model_receipt_cannot_cross_session_or_generation() {
         let mut source = state();
         let change = EffortTarget {
             runtime_generation: source.runtime_generation,
+            selection_revision: source.selection_revision,
             session_id: source.session_id.clone(),
             session_path: source.session_path.clone(),
             provider: source.provider.clone(),
@@ -1070,9 +1279,15 @@ mod tests {
                 next_model_id: "next".into(),
             },
         };
+        assert!(change.allowed_by(&source));
+        source.selection_revision += 1;
+        assert!(!change.allowed_by(&source));
+        source.selection_revision = change.selection_revision;
         source.can_set_model = false;
+        source.model_block = Some(SelectionBlock::Busy);
         assert!(!change.allowed_by(&source));
         let mut receipt = source;
+        receipt.selection_revision += 1;
         receipt.provider = "other".into();
         assert!(!change.confirmed_by(&receipt));
         receipt.model_id = "next".into();
@@ -1120,6 +1335,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::PermissionsExt;
+            transport.bind_owner(std::process::id()).unwrap();
             assert_eq!(
                 fs::metadata(&private.dir).unwrap().permissions().mode() & 0o777,
                 0o700
@@ -1135,23 +1351,15 @@ mod tests {
 
         let private = PrivateFiles::create().unwrap();
         let (mut transport, endpoint) = platform::Transport::create(&private.dir).unwrap();
+        #[cfg(target_os = "linux")]
+        transport.bind_owner(std::process::id()).unwrap();
         assert!(!connect_test(&mut transport, std::process::id()).unwrap());
         let _client = client(&endpoint);
         assert!(connect_test(&mut transport, std::process::id()).unwrap());
     }
     #[test]
     fn bounded_frames_id_match_and_no_replay_after_failure() {
-        let mut command = CommandBuilder::new("synthetic");
-        let bridge = EffortBridge::create(&mut command).unwrap();
-        let endpoint = command
-            .get_env("OMP_DESKTOP_EFFORT_ENDPOINT")
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert!(bridge
-            .request(std::process::id(), None, None)
-            .unwrap()
-            .is_none());
+        let (bridge, endpoint) = test_bridge();
         let stream = client(&endpoint);
         let join = thread::spawn(move || {
             let mut reader = BufReader::new(stream);
@@ -1181,6 +1389,7 @@ mod tests {
             .valid());
         let target = EffortTarget {
             runtime_generation: 1,
+            selection_revision: 0,
             session_id: "fixture".into(),
             session_path: Some("/fixture/session".into()),
             provider: "fixture".into(),
@@ -1191,6 +1400,7 @@ mod tests {
         };
         let mut forged = EffortTarget {
             runtime_generation: target.runtime_generation,
+            selection_revision: target.selection_revision,
             session_id: target.session_id.clone(),
             session_path: Some(r"\\untrusted.invalid\share\secret".into()),
             provider: target.provider.clone(),
@@ -1217,10 +1427,339 @@ mod tests {
         join.join().unwrap();
     }
 
+    fn test_bridge() -> (EffortBridge, String) {
+        let mut command = CommandBuilder::new("synthetic");
+        let bridge = EffortBridge::fixture(&mut command);
+        let endpoint = command
+            .get_env("OMP_DESKTOP_EFFORT_ENDPOINT")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(bridge
+            .request(std::process::id(), None, None)
+            .unwrap()
+            .is_none());
+        (bridge, endpoint)
+    }
+
+    fn expect_frame(
+        reader: &mut BufReader<Box<dyn Duplex>>,
+        id: u64,
+        op: &str,
+    ) -> serde_json::Value {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(req["id"], id);
+        assert_eq!(req["op"], op);
+        req
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_accept_cannot_establish_launch_identity() {
+        let private = PrivateFiles::create().unwrap();
+        let (mut transport, endpoint) = platform::Transport::create(&private.dir).unwrap();
+        let _client = client(&endpoint);
+        // Matching credentials at accept are not proof that this is the
+        // original child. Without launch-time binding this could be PID reuse.
+        assert!(connect_test(&mut transport, std::process::id()).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_launch_owner_exit_before_first_accept_retires_listener() {
+        let private = PrivateFiles::create().unwrap();
+        let (mut transport, _) = platform::Transport::create(&private.dir).unwrap();
+        let mut child = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        transport.bind_owner(pid).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(transport.connect(pid).is_err());
+        assert!(transport.bind_owner(std::process::id()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_close_before_accept_and_repeated_peer_reconnect() {
+        let (bridge, endpoint) = test_bridge();
+        let pid = std::process::id();
+        for id in [1, 3, 5] {
+            // Client closes before the next ConnectNamedPipe call.
+            drop(client(&endpoint));
+            assert!(bridge.request(pid, None, None).is_err());
+            let mut reader = BufReader::new(client(&endpoint));
+            let peer = thread::spawn(move || {
+                expect_frame(&mut reader, id, "get");
+                let reply = serde_json::json!({"id":id,"ok":true,"state":state()});
+                writeln!(reader.get_mut(), "{reply}").unwrap();
+                expect_frame(&mut reader, id + 1, "get");
+            });
+            assert!(bridge.request(pid, None, None).unwrap().is_some());
+            assert!(bridge.request(pid, None, None).is_err());
+            peer.join().unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_pidfd_retires_listener_but_keeps_extension_until_exit() {
+        let mut command = CommandBuilder::new("synthetic");
+        let bridge = EffortBridge::create(&mut command).unwrap();
+        let dir = bridge._files.dir.clone();
+        let bridge = bridge.bind_linux_owner(Some(0));
+        assert!(dir.join("session-effort.ts").is_file());
+        assert!(dir.join("session-effort-core.mjs").is_file());
+        assert!(std::os::unix::net::UnixStream::connect(dir.join("control")).is_err());
+        assert!(bridge.request(std::process::id(), None, None).is_err());
+        drop(bridge);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn only_explicit_busy_preserves_intent_and_neither_empty_reply_authorizes_set() {
+        let (bridge, endpoint) = test_bridge();
+        let mut reader = BufReader::new(client(&endpoint));
+        let peer = thread::spawn(move || {
+            for id in 1..=5 {
+                expect_frame(&mut reader, id, "get");
+                let sample = (id % 2 == 1).then(state);
+                let reply = serde_json::json!({"id":id,"ok":sample.is_some(),"busy":id == 2,"state":sample});
+                writeln!(reader.get_mut(), "{reply}").unwrap();
+            }
+            reader
+        });
+        let pid = std::process::id();
+        let initial = bridge.request(pid, None, None).unwrap().unwrap();
+        let target = EffortTarget {
+            runtime_generation: initial.runtime_generation,
+            selection_revision: initial.selection_revision,
+            session_id: initial.session_id,
+            session_path: initial.session_path,
+            provider: initial.provider,
+            model_id: initial.model_id,
+            change: Change::Effort {
+                level: "high".into(),
+            },
+        };
+        let result = bridge.request(pid, None, None);
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        assert!(bridge.request(pid, Some(&target), None).unwrap().is_none());
+        assert!(bridge.request(pid, None, None).unwrap().is_some());
+        assert!(bridge.request(pid, None, None).unwrap().is_none());
+        assert!(bridge.request(pid, Some(&target), None).unwrap().is_none());
+        assert!(bridge.request(pid, None, None).unwrap().is_some());
+        drop(peer.join().unwrap());
+    }
+
+    #[test]
+    fn timed_out_effort_discards_late_ack_and_reads_the_actual_selection() {
+        let (bridge, endpoint) = test_bridge();
+        let mut reader = BufReader::new(client(&endpoint));
+        let (release, timeout) = std::sync::mpsc::channel();
+        let (written, available) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || {
+            expect_frame(&mut reader, 1, "get");
+            let mut sample = state();
+            let reply =
+                |id, state: &RuntimeEffort| serde_json::json!({"id":id,"ok":true,"state":state});
+            writeln!(reader.get_mut(), "{}", reply(1, &sample)).unwrap();
+            expect_frame(&mut reader, 2, "set");
+            timeout.recv().unwrap();
+            sample.selection_revision = 1;
+            sample.configured_level = Some("high".into());
+            writeln!(reader.get_mut(), "{}", reply(2, &sample)).unwrap();
+            written.send(()).unwrap();
+            expect_frame(&mut reader, 3, "get");
+            sample.selection_revision = 2;
+            sample.configured_level = Some("low".into());
+            sample.effective_level = Some("low".into());
+            writeln!(reader.get_mut(), "{}", reply(3, &sample)).unwrap();
+            reader
+        });
+        let pid = std::process::id();
+        let initial = bridge.request(pid, None, None).unwrap().unwrap();
+        let target = EffortTarget {
+            runtime_generation: initial.runtime_generation,
+            selection_revision: initial.selection_revision,
+            session_id: initial.session_id,
+            session_path: initial.session_path,
+            provider: initial.provider,
+            model_id: initial.model_id,
+            change: Change::Effort {
+                level: "high".into(),
+            },
+        };
+        assert!(bridge.request(pid, Some(&target), None).is_err());
+        assert!(bridge.request(pid, Some(&target), None).unwrap().is_none());
+        release.send(()).unwrap();
+        available.recv_timeout(Duration::from_secs(2)).unwrap();
+        let actual = bridge.request(pid, None, None).unwrap().unwrap();
+        assert_eq!(actual.configured_level.as_deref(), Some("low"));
+        assert_eq!(actual.selection_revision, 2);
+        drop(peer.join().unwrap());
+    }
+
+    #[test]
+    fn lost_mutation_reply_requires_fresh_get_on_original_endpoint_without_replay() {
+        for op in ["set", "model"] {
+            let pid = std::process::id();
+            let (bridge, endpoint) = test_bridge();
+            let mut reader = BufReader::new(client(&endpoint));
+            let peer = thread::spawn(move || {
+                expect_frame(&mut reader, 1, "get");
+                let reply = serde_json::json!({"id":1,"ok":true,"state":state()});
+                writeln!(reader.get_mut(), "{reply}").unwrap();
+                let req = expect_frame(&mut reader, 2, op);
+                assert_eq!(req["target"]["selectionRevision"], 0);
+                // Simulate a completed write whose acknowledgement was lost.
+            });
+            let initial = bridge.request(pid, None, None).unwrap().unwrap();
+            let mut target = EffortTarget {
+                runtime_generation: initial.runtime_generation,
+                selection_revision: initial.selection_revision,
+                session_id: initial.session_id,
+                session_path: initial.session_path,
+                provider: initial.provider,
+                model_id: initial.model_id,
+                change: if op == "set" {
+                    Change::Effort {
+                        level: "low".into(),
+                    }
+                } else {
+                    Change::Model {
+                        next_provider: "other".into(),
+                        next_model_id: "next".into(),
+                    }
+                },
+            };
+            assert!(bridge.request(pid, Some(&target), None).is_err());
+            peer.join().unwrap();
+            let mut reader = BufReader::new(client(&endpoint));
+            assert!(bridge.request(pid, Some(&target), None).unwrap().is_none());
+            let peer = thread::spawn(move || {
+                expect_frame(&mut reader, 3, "get");
+                let mut fresh = state();
+                fresh.selection_revision = 1;
+                let reply = serde_json::json!({"id":3,"ok":true,"state":fresh});
+                writeln!(reader.get_mut(), "{reply}").unwrap();
+                let req = expect_frame(&mut reader, 4, "set");
+                assert_eq!(req["target"]["selectionRevision"], 1);
+                fresh.selection_revision += 1;
+                fresh.configured_level = Some("high".into());
+                let reply = serde_json::json!({"id":4,"ok":true,"state":fresh});
+                writeln!(reader.get_mut(), "{reply}").unwrap();
+                let mut rest = [0];
+                let _ = reader.read(&mut rest);
+            });
+            let fresh = bridge.request(pid, None, None).unwrap().unwrap();
+            assert_eq!(fresh.selection_revision, 1);
+            assert!(bridge.request(pid, Some(&target), None).unwrap().is_none());
+            target.selection_revision = fresh.selection_revision;
+            target.change = Change::Effort {
+                level: "high".into(),
+            };
+            let receipt = bridge.request(pid, Some(&target), None).unwrap().unwrap();
+            assert_eq!(receipt.selection_revision, 2);
+            drop(bridge);
+            peer.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn truncated_or_invalid_reply_permanently_retires_channel() {
+        for reply in ["{\"id\":1", "{bad}\n", "{\"id\":1,\"ok\":true}\n"] {
+            let (bridge, endpoint) = test_bridge();
+            let mut reader = BufReader::new(client(&endpoint));
+            let peer = thread::spawn(move || {
+                expect_frame(&mut reader, 1, "get");
+                reader.get_mut().write_all(reply.as_bytes()).unwrap();
+            });
+            let pid = std::process::id();
+            assert!(bridge.request(pid, None, None).is_err());
+            peer.join().unwrap();
+            assert!(bridge.request(pid, None, None).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "spawned only by the reconnect fixture"]
+    fn foreign_reconnect_entry() {
+        let Ok(endpoint) = std::env::var("OMP_EFFORT_TEST_FOREIGN_ENDPOINT") else {
+            return;
+        };
+        let mut socket = client(&endpoint);
+        fs::write(std::env::var_os("OMP_EFFORT_TEST_READY").unwrap(), b"ready").unwrap();
+        // A wrong process must not receive even the first byte of a GET.
+        assert!(!socket.read(&mut [0]).is_ok_and(|n| n > 0));
+    }
+
+    #[test]
+    fn idle_disconnect_does_not_authorize_another_process() {
+        let (bridge, endpoint) = test_bridge();
+        let pid = std::process::id();
+        let mut reader = BufReader::new(client(&endpoint));
+        let peer = thread::spawn(move || {
+            expect_frame(&mut reader, 1, "get");
+            let reply = serde_json::json!({"id":1,"ok":true,"state":state()});
+            writeln!(reader.get_mut(), "{reply}").unwrap();
+            reader
+        });
+        assert!(bridge.request(pid, None, None).unwrap().is_some());
+        drop(peer.join().unwrap());
+        assert!(bridge.request(pid, None, None).is_err());
+        assert!(bridge.request(pid, None, None).unwrap().is_none());
+
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("connected");
+        let mut foreign = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "terminal::effort_bridge::tests::foreign_reconnect_entry",
+            ])
+            .env("OMP_EFFORT_TEST_FOREIGN_ENDPOINT", endpoint)
+            .env("OMP_EFFORT_TEST_READY", &marker)
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !marker.is_file() {
+            if Instant::now() >= until || foreign.try_wait().unwrap().is_some() {
+                let _ = foreign.kill();
+                let _ = foreign.wait();
+                panic!("foreign client did not connect");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let rejected = bridge.request(pid, None, None).is_err();
+        let retired = bridge.request(pid, None, None).is_err();
+        drop(bridge);
+        assert!(foreign.wait().unwrap().success());
+        assert!(rejected && retired);
+    }
+
+    #[test]
+    fn reconnect_cannot_change_the_expected_process() {
+        let (bridge, endpoint) = test_bridge();
+        let pid = std::process::id();
+        let mut reader = BufReader::new(client(&endpoint));
+        let peer = thread::spawn(move || {
+            expect_frame(&mut reader, 1, "get");
+        });
+        assert!(bridge.request(pid, None, None).is_err());
+        peer.join().unwrap();
+        let _client = client(&endpoint);
+        assert!(bridge.request(pid.wrapping_add(1), None, None).is_err());
+        assert!(bridge.request(pid, None, None).is_err());
+    }
+
     #[test]
     fn delayed_get_is_drained_by_id_and_other_channel_stays_ready() {
         let mut cmd = CommandBuilder::new("synthetic");
-        let bridge = std::sync::Arc::new(EffortBridge::create(&mut cmd).unwrap());
+        let bridge = std::sync::Arc::new(EffortBridge::fixture(&mut cmd));
         let endpoint = cmd
             .get_env("OMP_DESKTOP_EFFORT_ENDPOINT")
             .unwrap()
@@ -1270,16 +1809,17 @@ mod tests {
         got_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         // Another channel owns an unrelated mutex; it is not blocked by this GET.
         let mut other_cmd = CommandBuilder::new("synthetic");
-        let other = EffortBridge::create(&mut other_cmd).unwrap();
+        let other = EffortBridge::fixture(&mut other_cmd);
         assert!(other
             .request(std::process::id(), None, None)
             .unwrap()
             .is_none());
-        assert!(delayed.join().unwrap().unwrap().is_none());
-        assert!(bridge
-            .request(std::process::id(), None, None)
-            .unwrap()
-            .is_none());
+        for result in [
+            delayed.join().unwrap(),
+            bridge.request(std::process::id(), None, None),
+        ] {
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        }
         release_tx.send(()).unwrap();
         done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let newer = bridge

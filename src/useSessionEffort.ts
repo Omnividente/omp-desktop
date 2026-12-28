@@ -3,12 +3,15 @@ import {
   getSessionEffortState,
   setSessionEffort,
   setSessionModel,
+  type SessionControlBlock,
+  type SessionEffortRead,
   type SessionEffortState,
 } from "./api"
 import type { TerminalTab } from "./types"
 
-// Only outstanding native writes survive leaving/reopening the controls. A new
-// view waits for completion, then reads its own state; it never consumes that receipt.
+// A returning view waits for outstanding I/O on the same process, then
+// requests its own snapshot. Neither samples nor intents cross views.
+const readingProcesses = new Map<string, Promise<SessionEffortRead>>()
 const writingProcesses = new Map<string, Promise<SessionEffortState>>()
 const fixedLevels = new Set([
   "off",
@@ -80,8 +83,6 @@ type Binding = {
   sessionId: string | null
   sessionPath: string | null
   fresh: boolean
-  // A new journal observation triggers a fresh read but cannot veto its model.
-  observedModel: string | null
 }
 
 function matches(state: SessionEffortState | null, b: Binding): state is SessionEffortState {
@@ -92,6 +93,8 @@ function matches(state: SessionEffortState | null, b: Binding): state is Session
     state.generation === b.expectedGeneration &&
     Number.isSafeInteger(state.runtimeGeneration) &&
     state.runtimeGeneration > 0 &&
+    Number.isSafeInteger(state.selectionRevision) &&
+    state.selectionRevision >= 0 &&
     typeof state.sessionId === "string" &&
     state.sessionId.length > 0 &&
     // Rust attests the Desktop-owned bound path separately from the raw
@@ -126,18 +129,48 @@ type View = {
   binding: Binding
   state: SessionEffortState | null
   preview: SessionEffortState | null
-  status: "loading" | "ready" | "unavailable" | "setting" | "settingModel" | "refreshing"
+  status: "loading" | "busy" | "ready" | "unavailable" | "setting" | "settingModel" | "refreshing"
   rejected: Change["kind"] | null
   modelKey: number
+  queued: Change | null
 }
 
 type Change =
   { kind: "effort"; level: string } | { kind: "model"; provider: string; modelId: string }
 
+// A compaction or retry can delay a choice, but never authorizes a write.
+// A reset, handoff, provisional model or lost connection cannot hold an intent.
+type Availability =
+  | { mode: "apply"; reason: null }
+  | { mode: "queue"; reason: "compaction" | "retry" }
+  | { mode: "blocked"; reason: SessionControlBlock | "unavailable" }
+
+export function choiceAvailability(state: SessionEffortState, kind: Change["kind"]): Availability {
+  const reason = kind === "model" ? state.modelBlock : state.effortBlock
+  if (kind === "effort" && !state.supportedLevels.length)
+    return { mode: "blocked", reason: reason ?? "unsupported" }
+  if (kind === "model" ? state.canSetModel : state.canSet) return { mode: "apply", reason: null }
+  if (!state.clearPending && (reason === "compaction" || reason === "retry"))
+    return { mode: "queue", reason }
+  return { mode: "blocked", reason: reason ?? (state.clearPending ? "clear" : "unavailable") }
+}
+
 function allowed(state: SessionEffortState, change: Change) {
-  return change.kind === "model"
-    ? state.canSetModel && (state.provider !== change.provider || state.modelId !== change.modelId)
-    : state.canSet && state.supportedLevels.includes(change.level) && fixedLevels.has(change.level)
+  return (
+    choiceAvailability(state, change.kind).mode !== "blocked" &&
+    (change.kind === "model"
+      ? state.provider !== change.provider || state.modelId !== change.modelId
+      : state.supportedLevels.includes(change.level) && fixedLevels.has(change.level))
+  )
+}
+
+function selectionStamp(state: SessionEffortState) {
+  return JSON.stringify([
+    effortIdentity(state),
+    state.selectionRevision,
+    state.configuredLevel,
+    state.clearPending,
+  ])
 }
 
 function acknowledges(from: SessionEffortState, to: SessionEffortState, change: Change) {
@@ -160,11 +193,13 @@ type NativePick = {
   identity: string
   suspended: boolean
   returned: boolean
+  blurDeadline?: number
   returnDeadline?: number
   kind: Change["kind"]
-  intent?: { change: Change; choice: NativeChoice; deadline: number }
+  intent?: { id: number; change: Change; choice: NativeChoice; deadline: number }
 }
 type EffortActions = {
+  binding: Binding
   set: (from: SessionEffortState, change: Change, choice: NativeChoice) => void
   begin: (
     from: SessionEffortState,
@@ -172,13 +207,16 @@ type EffortActions = {
     mayOpen: boolean,
     kind: Change["kind"],
   ) => void
-  end: (element: HTMLSelectElement) => void
+  end: (element: HTMLSelectElement, eventType: string) => void
   cancel: (element: HTMLSelectElement) => void
+  cancelQueued: () => void
+  refresh: () => void
+  invalidate: () => void
 }
 
 // This channel describes the running extension. Its snapshots are never fed to
 // the journal cursor, launch defaults, provider pin or relative PTY switch.
-export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
+export function useSessionEffort(tab: TerminalTab, enabled: boolean, blocked = false) {
   const {
     id: terminalId,
     processId,
@@ -218,7 +256,6 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
             sessionId,
             sessionPath,
             fresh,
-            observedModel,
           }
         : null,
     [
@@ -230,40 +267,54 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       sessionId,
       sessionPath,
       fresh,
-      observedModel,
     ],
   )
   const [view, setView] = useState<View | null>(null)
   const actions = useRef<EffortActions | null>(null)
+  const nextIntent = useRef(0)
 
   useLayoutEffect(() => {
     if (!binding) return
     const { terminalId, expectedGeneration, expectedScope } = binding
     const request = { terminalId, expectedGeneration, expectedScope }
     const processKey = JSON.stringify([terminalId, binding.processId])
+    const owner = binding
     let live = true
     let visible = !document.hidden && document.hasFocus()
     let sequence = 0
+    let acknowledgedSequence = 0
+    let reading = false
+    let refreshPending = false
     let setting = false
     let last: SessionEffortState | null = null
     // A snapshot can stay on the exact native control while a popup owns
     // window focus. It must not be used as write authority until re-read.
     let confirmed = false
     let pick: NativePick | null = null
-    let cancelledElement: HTMLSelectElement | null = null
+    let queued: { id: number; stamp: string; change: Change; canSet: () => boolean } | null = null
+    const cancelled = new WeakSet<HTMLSelectElement>()
     let rejected: View["rejected"] = null
     let modelKey = 0
     let timer: ReturnType<typeof setTimeout> | undefined
     let returnTimer: ReturnType<typeof setTimeout> | undefined
     const publish = (status: View["status"], preview: SessionEffortState | null = null) => {
       if (!live) return
-      const next = { binding, state: last, preview, status, rejected, modelKey }
+      const next = {
+        binding,
+        state: last,
+        preview,
+        status,
+        rejected,
+        modelKey,
+        queued: queued?.change ?? null,
+      }
       setView((previous) =>
         previous?.binding === binding &&
         previous.status === status &&
         previous.preview === preview &&
         previous.rejected === next.rejected &&
         previous.modelKey === next.modelKey &&
+        previous.queued === next.queued &&
         JSON.stringify(previous.state) === JSON.stringify(next.state)
           ? previous
           : next,
@@ -282,8 +333,13 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     }
     const cancelPick = (blockLateChange = true) => {
       stopReturnTimer()
-      if (blockLateChange && pick?.suspended) cancelledElement = pick.element
+      if (blockLateChange && pick) cancelled.add(pick.element)
       pick = null
+    }
+    const rejectPick = (current: NativePick) => {
+      rejected = current.kind
+      cancelPick()
+      publish(confirmed ? "ready" : "refreshing")
     }
     const openReturnWindow = (current: NativePick) => {
       if (current.intent) return
@@ -299,14 +355,24 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     const intentAlive = (current: NativePick) =>
       !!current.intent && performance.now() < current.intent.deadline
     const captureIntent = (current: NativePick, change: Change, choice: NativeChoice) => {
-      const intent = { change, choice, deadline: performance.now() + NATIVE_EFFORT_INTENT_MS }
+      const intent = {
+        id: ++nextIntent.current,
+        change,
+        choice,
+        deadline: performance.now() + NATIVE_EFFORT_INTENT_MS,
+      }
       current.intent = intent
       stopReturnTimer()
       returnTimer = setTimeout(() => {
-        if (live && pick === current && current.intent === intent) cancelPick()
+        if (live && pick === current && current.intent === intent) rejectPick(current)
       }, NATIVE_EFFORT_INTENT_MS)
     }
-    function startWrite(change: Change, choice: NativeChoice, requireNativeFocus = false) {
+    function startWrite(
+      change: Change,
+      choice: NativeChoice,
+      id: number,
+      requireNativeFocus = false,
+    ) {
       const current = last
       if (
         !live ||
@@ -317,15 +383,28 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
         !current ||
         !allowed(current, change) ||
         !choice.element.isConnected ||
+        choice.element.disabled ||
         (requireNativeFocus && !ownsNative(choice.element)) ||
         !choice.canSet()
       )
         return false
       cancelPick(false)
-      cancelledElement = null
+      if (choiceAvailability(current, change.kind).mode === "queue") {
+        queued = { id, stamp: selectionStamp(current), change, canSet: choice.canSet }
+        rejected = null
+        publish("ready")
+        schedule(500)
+        return true
+      }
+      return send(current, change)
+    }
+
+    function send(current: SessionEffortState, change: Change) {
+      queued = null
       // A fixed level matching the effective value may still override Auto.
       clearTimeout(timer)
       const seq = ++sequence
+      refreshPending = false
       setting = true
       rejected = null
       publish(change.kind === "model" ? "settingModel" : "setting")
@@ -349,38 +428,117 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           if (visible) void read()
           return
         }
-        const accepted = matches(received, binding!) && acknowledges(current, received, change)
+        const accepted = matches(received, owner) && acknowledges(current, received, change)
         last = accepted ? received : null
         confirmed = !!last
+        if (accepted) acknowledgedSequence = seq
         rejected = accepted ? null : change.kind
         publish(last ? "ready" : "unavailable")
-        schedule(accepted ? 2500 : 0)
+        if (refreshPending) void read()
+        else schedule(accepted ? 2500 : 0)
       })()
       return true
     }
 
     async function read() {
-      if (!live || !inFocus() || setting) return
-      const seq = ++sequence
-      const pending = writingProcesses.get(processKey)
-      if (pending) {
-        publish("setting")
-        await pending.catch(() => null)
-        if (!live || !inFocus() || sequence !== seq) return
+      if (!live || !inFocus()) return
+      clearTimeout(timer)
+      if (reading || setting) {
+        refreshPending = true
+        return
       }
-      let received: SessionEffortState | null = null
+      reading = true
+      refreshPending = false
       try {
-        received = await getSessionEffortState(request)
-      } catch {
-        /* Older or disconnected runtime. */
+        // A previous mount may still own the channel. Never reuse its result.
+        for (;;) {
+          const pending = writingProcesses.get(processKey) ?? readingProcesses.get(processKey)
+          if (!pending) break
+          if (writingProcesses.has(processKey)) publish("setting")
+          await pending.catch(() => null)
+          if (!live || !inFocus() || setting) return
+        }
+        const seq = sequence
+        const source = last
+        const intentAtStart = nextIntent.current
+        const flight = getSessionEffortState(request)
+        readingProcesses.set(processKey, flight)
+        let received: SessionEffortRead
+        try {
+          received = await flight
+        } catch {
+          received = null
+        } finally {
+          readingProcesses.delete(processKey)
+        }
+        if (!live) return
+        if (received === "busy") {
+          if (!inFocus() || sequence !== seq) return
+          confirmed = false
+          if (pick) publish("refreshing")
+          else {
+            const preview = last && { ...last, canSet: false, canSetModel: false }
+            if (last) {
+              ++modelKey
+              rejected = null
+            }
+            last = null
+            publish("busy", preview)
+          }
+          schedule(500)
+          return
+        }
+        const sample = matches(received, owner) ? received : null
+        // A pre-blur observation can veto a choice, but never authorize it.
+        if (!inFocus() || sequence !== seq) {
+          // An unchanged pre-ACK sample describes the old model's capabilities,
+          // not the next choice. Loss, a new block or a different owner still
+          // veto the interaction; only its own fresh GET can authorize it.
+          if (
+            seq < acknowledgedSequence &&
+            source &&
+            sample &&
+            selectionStamp(source) === selectionStamp(sample) &&
+            source.modelBlock === sample.modelBlock &&
+            source.effortBlock === sample.effortBlock &&
+            source.canSet === sample.canSet &&
+            source.canSetModel === sample.canSetModel
+          )
+            return
+          if (
+            queued &&
+            (!sample || queued.stamp !== selectionStamp(sample) || !allowed(sample, queued.change))
+          ) {
+            rejected = queued.change.kind
+            queued = null
+            publish("loading")
+          }
+          if (
+            pick &&
+            (!sample ||
+              pick.identity !== selectionStamp(sample) ||
+              choiceAvailability(sample, pick.kind).mode === "blocked")
+          )
+            cancelPick()
+          return
+        }
+        acceptRead(sample, intentAtStart)
+      } finally {
+        reading = false
+        if (refreshPending && !setting) void read()
       }
-      if (!live || !inFocus() || sequence !== seq) return
+    }
+
+    function acceptRead(sample: SessionEffortState | null, intentAtStart: number) {
       // Preserve focus through our own ACK, but replace the native model
       // menu when a read discovers a different session or source model.
       const previous = last
-      last = matches(received, binding!) ? received : null
+      last = sample
       const changed =
-        last && previous ? effortIdentity(last) !== effortIdentity(previous) : last !== previous
+        last && previous
+          ? last.selectionRevision !== previous.selectionRevision ||
+            effortIdentity(last) !== effortIdentity(previous)
+          : last !== previous
       if (changed) {
         ++modelKey
         // Show an unconfirmed write through its immediate readback. A later
@@ -394,31 +552,57 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       if (
         pick &&
         (!last ||
-          pick.identity !== effortIdentity(last) ||
-          !(pick.kind === "model" ? last.canSetModel : last.canSet) ||
+          pick.identity !== selectionStamp(last) ||
+          choiceAvailability(last, pick.kind).mode === "blocked" ||
           (pick.suspended && !ownsNative(pick.element)) ||
           (pick.intent ? !intentAlive(pick) : !returnWindowOpen(pick)))
       )
         cancelPick()
       if (pick?.intent) {
-        const { change, choice } = pick.intent
+        const { change, choice, id } = pick.intent
+        if (refreshPending || intentAtStart !== id) {
+          refreshPending = true
+          return
+        }
         const returned = pick.suspended && pick.returned
-        if (returned && intentAlive(pick) && startWrite(change, choice, true)) return
-        cancelPick()
+        if (returned && intentAlive(pick) && startWrite(change, choice, id, true)) return
+        rejectPick(pick)
+      }
+      // Only a new GET for the original, still-active binding can release a
+      // deferred choice. Consume it before invoking native code, even on failure.
+      if (queued) {
+        const { stamp, change, canSet } = queued
+        if (
+          !last ||
+          selectionStamp(last) !== stamp ||
+          last.clearPending ||
+          !allowed(last, change) ||
+          !canSet()
+        ) {
+          queued = null
+          rejected = change.kind
+        } else if (refreshPending || intentAtStart !== queued.id) {
+          refreshPending = true
+          return
+        } else if (!pick && choiceAvailability(last, change.kind).mode === "apply") {
+          send(last, change)
+          return
+        }
       }
       publish(last ? "ready" : "unavailable")
-      schedule(last ? 2500 : 5000)
+      schedule(queued ? 500 : last ? 2500 : 5000)
     }
 
     actions.current = {
+      binding,
       set(from, change, choice) {
         if (
           !live ||
           setting ||
           writingProcesses.has(processKey) ||
           !last ||
-          effortIdentity(from) !== effortIdentity(last) ||
-          cancelledElement === choice.element
+          selectionStamp(from) !== selectionStamp(last) ||
+          cancelled.has(choice.element)
         )
           return
 
@@ -427,32 +611,33 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           // A native popup may deliver its trusted selection before GTK
           // restores document focus. Keep only the one exact absolute choice,
           // never a click or an event to replay and never send while blurred.
+          if (!choice.trusted) return
+          // Even an unavailable second value makes the first choice ambiguous.
           if (
-            !choice.trusted ||
+            held.intent ||
+            !returnWindowOpen(held) ||
             !allowed(last, change) ||
             !choice.canSet() ||
             held.element !== choice.element ||
             held.kind !== change.kind ||
-            held.identity !== effortIdentity(from) ||
+            held.identity !== selectionStamp(from) ||
             document.hidden ||
             !ownsNative(choice.element)
-          )
-            return
-          if (held.intent || !returnWindowOpen(held)) {
-            // A second selection while one is awaiting revalidation, or a
-            // late choice after the focus-return window, is ambiguous.
-            cancelPick()
+          ) {
+            rejectPick(held)
             return
           }
-          if (!inFocus() || !confirmed) {
-            captureIntent(held, change, choice)
-            return
-          }
-          if (held.returned && startWrite(change, choice, true)) return
-          cancelPick()
+          captureIntent(held, change, choice)
+          if (inFocus()) void read()
           return
         }
-        startWrite(change, choice)
+        if (!inFocus() || !confirmed) return
+        queued = null
+        if (!startWrite(change, choice, ++nextIntent.current)) {
+          rejected = change.kind
+          cancelPick()
+          publish("ready")
+        }
       },
       begin(from, element, mayOpen, kind) {
         if (
@@ -462,22 +647,34 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           setting ||
           writingProcesses.has(processKey) ||
           !last ||
-          !(kind === "model" ? last.canSetModel : last.canSet) ||
-          effortIdentity(from) !== effortIdentity(last) ||
+          choiceAvailability(last, kind).mode === "blocked" ||
+          selectionStamp(from) !== selectionStamp(last) ||
           !element.isConnected ||
           element.disabled
         )
           return
         // New trusted user input starts a new gesture, never revives one
         // cancelled by a different focus, a hidden window or a stale read.
-        cancelledElement = null
+        cancelled.delete(element)
+        // An empty/ambiguous native popup has no reliable change event. Retire
+        // the old choice now rather than guessing it is still wanted on close.
+        if (queued) {
+          queued = null
+          publish("ready")
+        }
         if (mayOpen) {
-          if (pick && !pick.suspended && pick.element === element) return
+          if (
+            pick &&
+            !pick.suspended &&
+            pick.element === element &&
+            pick.blurDeadline === undefined
+          )
+            return
           cancelPick(false)
           pick = {
             element,
             kind,
-            identity: effortIdentity(last),
+            identity: selectionStamp(last),
             suspended: false,
             returned: false,
           }
@@ -485,19 +682,41 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           cancelPick(false)
         }
       },
-      end(element) {
-        // GTK moves focus while handling the press, before delivering release.
-        // A release without that blur is not an outstanding popup gesture.
-        if (pick?.element === element && !pick.suspended) cancelPick(false)
+      end(element, eventType) {
+        if (pick?.element !== element || pick.suspended) return
+        if (eventType === "keyup") return cancelPick(false)
+        // WebKitGTK may deliver both releases just before the popup takes
+        // focus. Bound that handoff from the first release, never the second.
+        if (pick.blurDeadline !== undefined) return
+        const current = pick
+        const handoffMs = 100
+        current.blurDeadline = performance.now() + handoffMs
+        returnTimer = setTimeout(() => {
+          if (pick === current && !current.suspended) cancelPick(false)
+        }, handoffMs)
       },
       cancel(element) {
         if (pick?.element === element) cancelPick()
+      },
+      cancelQueued() {
+        if (!queued) return
+        queued = null
+        publish(confirmed ? "ready" : "loading")
+      },
+      refresh: () => void read(),
+      invalidate() {
+        cancelPick()
+        if (queued) {
+          queued = null
+          publish(confirmed ? "ready" : "loading")
+        }
       },
     }
 
     const changeVisibility = (next: boolean) => {
       // A genuinely hidden document can never retain a popup interaction,
       // including when it was already unfocused by a native dropdown.
+      if (document.hidden) queued = null
       if (!next && document.hidden && !visible) {
         cancelPick()
         confirmed = false
@@ -518,10 +737,12 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
           !setting &&
           pick &&
           !pick.suspended &&
+          (pick.blurDeadline === undefined || performance.now() < pick.blurDeadline) &&
           last &&
-          pick.identity === effortIdentity(last) &&
+          pick.identity === selectionStamp(last) &&
           ownsNative(pick.element)
         ) {
+          stopReturnTimer()
           pick.suspended = true
           publish("refreshing")
           return
@@ -551,9 +772,9 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       if (!pick) return
       if (
         event.target !== pick.element ||
-        (event.type === "pointerdown" && pick.returned) ||
+        (event.type === "pointerdown" && pick.suspended) ||
         (event instanceof KeyboardEvent &&
-          (pick.returned || nativeEffortKey(event, pick.element) === null))
+          (pick.suspended || nativeEffortKey(event, pick.element) === null))
       )
         cancelPick()
     }
@@ -564,7 +785,6 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     document.addEventListener("keydown", otherInteraction, true)
     document.addEventListener("focusin", otherInteraction, true)
     publish("loading")
-    if (visible) void read()
     return () => {
       live = false
       actions.current = null
@@ -579,17 +799,29 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
     }
   }, [binding])
 
+  useLayoutEffect(() => {
+    if (blocked) actions.current?.invalidate()
+  }, [blocked, binding])
+
+  // Journal evidence requests a sample; it is not a new process or an ACK.
+  useLayoutEffect(() => {
+    actions.current?.refresh()
+  }, [binding, observedModel])
+
+  const current = () => (actions.current?.binding === binding ? actions.current : null)
   return {
     view: view?.binding === binding ? view : null,
     set: (state: SessionEffortState, change: Change, choice: NativeChoice) =>
-      actions.current?.set(state, change, choice),
+      current()?.set(state, change, choice),
     beginNative: (
       state: SessionEffortState,
       element: HTMLSelectElement,
       mayOpen: boolean,
       kind: Change["kind"],
-    ) => actions.current?.begin(state, element, mayOpen, kind),
-    endNative: (element: HTMLSelectElement) => actions.current?.end(element),
-    cancelNative: (element: HTMLSelectElement) => actions.current?.cancel(element),
+    ) => current()?.begin(state, element, mayOpen, kind),
+    endNative: (element: HTMLSelectElement, eventType: string) =>
+      current()?.end(element, eventType),
+    cancelNative: (element: HTMLSelectElement) => current()?.cancel(element),
+    cancelQueued: () => current()?.cancelQueued(),
   }
 }

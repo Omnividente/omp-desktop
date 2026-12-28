@@ -179,11 +179,16 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
   const scoped = !!tab.selection || event.selectorThrough !== undefined
   // A retry can report the default role even when its model is temporary.
   // Keep the incident, never feed this model or another model's effort into a command.
+  const restored =
+    event.kind === "modelChange" &&
+    event.modelRole === "fallback" &&
+    event.resolvedModelIsFallback === false
+  const modelRole = restored ? "default" : event.modelRole
   const temporary =
     scoped &&
     (event.kind === "retryFallbackApplied" ||
       (event.kind === "modelChange" &&
-        (event.resolvedModelIsFallback === true || event.modelRole === "fallback")) ||
+        (event.resolvedModelIsFallback === true || modelRole === "fallback")) ||
       (event.kind === "thinkingLevelChange" && tab.selection?.phase === "temporary"))
 
   // A new journal generation cannot inherit either half of a live pair.
@@ -246,7 +251,7 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
           : tab.currentModelRole
         : event.kind === "retryFallbackApplied"
           ? (event.fallbackRole ?? event.modelRole ?? tab.currentModelRole)
-          : (event.modelRole ?? "default"),
+          : (modelRole ?? "default"),
     ...(event.kind === "thinkingLevelChange" ? { currentThinkingReset: thinkingReset } : {}),
     ...(event.kind === "thinkingLevelChange" &&
     !temporary &&
@@ -263,6 +268,7 @@ export function applyRuntimeEventToTab<T extends PendingRuntimeTab>(
       : (event.configuredThinkingLevel ?? (changedJournal ? null : tab.currentThinkingConfigured)),
     ...(selectorEvent &&
     (temporary ||
+      restored ||
       (event.kind === "modelChange" &&
         (tab.selection?.phase === "temporary" ||
           changedJournal ||

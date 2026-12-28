@@ -252,8 +252,8 @@ struct Entry {
 struct Model {
     model: String,
     role: Option<String>,
-    #[serde(default)]
-    resolved_model_is_fallback: bool,
+    resolved_model_is_fallback: Option<bool>,
+    fallback: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -301,9 +301,14 @@ impl Branch {
         match entry.kind.as_str() {
             "model_change" if self.state.model.is_none() => {
                 let model = serde_json::from_slice::<Model>(row).ok()?;
-                let role = model.role.unwrap_or_else(|| "default".to_owned());
+                let restored = super::is_fallback_return(
+                    model.role.as_deref().unwrap_or("default"),
+                    model.resolved_model_is_fallback,
+                );
+                let role =
+                    super::resolved_selector_role(model.role, model.resolved_model_is_fallback);
                 // "temporary" is a persisted session-only choice, not a retry.
-                if model.resolved_model_is_fallback
+                if model.fallback.is_some()
                     || role == "fallback"
                     || role.is_empty()
                     || role.len() > 48
@@ -313,6 +318,10 @@ impl Branch {
                 validate_resume_selector(&model.model).ok()?;
                 self.state.model = Some(model.model);
                 self.state.model_role = Some(role);
+                // Only a newer effort already seen on this branch belongs to the primary.
+                if restored {
+                    return Some(true);
+                }
             }
             "thinking_level_change" if !self.effort => {
                 let level = serde_json::from_slice::<Effort>(row).ok()?;
@@ -473,11 +482,48 @@ mod tests {
     }
 
     #[test]
+    fn fallback_effort_gap_stops_large_resume_at_the_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved.jsonl");
+        fixture(&path);
+        let mut out = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(out, r#"{{"type":"model_change","id":"retry","parentId":"b33","model":"test/backup","role":"fallback","resolvedModelIsFallback":true}}"#).unwrap();
+        writeln!(out, r#"{{"type":"thinking_level_change","id":"high","parentId":"retry","thinkingLevel":"high","configured":"high"}}"#).unwrap();
+        writeln!(out, r#"{{"type":"model_change","id":"back","parentId":"high","model":"test/new","role":"fallback","resolvedModelIsFallback":false}}"#).unwrap();
+        let read = || {
+            let path = path.to_str().unwrap();
+            Snapshot::capture(path, path)
+                .unwrap()
+                .read(|| true)
+                .unwrap()
+                .1
+        };
+        let state = read();
+        assert_eq!(state.model.as_deref(), Some("test/new"));
+        assert!(state.thinking_level.is_none());
+        assert!(state.configured_thinking_level.is_none());
+        assert!(!state.thinking_reset);
+        writeln!(out, r#"{{"type":"thinking_level_change","id":"level","parentId":"back","thinkingLevel":"medium","configured":"auto"}}"#).unwrap();
+        let state = read();
+        assert_eq!(state.thinking_level.as_deref(), Some("medium"));
+        assert_eq!(state.configured_thinking_level.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn fallback_return_restores_large_resume_selection() {
+        let mut branch = Branch::default();
+        assert_eq!(branch.visit(br#"{"type":"model_change","id":"m","parentId":null,"role":"fallback","model":"test/primary","resolvedModelIsFallback":false}"#), Some(true));
+        assert_eq!(branch.state.model.as_deref(), Some("test/primary"));
+        assert_eq!(branch.state.model_role.as_deref(), Some("default"));
+    }
+
+    #[test]
     fn large_resume_never_treats_an_unproven_model_or_effort_as_a_selection() {
         for row in [
             r#"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","model":"test/wrong"}}"#,
             r#"{"type":"model_change","id":"m","parentId":null,"role":"fallback","model":"test/fallback"}"#,
             r#"{"type":"model_change","id":"m","parentId":null,"resolvedModelIsFallback":true,"model":"test/wrong"}"#,
+            r#"{"type":"model_change","id":"m","parentId":null,"resolvedModelIsFallback":false,"fallback":{},"model":"test/wrong"}"#,
             r#"{"type":"model_change","id":"m","parentId":"m","model":"test/loop"}"#,
             r#"{"type":"model_change","id":"m","model":"test/no-parent"}"#,
             r#"{"type":"model_change","id":"m","parentId":null,"activeLeafId":null,"model":"test/unselected"}"#,

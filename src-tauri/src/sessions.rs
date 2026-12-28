@@ -3819,6 +3819,32 @@ fn recorded_model_label(value: Option<&Value>, max_bytes: usize) -> Option<&str>
     Some(label)
 }
 
+pub(crate) fn model_fallback_flag(value: &Value) -> Option<bool> {
+    if value.get("fallback").is_some_and(Value::is_object) {
+        Some(true)
+    } else {
+        value
+            .get("resolvedModelIsFallback")
+            .and_then(Value::as_bool)
+    }
+}
+
+// Stock OMP uses the same transition role on the way out and back. The
+// return confirms the model, not the effort used during the retry.
+pub(crate) fn is_fallback_return(role: &str, fallback: Option<bool>) -> bool {
+    role == "fallback" && fallback == Some(false)
+}
+
+pub(crate) fn selector_role(role: &str, fallback: Option<bool>) -> &str {
+    if is_fallback_return(role, fallback) {
+        "default"
+    } else if fallback == Some(true) {
+        "fallback"
+    } else {
+        role
+    }
+}
+
 fn recorded_model_event(value: &Value, event_type: &str) -> Option<RecordedModelEvent> {
     match event_type {
         "model_change" => {
@@ -3827,11 +3853,7 @@ fn recorded_model_event(value: &Value, event_type: &str) -> Option<RecordedModel
                 None => "default",
                 role => recorded_model_label(role, 48)?,
             };
-            let fallback = if value
-                .get("resolvedModelIsFallback")
-                .and_then(Value::as_bool)
-                == Some(true)
-            {
+            let fallback = if selector_role(role, model_fallback_flag(value)) == "fallback" {
                 Some(
                     match value
                         .get("fallback")
@@ -6030,12 +6052,21 @@ fn parse_session_regions(
             }
             "model_change" if selector_region => {
                 if let Some(model) = value.get("model").and_then(Value::as_str) {
-                    if !regions.truncated
-                        && value
-                            .get("resolvedModelIsFallback")
-                            .and_then(Value::as_bool)
-                            == Some(true)
-                    {
+                    let role = value
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("default");
+                    let fallback = model_fallback_flag(&value);
+                    if is_fallback_return(role, fallback) {
+                        thinking_level = None;
+                        configured_thinking_level = None;
+                        thinking_reset = false;
+                        // The restored level is a separate record. Until it arrives,
+                        // legacy resume must not cycle from the configured default.
+                        historical_retry_effort = true;
+                    }
+                    let role = selector_role(role, fallback);
+                    if !regions.truncated && role == "fallback" {
                         if let Some(id) = value
                             .get("id")
                             .and_then(Value::as_str)
@@ -6044,13 +6075,10 @@ fn parse_session_regions(
                             fallback_parents.insert(id.to_owned());
                         }
                     }
-                    let role = value
-                        .get("role")
-                        .and_then(Value::as_str)
-                        .unwrap_or("default")
-                        .to_owned();
-                    models.insert(role.clone(), model.to_owned());
-                    last_model_role = Some(role);
+                    if role != "fallback" {
+                        models.insert(role.to_owned(), model.to_owned());
+                    }
+                    last_model_role = Some(role.to_owned());
                 }
             }
             "thinking_level_change" if selector_region => {
@@ -9028,6 +9056,56 @@ mod tests {
             super::transcript_snapshot_end(&regions),
             regions.tail_record_start + 7
         );
+    }
+
+    #[test]
+    fn fallback_effort_gap_keeps_the_restored_model_in_short_history() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.jsonl");
+        let rows = [
+            r#"{"type":"session","id":"s0","version":3,"cwd":"/synthetic","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"model_change","id":"h","parentId":null,"role":"fallback","model":"test/other","resolvedModelIsFallback":true}"#,
+            r#"{"type":"thinking_level_change","id":"t","parentId":"h","thinkingLevel":"high","configured":"high"}"#,
+            r#"{"type":"model_change","id":"r","parentId":"t","role":"fallback","model":"test/primary","resolvedModelIsFallback":false}"#,
+            r#"{"type":"thinking_level_change","id":"m","parentId":"r","thinkingLevel":"medium","configured":"auto"}"#,
+        ];
+        for (len, level, configured) in [(4, None, None), (5, Some("medium"), Some("auto"))] {
+            fs::write(&path, format!("{}\n", rows[..len].join("\n"))).unwrap();
+            let summary = super::read_session_summary(&path).unwrap().unwrap().summary;
+            assert_eq!(summary.model.as_deref(), Some("test/primary"));
+            assert_eq!(summary.thinking_level.as_deref(), level);
+            assert_eq!(summary.configured_thinking_level.as_deref(), configured);
+            assert!(!summary.thinking_reset);
+            assert_eq!(summary.historical_retry_effort, level.is_none());
+        }
+    }
+
+    #[test]
+    fn fallback_return_restores_short_history_without_promoting_a_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.jsonl");
+        for (fields, expected) in [
+            (
+                r#""role":"fallback","resolvedModelIsFallback":false"#,
+                "test/new",
+            ),
+            (r#""role":"fallback""#, "test/old"),
+            (r#""resolvedModelIsFallback":true"#, "test/old"),
+            (
+                r#""resolvedModelIsFallback":false,"fallback":{}"#,
+                "test/old",
+            ),
+        ] {
+            fs::write(&path, format!(concat!(
+                "{{\"type\":\"session\",\"id\":\"s0\",\"version\":3,\"cwd\":\"/synthetic\",\"timestamp\":\"2026-01-01T00:00:00Z\"}}\n",
+                "{{\"type\":\"model_change\",\"id\":\"p\",\"parentId\":null,\"model\":\"test/old\"}}\n",
+                "{{\"type\":\"model_change\",\"id\":\"m\",\"parentId\":\"p\",\"model\":\"test/new\",{}}}\n",
+                "{{\"type\":\"thinking_level_change\",\"id\":\"t\",\"parentId\":\"m\",\"thinkingLevel\":\"high\"}}\n"
+            ), fields)).unwrap();
+            let summary = super::read_session_summary(&path).unwrap().unwrap().summary;
+            assert_eq!(summary.model.as_deref(), Some(expected), "{fields}");
+            assert_eq!(summary.historical_retry_effort, expected == "test/old");
+        }
     }
 
     #[test]

@@ -1859,6 +1859,9 @@ describe("App lifecycle serialization", () => {
           scope: 1,
           generation: 0,
           runtimeGeneration: 1,
+          selectionRevision: 7,
+          modelBlock: null,
+          effortBlock: null,
           sessionId: mode === "fresh" ? "unmaterialized" : session.id,
           sessionPath:
             mode === "fresh"
@@ -1911,6 +1914,7 @@ describe("App lifecycle serialization", () => {
               request: {
                 ...request,
                 runtimeGeneration: 1,
+                selectionRevision: 7,
                 sessionId: read.sessionId,
                 sessionPath: read.sessionPath,
                 provider: "provider",
@@ -1934,6 +1938,7 @@ describe("App lifecycle serialization", () => {
               request: {
                 ...request,
                 runtimeGeneration: 1,
+                selectionRevision: 7,
                 sessionId: read.sessionId,
                 sessionPath: read.sessionPath,
                 provider: "provider",
@@ -2579,6 +2584,28 @@ describe("App lifecycle serialization", () => {
           )
         },
       )
+    })
+
+    it("does not cycle from the default during a legacy fallback return gap", async () => {
+      const archived = {
+        ...session,
+        historicalRetryEffort: true,
+        thinkingLevel: null,
+        configuredThinkingLevel: null,
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        runtime: { ...bootstrap.runtime, ompVersion: "omp/19.6.0" },
+        sessions: [archived],
+      })
+      vi.mocked(api.loadOmpConfig).mockResolvedValue({ ...catalog(), defaultThinkingLevel: "high" })
+      vi.mocked(api.startTerminal).mockResolvedValueOnce({ ...launch, scopedSelection: false })
+      await act(async () => root.render(<App />))
+      await act(async () => element('[title="Продолжить сессию"]').click())
+      expect(effort().disabled).toBe(true)
+      expect(effort().value).not.toBe("high")
+      await choose(effort(), "low")
+      expect(api.switchTerminal).not.toHaveBeenCalled()
     })
 
     it.each([

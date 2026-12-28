@@ -1,4 +1,9 @@
-import { useSessionEffort, effortIdentity, nativeEffortKey } from "./useSessionEffort"
+import {
+  useSessionEffort,
+  choiceAvailability,
+  effortIdentity,
+  nativeEffortKey,
+} from "./useSessionEffort"
 import { projectPresetEvidence } from "./ProjectLaunchPresetDialog"
 import {
   type ChangeEvent,
@@ -18,7 +23,21 @@ import { sessionControlSelection } from "./sessionModelSelection"
 import { isWaitingForToolApproval } from "./runtimeEvents"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import type { OmpConfigSnapshot, TerminalTab } from "./types"
-import type { SessionEffortState } from "./api"
+import type { SessionControlBlock, SessionEffortState } from "./api"
+
+const blockMessages = {
+  compaction: "liveBlockCompaction",
+  retry: "liveBlockRetry",
+  approval: "liveBlockApproval",
+  transition: "liveBlockTransition",
+  paused: "liveBlockPaused",
+  policy: "liveBlockPolicy",
+  fallback: "liveBlockFallback",
+  journal: "liveBlockJournal",
+  unsupported: "liveBlockUnsupported",
+  busy: "liveBlockBusy",
+  clear: "liveClearPending",
+} as const satisfies Record<SessionControlBlock, string>
 
 interface SessionControlsProps {
   tab: TerminalTab
@@ -52,9 +71,12 @@ function useRuntimeSelectFocus(
     effort: null,
   })
   const committed = useRef<FocusOwner | null>(null)
-  const lost = useRef<{ kind: RuntimeSelect; node: HTMLSelectElement; owner: FocusOwner } | null>(
-    null,
-  )
+  const lost = useRef<{
+    kind: RuntimeSelect
+    node: HTMLSelectElement
+    owner: FocusOwner
+    deadline: number
+  } | null>(null)
   const leaving = useRef<HTMLSelectElement | null>(null)
 
   const listeners = useRef<Record<RuntimeSelect, (() => void) | null>>({
@@ -147,7 +169,12 @@ function useRuntimeSelectFocus(
           doc.activeElement === old &&
           leaving.current !== old
         )
-          lost.current = { kind, node: old, owner: committed.current }
+          lost.current = {
+            kind,
+            node: old,
+            owner: committed.current,
+            deadline: performance.now() + 7000,
+          }
         stopWatching(old)
         listeners.current[kind]?.()
         listeners.current[kind] = null
@@ -207,10 +234,19 @@ function useRuntimeSelectFocus(
     const cancel = () => {
       lost.current = null
     }
-    const events = ["pointerdown", "keydown", "focusin", "visibilitychange"] as const
+    const events = [
+      "pointerdown",
+      "click",
+      "keydown",
+      "beforeinput",
+      "input",
+      "wheel",
+      "focusin",
+      "visibilitychange",
+    ] as const
     for (const event of events) doc.addEventListener(event, cancel, true)
     doc.defaultView?.addEventListener("blur", cancel)
-    const expiry = setTimeout(cancel, 7000)
+    const expiry = setTimeout(cancel, lost.current.deadline - performance.now())
     return () => {
       clearTimeout(expiry)
       for (const event of events) doc.removeEventListener(event, cancel, true)
@@ -246,6 +282,7 @@ function useRuntimeSelectFocus(
     committed.current = owner
     if (
       !previous ||
+      performance.now() >= previous.deadline ||
       !owner ||
       !state ||
       !ready ||
@@ -365,6 +402,7 @@ export function SessionControls({
   const effort = useSessionEffort(
     tab,
     bridge && !readBlocked && !!ompConfig && tab.status === "running" && tab.kind === "agent",
+    effortBusy,
   )
   const live = effort.view?.state ?? effort.view?.preview ?? null
   const settingEffort = effort.view?.status === "setting"
@@ -377,7 +415,8 @@ export function SessionControls({
       ? effort.view.state
       : null,
     effort.view?.status === "ready",
-    effort.view?.status === "unavailable" && !effort.view.rejected,
+    (effort.view?.status === "unavailable" || effort.view?.status === "busy") &&
+      !effort.view.rejected,
   )
   const liveModel = live && `${live.provider}/${live.modelId}`
   const liveHintId = useId()
@@ -520,8 +559,13 @@ export function SessionControls({
   )
 
   const recoveryPending = tab.switchRecovery !== null
+  const selectable = effort.view?.state
+  const modelChoice = selectable && choiceAvailability(selectable, "model")
+  const effortChoice = selectable && choiceAvailability(selectable, "effort")
+  const liveEffortDisabled =
+    effortBusy || settingModel || !effortChoice || effortChoice.mode === "blocked"
   const modelControlsDisabled = bridge
-    ? effortBusy || !live?.canSetModel || settingEffort
+    ? effortBusy || !modelChoice || modelChoice.mode === "blocked" || settingEffort
     : tab.selection?.phase === "changing" ||
       tab.switching ||
       tab.primaryProviderPinPending ||
@@ -576,7 +620,7 @@ export function SessionControls({
   const handleThinkingChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const nextThinking = event.target.value
     if (bridge) {
-      if (live && !effortBusy && !writing)
+      if (live && !liveEffortDisabled && !writing)
         effort.set(
           live,
           { kind: "effort", level: nextThinking },
@@ -625,9 +669,10 @@ export function SessionControls({
       },
       onPointerDown: press,
       onMouseDown: press,
-      onPointerUp: (event) => effort.endNative(event.currentTarget),
-      onMouseUp: (event) => effort.endNative(event.currentTarget),
-      onKeyUp: (event) => effort.endNative(event.currentTarget),
+      onPointerCancel: (event) => effort.cancelNative(event.currentTarget),
+      onPointerUp: (event) => effort.endNative(event.currentTarget, event.type),
+      onMouseUp: (event) => effort.endNative(event.currentTarget, event.type),
+      onKeyUp: (event) => effort.endNative(event.currentTarget, event.type),
       onBlur(event) {
         if (
           event.relatedTarget !== null ||
@@ -752,12 +797,33 @@ export function SessionControls({
             ? ""
             : startupMessage || savedPreview
   const showRequestedPair = requestedPairPending && statusMessage === startupMessage
+  const queued = effort.view?.queued
+  const queuedValue =
+    queued?.kind === "model"
+      ? queued.provider + "/" + queued.modelId
+      : queued && thinkingLevelLabel(lang, queued.level)
+  const localBlock = isWaitingForToolApproval(tab)
+    ? "approval"
+    : tab.selection?.phase === "temporary" || tab.currentModelRole === "fallback"
+      ? "fallback"
+      : tab.selection?.phase === "changing"
+        ? "transition"
+        : null
+  const reason = (block: SessionControlBlock | "unavailable" | null | undefined) =>
+    block && block !== "unavailable" ? t(lang, blockMessages[block]) : ""
+  const modelReason = reason(localBlock ?? modelChoice?.reason)
+  const effortReason = reason(localBlock ?? effortChoice?.reason)
+  const visibleReason =
+    !writing && !refreshingEffort && !live?.clearPending && !showFallback && !effort.view?.rejected
+      ? modelReason || (live?.supportedLevels.length ? effortReason : "")
+      : ""
   const clearEffortHint =
     live?.clearPending && !live.canSet && live.supportedLevels.length
       ? t(lang, "liveClearEffortPending")
       : ""
   const liveHint =
     clearEffortHint ||
+    (!writing && live?.supportedLevels.length && effortReason) ||
     (effortBusy || settingModel
       ? t(lang, settingModel ? "liveModelSetting" : "liveEffortBusy")
       : settingEffort
@@ -800,11 +866,9 @@ export function SessionControls({
               effort.view?.status === "unavailable" ? "liveModelUnavailable" : "liveEffortLoading",
             )
           : ""
-  const modelHint = clearHint || modelStatus
+  const modelHint = clearHint || (!modelRejected && !writing && modelReason) || modelStatus
   const liveDescription =
     (effort.view?.rejected === "effort" ? t(lang, "liveEffortRejected") + " " : "") + liveHint
-  const liveEffortDisabled =
-    effortBusy || settingModel || !live?.canSet || !live.supportedLevels.length
   // A concrete depth may be the result of Auto. Keep the empty option so
   // choosing that same depth still explicitly sets it for the session.
   const liveEffortLabel = !live
@@ -972,7 +1036,11 @@ export function SessionControls({
               data-disabled={liveEffortDisabled || settingEffort}
             >
               <select
-                key={effort.view?.state ? effortIdentity(effort.view.state) : "unbound"}
+                key={
+                  effort.view?.state
+                    ? effortIdentity(effort.view.state) + ":" + effort.view.modelKey
+                    : "unbound"
+                }
                 ref={runtimeFocus.effort}
                 aria-describedby={liveHintId}
                 aria-label={t(lang, "sessionThinking")}
@@ -1008,6 +1076,23 @@ export function SessionControls({
                 <Icon name="chevron" size={13} />
               </span>
             </div>
+            {queuedValue ? (
+              <div className="session-queued-choice">
+                <span className="session-live-effort-hint" role="status">
+                  {t(
+                    lang,
+                    queued?.kind === "model" ? "liveQueuedModel" : "liveQueuedEffort",
+                  ).replace("{value}", () => queuedValue)}
+                </span>
+                <button className="button secondary" type="button" onClick={effort.cancelQueued}>
+                  {t(lang, "liveCancelChoice")}
+                </button>
+              </div>
+            ) : visibleReason ? (
+              <span className="session-live-effort-hint" aria-hidden="true">
+                {visibleReason}
+              </span>
+            ) : null}
             <span
               className={modelRejected || clearHint ? "session-live-effort-hint" : "sr-only"}
               id={clearEffortHint ? undefined : modelHintId}

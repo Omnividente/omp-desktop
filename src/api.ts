@@ -297,11 +297,27 @@ export interface SessionEffortRequest {
   expectedGeneration: number
 }
 
+export type SessionControlBlock =
+  | "compaction"
+  | "retry"
+  | "approval"
+  | "transition"
+  | "paused"
+  | "policy"
+  | "fallback"
+  | "journal"
+  | "unsupported"
+  | "busy"
+  | "clear"
+
 export interface SessionEffortState {
   terminalId: string
   scope: number
   generation: number
   runtimeGeneration: number
+  selectionRevision: number
+  effortBlock: SessionControlBlock | null
+  modelBlock: SessionControlBlock | null
   sessionId: string
   sessionPath: string | null
   boundSessionPath: string | null
@@ -315,9 +331,9 @@ export interface SessionEffortState {
   clearPending: boolean
 }
 
-export function getSessionEffortState(
-  request: SessionEffortRequest,
-): Promise<SessionEffortState | null> {
+export type SessionEffortRead = SessionEffortState | "busy" | null
+
+export function getSessionEffortState(request: SessionEffortRequest): Promise<SessionEffortRead> {
   return invoke("get_session_effort_state", { request })
 }
 
@@ -327,6 +343,7 @@ function sessionWriteTarget(state: SessionEffortState) {
     expectedScope: state.scope,
     expectedGeneration: state.generation,
     runtimeGeneration: state.runtimeGeneration,
+    selectionRevision: state.selectionRevision,
     sessionId: state.sessionId,
     sessionPath: state.sessionPath,
     provider: state.provider,

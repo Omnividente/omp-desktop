@@ -442,6 +442,25 @@ describe("runtime incident transitions", () => {
     expect(runtimeHealthStatus(state, "terminal-1")).toBe("normal")
   })
 
+  it("resolves only the primary incident on a fallback return marker", () => {
+    let state = apply(createRuntimeIncidentState(0), fallbackEvent(), 1_000)
+    state = apply(state, fallbackEvent({ fallbackRole: "review" }), 1_050)
+    state = apply(
+      state,
+      runtimeEvent({
+        kind: "modelChange",
+        model: "provider/primary",
+        modelRole: "fallback",
+        resolvedModelIsFallback: false,
+      }),
+      1_100,
+    )
+    expect(state.incidents.find((item) => item.role === "default")?.resolutionReason).toBe(
+      "primaryRestored",
+    )
+    expect(state.incidents.find((item) => item.role === "review")?.status).toBe("active")
+  })
+
   it("gives an explicit primary signal priority over a matching fallback target", () => {
     let state = apply(createRuntimeIncidentState(0), fallbackEvent(), 1_000)
     state = apply(
