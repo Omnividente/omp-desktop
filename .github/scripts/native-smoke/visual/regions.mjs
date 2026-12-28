@@ -14,6 +14,58 @@ export const regions = {
   'terminal-unicode-exit': ['.terminal-pane.is-active .terminal-buffer-find-status', '.terminal-tab.is-active'],
 }
 
+// Targeted Markdown witnesses retain the same measured scene as the full run.
+export const measuredScenes = requested => requested === 'all' ? Object.keys(regions) :
+  requested === 'Markdown' ? ['markdown'] : []
+
+// Only prepare is allowed to scroll, and only the owned transcript viewport.
+// Geometry probes must be read-only and refuse a partially clipped table or code.
+function markdownVisible(prepare) {
+  const readers = document.querySelectorAll('.transcript-panel .transcript-scroll')
+  if (readers.length !== 1) return false
+  const reader = readers[0]
+  const pres = reader.querySelectorAll('.transcript-entry .markdown-content pre')
+  const tables = reader.querySelectorAll('.transcript-entry .markdown-content table')
+  if (pres.length !== 1 || tables.length !== 1) return false
+  const pre = pres[0], table = tables[0], cells = [...table.querySelectorAll('th,td')]
+  if (cells.length !== 4 || table.querySelectorAll('tr').length !== 2) return false
+  const bounds = reader.getBoundingClientRect()
+  const left = bounds.left + reader.clientLeft, top = bounds.top + reader.clientTop
+  const right = left + reader.clientWidth, bottom = top + reader.clientHeight
+  const rect = table.getBoundingClientRect()
+  if (rect.height > reader.clientHeight || rect.width > reader.clientWidth) return false
+  if (prepare && rect.bottom > bottom) {
+    reader.scrollTop += Math.ceil(rect.bottom - bottom)
+    return false // remeasure after the scroll
+  }
+  if (prepare && rect.top < top) {
+    reader.scrollTop += Math.floor(rect.top - top)
+    return false
+  }
+  const whole = el => {
+    const r = el.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0 || r.left < left || r.right > right ||
+        r.top < top || r.bottom > bottom ||
+        !el.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2))) return false
+    // A code block or table wrapper can clip edges without obscuring the center.
+    // Fractional client boxes are integer-rounded by CSSOM; allow at most half a pixel.
+    for (let ancestor = el.parentElement; ancestor && ancestor !== reader; ancestor = ancestor.parentElement) {
+      const style = getComputedStyle(ancestor), clip = ancestor.getBoundingClientRect()
+      const x = clip.left + ancestor.clientLeft, y = clip.top + ancestor.clientTop
+      if (style.overflowX !== 'visible' &&
+          (r.left < x - 0.5 || r.right > x + ancestor.clientWidth + 0.5)) return false
+      if (style.overflowY !== 'visible' &&
+          (r.top < y - 0.5 || r.bottom > y + ancestor.clientHeight + 0.5)) return false
+    }
+    return true
+  }
+  return whole(pre) && whole(table) && cells.every(whole)
+}
+
+export function prepareMarkdown() {
+  return `(${markdownVisible})(true)`
+}
+
 // Executed inside the real WebView. No DOM changes or text are returned.
 function measure(selectors) {
   if (document.fonts.status !== 'loaded' || devicePixelRatio !== 1) return false
@@ -68,5 +120,6 @@ export function validScene(scene, name) {
 }
 
 export function geometry(name) {
-  return `(${measure})(${JSON.stringify(regions[name])})`
+  const expression = `(${measure})(${JSON.stringify(regions[name])})`
+  return name === 'markdown' ? `(${markdownVisible})(false) && ${expression}` : expression
 }
