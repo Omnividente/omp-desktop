@@ -87,53 +87,42 @@ pub(super) struct FileIdentity {
     digest: [u8; 32],
 }
 
-type DigestCache = HashMap<(PathBuf, Fingerprint), [u8; 32]>;
-static DIGESTS: LazyLock<Mutex<DigestCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 impl FileIdentity {
     pub(super) fn capture(path: &Path) -> Result<Self, String> {
+        Self::capture_with_stamp(path, Fingerprint::new)
+    }
+
+    fn capture_with_stamp(
+        path: &Path,
+        stamp: impl Fn(&fs::File) -> Result<Fingerprint, String>,
+    ) -> Result<Self, String> {
         if !path.is_absolute() {
             return Err("lockContract".into());
         }
         let canonical = path.canonicalize().map_err(|_| "lockContract")?;
         let mut file = fs::File::open(&canonical).map_err(|_| "lockContract")?;
-        let before = Fingerprint::new(&file)?;
-        let cache_key = (canonical.clone(), before.clone());
-        let cached = DIGESTS.lock().ok().and_then(|m| m.get(&cache_key).copied());
-        let digest = if let Some(digest) = cached {
-            digest
-        } else {
-            let mut hash = Sha256::new();
-            let mut bytes = 0u64;
-            let mut buf = vec![0u8; 128 * 1024];
-            loop {
-                let count = file.read(&mut buf).map_err(|_| "lockContract")?;
-                if count == 0 {
-                    break;
-                }
-                bytes += count as u64;
-                if bytes > before.len {
-                    return Err("lockContract".into());
-                }
-                hash.update(&buf[..count]);
+        let before = stamp(&file)?;
+        // A filesystem stamp is not a content generation. Only a fresh read
+        // may authorize a probe receipt or a write; listing does not call this.
+        let mut hash = Sha256::new();
+        let mut bytes = 0u64;
+        let mut buf = vec![0u8; 128 * 1024];
+        loop {
+            let count = file.read(&mut buf).map_err(|_| "lockContract")?;
+            if count == 0 {
+                break;
             }
-            if bytes != before.len {
+            bytes += count as u64;
+            if bytes > before.len {
                 return Err("lockContract".into());
             }
-            let digest: [u8; 32] = hash.finalize().into();
-            if Fingerprint::new(&file)? != before {
-                return Err("lockContract".into());
-            }
-            if let Ok(mut m) = DIGESTS.lock() {
-                if m.len() >= 128 {
-                    m.clear();
-                }
-                m.insert(cache_key, digest);
-            }
-            digest
-        };
-        if Fingerprint::new(&file)? != before
+            hash.update(&buf[..count]);
+        }
+        let digest = hash.finalize().into();
+        if bytes != before.len
+            || stamp(&file)? != before
             || path.canonicalize().map_err(|_| "lockContract")? != canonical
-            || Fingerprint::new(&fs::File::open(&canonical).map_err(|_| "lockContract")?)? != before
+            || stamp(&fs::File::open(&canonical).map_err(|_| "lockContract")?)? != before
         {
             return Err("lockContract".into());
         }
@@ -492,16 +481,43 @@ struct Cache {
 }
 
 impl Cache {
-    fn current(&self, key: &ProbeKey, scope: &str, verify_content: bool) -> Admission {
+    fn current(&self, key: &ProbeKey, scope: &str) -> Admission {
         match self.entries.get(key) {
             Some(Entry::Pending(..)) => Admission::Pending,
             Some(Entry::Ready(_, proof))
-                if proof.evidence.supports(scope) && proof.identity.unchanged(verify_content) =>
+                if proof.evidence.supports(scope) && proof.identity.unchanged(false) =>
             {
                 Admission::Available
             }
             _ => Admission::Unconfirmed,
         }
+    }
+
+    fn snapshot(&self, key: &ProbeKey, scope: &str) -> Result<(u64, Receipt), Admission> {
+        match self.entries.get(key) {
+            Some(Entry::Pending(..)) => Err(Admission::Pending),
+            Some(Entry::Ready(ticket, proof)) if proof.evidence.supports(scope) => {
+                Ok((*ticket, (**proof).clone()))
+            }
+            _ => Err(Admission::Unconfirmed),
+        }
+    }
+
+    fn settle(&mut self, key: &ProbeKey, ticket: u64, verified: bool) -> Admission {
+        match self.entries.get(key) {
+            Some(Entry::Pending(..)) => return Admission::Pending,
+            Some(Entry::Ready(active, proof)) if *active == ticket => {
+                // Check cheaply for visible drift since the out-of-lock read.
+                if verified && proof.identity.unchanged(false) {
+                    return Admission::Available;
+                }
+            }
+            _ => return Admission::Unconfirmed,
+        }
+        // Only this supported snapshot's exact generation may be invalidated.
+        // Otherwise begin() could suppress the fresh probe after a refused write.
+        self.entries.remove(key);
+        Admission::Unconfirmed
     }
 
     fn generation(&self, key: &ProbeKey) -> Option<u64> {
@@ -531,28 +547,78 @@ impl Cache {
         Some(self.ticket)
     }
 
+    fn pending(&self, key: &ProbeKey, ticket: u64) -> bool {
+        matches!(self.entries.get(key), Some(Entry::Pending(active,_)) if *active == ticket)
+    }
+
     fn finish(
         &mut self,
         key: &ProbeKey,
         ticket: u64,
-        result: Result<Receipt, String>,
+        verified: Option<Receipt>,
         now: Instant,
-    ) -> bool {
-        if !matches!(self.entries.get(key), Some(Entry::Pending(active,_)) if *active == ticket) {
-            return false;
+    ) -> Option<bool> {
+        if !self.pending(key, ticket) {
+            return None;
         }
-        let result = result.ok().filter(|proof| {
-            proof.identity.launcher.path() == key.launcher()
-                && proof.identity.launcher.fingerprint == key.launcher_stamp
-                && proof.identity.unchanged(true)
-        });
+        // All content was verified outside the lock. Refuse visible drift
+        // since that read before settling this exact in-flight ticket.
+        let result = verified.filter(|proof| proof.identity.unchanged(false));
         let success = result.is_some();
         let entry = result.map_or(Entry::Failed(ticket, now + RETRY_DELAY), |proof| {
             Entry::Ready(ticket, Box::new(proof))
         });
         self.entries.insert(key.clone(), entry);
-        success
+        Some(success)
     }
+}
+
+/// Read-only display never enters the expensive verification path.
+/// Strict requests must settle the exact receipt generation they hashed.
+fn current_for_key(
+    cache: &Mutex<Cache>,
+    key: &ProbeKey,
+    scope: &str,
+    verify_content: bool,
+) -> Admission {
+    let (ticket, proof) = {
+        let Ok(cache) = cache.lock() else {
+            return Admission::Unconfirmed;
+        };
+        if !verify_content {
+            return cache.current(key, scope);
+        }
+        match cache.snapshot(key, scope) {
+            Ok(snapshot) => snapshot,
+            Err(admission) => return admission,
+        }
+    };
+    let verified = proof.identity.unchanged(true);
+    cache.lock().map_or(Admission::Unconfirmed, |mut cache| {
+        cache.settle(key, ticket, verified)
+    })
+}
+
+/// A pending ticket remains single-flight during the expensive read.
+/// A stale verifier cannot complete another probe's ticket or emit its event.
+fn finish_for_key(
+    cache: &Mutex<Cache>,
+    key: &ProbeKey,
+    ticket: u64,
+    result: Result<Receipt, String>,
+) -> Option<bool> {
+    if !cache.lock().ok()?.pending(key, ticket) {
+        return None;
+    }
+    let verified = result.ok().filter(|proof| {
+        proof.identity.launcher.path() == key.launcher()
+            && proof.identity.launcher.fingerprint == key.launcher_stamp
+            && proof.identity.unchanged(true)
+    });
+    cache
+        .lock()
+        .ok()?
+        .finish(key, ticket, verified, Instant::now())
 }
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
@@ -583,19 +649,7 @@ pub(super) fn current(ctx: &Context, scope: &str, verify_content: bool) -> Admis
     let Ok(key) = ProbeKey::resolve(ctx) else {
         return Admission::Unconfirmed;
     };
-    let Ok(mut cache) = CACHE.lock() else {
-        return Admission::Unconfirmed;
-    };
-    let result = cache.current(&key, scope, verify_content);
-    if verify_content
-        && matches!(cache.entries.get(&key), Some(Entry::Ready(_,proof))
-        if proof.evidence.supports(scope) && result == Admission::Unconfirmed)
-    {
-        // A same-size/mtime replacement discovered by a write check must not
-        // leave stale ready authority or suppress the next automatic probe.
-        cache.entries.remove(&key);
-    }
-    result
+    current_for_key(&CACHE, &key, scope, verify_content)
 }
 
 /// One flight per actual launcher selection. Never block independent rows.
@@ -614,18 +668,19 @@ pub(super) fn start(
         return generation;
     };
     let worker_key = key.clone();
-    if std::thread::Builder::new().name("omp-extension-contract".into()).spawn(move||{
-        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||probe(&worker_key))).unwrap_or_else(|_|Err("lockContract".into()));
-        let mut meaningful=false;
-        if let Ok(mut cache)=CACHE.lock(){
-            meaningful=matches!(cache.entries.get(&worker_key),Some(Entry::Pending(active,_)) if *active==ticket);
-            let _=cache.finish(&worker_key,ticket,result,Instant::now());
-        }
-        if meaningful{completed(ticket);}
-    }).is_err(){
-        if let Ok(mut cache)=CACHE.lock(){
-            let _=cache.finish(&key,ticket,Err("lockContract".into()),Instant::now());
-        }
+    if std::thread::Builder::new()
+        .name("omp-extension-contract".into())
+        .spawn(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe(&worker_key)))
+                    .unwrap_or_else(|_| Err("lockContract".into()));
+            if finish_for_key(&CACHE, &worker_key, ticket, result).is_some() {
+                completed(ticket);
+            }
+        })
+        .is_err()
+    {
+        let _ = finish_for_key(&CACHE, &key, ticket, Err("lockContract".into()));
     }
     generation.or(Some(0))
 }
@@ -649,6 +704,27 @@ mod tests {
         }
     }
     #[test]
+    fn captures_read_fresh_bytes_even_with_equal_file_stamps() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap().join("native.node");
+        fs::write(&path, b"before").unwrap();
+        let initial = Fingerprint::new(&fs::File::open(&path).unwrap()).unwrap();
+        // Keep real length and handle identity, but model a filesystem on
+        // which a second write lands on the same pair of timestamps.
+        let stamp = |f: &fs::File| {
+            let mut observed = Fingerprint::new(f)?;
+            observed.modified = initial.modified;
+            observed.change = initial.change;
+            Ok(observed)
+        };
+        let before = FileIdentity::capture_with_stamp(&path, stamp).unwrap();
+        fs::write(&path, b"after!").unwrap();
+        let after = FileIdentity::capture_with_stamp(&path, stamp).unwrap();
+        assert_eq!(before.fingerprint, after.fingerprint);
+        assert_eq!(before.digest, <[u8; 32]>::from(Sha256::digest(b"before")));
+        assert_eq!(after.digest, <[u8; 32]>::from(Sha256::digest(b"after!")));
+    }
+    #[test]
     fn exact_identity_scope_and_replacement() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -661,11 +737,14 @@ mod tests {
             native_root: root.clone(),
             selection: vec![],
         };
-        let mut cache = Cache::default();
+        let cache = Mutex::new(Cache::default());
         let now = Instant::now();
-        let ticket = cache.begin(&key, now).unwrap();
-        assert_eq!(cache.current(&key, "user", false), Admission::Pending);
-        assert!(cache.begin(&key, now).is_none());
+        let ticket = cache.lock().unwrap().begin(&key, now).unwrap();
+        assert_eq!(
+            current_for_key(&cache, &key, "user", false),
+            Admission::Pending
+        );
+        assert!(cache.lock().unwrap().begin(&key, now).is_none());
         let identity = RuntimeIdentity::from_observed(
             &key,
             launcher.clone(),
@@ -683,12 +762,64 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(cache.finish(&key, ticket, Ok(proof), now));
-        assert_eq!(cache.current(&key, "user", true), Admission::Available);
-        assert_eq!(cache.current(&key, "project", true), Admission::Unconfirmed);
+        assert_eq!(
+            finish_for_key(&cache, &key, ticket, Ok(proof.clone())),
+            Some(true)
+        );
+        assert_eq!(
+            current_for_key(&cache, &key, "user", true),
+            Admission::Available
+        );
+        assert_eq!(
+            current_for_key(&cache, &key, "project", true),
+            Admission::Unconfirmed
+        );
+        assert_eq!(cache.lock().unwrap().generation(&key), Some(ticket));
         fs::write(native.path(), b"other native!").unwrap();
-        assert_eq!(cache.current(&key, "user", true), Admission::Unconfirmed);
-        assert!(cache.begin(&key, now).is_some());
+        let fresh = FileIdentity::capture(native.path()).unwrap();
+        assert_ne!(native.digest(), fresh.digest());
+        // Deterministically model identical metadata even on filesystems
+        // with finer clocks: only the old proved digest is now different.
+        let stale_identity = {
+            let mut cache = cache.lock().unwrap();
+            let Some(Entry::Ready(_, cached)) = cache.entries.get_mut(&key) else {
+                panic!("missing user receipt")
+            };
+            cached.identity.native.fingerprint = fresh.fingerprint.clone();
+            cached.identity.clone()
+        };
+        assert!(Receipt::from_owned_probe(stale_identity, proof.evidence).is_err());
+        assert_eq!(
+            current_for_key(&cache, &key, "project", true),
+            Admission::Unconfirmed
+        );
+        assert_eq!(cache.lock().unwrap().generation(&key), Some(ticket));
+        assert_eq!(
+            current_for_key(&cache, &key, "user", false),
+            Admission::Available
+        );
+        assert_eq!(
+            current_for_key(&cache, &key, "user", true),
+            Admission::Unconfirmed
+        );
+        assert_eq!(cache.lock().unwrap().generation(&key), None);
+        let next = cache.lock().unwrap().begin(&key, now).unwrap();
+        assert_ne!(next, ticket);
+        assert_eq!(
+            current_for_key(&cache, &key, "user", true),
+            Admission::Pending
+        );
+        let mut new_identity = proof.identity;
+        new_identity.native = fresh;
+        let new_proof = Receipt::from_owned_probe(new_identity, proof.evidence).unwrap();
+        assert_eq!(
+            finish_for_key(&cache, &key, next, Ok(new_proof)),
+            Some(true)
+        );
+        assert_eq!(
+            current_for_key(&cache, &key, "user", true),
+            Admission::Available
+        );
     }
     #[test]
     fn split_identity_requires_actual_bundle_and_rechecks_bytes() {
@@ -747,20 +878,122 @@ mod tests {
             native_root: root.clone(),
             selection: vec![],
         };
-        let mut cache = Cache::default();
+        let cache = Mutex::new(Cache::default());
         let now = Instant::now();
-        let old = cache.begin(&key, now).unwrap();
+        let old = cache.lock().unwrap().begin(&key, now).unwrap();
         let proof = Receipt::from_owned_probe(
             RuntimeIdentity::from_observed(&key, launch.clone(), launch, vec![], None, native)
                 .unwrap(),
             evidence(),
         )
         .unwrap();
-        cache.entries.remove(&key);
-        let new = cache.begin(&key, now).unwrap();
+        assert!(cache.lock().unwrap().pending(&key, old));
+        let verified = proof.identity.unchanged(true);
+        assert!(verified);
+        // Model a completed out-of-lock read whose Pending was replaced
+        // before it could acquire the lock to settle.
+        {
+            let mut cache = cache.lock().unwrap();
+            cache.entries.remove(&key);
+        }
+        let new = cache.lock().unwrap().begin(&key, now).unwrap();
         assert_ne!(old, new);
-        assert!(!cache.finish(&key, old, Ok(proof), now));
-        assert_eq!(cache.current(&key, "user", true), Admission::Pending);
+        assert_eq!(
+            cache
+                .lock()
+                .unwrap()
+                .finish(&key, old, Some(proof.clone()), now),
+            None
+        );
+        assert_eq!(
+            current_for_key(&cache, &key, "user", true),
+            Admission::Pending
+        );
+        assert_eq!(
+            finish_for_key(&cache, &key, new, Ok(proof.clone())),
+            Some(true)
+        );
+        assert_eq!(cache.lock().unwrap().finish(&key, old, None, now), None);
+        assert_eq!(
+            current_for_key(&cache, &key, "user", true),
+            Admission::Available
+        );
+        assert_eq!(cache.lock().unwrap().generation(&key), Some(new));
+        // An older failure is not meaningful. A genuine failure settles
+        // this ticket and retains the ordinary retry deadline.
+        cache.lock().unwrap().entries.remove(&key);
+        let failed = cache.lock().unwrap().begin(&key, now).unwrap();
+        assert_eq!(
+            finish_for_key(&cache, &key, failed, Err("lockContract".into())),
+            Some(false)
+        );
+        {
+            let mut cache = cache.lock().unwrap();
+            let Some(Entry::Failed(t, until)) = cache.entries.get(&key) else {
+                panic!("missing failure backoff")
+            };
+            assert_eq!(*t, failed);
+            let retry = *until;
+            assert!(cache
+                .begin(&key, retry - Duration::from_millis(1))
+                .is_none());
+            assert!(cache.begin(&key, retry).is_some());
+        }
+    }
+
+    #[test]
+    fn stale_strict_verifier_cannot_admit_or_evict_a_new_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let launch = file(&root, "omp", b"one");
+        let native = file(&root, "native.node", b"leaf");
+        let key = ProbeKey {
+            launcher: launch.path().into(),
+            launcher_stamp: launch.fingerprint.clone(),
+            execution_paths: vec![launch.path().into()],
+            native_root: root.clone(),
+            selection: vec![],
+        };
+        let cache = Mutex::new(Cache::default());
+        let now = Instant::now();
+        let old = cache.lock().unwrap().begin(&key, now).unwrap();
+        let proof = Receipt::from_owned_probe(
+            RuntimeIdentity::from_observed(&key, launch.clone(), launch, vec![], None, native)
+                .unwrap(),
+            evidence(),
+        )
+        .unwrap();
+        assert_eq!(
+            finish_for_key(&cache, &key, old, Ok(proof.clone())),
+            Some(true)
+        );
+        let (ticket, snapshot) = cache.lock().unwrap().snapshot(&key, "user").unwrap();
+        assert_eq!(ticket, old);
+        assert!(snapshot.identity.unchanged(true));
+        // A second verifier can invalidate the first while it hashes. The
+        // first may not return Available from its stale success, or remove
+        // the newer ready receipt from its stale failure.
+        assert_eq!(
+            cache.lock().unwrap().settle(&key, old, false),
+            Admission::Unconfirmed
+        );
+        let new = cache.lock().unwrap().begin(&key, now).unwrap();
+        assert_eq!(
+            cache.lock().unwrap().settle(&key, old, true),
+            Admission::Pending
+        );
+        assert_eq!(finish_for_key(&cache, &key, new, Ok(proof)), Some(true));
+        for verified in [true, false] {
+            assert_eq!(
+                cache.lock().unwrap().settle(&key, old, verified),
+                Admission::Unconfirmed
+            );
+        }
+        assert_eq!(cache.lock().unwrap().generation(&key), Some(new));
+        assert_eq!(
+            current_for_key(&cache, &key, "user", true),
+            Admission::Available
+        );
     }
     #[test]
     fn native_root_selection_drift_and_relative_rejection() {
