@@ -3086,6 +3086,7 @@ pub fn run() {
             terminal::switch_terminal,
             terminal::get_session_effort_state,
             terminal::set_session_effort,
+            terminal::set_session_model,
             terminal::send_switch_input_recovery,
             terminal::discard_switch_input_recovery,
             terminal::set_terminal_primary_provider_pin,
