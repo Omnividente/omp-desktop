@@ -1,0 +1,142 @@
+# One-shot exact Cargo.lock update; never build the witness overlay as product.
+name: Native Cargo dependency filesystem and PTY
+on:
+  push:
+    branches: [dot/proof-cargo-641-once]
+    paths: ['.github/workflows/native-cargo-641-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-cargo-641-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-cargo-641-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'ae0394993ae6b3dabb72db056ee5b09367a32a2a' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      SOURCE_SHA: 'ae0394993ae6b3dabb72db056ee5b09367a32a2a'
+      SOURCE_TREE: 'd3487573f7b2b890cdae546ffc4358825ca462ba'
+      BASE_SHA: '0caa4ae7a7ccab785ca986a9d02fcd7f49c6e60a'
+      BASE_TREE: '3c627486fae8e0b839fb44ec97ddd68e30d233b7'
+      BOT_SHA: 'e3c98b2e06eb3043ae56300e0355b21143a5062b'
+      LOCK_BLOB: '5f31434fccd3b8a97f835276808e06e8d1d95cb8'
+      LOCK_SHA256: '3c36b9152e8235e2f312c1682384278f0d615b36f2f6557526f9e30ee560e6ca'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact reviewed parent and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$BOT_SHA $BASE_SHA"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          test "$(git diff --no-renames --name-status "$BASE_SHA" "$SOURCE_SHA")" = "$(printf '%s\n' $'M\tsrc-tauri/Cargo.lock')"
+          test "$(git rev-parse "$SOURCE_SHA:src-tauri/Cargo.lock")" = "$LOCK_BLOB"
+          test "$(git rev-parse "$BOT_SHA:src-tauri/Cargo.lock")" = "$LOCK_BLOB"
+          test "$(git rev-parse "$BASE_SHA:src-tauri/Cargo.lock")" = 7ab4b4ff6c19dd3c5c401a9551d2b017140f82e3
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/cargo-641-fixture.mjs' $'A\t.github/scripts/native-smoke/cargo-641-fixture.test.mjs' $'A\t.github/scripts/native-smoke/cargo-641-host.mjs' $'A\t.github/scripts/native-smoke/cargo-641-known-folder-probe.cs' $'A\t.github/scripts/native-smoke/cargo-641-native.mjs' $'A\t.github/scripts/native-smoke/cargo-641-receipt.mjs' $'A\t.github/scripts/native-smoke/cargo-641-receiver.rs' $'A\t.github/workflows/native-cargo-641-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          f5f6f4a87d9021ce616bcc330d2a6f5a4dd192b211294764280e592387410cee  .github/scripts/native-smoke/cargo-641-fixture.mjs
+          cbc77e6bb1c97f5a6cf9caca8fe1225b7224a1b3bb1d6cf2baeb92744b7d1711  .github/scripts/native-smoke/cargo-641-fixture.test.mjs
+          5e71c5d8d1786210ebac94bd180b4d316e99db34d6cc6f14dca96df67f966b9d  .github/scripts/native-smoke/cargo-641-host.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/cargo-641-known-folder-probe.cs
+          0fa1bf2dcd1d5e25ebc5f527a9b1c2d3322f1ad024db6b3a22757d56213b0c4e  .github/scripts/native-smoke/cargo-641-native.mjs
+          fe64e718ec025f20f3be7c5b945227439927c12e0c524d903efd9f316607f446  .github/scripts/native-smoke/cargo-641-receipt.mjs
+          3d517c6558f256871295b105cf984db4960e06b31d47a6dc9e06df88bd8c75ec  .github/scripts/native-smoke/cargo-641-receiver.rs
+          EXPECTED_SHA256
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          printf '%s  %s\n' "$LOCK_SHA256" product/src-tauri/Cargo.lock | sha256sum --strict -c -
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Verify bounded fixture and witness syntax
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          for script in .github/scripts/native-smoke/cargo-641-*.mjs; do node --check "$script"; done
+          node --test .github/scripts/native-smoke/cargo-641-fixture.test.mjs
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool xclip imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          case "$RUNNER_OS" in
+            Windows) receiver="$RUNNER_TEMP/receiver.exe" ;;
+            Linux) receiver="$RUNNER_TEMP/receiver" ;;
+            *) exit 1 ;;
+          esac
+          rustc +stable --edition 2021 -D warnings .github/scripts/native-smoke/cargo-641-receiver.rs -o "$receiver"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          printf '%s  %s\n' "$LOCK_SHA256" src-tauri/Cargo.lock | sha256sum --strict -c -
+      - name: Exercise actual prompt clipboard, one PTY and exact deletion
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/cargo-641-native.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/cargo-641-native.mjs
+            '
+          fi
+      - name: Validate exact native results and artifact set
+        shell: bash
+        timeout-minutes: 1
+        run: node .github/scripts/native-smoke/cargo-641-receipt.mjs
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-cargo-641-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/cargo-641-native.json
+            ${{ runner.temp }}/native-evidence/prompt.png
+            ${{ runner.temp }}/native-evidence/pty.png
+            ${{ runner.temp }}/native-evidence/delete-confirm.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
