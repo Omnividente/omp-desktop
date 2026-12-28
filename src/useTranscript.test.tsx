@@ -545,3 +545,42 @@ it("does not read imported histories through the project shortcut", async () => 
   expect(readSessionTranscript).not.toHaveBeenCalled()
   expect(state.transcriptError).toContain("same complete history")
 })
+
+it("uses a restricted verified shortcut for next steps, including refresh, without accepting partial or other-project snapshots", async () => {
+  const clean = { ...transcript("/next.jsonl"), sourceIdentityVerified: true }
+  clean.session.source = "omp"
+  vi.mocked(readSessionTranscript)
+    .mockResolvedValueOnce(clean)
+    .mockResolvedValueOnce({ ...clean, truncated: true })
+    .mockResolvedValueOnce({ ...clean, session: { ...clean.session, projectKey: "other" } })
+  await act(async () => state.loadProjectShortcut(clean.session, true))
+  expect(state.transcript).toBe(clean)
+  expect(state.transcriptFromShortcut).toBe(true)
+  expect(state.otherProjectRead).toBe(true)
+  expect(state.transcriptSavedBranchAllowed).toBe(false)
+  const expected = {
+    id: clean.session.id,
+    cwd: clean.session.cwd,
+    createdAt: clean.session.createdAt,
+  }
+  expect(readSessionTranscript).toHaveBeenLastCalledWith(clean.session.filePath, expected)
+  await act(async () => state.refreshTranscript())
+  expect(readSessionTranscript).toHaveBeenLastCalledWith(clean.session.filePath, expected)
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("next step is retained")
+  await act(async () => state.loadProjectShortcut(clean.session, true))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).not.toBeNull()
+})
+
+it("does not accept a header-only restricted next-step history when saved metadata was stale", async () => {
+  const clean = { ...transcript("/next.jsonl"), sourceIdentityVerified: true }
+  clean.session.source = "omp"
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce({
+    ...clean,
+    session: { ...clean.session, hasMessages: false },
+  })
+  await act(async () => state.loadProjectShortcut(clean.session, true))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toContain("next step is retained")
+})

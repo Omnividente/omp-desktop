@@ -46,7 +46,7 @@ export interface TranscriptState {
     workspacePath?: string,
   ) => Promise<void>
   loadTranscriptBookmark: (session: SessionSummary, bookmark: TranscriptBookmark) => Promise<void>
-  loadProjectShortcut: (session: SessionSummary) => Promise<void>
+  loadProjectShortcut: (session: SessionSummary, restricted?: boolean) => Promise<void>
   loadTranscriptPath: (path: string) => Promise<void>
   closeTranscript: () => void
   prepareCloseCurrentTranscript: () => () => void
@@ -167,7 +167,9 @@ export function useTranscript(language: Lang): TranscriptState {
           return
         }
         if (shortcut && !canUseProjectShortcut(shortcut)) {
-          setTranscriptError(t(language, "projectSessionShortcutReadFailed"))
+          setTranscriptError(
+            t(language, restricted ? "nextStepReadFailed" : "projectSessionShortcutReadFailed"),
+          )
           return
         }
         const workspacePath = scopedWorkspacePath.current
@@ -195,9 +197,12 @@ export function useTranscript(language: Lang): TranscriptState {
               next.truncated ||
               next.malformedRecords !== 0 ||
               next.incompleteLastRecord ||
+              (restricted && (next.session.source !== "omp" || !next.session.hasMessages)) ||
               !sameProjectSessionIdentity(next.session, shortcut))
           ) {
-            setTranscriptError(t(language, "projectSessionShortcutReadFailed"))
+            setTranscriptError(
+              t(language, restricted ? "nextStepReadFailed" : "projectSessionShortcutReadFailed"),
+            )
             return
           }
           if (bookmark) {
@@ -270,7 +275,7 @@ export function useTranscript(language: Lang): TranscriptState {
           }
           setTranscriptError(
             shortcut
-              ? t(language, "projectSessionShortcutReadFailed")
+              ? t(language, restricted ? "nextStepReadFailed" : "projectSessionShortcutReadFailed")
               : restricted && !expectedSession
                 ? t(language, "otherProjectHistoryChanged")
                 : errorMessage(error, language),
@@ -309,8 +314,8 @@ export function useTranscript(language: Lang): TranscriptState {
   )
 
   const loadProjectShortcut = useCallback(
-    (session: SessionSummary) =>
-      load(session.filePath, session, false, false, undefined, undefined, false, true),
+    (session: SessionSummary, restricted = false) =>
+      load(session.filePath, session, restricted, false, undefined, undefined, false, true),
     [load],
   )
 
@@ -357,7 +362,7 @@ export function useTranscript(language: Lang): TranscriptState {
         await load(
           shortcutIntent.filePath,
           shortcutIntent,
-          false,
+          otherProjectRead,
           true,
           undefined,
           undefined,
