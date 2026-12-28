@@ -15,12 +15,20 @@ import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { productionSmokeOriginReader } from "./future-smoke-origin.mjs"
-import {
-  createProductionEvidenceTransport,
-  productionDeliveryHosts,
-} from "./production-evidence-transport.mjs"
+import { createProductionEvidenceTransport } from "./production-evidence-transport.mjs"
 
 const project = "Omnividente/omp-desktop"
+const fixtureDeliveryHosts = {
+  step: ["productionresultssa100.blob.core.windows.net"],
+  archive: ["productionresultssa199.blob.core.windows.net"],
+  manifest: ["release-assets.githubusercontent.com"],
+}
+const fixtureMeta = {
+  domains: {
+    actions: [...fixtureDeliveryHosts.step, ...fixtureDeliveryHosts.archive],
+    actions_inbound: { full_domains: [...fixtureDeliveryHosts.step, ...fixtureDeliveryHosts.archive] },
+  },
+}
 const repository = "/repos/" + project
 const publicationPath = ".github/workflows/release-artifacts.yml"
 const base = {
@@ -120,13 +128,17 @@ function fixture(options = {}, selection = target, harnessSha = H) {
   ])
   const provider = {
     token: "SYNTHETIC-only",
-    redirectHostsByKind: productionDeliveryHosts,
+    officialActionsMetadata: true,
     async fetchImpl(url, request) {
       const route = new URL(url)
       calls.push(route.pathname + route.search)
+      if (route.href === "https://api.github.com/meta") {
+        assert(!Object.keys(request.headers).some((key) => /authorization|cookie/i.test(key)))
+        return Response.json(fixtureMeta)
+      }
       if (
-        route.hostname === productionDeliveryHosts.manifest[0] ||
-        route.hostname === productionDeliveryHosts.step[0]
+        route.hostname === fixtureDeliveryHosts.manifest[0] ||
+        route.hostname === fixtureDeliveryHosts.step[0]
       ) {
         assert.equal(
           Object.keys(request.headers).some((key) => key.toLowerCase() === "authorization"),
@@ -201,12 +213,12 @@ function fixture(options = {}, selection = target, harnessSha = H) {
       if (route.pathname === `${repository}/actions/jobs/826/steps/7/logs`)
         return new Response(null, {
           status: 302,
-          headers: { location: "https://" + productionDeliveryHosts.step[0] + "/synthetic-step" },
+          headers: { location: "https://" + fixtureDeliveryHosts.step[0] + "/synthetic-step" },
         })
       if (route.pathname === repository + "/releases/assets/" + manifestAsset.id)
         return new Response(null, {
           status: 302,
-          headers: { location: "https://" + productionDeliveryHosts.manifest[0] + "/synthetic" },
+          headers: { location: "https://" + fixtureDeliveryHosts.manifest[0] + "/synthetic" },
         })
       throw new Error("unrequested source: " + route.pathname)
     },
@@ -370,8 +382,9 @@ test("real hosted acquisition reads opt-in from checked-out C while comparing bo
     repository + "/commits/" + harnessSha,
   ].map((path) => "https://api.github.com" + path)
   paths.push(
-    `https://${productionDeliveryHosts.step[0]}/synthetic-step`,
-    `https://${productionDeliveryHosts.manifest[0]}/synthetic`,
+    "https://api.github.com/meta",
+    `https://${fixtureDeliveryHosts.step[0]}/synthetic-step`,
+    `https://${fixtureDeliveryHosts.manifest[0]}/synthetic`,
   )
   for (const url of paths) {
     const reply = await f.fetchImpl(url, { headers: {} })
@@ -394,7 +407,7 @@ test("real hosted acquisition reads opt-in from checked-out C while comparing bo
     globalThis.fetch = async (target, options) => {
       const url = new URL(target)
       if (!replies[url.href]) throw new Error("unexpected request")
-      if (url.hostname !== "api.github.com" && Object.keys(options.headers).some(key => key.toLowerCase() === "authorization"))
+      if ((url.hostname !== "api.github.com" || url.pathname === "/meta") && Object.keys(options.headers).some(key => key.toLowerCase() === "authorization"))
         throw new Error("GitHub API credentials reached storage")
       appendFileSync(process.env.TEST_READS, url.pathname + "\\n")
       const { status, headers, bytes } = replies[url.href]

@@ -12,7 +12,6 @@ import {
 import {
   createProductionEvidenceTransport,
   EvidenceRedirectRejection,
-  productionDeliveryHosts,
 } from "./production-evidence-transport.mjs"
 import { harnessRefName } from "./production-harness-ref.mjs"
 import { readBoundedRunnerFile } from "./read-bounded-runner-file.mjs"
@@ -282,7 +281,7 @@ export async function requireFutureStablePromotion(
   const pins = { repositoryId, baseline: opt.base, candidate, harnessSha: opt.harnessSha }
   const transport = createProductionEvidenceTransport({
     token: env.GH_TOKEN,
-    redirectHostsByKind: productionDeliveryHosts,
+    officialActionsMetadata: true,
     fetchImpl,
   })
   const metadata = transport.readReleaseEvidenceJson
