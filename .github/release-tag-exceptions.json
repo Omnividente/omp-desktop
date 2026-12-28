@@ -68,5 +68,11 @@
     "tag": "v0.11.14",
     "kind": "orphan-tag",
     "reason": "Publication run 52069480025 failed before draft creation: the Windows Rust project declaration test failed with AlreadyExists (OS error 183). Retain the immutable signed tag without a release or assets; published v0.11.15 supersedes the failed candidate."
+  },
+  {
+    "tag": "v0.11.15",
+    "kind": "opt-in-prerelease",
+    "releaseId": 499446123,
+    "reason": "Keep the immutable v0.11.15 preview off Stable. Production acceptance runs 52102875828 and 52102879005 stopped before launching Desktop because the publication step log host was not admitted. Qualify v0.11.16 with the reviewed transport fix in #634 directly from Stable v0.11.13."
   }
 ]
