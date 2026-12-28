@@ -83,6 +83,7 @@ interface TranscriptModalProps {
   onClearSearch: () => void
   onModeChange: (mode: TranscriptMode) => void
   onUsePromptDraft?: (entry: TranscriptEntry) => void
+  nextStepEditor?: React.ReactNode
   suspended?: boolean
 }
 
@@ -198,6 +199,7 @@ export function TranscriptModal({
   onClearSearch,
   onModeChange,
   onUsePromptDraft,
+  nextStepEditor,
   suspended = false,
 }: TranscriptModalProps) {
   const resumeHelpId = useId()
@@ -1205,6 +1207,7 @@ export function TranscriptModal({
             </button>
           </div>
         </header>
+        {!branchView && !suspended && nextStepEditor}
         {!branchView && !bookmarkReader && transcript && runtimeAvailable && resumeProfileNote && (
           <p className="session-details transcript-resume-model" role="status">
             {resumeProfileNote}

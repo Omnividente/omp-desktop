@@ -40,6 +40,7 @@ interface WorkspaceHomeProps {
   onReveal: (path: string) => void
   onAddWorktree?: AddWorktree
   otherProjectHistory?: ReactNode
+  nextStepsPanel?: ReactNode
   savedWorkTabs?: ReactNode
   onOpenFolder: () => void
   onOpenProjectPromptDraft?: (template?: ProjectPromptTemplateDraft) => void
@@ -78,6 +79,7 @@ export function WorkspaceHome({
   onAddWorktree,
   onOpenFolder,
   otherProjectHistory,
+  nextStepsPanel,
   savedWorkTabs,
   onOpenProjectPromptDraft,
   onReconnectWorkspace,
@@ -112,6 +114,7 @@ export function WorkspaceHome({
             </button>
             <kbd>{formatShortcut("Ctrl + Shift + O", runtime.platform)}</kbd>
           </div>
+          {nextStepsPanel}
           {savedWorkTabs}
         </div>
       </section>
@@ -334,6 +337,8 @@ export function WorkspaceHome({
             )}
           </section>
         )}
+
+        {nextStepsPanel}
 
         {onOpenBookmark && bookmarkSessions ? (
           <ProjectTranscriptBookmarks
