@@ -6,7 +6,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'n
 import { join } from 'node:path'
 import { launch, ps, requireThat, until, windows } from './host.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
-import { geometry } from './visual/regions.mjs'
+import { geometry, measuredScenes, prepareMarkdown } from './visual/regions.mjs'
 
 const env = { ...process.env }
 const local = process.argv[2] === '--local-linux'
@@ -142,7 +142,7 @@ async function capture(name, reference) {
   const origin = windows ? 'http://tauri.localhost/' : 'tauri://localhost/'
   await wait('owned-frame', `location.href.startsWith('${origin}') && (document.title === 'OMP Desktop' || document.title.endsWith(' — OMP Desktop')) && ${visible('.app-shell')}`)
   let bytes
-  if (env.SCENARIO === 'all') {
+  if (measuredScenes(env.SCENARIO).includes(name)) {
     result.visual ??= {}
     const expression = geometry(name)
     // WebKit can reflow after resize, between a successful DOM probe and the X11 capture.
@@ -233,6 +233,7 @@ async function markdown() {
   await click(copy)
   await wait('copy-confirmed', `${query(copy + ' [role=status]')}.textContent === 'Copied'`)
   requireThat(clipboardMatches(), 'clipboard-code')
+  await wait('markdown-visibility', prepareMarkdown())
   await capture('markdown')
   return { heading: true, fencedCode: true, table: true, clipboard: true }
 }
@@ -349,6 +350,8 @@ try {
   await seed()
   record('launch')
   await open()
+  // Match the final English viewport of layout() for a targeted Markdown capture.
+  if (env.SCENARIO === 'Markdown') await host.resize(1400, 880)
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown')) {
     await run('Sessions', sessions)
