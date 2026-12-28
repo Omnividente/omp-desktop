@@ -1,9 +1,10 @@
 /** @vitest-environment jsdom */
-import { act } from "react"
+import { act, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
-import { SessionNextStepsPanel } from "./SessionNextSteps"
-import type { NextStepsState } from "./sessionNextStepStore"
+import { SessionNextStepEditor, SessionNextStepsPanel, type NextStepEdit } from "./SessionNextSteps"
+import { t } from "./i18n"
+import type { ChangeNextSteps, NextStepIdentity, NextStepsState } from "./sessionNextStepStore"
 import type { SessionSummary, WorkspaceSummary } from "./types"
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -97,3 +98,119 @@ it("does not resolve a collapsed catalogue, scans once on expansion and scans ne
     container.remove()
   }
 })
+
+it.each(["ru", "en", "zh"] as const)(
+  "keeps the compact %s editor labelled, keyboard-ordered and non-destructive on cancel",
+  (lang) => {
+    const identity: NextStepIdentity = {
+      id: "same-id",
+      projectKey: "fixture-project",
+      filePath: "/fixture/history.jsonl",
+      cwd: "/fixture",
+      createdAt: "2026-01-01",
+    }
+    const saved = "界".repeat(240)
+    const state: NextStepsState = {
+      status: "ready",
+      revision: "fixture-revision",
+      generation: 1,
+      notes: [{ identity, text: saved }],
+    }
+    const change = vi.fn<ChangeNextSteps>(() => "saved")
+    const container = document.createElement("div")
+    document.body.append(container)
+    const root = createRoot(container)
+    function Fixture() {
+      const [editor, setEditor] = useState<NextStepEdit | null>(null)
+      return (
+        <SessionNextStepEditor
+          identity={identity}
+          state={state}
+          epoch={4}
+          change={change}
+          retry={vi.fn()}
+          editor={editor}
+          setEditor={setEditor}
+          lang={lang}
+        />
+      )
+    }
+    const button = (selector: string) => container.querySelector<HTMLButtonElement>(selector)!
+    const field = () => container.querySelector<HTMLTextAreaElement>(".next-step-form textarea")!
+    const input = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          field(),
+          value,
+        )
+        field().dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    try {
+      act(() => root.render(<Fixture />))
+      const trigger = button(".next-step-trigger")
+      expect(trigger.getAttribute("aria-expanded")).toBe("false")
+      expect(container.querySelector(".next-step-label")).toBeNull()
+      trigger.focus()
+      act(() => trigger.click())
+      const editor = container.querySelector(".session-next-step-editor")!
+      const form = container.querySelector(".next-step-form")!
+      const label = container.querySelector<HTMLLabelElement>(".next-step-label")!
+      expect(editor.classList.contains("is-open")).toBe(true)
+      expect(trigger.getAttribute("aria-expanded")).toBe("true")
+      expect(trigger.getAttribute("aria-controls")).toBe(form.id)
+      expect(trigger.nextElementSibling).toBe(label)
+      expect(label.control).toBe(field())
+      expect(Array.from(field().labels ?? [])).toEqual([label])
+      expect(label.textContent).toBe(t(lang, "nextStepLabel"))
+      expect(field().value).toBe(saved)
+      const helpId = field().getAttribute("aria-describedby")!
+      expect(document.getElementById(helpId)?.textContent).toBe(
+        `${t(lang, "nextStepHelp")} · 240/240`,
+      )
+      const save = button(".next-step-form .primary")
+      const cancel = button(".next-step-form .secondary")
+      expect(Array.from(container.querySelectorAll("button:not(:disabled), textarea"))).toEqual([
+        trigger,
+        field(),
+        save,
+        cancel,
+      ])
+      input(`${saved}界`)
+      expect(save.disabled).toBe(true)
+      expect(field().getAttribute("aria-invalid")).toBe("true")
+      const [preservedHelp, errorId] = field().getAttribute("aria-describedby")!.split(" ")
+      expect(preservedHelp).toBe(helpId)
+      expect(document.getElementById(errorId)?.textContent).toBe(t(lang, "nextStepInvalid"))
+      expect(document.getElementById(helpId)?.textContent).toContain("241/240")
+      field().focus()
+      act(() => {
+        field().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+      })
+      expect(editor.classList.contains("is-open")).toBe(false)
+      expect(document.activeElement).toBe(trigger)
+      expect(container.querySelector(".next-step-form")).toBeNull()
+      expect(container.querySelector(".next-step-label")).toBeNull()
+      expect(change).not.toHaveBeenCalled()
+      expect(container.querySelector(".next-step-preview")?.textContent).toBe(saved)
+      act(() => trigger.click())
+      expect(field().value).toBe(saved)
+      input("Не сохранять draft 中文")
+      act(() => button(".next-step-form .secondary").click())
+      expect(document.activeElement).toBe(trigger)
+      expect(change).not.toHaveBeenCalled()
+      act(() => trigger.click())
+      input("Проверить output 中文")
+      act(() => button(".next-step-form .primary").click())
+      expect(change).toHaveBeenCalledExactlyOnceWith("fixture-revision", 4, {
+        kind: "save",
+        identity,
+        text: "Проверить output 中文",
+      })
+      expect(container.querySelector(".next-step-form")).toBeNull()
+      expect(document.activeElement).toBe(trigger)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  },
+)

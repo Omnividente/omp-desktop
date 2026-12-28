@@ -140,7 +140,7 @@ export function SessionNextStepEditor({
   const invalidInput = !!editor?.text && !validNextStepText(editor.text.trim())
   return (
     <div
-      className="session-next-step-editor"
+      className={`session-next-step-editor${editor ? " is-open" : ""}`}
       onKeyDown={(event) => {
         if (
           !editor ||
@@ -179,6 +179,11 @@ export function SessionNextStepEditor({
         <Icon name="edit" size={14} />
         {t(lang, existing ? "nextStepEdit" : "nextStepAdd")}
       </button>
+      {editor && (
+        <label className="next-step-label" htmlFor={`${id}-text`}>
+          {t(lang, "nextStepLabel")}
+        </label>
+      )}
       {!editor && existing && (
         <span className="next-step-preview">
           <bdi>{existing.text}</bdi>
@@ -186,7 +191,6 @@ export function SessionNextStepEditor({
       )}
       {editor && (
         <div className="next-step-form" id={id}>
-          <label htmlFor={`${id}-text`}>{t(lang, "nextStepLabel")}</label>
           <textarea
             id={`${id}-text`}
             rows={2}
@@ -198,37 +202,41 @@ export function SessionNextStepEditor({
               setStatus(null)
             }}
           />
-          <small id={`${id}-help`}>
-            {t(lang, "nextStepHelp")} ·{" "}
-            {editor.text.length > NEXT_STEP_TEXT_LIMIT * 2
-              ? `>${NEXT_STEP_TEXT_LIMIT}`
-              : [...editor.text.trim()].length}
-            /{NEXT_STEP_TEXT_LIMIT}
-          </small>
-          {invalidInput && (
-            <small id={`${id}-error`} role="status">
-              {t(lang, "nextStepInvalid")}
-            </small>
-          )}
-          <div className="next-step-actions">
-            <button
-              type="button"
-              className="button primary"
-              disabled={!validNextStepText(editor.text.trim()) || unavailable}
-              onClick={save}
-            >
-              {t(lang, "save")}
-            </button>
-            <button
-              type="button"
-              className="button secondary"
-              onClick={() => {
-                setStatus(null)
-                finish()
-              }}
-            >
-              {t(lang, "cancel")}
-            </button>
+          <div className="next-step-form-footer">
+            <div className="next-step-form-messages">
+              <small id={`${id}-help`}>
+                {t(lang, "nextStepHelp")} ·{" "}
+                {editor.text.length > NEXT_STEP_TEXT_LIMIT * 2
+                  ? `>${NEXT_STEP_TEXT_LIMIT}`
+                  : [...editor.text.trim()].length}
+                /{NEXT_STEP_TEXT_LIMIT}
+              </small>
+              {invalidInput && (
+                <small id={`${id}-error`} role="status">
+                  {t(lang, "nextStepInvalid")}
+                </small>
+              )}
+            </div>
+            <div className="next-step-actions">
+              <button
+                type="button"
+                className="button primary"
+                disabled={!validNextStepText(editor.text.trim()) || unavailable}
+                onClick={save}
+              >
+                {t(lang, "save")}
+              </button>
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => {
+                  setStatus(null)
+                  finish()
+                }}
+              >
+                {t(lang, "cancel")}
+              </button>
+            </div>
           </div>
         </div>
       )}

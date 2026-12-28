@@ -48,6 +48,24 @@
   border-bottom: 1px solid var(--line);
   min-width: 0;
 }
+/* The note editor is allowed to scroll, not consume the whole reader. Keep
+   the history and its independently scrollable toolbar usable at large fonts. */
+.session-next-step-editor.is-open {
+  min-height: min(96px, 16vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.session-next-step-editor.is-open ~ .transcript-toolbar {
+  min-height: 50px;
+}
+.session-next-step-editor.is-open ~ .transcript-scroll {
+  min-height: clamp(64px, 12vh, 96px);
+}
+.next-step-label {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .next-step-preview {
   flex: 1 1 12rem;
   white-space: pre-wrap;
@@ -74,6 +92,19 @@
   border: 1px solid var(--line);
   border-radius: 6px;
   box-sizing: border-box;
+}
+.next-step-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.next-step-form-messages {
+  display: grid;
+  flex: 1 1 12rem;
+  min-width: 0;
+  gap: 4px;
 }
 .next-step-form small,
 .next-step-feedback {
