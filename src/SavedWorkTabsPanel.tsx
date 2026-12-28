@@ -3,7 +3,7 @@ import { captureSavedWorkTabStamps } from "./api"
 import { Icon } from "./Icon"
 import { SavedWorkTabsChooser, type NamedWorkSetCapture } from "./SavedWorkTabsChooser"
 import { NamedWorkSetEditDialog } from "./NamedWorkSetEditDialog"
-import { resolveClosedSavedTab } from "./closedSavedTab"
+import { resolveClosedSavedTabs } from "./closedSavedTab"
 import { t, type Lang } from "./i18n"
 import {
   mutateNamedWorkSets,
@@ -167,9 +167,10 @@ export function SavedWorkTabsPanel({
       mounted.current = false
     }
   }, [])
-  const candidates = collectSavedWorkTabs(tabs).filter((target) =>
-    resolveClosedSavedTab(target, sessions),
-  )
+  const requestedTabs = collectSavedWorkTabs(tabs)
+  // Share this render's exact targets with the chooser; do not retain a catalogue index.
+  const resolvedSessions = resolveClosedSavedTabs([...requestedTabs, ...visibleTabs], sessions)
+  const candidates = requestedTabs.filter((target) => resolvedSessions.has(target))
   if (
     !dialog &&
     !announcement &&
@@ -412,7 +413,7 @@ export function SavedWorkTabsPanel({
 
   const rowCounts = new Map<string, number>()
   const rows = visibleTabs.map((target) => {
-    const session = resolveClosedSavedTab(target, sessions)
+    const session = resolvedSessions.get(target) ?? null
     // Only confirmed, visible sessions may contribute a title or a path.
     const group = session
       ? JSON.stringify([displayKey(session.title), displayKey(target.cwd)])
@@ -692,7 +693,7 @@ export function SavedWorkTabsPanel({
           lang={lang}
           candidates={candidates}
           tabs={tabs}
-          sessions={sessions}
+          resolvedSessions={resolvedSessions}
           disabled={launchDisabled}
           revision={chooser.revision}
           namedSet={namedCapture}
