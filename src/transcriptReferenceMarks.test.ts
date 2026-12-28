@@ -8,11 +8,12 @@ import {
   referenceMarksKey,
   referenceMarkSessionLimit,
   referenceTarget,
+  resolveReferenceSessions,
   setReferenceMark,
   type ReferenceMark,
 } from "./transcriptReferenceMarks"
 import { readTranscriptBookmarks, writeTranscriptBookmark } from "./transcriptBookmarks"
-import type { SessionSummary, SessionTranscript, TranscriptEntry } from "./types"
+import type { SessionSummary, SessionTranscript, TranscriptEntry, WorkspaceSummary } from "./types"
 
 const legacyKey = "omp-desktop:transcript-bookmarks-v1"
 const session: SessionSummary = {
@@ -228,4 +229,96 @@ it("allows only exact uniquely verified loaded dialogue targets and rejects repl
     { ...transcript, entries: [{ ...entry, id: "unverified/invalid" }] },
   ])
     expect(referenceEntries(invalid, session).size).toBe(0)
+})
+
+describe("reference sessions in the visible catalogue", () => {
+  const other = { ...session, cwd: "/tmp/beta", projectKey: "beta", filePath: "/tmp/beta.jsonl" }
+  const workspace = (s: SessionSummary): WorkspaceSummary => ({
+    key: s.projectKey,
+    path: s.cwd,
+    name: s.title,
+    pinned: true,
+    sessionCount: 1,
+    lastActive: 1,
+  })
+  const workspaces = [workspace(session), workspace(other)]
+  const marks = [mark("a"), mark("b", other), mark("c")]
+  it("groups by literal session identity, preserves each exact row and reverse last-pin order", () => {
+    const result = resolveReferenceSessions(marks, [other, session], workspaces)
+    expect(result.unavailable).toBe(0)
+    expect(result.rows.map((row) => row.session)).toEqual([session, other])
+    expect(result.rows[0].session).toBe(session)
+    expect(result.rows[0].workspace).toBe(workspaces[0])
+    expect(result.rows[0].marks).toEqual([marks[2], marks[0]])
+    expect(result.rows[1].marks).toEqual([marks[1]])
+  })
+  it.each([
+    "missing",
+    "hidden",
+    "duplicatePath",
+    "time",
+    "cwd",
+    "id",
+    "imported",
+    "noMessages",
+    "missingFolder",
+    "favoriteUnavailable",
+    "duplicateWorkspace",
+    "duplicateFolder",
+  ] as const)(
+    "refuses an unavailable/ambiguous row, not another same-title session (%s)",
+    (mode) => {
+      const rows = [session, other]
+      let projects = [...workspaces]
+      let pins = marks
+      if (mode === "missing") rows.pop()
+      if (mode === "hidden") projects.pop()
+      if (mode === "duplicatePath") rows.push({ ...other, id: "another" })
+      if (mode === "time") rows[1] = { ...other, createdAt: "changed" }
+      if (mode === "cwd") rows[1] = { ...other, cwd: "/tmp/elsewhere" }
+      if (mode === "id") rows[1] = { ...other, id: "changed" }
+      if (mode === "imported") {
+        rows[1] = { ...other, id: "imported-beta" }
+        pins = [marks[0], mark("b", rows[1]), marks[2]]
+      }
+      if (mode === "noMessages") rows[1] = { ...other, hasMessages: false }
+      if (mode === "missingFolder") projects[1] = { ...workspaces[1], directoryMissing: true }
+      if (mode === "favoriteUnavailable")
+        projects[1] = { ...workspaces[1], favoriteUnavailable: true }
+      if (mode === "duplicateWorkspace") projects.push({ ...workspaces[1], path: "/tmp/other" })
+      if (mode === "duplicateFolder") projects.push({ ...workspaces[1], key: "other" })
+      const result = resolveReferenceSessions(pins, rows, projects)
+      expect(result.rows.map((row) => row.session)).toEqual([session])
+      expect(result.unavailable).toBe(1)
+      expect(resolveReferenceSessions(marks, [session, other], workspaces).rows[1].session).toBe(
+        other,
+      )
+    },
+  )
+  it("visits 12,000 history rows once for 128 marks, without a long-lived index", () => {
+    const rows = Array.from({ length: 12000 }, (_, i) => ({
+      ...session,
+      id: String(i),
+      filePath: `/tmp/${i}.jsonl`,
+    }))
+    const pins = rows.slice(-128).map((row) => mark("entry", row))
+    let visits = 0
+    const measured = new Proxy(rows, {
+      get(target, key, receiver) {
+        if (key === Symbol.iterator)
+          return function* () {
+            for (const row of target) {
+              visits++
+              yield row
+            }
+          }
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const result = resolveReferenceSessions(pins, measured, workspaces)
+    expect(visits).toBe(12000)
+    expect(result.rows).toHaveLength(128)
+    expect(result.rows[0].session).toBe(rows[11999])
+    expect(result.unavailable).toBe(0)
+  })
 })

@@ -38,7 +38,7 @@ export function ProjectTranscriptBookmarks({
   if (entries.length === 0 && !sessionShortcut) return null
 
   return (
-    <section className="recent-card project-saved-history">
+    <>
       {sessionShortcut}
       {entries.length > 0 && (
         <div className="project-bookmarks">
@@ -79,6 +79,6 @@ export function ProjectTranscriptBookmarks({
           </ul>
         </div>
       )}
-    </section>
+    </>
   )
 }

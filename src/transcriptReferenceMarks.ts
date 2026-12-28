@@ -1,4 +1,5 @@
-import type { SessionSummary, SessionTranscript, TranscriptEntry } from "./types"
+import type { SessionSummary, SessionTranscript, TranscriptEntry, WorkspaceSummary } from "./types"
+import { canUseProjectShortcut } from "./projectSessionShortcutStore"
 import { bookmarkMatchesSession, type TranscriptBookmark } from "./transcriptBookmarks"
 
 // Separate from the legacy one-per-session reading bookmark, including on rollback.
@@ -124,6 +125,80 @@ export function setReferenceMark(
   } catch {
     return { ok: false, reason: "storage" }
   }
+}
+
+export interface ReferenceSessionGroup {
+  key: string
+  marks: ReferenceMark[]
+  session: SessionSummary
+  workspace: WorkspaceSummary
+}
+
+// Reference marks predate the project key. Derive it only from one exact
+// catalog row and its one visible workspace, never from a matching title/ID.
+// Only requested paths and project keys are indexed; no cache survives a view.
+export function resolveReferenceSessions(
+  marks: readonly ReferenceMark[],
+  sessions: readonly SessionSummary[],
+  workspaces: readonly WorkspaceSummary[],
+): { rows: ReferenceSessionGroup[]; unavailable: number } {
+  const groups = new Map<string, ReferenceMark[]>()
+  const wantedPaths = new Set<string>()
+  for (const mark of marks.slice().reverse()) {
+    const key = sessionKey(mark)
+    const group = groups.get(key)
+    if (group) group.push(mark)
+    else groups.set(key, [mark])
+    wantedPaths.add(mark.path)
+  }
+  if (!wantedPaths.size) return { rows: [], unavailable: 0 }
+  const sessionsByPath = new Map<string, SessionSummary | null>()
+  for (const session of sessions) {
+    if (!wantedPaths.has(session.filePath)) continue
+    sessionsByPath.set(session.filePath, sessionsByPath.has(session.filePath) ? null : session)
+  }
+  const wantedProjects = new Set<string>()
+  const wantedCwds = new Set<string>()
+  for (const session of sessionsByPath.values()) {
+    if (!session) continue
+    wantedProjects.add(session.projectKey)
+    wantedCwds.add(session.cwd)
+  }
+  const workspacePathCounts = new Map<string, number>()
+  const workspacesByKey = new Map<string, WorkspaceSummary | null>()
+  for (const workspace of workspaces) {
+    if (wantedCwds.has(workspace.path))
+      workspacePathCounts.set(workspace.path, (workspacePathCounts.get(workspace.path) ?? 0) + 1)
+    if (!wantedProjects.has(workspace.key)) continue
+    workspacesByKey.set(workspace.key, workspacesByKey.has(workspace.key) ? null : workspace)
+  }
+  const rows: ReferenceSessionGroup[] = []
+  let unavailable = 0
+  for (const [key, group] of groups) {
+    const session = sessionsByPath.get(group[0].path)
+    const workspace = session && workspacesByKey.get(session.projectKey)
+    if (
+      !session ||
+      !workspace ||
+      workspace.path !== session.cwd ||
+      workspacePathCounts.get(workspace.path) !== 1 ||
+      ![session.filePath, session.cwd, session.id, session.createdAt, session.projectKey].every(
+        (field) => field.trim() && !field.includes("\0"),
+      ) ||
+      session.projectKey.length > 4096 ||
+      workspace.directoryMissing ||
+      workspace.favoriteUnavailable ||
+      session.source !== "omp" ||
+      !session.hasMessages ||
+      !canUseProjectShortcut(session) ||
+      !bookmarkMatchesSession(group[0], session)
+    ) {
+      unavailable += group.length
+      continue
+    }
+    rows.push({ key, marks: group, session, workspace })
+  }
+  return { rows, unavailable }
 }
 
 export function referenceEntries(

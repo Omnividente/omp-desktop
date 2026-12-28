@@ -601,3 +601,30 @@ button.answer-comparison-trigger:focus:not(:disabled) {
 .named-work-set-edit .saved-work-chooser-actions {
   flex-shrink: 0;
 }
+
+.project-bookmarks + .reference-session-shelf {
+  margin-block-start: 12px;
+}
+.reference-session-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.reference-session-shelf > div[hidden] {
+  display: none;
+}
+.reference-session-list {
+  list-style: none;
+  padding: 0;
+  margin-block: 8px 0;
+  max-block-size: 19rem;
+  overflow: auto;
+}
+.reference-session-list .recent-session {
+  align-items: start;
+}
+.reference-session-path {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, monospace);
+}
