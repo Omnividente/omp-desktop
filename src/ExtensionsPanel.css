@@ -1,0 +1,229 @@
+.extensions {
+  min-width: 0;
+  container-type: inline-size;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.extensions fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.extensions p {
+  max-width: 75ch;
+  margin: 4px 0 0;
+}
+
+.ext-controls,
+.ext-meta,
+.ext-summary,
+.ext-event {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ext-controls {
+  align-items: end;
+  min-width: 0;
+}
+
+.ext-controls > *,
+.ext-meta > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.extensions fieldset > .ext-controls:not(.ext-nav) {
+  margin-top: 12px;
+}
+
+.ext-nav {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+  margin-bottom: 4px;
+}
+
+.ext-nav .button[aria-pressed="true"] {
+  color: var(--chrome-accent-text);
+  background: var(--chrome-selected-surface);
+  border-color: var(--chrome-accent-border);
+}
+
+.ext-muted,
+.ext-editor > span {
+  color: var(--text-soft);
+  font-size: 0.75rem;
+}
+
+.extensions label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.ext-search {
+  flex: 1 1 10rem;
+}
+
+.extensions :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 8px;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--text);
+  caret-color: var(--accent);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+}
+
+.extensions :is(input, textarea)::placeholder {
+  color: var(--muted);
+}
+
+.extensions :is(input, select, textarea):hover:not(:disabled) {
+  border-color: var(--text-soft);
+}
+
+.extensions select {
+  cursor: pointer;
+}
+
+.extensions textarea,
+.extensions pre,
+.extensions code {
+  font:
+    0.8125rem/1.5 "Cascadia Mono",
+    Consolas,
+    monospace;
+}
+
+.extensions textarea {
+  resize: vertical;
+}
+
+.extensions pre {
+  margin: 0;
+  padding: 12px;
+  white-space: pre-wrap;
+  background: var(--bg);
+  border-radius: var(--radius-control);
+}
+
+.extensions code {
+  margin-top: 8px;
+}
+
+.ext-feedback:not(:empty) > :not(:empty) {
+  margin-top: 12px;
+}
+
+.ext-feedback {
+  margin-bottom: 12px;
+  scroll-margin-block: 16px;
+}
+
+/* Single-row actions report beside the affected row rather than off-screen
+   above the inventory. Keep the existing theme tokens and live semantics. */
+.ext-feedback-inline {
+  min-width: 0;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--chrome-border);
+  border-inline-start: 2px solid var(--chrome-accent-border);
+  border-radius: var(--radius-control);
+  background: var(--panel-soft);
+  scroll-margin-block: 16px;
+}
+
+.ext-feedback-inline.has-alert {
+  border-inline-start-color: var(--chrome-danger-border);
+}
+
+.ext-feedback-inline > :not(:empty) + :not(:empty) {
+  margin-top: 4px;
+}
+
+.extensions [role="alert"],
+.extensions .ext-error,
+.extensions .button[data-action="remove"] {
+  color: var(--danger);
+}
+
+.ext-available {
+  color: var(--accent);
+}
+
+.ext-row {
+  border-top: 1px solid var(--line);
+  padding-block: 12px;
+}
+
+.ext-summary {
+  justify-content: space-between;
+}
+
+.ext-info {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.ext-meta {
+  gap: 4px 12px;
+}
+
+.ext-meta strong {
+  font-size: 0.9375rem;
+}
+
+.ext-event,
+.ext-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.ext-event strong {
+  flex: 1 1 8rem;
+}
+
+.ext-detail,
+.ext-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.ext-detail .ext-muted {
+  flex: 1 1 15rem;
+}
+
+.ext-editor .ext-controls > label {
+  flex: 1 1 9rem;
+}
+
+@container (max-width: 32rem) {
+  .ext-nav .button,
+  .extensions fieldset > .ext-controls > label {
+    flex: 1 1 40%;
+  }
+
+  .extensions fieldset > .ext-controls > .ext-search,
+  .ext-info,
+  .ext-event > strong {
+    flex-basis: 100%;
+  }
+}

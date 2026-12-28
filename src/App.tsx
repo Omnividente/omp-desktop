@@ -208,6 +208,7 @@ import {
   tabMatchesSession,
 } from "./uiUtils"
 import { useClientUpdater } from "./useClientUpdater"
+import { useExtensionUpdates } from "./extensions"
 import { useWindowActivity } from "./useWindowActivity"
 import { useTranscript } from "./useTranscript"
 import packageMetadata from "../package.json"
@@ -1005,6 +1006,14 @@ function App() {
     (message: string) => pushToast({ kind: "notice", message }),
     [pushToast],
   )
+  const extensionProject =
+    selectedWorkspace?.pinned && !selectedWorkspace.directoryMissing ? selectedWorkspace.path : null
+  useExtensionUpdates(
+    Boolean(payload?.runtime.ompAvailable) && !settingsOpen,
+    extensionProject,
+    lang,
+    showNotice,
+  )
 
   useEffect(
     () =>
@@ -1210,29 +1219,63 @@ function App() {
     [acceptRuntimeIdentity, acceptStartupWorkspaceWarning, showNotice],
   )
 
-  const recheckRuntime = useCallback(async () => {
-    if (refreshing || runtimeRecheckInFlight.current) return
-    const revision = payloadRevisionRef.current
-    const refreshRequest = refreshRequestRef.current
-    const current = () =>
-      mountedRef.current &&
-      revision === payloadRevisionRef.current &&
-      refreshRequest === refreshRequestRef.current
-    runtimeRecheckInFlight.current = true
-    setRecheckingRuntime(true)
-    try {
-      const runtime = await recheckOmpRuntime()
-      if (!current()) return
+  const acceptCheckedRuntime = useCallback(
+    (runtime: BootstrapPayload["runtime"]) => {
       acceptedRuntimeRecheckRef.current = runtime
       acceptRuntimeIdentity(runtime)
       setPayload((previous) => (previous ? { ...previous, runtime } : previous))
-    } catch (error) {
-      if (current()) showError(errorMessage(error, langRef.current))
-    } finally {
-      runtimeRecheckInFlight.current = false
-      if (mountedRef.current) setRecheckingRuntime(false)
-    }
-  }, [acceptRuntimeIdentity, refreshing, showError])
+    },
+    [acceptRuntimeIdentity],
+  )
+
+  const recheckRuntime = useCallback(
+    async (beforePublish?: (next: BootstrapPayload["runtime"]) => void) => {
+      if (refreshing || runtimeRecheckInFlight.current) return
+      const revision = payloadRevisionRef.current
+      const refreshRequest = refreshRequestRef.current
+      const current = () =>
+        mountedRef.current &&
+        revision === payloadRevisionRef.current &&
+        refreshRequest === refreshRequestRef.current
+      runtimeRecheckInFlight.current = true
+      setRecheckingRuntime(true)
+      try {
+        const runtime = await recheckOmpRuntime()
+        if (!current()) return
+        beforePublish?.(runtime)
+        acceptCheckedRuntime(runtime)
+      } catch (error) {
+        if (current()) showError(errorMessage(error, langRef.current))
+      } finally {
+        runtimeRecheckInFlight.current = false
+        if (mountedRef.current) setRecheckingRuntime(false)
+      }
+    },
+    [acceptCheckedRuntime, refreshing, showError],
+  )
+
+  const acceptExtensionVersion = useCallback(
+    (version: string) => {
+      const runtime = payload?.runtime
+      if (
+        !runtime?.ompAvailable ||
+        !version ||
+        runtime.ompVersion === version ||
+        runtimeRecheckInFlight.current ||
+        refreshing
+      )
+        return
+      // Extension requests can pin a bare command on a different PATH.
+      // Only a fixed executable can share the extension's version directly.
+      const absolute =
+        runtime.platform === "windows"
+          ? /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(runtime.ompExecutable)
+          : runtime.ompExecutable.startsWith("/")
+      if (absolute) acceptCheckedRuntime({ ...runtime, ompVersion: version })
+      else void recheckRuntime()
+    },
+    [acceptCheckedRuntime, payload?.runtime, recheckRuntime, refreshing],
+  )
 
   const handleSettingsSaved = useCallback(
     (result: SettingsSavePayload, generation?: number) => {
@@ -6012,6 +6055,7 @@ function App() {
       {settingsOpenedAt !== null && (
         <SettingsPanel
           appVersion={appVersion}
+          extensionProject={extensionProject}
           initialOmpConfig={
             ompConfig &&
             ompConfigBaselineRef.current?.runtime.ompAvailable === payload.runtime.ompAvailable &&
@@ -6022,7 +6066,8 @@ function App() {
               : null
           }
           onClose={() => setSettingsOpenedAt(null)}
-          onConfigLoaded={(snapshot) => acceptOmpConfig(snapshot, payload.runtime)}
+          onConfigLoaded={acceptOmpConfig}
+          onRuntimeVersion={acceptExtensionVersion}
           onError={showError}
           onNotice={showNotice}
           onSaveStarted={() => {

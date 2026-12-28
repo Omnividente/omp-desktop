@@ -2366,9 +2366,10 @@ describe("App lifecycle serialization", () => {
               ...originalProfile,
               resumeProfileScope: { ...originalProfile.resumeProfileScope, catalogProfile: "B" },
             }
-            invokeMock.mockImplementation((command) =>
-              Promise.resolve(command === "refresh_omp_config" ? newProfile : undefined),
-            )
+            invokeMock.mockImplementation((command) => {
+              if (command === "recheck_omp_runtime") return Promise.resolve(initial.runtime)
+              return Promise.resolve(command === "refresh_omp_config" ? newProfile : undefined)
+            })
             await act(async () => element(".runtime-card > button").click())
             expect(invokeMock).toHaveBeenCalledWith("refresh_omp_config", undefined, undefined)
           } else {
@@ -9996,6 +9997,107 @@ describe("App lifecycle serialization", () => {
     })
   }
 
+  it.each(["extensions", "models"])(
+    "updates both OMP versions after a same-path replacement via %s and keeps the config draft",
+    async (source) => {
+      const runtime = {
+        ...bootstrap.runtime,
+        ompExecutable: "C:/fixture/omp.exe",
+        ompVersion: "19.8.14",
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime })
+      invokeMock.mockImplementation(async (command, args) => {
+        if (command === "recheck_omp_runtime") return { ...runtime, ompVersion: "19.8.15" }
+        if (command === "refresh_omp_config") return config("Updated")
+        if (command === "extension_request" && args.request.op === "list") {
+          return { items: [], warnings: [], history: [], checkedAt: 0, runtimeVersion: "19.8.15" }
+        }
+      })
+      await act(async () => root.render(<App />))
+      await act(async () => element(".runtime-pill").click())
+      expect(element(".runtime-card").textContent).toContain("19.8.14")
+      act(() => element("#settings-tab-behavior").click())
+      act(() => element<HTMLInputElement>(".settings-options input").click())
+      act(() => element("#settings-tab-general").click())
+      if (source === "extensions") {
+        await act(async () => element("#settings-tab-extensions").click())
+        act(() => element("#settings-tab-general").click())
+      } else {
+        await act(async () => element(".runtime-card > button").click())
+      }
+      expect(element(".runtime-pill").textContent).toContain("19.8.15")
+      expect(element(".runtime-card").textContent).toContain("19.8.15")
+      act(() => element("#settings-tab-behavior").click())
+      expect(element<HTMLInputElement>(".settings-options input").checked).toBe(true)
+      expect(element(".settings-actions .primary").disabled).toBe(false)
+      expect(api.saveSettingsBundle).not.toHaveBeenCalled()
+      expect(api.bootstrap).toHaveBeenCalledTimes(1)
+      for (const command of ["recheck_omp_runtime", "refresh_omp_config"]) {
+        expect(invokeMock.mock.calls.filter(([name]) => name === command)).toHaveLength(
+          source === "models" ? 1 : 0,
+        )
+      }
+    },
+  )
+
+  it("does not show an extension PATH's version for Desktop's bare OMP command", async () => {
+    const runtime = { ...bootstrap.runtime, ompExecutable: "omp", ompVersion: "19.8.14" }
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime })
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "recheck_omp_runtime") return runtime
+      if (command === "extension_request" && args.request.op === "list")
+        return { items: [], history: [], checkedAt: 0, runtimeVersion: "19.8.15" }
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    await act(async () => element("#settings-tab-extensions").click())
+    expect(element(".runtime-pill").textContent).toContain("19.8.14")
+    expect(element(".runtime-card").textContent).toContain("19.8.14")
+    expect(invokeMock.mock.calls.filter(([name]) => name === "recheck_omp_runtime")).toHaveLength(1)
+  })
+
+  it("waits for the new extension list before accepting a version after a capability event", async () => {
+    const authority = "a".repeat(64)
+    const list = {
+      items: [],
+      warnings: [],
+      history: [],
+      checkedAt: 0,
+      capabilityAuthority: authority,
+      capabilityGeneration: 0,
+      runtimeVersion: "19.8.14",
+    }
+    const pending = deferred<typeof list>()
+    let lists = 0
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap,
+      runtime: {
+        ...bootstrap.runtime,
+        ompExecutable: "C:/fixture/omp.exe",
+        ompVersion: list.runtimeVersion,
+      },
+    })
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "extension_request" && args.request.op === "list")
+        return ++lists === 1 ? list : pending.promise
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    await act(async () => element("#settings-tab-extensions").click())
+    const event = "extensions:capability"
+    const notify = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1]
+    await act(async () =>
+      notify({ event, id: 1, payload: { authority, generation: 1, runtimeVersion: "99.0.0" } }),
+    )
+    expect(lists).toBe(2)
+    expect(element(".runtime-pill").textContent).toContain("19.8.14")
+    await act(async () =>
+      pending.resolve({ ...list, capabilityGeneration: 1, runtimeVersion: "19.8.15" }),
+    )
+    expect(element(".runtime-pill").textContent).toContain("19.8.15")
+    expect(lists).toBe(2)
+  })
+
   it("rechecks a missing OMP runtime without saving or resetting a settings draft", async () => {
     const pending = deferred<BootstrapPayload["runtime"]>()
     const missing = { ...bootstrap.runtime, ompAvailable: false, ompVersion: null }
@@ -14704,6 +14806,7 @@ describe("App lifecycle serialization", () => {
           if (operation === "save" && bootstrapRequests === 2) return Promise.reject(unavailable)
           return Promise.resolve(bootstrapRequests === 1 ? bootstrap : restored)
         }
+        if (command === "recheck_omp_runtime") return Promise.resolve(bootstrap.runtime)
         if (command === (operation === "save" ? "save_settings_bundle" : "refresh_omp_config")) {
           return pending.promise
         }
