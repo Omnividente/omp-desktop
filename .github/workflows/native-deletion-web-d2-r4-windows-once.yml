@@ -1,0 +1,101 @@
+# One-shot proof: build exact product parent, never the proof overlay as product.
+name: Native Windows WebView saved-session deletion D2 R4
+on:
+  push:
+    branches: [dot/proof-deletion-web-d2-r4-windows-once]
+    paths: ['.github/workflows/native-deletion-web-d2-r4-windows-once.yml']
+permissions: { contents: read }
+concurrency: { group: native-deletion-web-d2-r4-windows-once, cancel-in-progress: false }
+jobs:
+  deletion:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-deletion-web-d2-r4-windows-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced && github.event.after == github.sha &&
+          github.event.before == 'f6e1041c88c3ce54afc906d888b29b4b5efa11ba' }}
+    runs-on: windows-2022
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: 'f6e1041c88c3ce54afc906d888b29b4b5efa11ba'
+      SOURCE_TREE: '6f80ce88029b1d1e57a60f712da82d456cde608c'
+      PRIOR_SHA: '4d9729a08b0abc77810c650c5262ccc43dfc6885'
+      PRIOR_TREE: 'a5ed771f86025167e17109f2a323f24d2e185591'
+      BASE_SHA: 'dd2ef9db1b2ffa7a8e824f83aa200fc6d123d3e1'
+      BASE_TREE: 'fcf144da0de9d9db6131059720e73cd320299f81'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact product and witness-only delta
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          test "$RUNNER_OS" = Windows
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$PRIOR_SHA $BASE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          test "$(git rev-parse "$PRIOR_SHA^{tree}")" = "$PRIOR_TREE"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$(printf '%s\n' $'A\t.github/scripts/native-smoke/deletion-web-fixture.mjs' $'A\t.github/scripts/native-smoke/deletion-web-fixture.test.mjs' $'A\t.github/scripts/native-smoke/deletion-web-witness.mjs' $'M\t.github/scripts/native-smoke/host.mjs' $'M\t.github/scripts/native-smoke/host.test.mjs' $'A\t.github/workflows/native-deletion-web-d2-r4-windows-once.yml')"
+          sha256sum --strict -c <<'EXPECTED'
+          7ab25e8f86323b04a7ea4398b25b43ff699583de8e1d15dcb59a8e718768dd7c  .github/scripts/native-smoke/deletion-web-fixture.mjs
+          6631df05266c16db02f57b7e1dbc5c623c132780b8deb8c6d129df208ed5bdce  .github/scripts/native-smoke/deletion-web-fixture.test.mjs
+          29ce8702f6546b3025477e3c797f774365ababec836692cc2ad46b6960a7b629  .github/scripts/native-smoke/deletion-web-witness.mjs
+          c152d392410528cb34ed7444db800a16115819dc150c34f105b44e0aa0f4e64c  .github/scripts/native-smoke/host.mjs
+          c02f7320d0279a8a8387573c0ac9530752b1510f854ca18d03376afa064f0da9  .github/scripts/native-smoke/host.test.mjs
+          57f95666eeb19a1fa19ab6b70d6a70bf9a16a7af1a2dc8a649423bb260821212  .github/scripts/native-smoke/receiver.rs
+          EXPECTED
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Preflight actual isolated fixture path and inventory; host guards
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          node --check .github/scripts/native-smoke/deletion-web-witness.mjs
+          node --test .github/scripts/native-smoke/deletion-web-fixture.test.mjs .github/scripts/native-smoke/host.test.mjs
+      - name: Build exact locked Desktop and existing synthetic offline receiver
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+      - name: Exercise actual opened WebView, two Cancels and one actual synthetic deletion
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          node .github/scripts/native-smoke/deletion-web-witness.mjs
+      - name: Preserve bounded receipt and owned synthetic WebView frames for visual review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: deletion-web-d2-r4-windows-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/deletion-web-result.json
+            ${{ runner.temp }}/native-evidence/regular-cancel-top.png
+            ${{ runner.temp }}/native-evidence/escaped-cancel-top.png
+            ${{ runner.temp }}/native-evidence/escaped-cancel-tail.png
+            ${{ runner.temp }}/native-evidence/escaped-accept-tail.png
+          retention-days: 7
+          if-no-files-found: error

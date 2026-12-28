@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import test from 'node:test'
-import { failWindowsAttach, probeWindowsListener, stopWindowsTree, until } from './host.mjs'
+import { failWindowsAttach, probeWindowsListener, stopWindowsTree, until, windowsDeletionDrag } from './host.mjs'
 
 const pid = 123, port = 4321
 const run = shell => probeWindowsListener(pid, port, shell)
@@ -105,3 +105,37 @@ for (const [desc, rows, processes, expected] of cases) {
     else assert.throws(probe, code(expected))
   })
 }
+
+// Direct canary for the actual Windows CDP drag sender, not a reconstructed packet list.
+test('Windows drag keeps left-button identity on every held movement', async () => {
+  const packets=[], phases=[]
+  await windowsDeletionDrag(async()=>true,async(method,params)=>packets.push({method,...params}),
+    {x:10,y:20},{x:50,y:20},async phase=>phases.push(phase))
+  const event=(type,x,button,buttons,clickCount)=>({method:'Input.dispatchMouseEvent',type,x,y:20,button,buttons,
+    ...(clickCount===undefined?{}:{clickCount})})
+  assert.deepEqual(packets,[
+    event('mouseMoved',10,'none',0),event('mousePressed',10,'left',1,1),
+    event('mouseMoved',30,'left',1),event('mouseMoved',50,'left',1),event('mouseReleased',50,'left',0,1),
+  ])
+  assert.deepEqual(phases,['initial-move','pressed','held-mid','held-end','released'])
+})
+
+test('Windows drag refuses an unowned intermediate point before dispatch', async () => {
+  let checked=0
+  await assert.rejects(windowsDeletionDrag(async expr=>{
+    checked++
+    assert.ok(expr.includes('[{"x":10,"y":20},{"x":30,"y":20},{"x":50,"y":20}]'))
+    return false
+  },async()=>assert.fail('unowned input'),{x:10,y:20},{x:50,y:20}),code('drag-owner'))
+  assert.equal(checked,1)
+})
+
+test('Windows drag releases the held button even when a phase observation fails', async () => {
+  const packets=[]
+  await assert.rejects(windowsDeletionDrag(async()=>true,async(_,params)=>packets.push(params),
+    {x:10,y:20},{x:50,y:20},async phase=>{if(phase==='held-mid')throw Error('observation')}),code('observation'))
+  assert.deepEqual(packets.map(({type,x,button,buttons})=>[type,x,button,buttons]),[
+    ['mouseMoved',10,'none',0],['mousePressed',10,'left',1],
+    ['mouseMoved',30,'left',1],['mouseReleased',30,'left',0],
+  ])
+})
