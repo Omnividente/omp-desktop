@@ -1,0 +1,148 @@
+# One-shot exact corrected frontend bundle acceptance; never build witness overlay as product.
+name: Native corrected frontend bundle
+on:
+  push:
+    branches: ['dot/proof-bundle-640-once']
+    paths: ['.github/workflows/native-bundle-640-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-bundle-640-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-bundle-640-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'dc20b35531f35fb090be19383355e4b1f5009fe8' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: 'dc20b35531f35fb090be19383355e4b1f5009fe8'
+      SOURCE_TREE: 'c722ef2b64621336c178c090719b7961bed23464'
+      SOURCE_PARENTS: 'c409b18b993d565a12849d21739a1e53ce5c3a3a 26b7c2ea49661a1691123c0ef306b426dfd8f7f2'
+      BASE_SHA: '26b7c2ea49661a1691123c0ef306b426dfd8f7f2'
+      BASE_TREE: 'd3487573f7b2b890cdae546ffc4358825ca462ba'
+      PACKAGE_SHA256: '7650e16e4984754c414fa3f48503afe7124b0e92e4886d5214cbf0f3747addb7'
+      LOCK_SHA256: 'd851efcb91388f997b3864f6a8395ff1c29110e51ea002328f7d4796b2b98738'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Admit exact reviewed source and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" = github-hosted/X64
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_TREE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$SOURCE_PARENTS"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$SOURCE_SHA"
+          test "$(git diff --no-renames --name-status "$BASE_SHA" "$SOURCE_SHA")" = "$(printf '%s\n' $'M\tpackage-lock.json' $'M\tpackage.json')"
+          test "$(git rev-parse "$BASE_SHA:package.json")" = ce391f0b7c78c9c619e5d148a094ba1b93677140
+          test "$(git rev-parse "$BASE_SHA:package-lock.json")" = 43fb962a3f9374ddb704e3cfbd4d1afb28da5313
+          test "$(git rev-parse "$SOURCE_SHA:package.json")" = f60ae1842fb34fbf5fb84c5000c037918d88befd
+          test "$(git rev-parse "$SOURCE_SHA:package-lock.json")" = d2e3ce756c941d585bc4ed02b3f6fa285179e535
+          test "$(git rev-parse "$SOURCE_SHA:src-tauri/Cargo.lock")" = "$(git rev-parse "$BASE_SHA:src-tauri/Cargo.lock")"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/bundle-640-fixture.mjs' $'A\t.github/scripts/native-smoke/bundle-640-fixture.test.mjs' $'A\t.github/scripts/native-smoke/bundle-640-host.mjs' $'A\t.github/scripts/native-smoke/bundle-640-known-folder-probe.cs' $'A\t.github/scripts/native-smoke/bundle-640-native.mjs' $'A\t.github/scripts/native-smoke/bundle-640-receipt.mjs' $'A\t.github/workflows/native-bundle-640-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          1b3f2bd09b712d60c80b042ca53e678df8f28aea362d549e2ca7c013096bb370  .github/scripts/native-smoke/bundle-640-fixture.mjs
+          600533ec7daea5daff603acc386c58fc5ad602a42d3c651a942fd6bf9bd56a8f  .github/scripts/native-smoke/bundle-640-fixture.test.mjs
+          5e71c5d8d1786210ebac94bd180b4d316e99db34d6cc6f14dca96df67f966b9d  .github/scripts/native-smoke/bundle-640-host.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/bundle-640-known-folder-probe.cs
+          9ec2f7cb9c3639e0a18efbfb475df899b3cdaf621cc715b42f84613d2771c57f  .github/scripts/native-smoke/bundle-640-native.mjs
+          5fb7d37994de790a3e37e38dab18fddb8b9943e9b2edfe371e7e0d201605ca8d  .github/scripts/native-smoke/bundle-640-receipt.mjs
+          EXPECTED_SHA256
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          printf '%s  %s\n' "$PACKAGE_SHA256" product/package.json "$LOCK_SHA256" product/package-lock.json | sha256sum --strict -c -
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Verify fixture and witness syntax
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          for script in .github/scripts/native-smoke/bundle-640-*.mjs; do node --check "$script"; done
+          node --test .github/scripts/native-smoke/bundle-640-fixture.test.mjs
+      - name: Install stock WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool xclip imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop with corrected dependencies
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cd product
+          npm ci --no-audit --no-fund
+          node - <<'NODE'
+          const a=require("node:assert/strict"),lock=require("./package-lock.json")
+          const binding=process.platform==="win32"?"@rolldown/binding-win32-x64-msvc":process.platform==="linux"?"@rolldown/binding-linux-x64-gnu":null
+          a.ok(binding);const expected={"vite":"8.4.6","@vitejs/plugin-react":"6.4.0","rolldown":"1.6.0","@typescript-eslint/eslint-plugin":"8.77.0","@typescript-eslint/parser":"8.77.0","minimatch":"11.0.28","@isaacs/nonrecursive-glob-match":"1.1.13","brace-expansion":"5.1.6","marked":"18.4.4","@xterm/xterm":"6.0.0",[binding]:"1.6.0"}
+          for(const [name,v] of Object.entries(expected)){
+            a.equal(lock.packages["node_modules/"+name].version,v)
+            a.equal(require("./node_modules/"+name+"/package.json").version,v)
+          }
+          console.log("Exact installed bundle, lint and security dependencies verified: "+binding)
+          NODE
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          printf '%s  %s\n' "$PACKAGE_SHA256" package.json "$LOCK_SHA256" package-lock.json | sha256sum --strict -c -
+      - name: Exercise actual built bundle with native Markdown copy and one local note
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/bundle-640-native.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/bundle-640-native.mjs
+            '
+          fi
+      - name: Validate exact native results and artifact set
+        shell: bash
+        timeout-minutes: 1
+        run: node .github/scripts/native-smoke/bundle-640-receipt.mjs
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-bundle-640-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/bundle-640-native.json
+            ${{ runner.temp }}/native-evidence/markdown.png
+            ${{ runner.temp }}/native-evidence/note.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
