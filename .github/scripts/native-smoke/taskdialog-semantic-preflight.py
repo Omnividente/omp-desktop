@@ -1,8 +1,8 @@
-"""Standalone, hosted-only semantic TaskDialog Cancel preflight.
+"""Standalone, hosted-only synthetic TaskDialog label and semantic Cancel preflight.
 
 Uses the exact previously exercised Wd6 synthetic child. No product build,
-history, product process, pointer, key, screenshot, or external call.
-No workflow or activation accompanies this source.
+history, product process, pointer, key, desktop capture, or external call.
+A separate module records only owned synthetic label diagnostics and PNG.
 """
 import ctypes
 import hashlib
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+import taskdialog_label_probe as label_probe
 
 HELPER_SHA = "9a5f3950135f6a4021eb404484c5e734acc0a97536b6bff6df142758fbe4f6bf"
 IDCANCEL = 2
@@ -243,6 +244,7 @@ def worker(helper, request, emit):
             return proof_from_uia(h, pid, bounds, guard, desktop, gui, con, process,
                                   report["counts"], report["flags"], phase)
         proof = refresh()
+        label_probe.inspect(native,h,pid,bounds,guard,desktop,gui,con,process,u,proof,belongs)
         # The only sender is hard-coded to the documented pointer-free task
         # dialog message and correct ID; the guard receives no arbitrary command.
         def dispatch(target, msg, wparam, lparam):
@@ -337,15 +339,16 @@ def preflight(helper):
         check(version("pywin32") == "312" and version("pywinauto") == "0.6.9", "dependency-pin")
         import psutil
         report["phase"] = "child-launch"
-        child = subprocess.Popen([sys.executable, str(helper), "--cancel-smoke-child"], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        child = subprocess.Popen([sys.executable, str(Path(label_probe.__file__).resolve()), "--child", str(helper)],
+            env=label_probe.child_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         request = json.dumps({"pid": child.pid, "started": psutil.Process(child.pid).create_time()}).encode()
         # Own worker is process-bounded. If a UIA COM call hangs, subprocess.run
         # kills and waits for that worker; finally kills only the synthetic child.
         report["phase"] = "owner-discovery"
         try:
             reply = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(helper)],
-                input=request, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
+                input=request, env=label_probe.child_environment(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=50,
                 creationflags=subprocess.CREATE_NO_WINDOW)
         except subprocess.TimeoutExpired as e:
             if e.output:
