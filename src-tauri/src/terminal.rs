@@ -8,8 +8,9 @@ use crate::{
     sessions::{
         apply_handoff_title_pins, apply_session_primary_provider_pin, apply_session_title_pin,
         atomic_write_private_file, canonical_project_path, encode_session_dir_name,
-        harden_private_directory, parse_session, path_key, session_title_fallback_from_line,
-        transfer_session_primary_provider_pin, validated_session_file,
+        harden_private_directory, is_fallback_return, model_fallback_flag, parse_session, path_key,
+        selector_role, session_title_fallback_from_line, transfer_session_primary_provider_pin,
+        validated_session_file,
     },
     settings::{
         ensure_primary_provider_pin_overlay, ensure_proxy_provider_overlay, resolve_omp,
@@ -2065,6 +2066,23 @@ pub struct SessionEffortState {
     runtime: effort_bridge::RuntimeEffort,
 }
 
+#[derive(Serialize)]
+pub enum EffortRead<T> {
+    #[serde(rename = "busy")]
+    Busy,
+    #[serde(untagged)]
+    Sample(T),
+}
+
+impl<T> EffortRead<Option<T>> {
+    fn into_state(self) -> Option<T> {
+        match self {
+            Self::Sample(state) => state,
+            Self::Busy => None,
+        }
+    }
+}
+
 fn effort_process_matches(process: &TerminalProcess, query: &SessionEffortQuery) -> bool {
     process.restartable
         && !process.exited
@@ -2085,7 +2103,8 @@ fn session_effort_blocking(
     terminals: &TerminalState,
     query: SessionEffortQuery,
     target: Option<effort_bridge::EffortTarget>,
-) -> Result<Option<SessionEffortState>, String> {
+) -> Result<EffortRead<Option<SessionEffortState>>, String> {
+    use EffortRead::{Busy, Sample};
     let _operation = terminals.close_gate.terminal_operation()?;
     let rejected = match target.as_ref().map(|t| &t.change) {
         Some(effort_bridge::Change::Model { .. }) => MODEL_REJECTED,
@@ -2099,16 +2118,16 @@ fn session_effort_blocking(
             .get(&query.terminal_id)
             .filter(|p| effort_process_matches(p, &query))
         else {
-            return Ok(None);
+            return Ok(Sample(None));
         };
         let (Some(bridge), Some(pid)) = (process.control.bridge(), process.process_id) else {
-            return Ok(None);
+            return Ok(Sample(None));
         };
         let mutation = if target.is_some() {
             Some(bridge.begin_mutation().ok_or_else(|| rejected.to_owned())?)
         } else {
             if bridge.mutating() {
-                return Ok(None);
+                return Ok(Busy);
             }
             None
         };
@@ -2122,12 +2141,7 @@ fn session_effort_blocking(
             mutation,
         )
     };
-    let mut runtime = match bridge.request(pid, target.as_ref(), binding.as_deref()) {
-        Ok(Some(runtime)) => runtime,
-        Ok(None) => return Ok(None),
-        Err(_) if target.is_none() => return Ok(None),
-        Err(_) => return Err(rejected.to_owned()),
-    };
+    let result = bridge.request(pid, target.as_ref(), binding.as_deref());
     let processes = lock_processes(terminals);
     let Some(process) = processes.get(&query.terminal_id).filter(|p| {
         effort_process_matches(p, &query)
@@ -2136,25 +2150,27 @@ fn session_effort_blocking(
                 .bridge()
                 .is_some_and(|active| Arc::ptr_eq(active, &bridge))
     }) else {
-        return Ok(None);
+        return Ok(Sample(None));
     };
     let current_binding = process
         .resume_path
         .as_deref()
         .or(process.pending_resume_path.as_deref());
-    if current_binding != binding.as_deref()
-        || !effort_bridge::verified_path_matches(current_binding, runtime.session_path.as_deref())
-    {
-        return Ok(None);
+    if current_binding != binding.as_deref() {
+        return Ok(Sample(None));
     }
-    // A mutation may have started while this GET was in flight.
+    // A busy read carries no snapshot, and never masks a change of owner.
+    let runtime = match result {
+        Ok(Some(runtime)) => runtime,
+        Ok(None) => return Ok(Sample(None)),
+        Err(_) if target.is_some() => return Err(rejected.to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Busy),
+        Err(_) => return Ok(Sample(None)),
+    };
     if target.is_none() && bridge.mutating() {
-        runtime.can_set = false;
-        runtime.can_set_model = false;
-        runtime.effort_block = Some(effort_bridge::SelectionBlock::Busy);
-        runtime.model_block = Some(effort_bridge::SelectionBlock::Busy);
+        return Ok(Busy);
     }
-    Ok(Some(SessionEffortState {
+    Ok(Sample(Some(SessionEffortState {
         terminal_id: query.terminal_id,
         scope: query.expected_scope,
         generation: query.expected_generation,
@@ -2164,14 +2180,14 @@ fn session_effort_blocking(
             .and(process.effort_renderer_path.as_ref())
             .cloned(),
         runtime,
-    }))
+    })))
 }
 
 #[tauri::command]
 pub async fn get_session_effort_state(
     request: SessionEffortQuery,
     app: AppHandle,
-) -> Result<Option<SessionEffortState>, crate::models::AppError> {
+) -> Result<EffortRead<Option<SessionEffortState>>, crate::models::AppError> {
     // Lack of a channel is normal on old/unbridged or restarting sessions.
     crate::run_blocking(
         "reading session effort",
@@ -2209,6 +2225,7 @@ pub async fn set_session_effort(
                 },
             };
             session_effort_blocking(&app.state::<TerminalState>(), query, Some(target))?
+                .into_state()
                 .ok_or_else(|| EFFORT_REJECTED.to_owned())
         },
     )
@@ -2243,6 +2260,7 @@ pub async fn set_session_model(
                 },
             };
             session_effort_blocking(&app.state::<TerminalState>(), query, Some(target))?
+                .into_state()
                 .ok_or_else(|| MODEL_REJECTED.to_owned())
         },
     )
@@ -2833,14 +2851,21 @@ impl SessionRuntimeState {
     }
 
     fn apply(&mut self, event: PtyRuntimeEvent) {
-        let model_role = if event.kind == PtyRuntimeEventKind::RetryFallbackApplied {
-            Some("fallback".to_owned())
-        } else {
-            event.model_role
-        };
         if let Some(model) = event.model {
+            if is_fallback_return(
+                event.model_role.as_deref().unwrap_or("default"),
+                event.resolved_model_is_fallback,
+            ) {
+                self.thinking_level = None;
+                self.configured_thinking_level = None;
+                self.thinking_reset = false;
+            }
             self.model = Some(model);
-            self.model_role = Some(model_role.unwrap_or_else(|| "default".to_owned()));
+            self.model_role = Some(if event.kind == PtyRuntimeEventKind::RetryFallbackApplied {
+                "fallback".to_owned()
+            } else {
+                resolved_selector_role(event.model_role, event.resolved_model_is_fallback)
+            });
         }
         if event.kind == PtyRuntimeEventKind::ThinkingLevelChange
             && event.thinking_level.is_none()
@@ -3634,6 +3659,10 @@ fn spawn_terminal_process(
         }
     }
     let process_id = child.process_id();
+    // Pin the unreaped child before publishing the bridge or starting wait().
+    // Without a pidfd there is no safe way to authenticate a late first accept.
+    #[cfg(target_os = "linux")]
+    let effort_bridge = effort_bridge.map(|bridge| bridge.bind_linux_owner(process_id));
     #[cfg(windows)]
     let effort_bridge = {
         let mut bridge = effort_bridge;
@@ -5344,10 +5373,24 @@ fn runtime_event_for_emit(thinking: &mut bool, event: PtyRuntimeEvent) -> Option
     }
 }
 
+fn resolved_selector_role(role: Option<String>, fallback: Option<bool>) -> String {
+    let Some(role) = role else {
+        return selector_role("default", fallback).to_owned();
+    };
+    let resolved = selector_role(&role, fallback);
+    if resolved == role {
+        role
+    } else {
+        resolved.to_owned()
+    }
+}
+
 fn is_temporary_selector(event: &PtyRuntimeEvent) -> bool {
     event.kind == PtyRuntimeEventKind::RetryFallbackApplied
-        || event.resolved_model_is_fallback == Some(true)
-        || event.model_role.as_deref() == Some("fallback")
+        || selector_role(
+            event.model_role.as_deref().unwrap_or("default"),
+            event.resolved_model_is_fallback,
+        ) == "fallback"
 }
 
 fn emit_runtime_event(
@@ -5924,9 +5967,7 @@ fn runtime_event_from_value(terminal_id: &str, value: &Value) -> Option<PtyRunti
             fallback_from: None,
             fallback_to: None,
             fallback_role: None,
-            resolved_model_is_fallback: value
-                .get("resolvedModelIsFallback")
-                .and_then(Value::as_bool),
+            resolved_model_is_fallback: model_fallback_flag(value),
             tool_approval_scope: None,
         }),
         "thinking_level_change" => {
@@ -7252,7 +7293,7 @@ mod tests {
         };
         let state = TerminalState::default();
         let mut command = portable_pty::CommandBuilder::new("fixture");
-        let bridge = Arc::new(super::effort_bridge::EffortBridge::create(&mut command).unwrap());
+        let bridge = Arc::new(super::effort_bridge::EffortBridge::fixture(&mut command));
         assert!(bridge
             .request(std::process::id(), None, None)
             .unwrap()
@@ -7311,6 +7352,7 @@ mod tests {
         };
         let pending = super::session_effort_blocking(&state, query(0), None)
             .unwrap()
+            .into_state()
             .unwrap();
         assert_eq!(pending.bound_session_path, None);
         assert_eq!(pending.runtime.session_path.as_deref(), Some(actual));
@@ -7326,6 +7368,7 @@ mod tests {
         }
         let bound = super::session_effort_blocking(&state, query(1), None)
             .unwrap()
+            .into_state()
             .unwrap();
         assert_eq!(bound.bound_session_path.as_deref(), Some(alias));
         assert_eq!(bound.runtime.session_path.as_deref(), Some(actual));
@@ -7343,13 +7386,15 @@ mod tests {
         };
         let changed = super::session_effort_blocking(&state, query(1), Some(target))
             .unwrap()
+            .into_state()
             .unwrap();
         assert_eq!(changed.runtime.configured_level.as_deref(), Some("high"));
         assert_eq!(changed.runtime.selection_revision, 1);
         assert!(lock_processes(&state)["fresh"].thinking);
-        assert!(super::session_effort_blocking(&state, query(0), None)
-            .unwrap()
-            .is_none());
+        assert!(matches!(
+            super::session_effort_blocking(&state, query(0), None).unwrap(),
+            super::EffortRead::Sample(None)
+        ));
         drop(state);
         peer.join().unwrap();
     }
@@ -7412,7 +7457,7 @@ mod tests {
 
         let state = Arc::new(TerminalState::default());
         let mut command = CommandBuilder::new("fixture");
-        let bridge = Arc::new(EffortBridge::create(&mut command).unwrap());
+        let bridge = Arc::new(EffortBridge::fixture(&mut command));
         let pid = std::process::id();
         assert!(bridge.request(pid, None, None).unwrap().is_none());
         let endpoint = command.get_env("OMP_DESKTOP_EFFORT_ENDPOINT").unwrap();
@@ -7504,7 +7549,11 @@ mod tests {
                 next_model_id: "new".into(),
             },
         };
-        let get = || session_effort_blocking(&state, query(), None).unwrap();
+        let get = || {
+            session_effort_blocking(&state, query(), None)
+                .unwrap()
+                .into_state()
+        };
         let initial = get().unwrap();
         assert!(initial.runtime.can_set_model && !initial.runtime.can_set);
         let mut old_selection = target();
@@ -7512,15 +7561,18 @@ mod tests {
         assert!(
             session_effort_blocking(&state, query(), Some(old_selection))
                 .unwrap()
+                .into_state()
                 .is_none()
         );
         let mut stale = target();
         stale.model_id = "other".into();
         assert!(session_effort_blocking(&state, query(), Some(stale))
             .unwrap()
+            .into_state()
             .is_none());
         assert!(session_effort_blocking(&state, query(), Some(target()))
             .unwrap()
+            .into_state()
             .is_none());
         assert_no_legacy();
         assert_eq!(get().unwrap().runtime.model_id, "old");
@@ -7528,7 +7580,10 @@ mod tests {
         let setter =
             thread::spawn(move || session_effort_blocking(&running, query(), Some(target())));
         received.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(get().is_none());
+        assert!(matches!(
+            session_effort_blocking(&state, query(), None).unwrap(),
+            super::EffortRead::Busy
+        ));
         let mut competing = target();
         competing.change = Change::Effort {
             level: "high".into(),
@@ -7538,7 +7593,7 @@ mod tests {
         // Longer than the GET/effort deadline, while a model setter is pending.
         thread::sleep(Duration::from_millis(750));
         release.send(()).unwrap();
-        let changed = setter.join().unwrap().unwrap().unwrap();
+        let changed = setter.join().unwrap().unwrap().into_state().unwrap();
         assert_eq!(changed.generation, initial.generation);
         assert_eq!(changed.runtime.runtime_generation, 1);
         assert_eq!(changed.runtime.selection_revision, 8);
@@ -7558,7 +7613,7 @@ mod tests {
         };
         let state = Arc::new(TerminalState::default());
         let mut command = portable_pty::CommandBuilder::new("fixture");
-        let bridge = Arc::new(super::effort_bridge::EffortBridge::create(&mut command).unwrap());
+        let bridge = Arc::new(super::effort_bridge::EffortBridge::fixture(&mut command));
         assert!(bridge
             .request(std::process::id(), None, None)
             .unwrap()
@@ -7622,6 +7677,17 @@ mod tests {
         got_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap();
+        let concurrent = super::session_effort_blocking(
+            &state,
+            super::SessionEffortQuery {
+                terminal_id: "first".into(),
+                expected_scope: 0,
+                expected_generation: 0,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(concurrent).unwrap(), "busy");
         // Synchronized after the outstanding frame reaches the first tab's client.
         // On R1, try_lock would fail throughout the socket round-trip.
         let processes = state
@@ -7638,7 +7704,10 @@ mod tests {
             .unwrap()
             .tool_approval_scope = 1;
         release_tx.send(()).unwrap();
-        assert!(reader.join().unwrap().unwrap().is_none());
+        assert!(matches!(
+            reader.join().unwrap().unwrap(),
+            super::EffortRead::Sample(None)
+        ));
         drop(state);
         server.join().unwrap();
     }
@@ -8110,6 +8179,40 @@ mod tests {
             drop(_guard);
             drop(state);
             fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn fallback_effort_gap_keeps_only_the_startup_model_until_its_level_arrives() {
+        let mut state = super::SessionRuntimeState::default();
+        for level in [serde_json::json!("high"), serde_json::Value::Null] {
+            state.observe_startup(&serde_json::json!({"type":"model_change","model":"p/b","role":"fallback","resolvedModelIsFallback":true}));
+            state.observe_startup(&serde_json::json!({"type":"thinking_level_change","thinkingLevel":level,"configured":level}));
+            state.observe_startup(&serde_json::json!({"type":"model_change","model":"p/a","role":"fallback","resolvedModelIsFallback":false}));
+            assert_eq!(state.model.as_deref(), Some("p/a"));
+            assert!(state.thinking_level.is_none());
+            assert!(state.configured_thinking_level.is_none());
+            assert!(!state.thinking_reset);
+            state.observe_startup(&serde_json::json!({"type":"thinking_level_change","thinkingLevel":"medium","configured":"auto"}));
+            assert_eq!(state.thinking_level.as_deref(), Some("medium"));
+            assert_eq!(state.configured_thinking_level.as_deref(), Some("auto"));
+        }
+    }
+
+    #[test]
+    fn fallback_return_restores_only_the_confirmed_selector() {
+        let mut state = super::SessionRuntimeState::default();
+        for row in [
+            serde_json::json!({"type":"model_change","model":"p/b","role":"fallback"}),
+            serde_json::json!({"type":"model_change","model":"p/b","role":"fallback","resolvedModelIsFallback":true}),
+            serde_json::json!({"type":"model_change","model":"p/b","fallback":{},"resolvedModelIsFallback":false}),
+        ] {
+            state.observe_startup(&row);
+            assert!(state.model.is_none(), "{row}");
+            let restored = serde_json::json!({"type":"model_change","model":"p/a","role":"fallback","resolvedModelIsFallback":false});
+            state.observe_startup(&restored);
+            assert_eq!(state.model.as_deref(), Some("p/a"));
+            assert_eq!(state.model_role.as_deref(), Some("default"));
         }
     }
 

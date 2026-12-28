@@ -23,6 +23,7 @@ export default async function (pi) {
     core.register(pi, grant, () => import("@oh-my-pi/pi-agent-core"), () => Promise.all([
       import("@oh-my-pi/pi-coding-agent/session/retry-fallback-chains"),
       import("@oh-my-pi/pi-coding-agent/session/settings"),
+      import("@oh-my-pi/pi-coding-agent/config/model-resolver"),
     ]))
   } catch { /* Optional local channel; never prevent the terminal from launching. */ }
 }

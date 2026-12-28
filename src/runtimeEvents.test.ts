@@ -81,6 +81,97 @@ describe("runtime event contract", () => {
     expect(cleared.activity).toBe("thinking")
   })
 
+  it.each([true, null])(
+    "accepts a scoped fallback return after %s without inheriting effort",
+    (flag) => {
+      const live = { ...tab, requiresLiveSelection: true, toolApprovalScope: 17 }
+      const retry = applyRuntimeEventToTab(
+        live,
+        event({
+          kind: "modelChange",
+          model: "provider/backup",
+          modelRole: "fallback",
+          resolvedModelIsFallback: flag,
+          toolApprovalScope: 17,
+          selectorThrough: 20,
+        }),
+      )
+      expect(retry.selection?.phase).toBe("temporary")
+      const restored = event({
+        kind: "modelChange",
+        model: "provider/primary",
+        modelRole: "fallback",
+        resolvedModelIsFallback: false,
+        toolApprovalScope: 17,
+        selectorThrough: 30,
+      })
+      expect(applyRuntimeEventToTab(retry, { ...restored, toolApprovalScope: 18 })).toBe(retry)
+      expect(applyRuntimeEventToTab(retry, { ...restored, selectorThrough: 19 })).toBe(retry)
+      expect(applyRuntimeEventToTab(retry, restored)).toMatchObject({
+        currentModel: "provider/primary",
+        currentModelRole: "default",
+        currentThinking: undefined,
+        selection: {
+          phase: "bound",
+          through: 30,
+          modelEvidence: { selector: "provider/primary", scope: 17, generation: 0 },
+        },
+      })
+    },
+  )
+
+  it.each([true, false])(
+    "keeps effort unknown across a fallback return gap (scoped: %s)",
+    (scoped) => {
+      const stamp = (through: number) =>
+        scoped ? { toolApprovalScope: 17, selectorThrough: through } : {}
+      const retry = applyRuntimeEventToTab(
+        tab,
+        event({
+          kind: "modelChange",
+          model: "provider/backup",
+          modelRole: "fallback",
+          resolvedModelIsFallback: true,
+          ...stamp(10),
+        }),
+      )
+      const temporary = applyRuntimeEventToTab(
+        retry,
+        event({
+          kind: "thinkingLevelChange",
+          thinkingLevel: "high",
+          configuredThinkingLevel: "high",
+          ...stamp(20),
+        }),
+      )
+      const back = applyRuntimeEventToTab(
+        temporary,
+        event({
+          kind: "modelChange",
+          model: "provider/primary",
+          modelRole: "fallback",
+          resolvedModelIsFallback: false,
+          ...stamp(30),
+        }),
+      )
+      expect(back.currentModel).toBe("provider/primary")
+      expect(back.currentThinking).toBeUndefined()
+      expect(back.currentThinkingConfigured).toBeUndefined()
+      expect(back.currentThinkingReset).toBeUndefined()
+      expect(
+        applyRuntimeEventToTab(
+          back,
+          event({
+            kind: "thinkingLevelChange",
+            thinkingLevel: "medium",
+            configuredThinkingLevel: "auto",
+            ...stamp(40),
+          }),
+        ),
+      ).toMatchObject({ currentThinking: "medium", currentThinkingConfigured: "auto" })
+    },
+  )
+
   it("applies model-change payload to the terminal tab", () => {
     const updated = applyRuntimeEventToTab(
       tab,

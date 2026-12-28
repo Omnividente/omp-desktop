@@ -20,6 +20,8 @@ const coreFixture = vi.hoisted(() => {
       for (const fn of this.observers) fn()
     }
     chains = {}
+    roles = {}
+    getModelRole(role) { return this.roles[role] }
     modelFallback = true
     usageAware = false
     rawValue({ segments }) { return segments.join('.') === 'models.offline' ? this.session.offline : undefined }
@@ -51,10 +53,23 @@ vi.mock('@oh-my-pi/pi-agent-core', () => ({
 }))
 
 vi.mock('@oh-my-pi/pi-coding-agent/session/retry-fallback-chains', () => ({
+  formatRetryFallbackSelector: (model, level) => `${model.provider}/${model.id}${model.pin ?? ''}:${level}`,
+  resolveRetryFallbackChainKey: ({ chains, getModelRole }, selector, model, hint) => {
+    const base = selector.slice(0, selector.lastIndexOf(':'))
+    if (chains[selector]) return selector
+    if (chains[base]) return base
+    if (chains[`${model.provider}/*`]) return `${model.provider}/*`
+    if (hint && chains[hint]) return hint
+    return Object.keys(chains).find(key => getModelRole(key) === base) ?? (chains.default && 'default')
+  },
+  findRetryFallbackCandidates: ({ chains }, key, selector) => chains[key].filter(s => s !== selector).map(raw => ({ raw, provider: raw.split('/')[0] })),
   get getRetryFallbackChains() {
     if (coreFixture.policyMode === 'unavailable') return undefined
     return settings => coreFixture.policyMode === 'malformed' ? { default: 'bad' } : settings.chains
   },
+}))
+vi.mock('@oh-my-pi/pi-coding-agent/config/model-resolver', () => ({
+  resolveModelOverride: ([selector], registry) => ({ model: registry.getAvailable().find(m => `${m.provider}/${m.id}` === selector) }),
 }))
 vi.mock('@oh-my-pi/pi-coding-agent/session/settings', () => ({
   cfgRetryModelFallback: {get: settings => settings.modelFallback},
@@ -95,16 +110,19 @@ async function openChannel({ version = '19.8.14', coreMode = 'verified', policyM
   const sessionManager = {
     getSessionId: () => 'root', getSessionFile: () => undefined,
     getEntriesView: () => entries, getBranchView: () => entries,
+    getLastModelChangeRole: () => undefined,
   }
   const session = {
     sessionManager, agent: coreMode === 'wrong-agent-class' ? { isPaused: false } : new coreFixture.Agent(),
     model: a, level: 'high', isStreaming: true, isAborting: false, reloadWouldWait: false,
     isCompacting: false, isBackgroundCompacting: false, isRetrying: false, isSessionTransitioning: false,
     settings: new coreFixture.Settings(),
-    modelRegistry: { refreshSelectedModelMetadata: vi.fn(async model => model) },
+    modelRegistry: { getAvailable: () => catalog, refreshSelectedModelMetadata: vi.fn(async model => model) },
     queue: ['next user message'], approvals: [], review: undefined,
     retryFallbackPrimary: () => undefined,
     configuredThinkingLevel: () => session.level,
+    get thinkingLevel() { return this.level },
+    getAvailableEffortSelectors: () => session.model.reasoning ? ['off', 'auto', ...session.model.thinking.efforts] : [],
     subscribe(fn) { ++subscriptions; listener = fn; return () => { listener = undefined } },
     emit(event) { listener(event) },
     startSwap(model) { session.model = model; listener({ type: 'model_changed' }) },
@@ -153,6 +171,7 @@ async function openChannel({ version = '19.8.14', coreMode = 'verified', policyM
   await import('@oh-my-pi/pi-agent-core')
   await import('@oh-my-pi/pi-coding-agent/session/retry-fallback-chains')
   await import('@oh-my-pi/pi-coding-agent/session/settings')
+  await import('@oh-my-pi/pi-coding-agent/config/model-resolver')
   await Promise.resolve()
   await Promise.resolve()
   const connected = once(server, 'connection')
@@ -195,6 +214,231 @@ async function openChannel({ version = '19.8.14', coreMode = 'verified', policyM
   const closed = wait => wait && !peerClosed ? once(peer, 'close') : peerClosed
   return { send, context, hooks, pi, session, child, registry, pauseGate: coreFixture.gate,
     reload, closed, disconnect, replay, dispatch, connections: () => connectionCount, subscriptions: () => subscriptions }
+}
+
+test.each(['19.8.14', '19.8.15', '19.9.0'])('%s session ceiling excludes levels before SET can clamp them', async version => {
+  const { send, session, pi } = await openChannel({ version })
+  const full = (await send()).state
+  session.getAvailableEffortSelectors = () => ['off', 'auto', 'medium']
+  pi.setThinkingLevel.mockImplementation(() => { session.level = 'medium' })
+  expect((await send('set', { ...full, level: 'high' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  const restricted = (await send()).state
+  expect(restricted.supportedLevels).toEqual(['off', 'medium'])
+  expect((await send('set', { ...restricted, level: 'medium' })).ok).toBe(true)
+  expect(restricted.canSetModel).toBe(version !== '19.9.0')
+})
+
+test('no current model is unavailable, not a transient reload', async () => {
+  const { send, session, pi } = await openChannel()
+  session.model = undefined
+  expect(await send()).toMatchObject({ ok: false, state: null, busy: false })
+  expect((await send('set', { ...target, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+})
+
+test.each(['19.8.14', '19.8.15'])('%s vetoed resume without a model stops reporting busy when the transition drains', async version => {
+  const { send, session, hooks, context, pi } = await openChannel({ version })
+  session.model = undefined
+  session.waitForSessionTransition = vi.fn(async () => {})
+  session.isSessionTransitioning = true
+  await hooks.get('session_before_switch')({ reason: 'resume' }, context)
+  expect(await send()).toMatchObject({ ok: false, state: null, busy: true })
+  // Another extension vetoes the resume. No session_switch follows.
+  session.isSessionTransitioning = false
+  expect(await send()).toMatchObject({ ok: false, state: null, busy: false })
+  session.model = a
+  const blocked = (await send()).state
+  expect(blocked).toMatchObject({ effortBlock: 'transition', modelBlock: 'transition' })
+  expect((await send('set', { ...blocked, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+})
+
+test.each(['missing', 'throws', 'auto-only', 'malformed'])('unproven effort selectors (%s) do not disable model changes', async fault => {
+  const { send, pi, session } = await openChannel({ version: '19.8.15' })
+  session.getAvailableEffortSelectors = fault === 'missing' ? undefined : () => {
+    if (fault === 'throws') throw new Error('no sample')
+    return fault === 'auto-only' ? ['auto'] : ['medium', null]
+  }
+  expect((await send()).state).toMatchObject({ supportedLevels: [], effortBlock: 'unsupported', canSetModel: true })
+  expect((await send('set', { ...target, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+})
+
+test.each(['19.8.14', '19.8.15'])('%s confirms a completed effort even if its own fallback policy blocks the next SET', async version => {
+  const { send, session, pi } = await openChannel({ version })
+  session.settings.rebuild({ usageAware: true, chains: { 'local/alpha:medium': ['local/beta'] } })
+  const initial = (await send()).state
+  session.reloadWouldWait = true
+  const receipt = await send('set', { ...initial, level: 'medium' })
+  expect(receipt).toMatchObject({ ok: true, state: { configuredLevel: 'medium', canSet: false, effortBlock: 'policy' } })
+  expect((await send('set', { ...receipt.state, level: 'high' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
+})
+
+test.each(['19.8.14', '19.8.15'])('%s offline fallback requires a candidate from the active provider', async version => {
+  const { send, session } = await openChannel({ version })
+  session.offline = true
+  session.settings.rebuild({ usageAware: true, chains: { 'local/alpha': ['other/beta'] } })
+  await send()
+  session.reloadWouldWait = true
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+  session.reloadWouldWait = false
+  session.settings.rebuild({ chains: { 'local/alpha': ['other/beta', 'local/beta'] } })
+  await send()
+  session.reloadWouldWait = true
+  expect((await send()).state.effortBlock).toBe('policy')
+})
+
+test.each(['19.8.14', '19.8.15'])('%s off cannot revive the loop effort on a model that rejects it', async version => {
+  const { send, session, pi, context, hooks } = await openChannel({ version })
+  hooks.get('agent_start')({}, context)
+  const narrower = { ...b, thinking: { efforts: ['medium'] } }
+  session.startSwap(narrower)
+  session.commitSwap()
+  session.level = 'medium'
+  const during = (await send()).state
+  expect(during.supportedLevels).toEqual(['medium'])
+  expect((await send('set', { ...during, level: 'off' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  hooks.get('agent_end')({}, context)
+  const after = (await send()).state
+  expect((await send('set', { ...after, level: 'off' })).ok).toBe(true)
+})
+
+test.each(['19.8.14', '19.8.15'])('%s late pause of loop A cannot clear the inherited effort of loop B', async version => {
+  const { send, session, pi, context, hooks } = await openChannel({ version })
+  session.level = 'medium'
+  hooks.get('agent_start')({}, context)
+  session.level = 'high'
+  hooks.get('agent_start')({}, context)
+  hooks.get('agent_end')({ willContinue: true }, context)
+  session.startSwap({ ...b, thinking: { efforts: ['medium'] } })
+  session.commitSwap()
+  session.level = 'medium'
+  const during = (await send()).state
+  expect(during.supportedLevels).toEqual(['medium'])
+  expect((await send('set', { ...during, level: 'off' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  hooks.get('agent_end')({}, context)
+  const after = (await send()).state
+  expect(after.supportedLevels).toContain('off')
+  expect((await send('set', { ...after, level: 'off' })).ok).toBe(true)
+  expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
+})
+
+test.each(['19.8.14', '19.8.15'])('%s only a confirmed clear ends a paused loop without another agent_end', async version => {
+  const { send, session, context, hooks } = await openChannel({ version })
+  session.level = 'high'
+  hooks.get('agent_start')({}, context)
+  session.startSwap({ ...b, thinking: { efforts: ['medium'] } })
+  session.commitSwap()
+  session.level = 'medium'
+  hooks.get('agent_end')({ willContinue: true }, context)
+  await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)
+  expect((await send()).state.supportedLevels).not.toContain('off')
+  hooks.get('session_clear')({}, context)
+  const after = (await send()).state
+  expect(after.supportedLevels).toContain('off')
+  expect((await send('set', { ...after, level: 'off' })).ok).toBe(true)
+})
+
+test.each(['19.8.14', '19.8.15'])('%s changing to off first cannot break the next model request', async version => {
+  const { send, session, context, hooks } = await openChannel({ version })
+  hooks.get('agent_start')({}, context)
+  const off = (await send('set', { ...target, level: 'off' })).state
+  session.modelRegistry.refreshSelectedModelMetadata.mockResolvedValueOnce({ ...b, thinking: { efforts: ['medium'] } })
+  expect((await send('model', { ...change, selectionRevision: off.selectionRevision })).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect((await send('model', { ...change, selectionRevision: off.selectionRevision })).ok).toBe(true)
+})
+
+test.each(['19.8.14', '19.8.15'])('%s routed fallback only fences the active role, route and effort', async version => {
+  const { send, session, context } = await openChannel({ version })
+  const routed = { ...a, provider: 'openrouter', pin: '@north', compat: { openRouterRouting: { only: ['north'] } } }
+  session.startSwap(routed)
+  session.sessionManager.getEntriesView().push({ type: 'model_change', model: 'openrouter/alpha@north' })
+  session.settings.rebuild({ usageAware: true, chains: {
+    'openrouter/alpha@west:high': ['local/beta'], 'openrouter/alpha@north:medium': ['local/beta'], fast: ['local/beta'],
+  }, roles: { fast: 'local/beta' } })
+  const idle = (await send()).state
+  session.reloadWouldWait = true
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
+  session.effort('medium')
+  expect((await send()).state).toMatchObject({ effortBlock: 'policy', modelBlock: 'policy' })
+  session.effort('high')
+  expect((await send()).state.canSet).toBe(false)
+  session.reloadWouldWait = false
+  session.startSwap(a)
+  session.commitSwap()
+  session.settings.rebuild({ roles: { fast: 'local/alpha', default: 'local/alpha' }, chains: { default: ['local/beta'], fast: [] } })
+  context.sessionManager.getLastModelChangeRole = ({ skipEphemeral }) => skipEphemeral && 'fast'
+  await send()
+  session.reloadWouldWait = true
+  expect((await send()).state.canSet).toBe(true)
+  session.reloadWouldWait = false
+  session.settings.rebuild({ chains: { 'local/*': ['local/beta'], fast: [] } })
+  await send()
+  session.reloadWouldWait = true
+  expect((await send()).state.canSet).toBe(false)
+  expect((await send('set', { ...idle, level: 'off' })).ok).toBe(false)
+})
+
+test.each(['19.8.14', '19.8.15'])('%s stock fallback role marks both outbound and primary return, only the flag distinguishes them', async version => {
+  const { send, session, pi } = await openChannel({ version })
+  session.isRetrying = true
+  const deferred = (await send()).state
+  session.isRetrying = false
+  session.reloadWouldWait = true
+  session.startSwap(b)
+  session.commitSwap(true, 'fallback')
+  session.emit({ type: 'retry_fallback_applied' })
+  session.startSwap(a)
+  session.commitSwap(false, 'fallback')
+  expect((await send()).state.effortBlock).toBe('fallback')
+  session.reloadWouldWait = false
+  const restored = (await send()).state
+  expect(restored).toMatchObject({ modelId: 'alpha', canSet: true, canSetModel: true })
+  expect((await send('set', { ...deferred, level: 'medium' })).ok).toBe(false)
+  expect((await send('set', { ...restored, level: 'medium' })).ok).toBe(true)
+  expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
+})
+
+test.each(['19.8.14', '19.8.15'])('%s same-binding fallback and reset revoke a deferred SET without an intervening GET', async version => {
+  const { send, session, hooks, context, pi } = await openChannel({ version })
+  session.isRetrying = true
+  const deferred = (await send()).state
+  session.emit({ type: 'retry_fallback_applied' })
+  session.isRetrying = false
+  expect((await send('set', { ...deferred, level: 'medium' })).ok).toBe(false)
+  session.commitSwap(false, 'fallback')
+  const restored = (await send()).state
+  expect(restored.canSet).toBe(true)
+  hooks.get('session_clear')({}, context)
+  expect((await send('set', { ...restored, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+})
+
+for (const version of ['19.8.14', '19.8.15']) {
+  test.each(['pending-tail', 'journal-tail', 'replace-array', 'truncate'])('%s rewrite during publication cannot acknowledge the old setter on ' + version, async kind => {
+    const { send, session } = await openChannel({ version })
+    const manager = session.sessionManager
+    const entries = manager.getEntriesView()
+    session.setModelTemporary.mockImplementationOnce(async model => {
+      entries.push({ type: 'message' }) // pendingModel and journal do not share a cursor
+      session.startSwap(model)
+      if (kind === 'pending-tail') entries[1] = { type: 'message' }
+      if (kind === 'journal-tail') entries[0] = { ...entries[0] }
+      const rewritten = kind === 'replace-array' ? [...entries] : entries
+      if (kind === 'truncate') rewritten.length = 0
+      rewritten.push({ type: 'model_change', role: 'temporary', model: 'local/beta', resolvedModelIsFallback: false })
+      manager.getEntriesView = manager.getBranchView = () => rewritten
+    })
+    expect(await send('model', change)).toMatchObject({ ok: false, state: null })
+    const readback = (await send()).state
+    expect(readback).toMatchObject({ modelId: 'beta', canSet: true, canSetModel: true })
+    expect(session.setModelTemporary).toHaveBeenCalledOnce()
+  })
 }
 
 test('switches the main session despite stale history, subagent focus and queued input', async () => {
@@ -267,7 +511,7 @@ test('models with no fixed depths can switch; unknown targets and replaced owner
 })
 
 test('a delayed pick cannot mutate /new even before the runtime generation changes', async () => {
-  const { send, session } = await openChannel()
+  const { send, session, hooks, context } = await openChannel()
   const started = Promise.withResolvers()
   const metadata = Promise.withResolvers()
   session.modelRegistry.refreshSelectedModelMetadata.mockImplementationOnce(() => {
@@ -281,7 +525,9 @@ test('a delayed pick cannot mutate /new even before the runtime generation chang
   expect((await response).ok).toBe(false)
   expect(session.setModelTemporary).not.toHaveBeenCalled()
   expect(session.model).toBe(a)
-  expect((await send()).state).toMatchObject({ sessionId: 'new', runtimeGeneration: 1, canSetModel: true })
+  expect((await send()).state).toMatchObject({ sessionId: 'new', runtimeGeneration: 1, canSetModel: false })
+  hooks.get('session_switch')({ reason: 'new' }, context)
+  expect((await send()).state).toMatchObject({ sessionId: 'new', runtimeGeneration: 2, canSetModel: true })
 })
 
 test.each(['session_before_switch', 'session_before_branch', 'session_before_tree'])(
@@ -334,7 +580,7 @@ async function pendingSelection(channel) {
     session.startSwap(model)
     published.resolve()
     await reconcile.promise
-    session.commitSwap()
+    session.commitSwap(false, 'temporary')
     session.sessionManager.getEntriesView().push({ type: 'thinking_level_change', level: 'medium' })
   })
   const response = send('model', change)
@@ -360,7 +606,7 @@ test.each(['/clear', '/clear:'])('%s keeps delayed writes before the in-place re
   expect(await reset).toBe(true)
   expect((await response).ok).toBe(false)
   expect(entries.slice(-3)).toEqual([
-    { type: 'model_change', model: 'local/beta', resolvedModelIsFallback: false },
+    { type: 'model_change', model: 'local/beta', role: 'temporary', resolvedModelIsFallback: false },
     { type: 'thinking_level_change', level: 'medium' },
     { type: 'reset_boundary' },
   ])
@@ -596,6 +842,10 @@ test.each(['timeout', 'different session'])('/clear is not dispatched after %s',
     reconcile.resolve()
   }
   expect((await response).ok).toBe(false)
+  if (reason === 'different session') {
+    expect((await send()).state.canSetModel).toBe(false)
+    channel.hooks.get('session_switch')({ reason: 'new' }, context)
+  }
   expect((await send()).state.canSetModel).toBe(true)
 })
 
@@ -624,7 +874,7 @@ test.each(['north', 'west'])('B@north receipt requires the actual final route, n
   const entries = session.sessionManager.getEntriesView()
   session.setModelTemporary.mockImplementationOnce(async model => {
     session.startSwap(model)
-    entries.push({ type: 'model_change', model: 'openrouter/beta@north' })
+    entries.push({ type: 'model_change', model: 'openrouter/beta@north', role: 'temporary', resolvedModelIsFallback: false })
     if (finalRoute !== 'north') {
       session.startSwap(routed(finalRoute))
       entries.push({ type: 'model_change', model: 'openrouter/beta@west' })
@@ -774,7 +1024,7 @@ test('compaction after publication does not turn a confirmed model change into a
   const { send, session } = await openChannel()
   session.setModelTemporary.mockImplementationOnce(async model => {
     session.startSwap(model)
-    session.commitSwap()
+    session.commitSwap(false, 'temporary')
     session.isCompacting = true
   })
   expect(await send('model', change)).toMatchObject({ ok: true, state: { modelId: 'beta', canSet: false, canSetModel: false } })
@@ -1191,7 +1441,7 @@ test('19.8.15 reload and reload keep retain one socket, a fresh epoch and sticky
   for (const [i, reason] of [[0, '/reload'], [1, '/reload keep']]) {
     expect(await outgoing.get('input')({ source: 'interactive', text: reason }, context)).toBeUndefined()
     outgoing.get('session_shutdown')({ reason: 'reload' }, context)
-    expect(await send()).toMatchObject({ ok: false, state: null })
+    expect(await send()).toMatchObject({ ok: false, state: null, busy: true })
     expect(await send('set', { ...previous, level: 'high' })).toMatchObject({ ok: false, state: null })
     expect(connections()).toBe(1)
     expect(subscriptions()).toBe(1)
@@ -1200,7 +1450,7 @@ test('19.8.15 reload and reload keep retain one socket, a fresh epoch and sticky
     session.reloadWouldWait = true
     const next = await reload(i)
     next.get('session_start')({}, context)
-    expect(await send()).toMatchObject({ ok: false, state: null })
+    expect(await send()).toMatchObject({ ok: false, state: null, busy: true })
     expect(process.env.OMP_DESKTOP_EFFORT_ENDPOINT).toBeUndefined()
     expect(process.env.OMP_DESKTOP_EFFORT_TOKEN).toBeUndefined()
     // Detached observers cannot clear the pending gate, start a new binding,
@@ -1405,7 +1655,7 @@ test('19.8.15 no intermediate poll: fallback-tagged same-route return stays fenc
   const start=(await send()).state
   const rows=session.sessionManager.getEntriesView()
   // The host applied alpha:medium fallback without a model_changed callback.
-  rows.push({type:'model_change',model:'local/alpha',role:'ephemeral',resolvedModelIsFallback:true})
+  rows.push({type:'model_change',model:'local/alpha',role:'fallback',resolvedModelIsFallback:true})
   session.level='medium'
   // Before the first poll, the host began primary return and cleared active chain.
   session.reloadWouldWait=true
@@ -1415,7 +1665,7 @@ test('19.8.15 no intermediate poll: fallback-tagged same-route return stays fenc
   expect((await send('model',{...during,nextProvider:'local',nextModelId:'beta'})).ok).toBe(false)
   rows.push({type:'model_change',model:'local/alpha',role:'temporary',resolvedModelIsFallback:false})
   expect((await send()).state).toMatchObject({canSet:false,canSetModel:false})
-  rows.push({type:'model_change',model:'local/alpha',role:'ephemeral',resolvedModelIsFallback:false})
+  rows.push({type:'model_change',model:'local/alpha',role:'fallback',resolvedModelIsFallback:false})
   session.level='high'
   expect((await send()).state).toMatchObject({canSet:false,canSetModel:false})
   session.reloadWouldWait=false
@@ -1639,6 +1889,23 @@ test.each(['isRetrying', 'isCompacting', 'isBackgroundCompacting'])('%s does not
   expect((await send()).state).toMatchObject({ effortBlock: 'clear', modelBlock: 'clear' })
   session.retryFallbackPrimary = () => a
   expect((await send()).state).toMatchObject({ effortBlock: 'fallback', modelBlock: 'fallback' })
+})
+
+test.each(['19.8.14', '19.8.15'])('%s deleting the active chain before first busy GET cannot erase an outstanding preflight', async version => {
+  const { send, session } = await openChannel({ version })
+  if (version === '19.8.14') {
+    delete session.reloadWouldWait
+    Object.assign(session, { isStreaming: false, hasAdmittedSubmission: false, hasPostPromptWork: false })
+  }
+  session.settings.rebuild({ usageAware: true, chains: { 'local/alpha:high': ['local/beta'] } })
+  expect((await send()).state.canSet).toBe(true)
+  if (version === '19.8.14') session.hasAdmittedSubmission = true
+  else session.reloadWouldWait = true
+  session.settings.rebuild({ chains: {} })
+  expect((await send()).state).toMatchObject({ effortBlock: 'policy', modelBlock: 'policy' })
+  if (version === '19.8.14') session.hasAdmittedSubmission = false
+  else session.reloadWouldWait = false
+  expect((await send()).state.canSet).toBe(true)
 })
 
 test('19.8.15 observed active preflight policy ABA before first poll is sticky until idle', async () => {

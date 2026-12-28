@@ -1301,7 +1301,8 @@ export const UI_TEXT = {
     liveBlockJournal: "Ждём подтверждения модели в истории сессии.",
     liveBlockUnsupported: "Эта версия OMP не поддерживает выбор в панели.",
     liveBlockBusy: "OMP занят. Проверим доступность ещё раз.",
-    liveQueued: "Ожидает применения: {value}. При смене вкладки выбор отменится.",
+    liveQueuedModel: "В очереди только модель: {value}. При смене вкладки выбор отменится.",
+    liveQueuedEffort: "В очереди только уровень: {value}. При смене вкладки выбор отменится.",
     liveCancelChoice: "Отменить выбор",
     liveEffortBusy: "Дождитесь готовности сессии.",
     liveEffortStillUnavailable:
@@ -3008,7 +3009,8 @@ export const UI_TEXT = {
     liveBlockJournal: "Waiting for the session history to confirm the model.",
     liveBlockUnsupported: "This version of OMP does not support this control.",
     liveBlockBusy: "OMP is busy. Checking again shortly.",
-    liveQueued: "Pending: {value}. Switching tabs cancels this choice.",
+    liveQueuedModel: "Only the model is queued: {value}. Switching tabs cancels this choice.",
+    liveQueuedEffort: "Only the level is queued: {value}. Switching tabs cancels this choice.",
     liveCancelChoice: "Cancel selection",
     liveEffortBusy: "Wait until the session is ready.",
     liveEffortStillUnavailable:
@@ -4648,7 +4650,8 @@ export const UI_TEXT = {
     liveBlockJournal: "正在等待会话历史确认模型。",
     liveBlockUnsupported: "此版本的 OMP 不支持该控件。",
     liveBlockBusy: "OMP 正忙，稍后将再次检查。",
-    liveQueued: "等待应用：{value}。切换标签页将取消选择。",
+    liveQueuedModel: "仅模型待应用：{value}。切换标签页将取消选择。",
+    liveQueuedEffort: "仅推理级别待应用：{value}。切换标签页将取消选择。",
     liveCancelChoice: "取消选择",
     liveEffortBusy: "请等待会话就绪。",
     liveEffortStillUnavailable:

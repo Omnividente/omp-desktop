@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 import * as api from "./api"
 import {
+  choiceAvailability,
   effortIdentity,
   useSessionEffort,
   nativeEffortKey,
@@ -95,7 +96,7 @@ describe("native effort popup focus revalidation", () => {
           key={live ? effortIdentity(live) : "unbound"}
           aria-label="native"
           value={live?.configuredLevel ?? ""}
-          disabled={!live?.canSet || !live.supportedLevels.length}
+          disabled={!live || choiceAvailability(live, "effort").mode === "blocked"}
           onChange={() => {}}
         >
           {!live?.configuredLevel && <option value="">Choose</option>}
@@ -105,7 +106,10 @@ describe("native effort popup focus revalidation", () => {
             </option>
           ))}
         </select>
-        <select aria-label="model" disabled={!live?.canSetModel}>
+        <select
+          aria-label="model"
+          disabled={!live || choiceAvailability(live, "model").mode === "blocked"}
+        >
           <option value="other">Other</option>
         </select>
         <textarea aria-label="unrelated focus" />
@@ -160,6 +164,301 @@ describe("native effort popup focus revalidation", () => {
       view.set(snap, { kind: "effort", level }, { element, trusted, canSet: () => canSet }),
     )
   }
+  const compacting: api.SessionEffortState = {
+    ...snap,
+    canSetModel: false,
+    canSet: false,
+    modelBlock: "compaction",
+    effortBlock: "compaction",
+  }
+  const queueLow = async (target = tab, state = compacting) => {
+    read.mockResolvedValue(state)
+    await render(target)
+    const element = control()
+    expect(element.disabled).toBe(false)
+    await choose(element, "low")
+    expect(view.view?.queued).toEqual({ kind: "effort", level: "low" })
+    return element
+  }
+
+  it.each(["compaction", "retry"] as const)(
+    "replaces low with the native off choice across popup blur during %s",
+    async (reason) => {
+      const element = await queueLow(tab, {
+        ...compacting,
+        modelBlock: reason,
+        effortBlock: reason,
+      })
+      await arm(element)
+      await windowBlur()
+      await choose(element)
+      await windowFocus()
+      expect(write).not.toHaveBeenCalled()
+      read.mockResolvedValue(snap)
+      await tick(2600)
+      expect(write).toHaveBeenCalledExactlyOnceWith(snap, "off")
+    },
+  )
+
+  it("replaces a queued level with a model popup selection without sending a pair", async () => {
+    const target = { provider: "other", modelId: "beta" }
+    const setModel = vi.spyOn(api, "setSessionModel").mockResolvedValue({ ...snap, ...target })
+    await queueLow()
+    const element = host.querySelector<HTMLSelectElement>('[aria-label="model"]')!
+    await act(async () => {
+      view.beginNative(compacting, element, true, "model")
+      element.focus()
+    })
+    await windowBlur()
+    const change = { kind: "model", ...target } as const
+    await act(async () =>
+      view.set(compacting, change, { element, trusted: true, canSet: () => canSet }),
+    )
+    await windowFocus()
+    expect(view.view?.queued).toEqual(change)
+    read.mockResolvedValue(snap)
+    await tick(3000)
+    expect(setModel).toHaveBeenCalledExactlyOnceWith(snap, target.provider, target.modelId)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each(["cancel", "ambiguous", "empty", "another action", "open"] as const)(
+    "never releases low under a newer native interaction (%s)",
+    async (mode) => {
+      const element = await queueLow()
+      await arm(element)
+      if (mode !== "open") {
+        await windowBlur()
+        if (mode !== "empty") await choose(element)
+        if (mode === "cancel") await act(async () => view.cancelNative(element))
+        if (mode === "ambiguous") await choose(element, "xhigh")
+        if (mode === "another action")
+          await act(async () =>
+            element.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })),
+          )
+        await windowFocus()
+      }
+      read.mockResolvedValue(snap)
+      await tick(5000)
+      expect(write).not.toHaveBeenCalled()
+      expect(view.view?.queued).toBeNull()
+    },
+  )
+
+  it("refreshes on first matching journal evidence without losing a queued choice", async () => {
+    await queueLow({ ...tab, selection: { ...tab.selection!, modelEvidence: undefined } })
+    await render()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(view.view?.queued).toEqual({ kind: "effort", level: "low" })
+    read.mockResolvedValue(snap)
+    await tick(500)
+    expect(write).toHaveBeenCalledExactlyOnceWith(snap, "low")
+  })
+
+  it("serializes focus refresh behind a pending GET instead of colliding with it", async () => {
+    await queueLow()
+    const first = deferred<api.SessionEffortState>()
+    let reading = false
+    let collisions = 0
+    read.mockImplementation(async () => {
+      if (reading) {
+        collisions++
+        return null
+      }
+      reading = true
+      const result = await first.promise
+      reading = false
+      return result
+    })
+    await tick(500)
+    expect(reading).toBe(true)
+    await windowBlur()
+    await windowFocus()
+    await act(async () => first.resolve(compacting))
+    expect(collisions).toBe(0)
+    expect(view.view?.queued).toEqual({ kind: "effort", level: "low" })
+    read.mockResolvedValue(snap)
+    await tick(500)
+    expect(write).toHaveBeenCalledExactlyOnceWith(snap, "low")
+  })
+
+  it.each(["previous", "foreign", "lost", "fresh mismatch"] as const)(
+    "revalidates a new popup after a GET overtaken by a confirmed SET (%s)",
+    async (result) => {
+      await render()
+      const prior = deferred<api.SessionEffortState | null>()
+      const fresh = deferred<api.SessionEffortState>()
+      read.mockReturnValueOnce(prior.promise).mockReturnValueOnce(fresh.promise)
+      await tick(2500)
+      await choose(control(), "low")
+      const confirmed = { ...snap, configuredLevel: "low" }
+      expect(view.view?.state).toEqual(confirmed)
+      const element = control()
+      await arm(element)
+      await windowBlur()
+      await act(async () =>
+        view.set(
+          confirmed,
+          { kind: "effort", level: "off" },
+          { element, trusted: true, canSet: () => canSet },
+        ),
+      )
+      await windowFocus()
+      await act(async () =>
+        prior.resolve(
+          result === "lost" ? null : result === "foreign" ? { ...snap, modelId: "other" } : snap,
+        ),
+      )
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(write).toHaveBeenCalledTimes(1)
+      await act(async () => fresh.resolve(result === "fresh mismatch" ? snap : confirmed))
+      expect(write).toHaveBeenCalledTimes(result === "previous" ? 2 : 1)
+      if (result === "previous") expect(write).toHaveBeenLastCalledWith(confirmed, "off")
+    },
+  )
+
+  it("does not veto a new model's effort with the previous model's empty levels", async () => {
+    const from = { ...snap, modelId: "previous", supportedLevels: [], canSet: false }
+    const prior = deferred<api.SessionEffortState>()
+    const fresh = deferred<api.SessionEffortState>()
+    read
+      .mockResolvedValueOnce(from)
+      .mockReturnValueOnce(prior.promise)
+      .mockReturnValueOnce(fresh.promise)
+    vi.spyOn(api, "setSessionModel").mockResolvedValue(snap)
+    await render()
+    await tick(2500)
+    const element = host.querySelector<HTMLSelectElement>('[aria-label="model"]')!
+    await act(async () =>
+      view.set(
+        from,
+        { kind: "model", provider: snap.provider, modelId: snap.modelId },
+        { element, trusted: true, canSet: () => canSet },
+      ),
+    )
+    expect(view.view?.state).toEqual(snap)
+    await arm(control())
+    await windowBlur()
+    await choose(control())
+    await windowFocus()
+    await act(async () => prior.resolve(from))
+    expect(write).not.toHaveBeenCalled()
+    await act(async () => fresh.resolve(snap))
+    expect(write).toHaveBeenCalledExactlyOnceWith(snap, "off")
+  })
+
+  it("never releases a replacement from the GET started before it", async () => {
+    const element = await queueLow()
+    const prior = deferred<api.SessionEffortState>()
+    const fresh = deferred<api.SessionEffortState>()
+    read.mockReturnValueOnce(prior.promise).mockReturnValueOnce(fresh.promise)
+    await tick(500)
+    expect(read).toHaveBeenCalledTimes(2)
+    await choose(element)
+    await act(async () => prior.resolve(snap))
+    await tick(500)
+    expect(write).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(3)
+    await act(async () => fresh.resolve(snap))
+    expect(write).toHaveBeenCalledExactlyOnceWith(snap, "off")
+  })
+
+  it.each(["busy", null] as const)(
+    "distinguishes no sample from lost ownership (%s)",
+    async (result) => {
+      await queueLow()
+      read.mockResolvedValueOnce(result).mockResolvedValue(snap)
+      await tick(500)
+      expect(write).not.toHaveBeenCalled()
+      await tick(5500)
+      if (result === "busy") expect(write).toHaveBeenCalledExactlyOnceWith(snap, "low")
+      else expect(write).not.toHaveBeenCalled()
+    },
+  )
+
+  it("rejects an ambiguous popup even if the second native value is no longer available", async () => {
+    const element = await queueLow()
+    await arm(element)
+    await windowBlur()
+    await choose(element)
+    await choose(element, "max")
+    read.mockResolvedValue(snap)
+    await windowFocus()
+    await tick(5000)
+    expect(write).not.toHaveBeenCalled()
+    expect(view.view?.rejected).toBe("effort")
+  })
+
+  it("preserves the pending observed choice during a short no-sample interval", async () => {
+    const element = await queueLow()
+    await arm(element)
+    await windowBlur()
+    await choose(element)
+    read.mockResolvedValueOnce("busy").mockResolvedValue(snap)
+    await windowFocus()
+    expect(write).not.toHaveBeenCalled()
+    await tick(500)
+    expect(write).toHaveBeenCalledExactlyOnceWith(snap, "off")
+  })
+
+  it("revalidates off with a post-choice GET even when focus returned first", async () => {
+    const element = await queueLow()
+    await arm(element)
+    await windowBlur()
+    const prior = deferred<api.SessionEffortState>()
+    const fresh = deferred<api.SessionEffortState>()
+    read.mockReturnValueOnce(prior.promise).mockReturnValueOnce(fresh.promise)
+    await windowFocus()
+    await choose(element)
+    await act(async () => prior.resolve(snap))
+    expect(write).not.toHaveBeenCalled()
+    await act(async () => fresh.resolve(snap))
+    expect(write).toHaveBeenCalledExactlyOnceWith(snap, "off")
+  })
+
+  it("ignores a stale handler after process replacement with identical selector fields", async () => {
+    await render()
+    const stale = view
+    await render({ ...tab, processId: 99 })
+    await act(async () =>
+      stale.set(
+        snap,
+        { kind: "effort", level: "low" },
+        {
+          element: control(),
+          trusted: true,
+          canSet: () => canSet,
+        },
+      ),
+    )
+    expect(write).not.toHaveBeenCalled()
+    await choose(control())
+    expect(write).toHaveBeenCalledExactlyOnceWith(snap, "off")
+  })
+
+  it("keeps a busy focus read pending but drops it on hard loss", async () => {
+    const element = await queueLow()
+    await arm(element)
+    await windowBlur()
+    await choose(element)
+    read.mockResolvedValueOnce("busy").mockResolvedValueOnce(null).mockResolvedValue(snap)
+    await windowFocus()
+    await tick(7000)
+    expect(view.view?.state).toEqual(snap)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it("reconciles an unconfirmed effort write with reads and never sends it again", async () => {
+    await queueLow()
+    write.mockRejectedValueOnce(new Error("timeout"))
+    const actual = { ...snap, configuredLevel: "low", selectionRevision: 1 }
+    read.mockResolvedValueOnce(snap).mockResolvedValueOnce("busy").mockResolvedValue(actual)
+    await tick(10000)
+    expect(write).toHaveBeenCalledExactlyOnceWith(snap, "low")
+    expect(view.view?.state).toEqual(actual)
+    expect(view.view?.queued).toBeNull()
+  })
+
   const begin = async () => {
     await render()
     const element = control()
@@ -496,13 +795,33 @@ describe("native effort popup focus revalidation", () => {
     expect(view.view?.state?.terminalId).toBe(replacement.id)
   })
 
+  it.each(["quick", "cancel", "late"] as const)(
+    "handles pointer release just before GTK popup blur (%s)",
+    async (mode) => {
+      await render()
+      const element = control()
+      await arm(element)
+      await act(async () => view.endNative(element, "pointerup"))
+      await act(async () => view.endNative(element, "mouseup"))
+      if (mode === "cancel") await act(async () => view.cancelNative(element))
+      await tick(mode === "late" ? 1000 : 10)
+      await windowBlur()
+      expect(control() === element).toBe(mode === "quick")
+      await choose(element)
+      expect(write).not.toHaveBeenCalled()
+      await windowFocus()
+      if (mode === "quick") expect(write).toHaveBeenCalledExactlyOnceWith(snap, "off")
+      else expect(write).not.toHaveBeenCalled()
+    },
+  )
+
   it.each(["unarmed", "released", "focus-elsewhere"] as const)(
     "ordinary window deactivation still clears stale state and stops polling (%s)",
     async (mode) => {
       await render()
       const element = control()
       if (mode !== "unarmed") await arm(element)
-      if (mode === "released") await act(async () => view.endNative(element))
+      if (mode === "released") await act(async () => view.endNative(element, "keyup"))
       if (mode === "focus-elsewhere") await act(async () => other().focus())
       await windowBlur()
       expect(control()).not.toBe(element)

@@ -25,8 +25,10 @@ function createController(endpoint, token) {
   let selectedEffort
   let journal = null
   let journalRevision = 0
-  const modern = () => pi?.pi.VERSION === "19.8.15"
-  const audited = () => pi?.pi.VERSION === "19.8.14" || pi?.pi.VERSION === "19.8.15"
+  // Model publication and native handoff depend on ordering not expressed by
+  // the public API. A synchronous fixed effort instead uses live capabilities.
+  const legacy = () => pi?.pi.VERSION === "19.8.14"
+  const audited = () => legacy() || pi?.pi.VERSION === "19.8.15"
   let registration = null
   let suspended = null
   let rebindPending = null
@@ -44,6 +46,7 @@ function createController(endpoint, token) {
   let settledModel = null
   let pendingModel = null
   let modelRevision = 0
+  let loopEffort = null
   let writing = null
   let committing = null
   let pendingClear = null
@@ -71,14 +74,23 @@ function createController(endpoint, token) {
     ctx = c
     if (!inTransition) bindOwner()
   }
-  function supported(m) {
-    if (!m?.reasoning) return []
-    const declared = Array.isArray(m.thinking?.efforts) ? m.thinking.efforts : []
-    const result = LEVELS.filter((v) => v !== "off" && declared.includes(v))
-    // The upstream picker exposes off even for a reasoning model with no
-    // positive fixed depths, provided the model can turn thinking off.
-    if (!m.thinking?.requiresEffort || m.thinking?.suppressWhenOff === true) result.unshift("off")
-    return result
+  // In 19.8.14/15 the loop uses getReasoning() ?? initialReasoning.
+  // Off clears the dynamic effort, so the provider can still validate the
+  // original value before applying disableReasoning. Never let a narrower
+  // target reject the next tool continuation for that inherited value.
+  function offConflicts(session, model) {
+    return loopEffort?.session === session && model?.reasoning &&
+      Array.isArray(model.thinking?.efforts) && !model.thinking.efforts.includes(loopEffort.level)
+  }
+  function supported(session) {
+    try {
+      if (!session?.model?.reasoning || typeof pi.setThinkingLevel !== "function") return []
+      // OMP applies the session ceiling and model-specific off rules here.
+      // Its setter otherwise silently clamps and persists a different level.
+      const selectors = session.getAvailableEffortSelectors()
+      if (!Array.isArray(selectors) || !selectors.every(v => typeof v === "string")) return []
+      return LEVELS.filter(v => selectors.includes(v) && !(v === "off" && offConflicts(session, session.model)))
+    } catch { return [] }
   }
   // Never follow the terminal's focused agent. Only the local session that
   // owns this extension's manager may supply runtime guards or accept writes.
@@ -93,7 +105,7 @@ function createController(endpoint, token) {
   // agent-core package or an unavailable/malformed singleton.
   function hostPauseState(session) {
     try {
-      if (!audited() || !agentCore || !session?.agent ||
+      if (!agentCore || !session?.agent ||
           typeof agentCore.Agent !== "function" || session.agent.constructor !== agentCore.Agent ||
           !(session.agent instanceof agentCore.Agent) || typeof agentCore.AgentPauseGate !== "function") return null
       const gate = agentCore.agentPauseGate
@@ -118,9 +130,14 @@ function createController(endpoint, token) {
     return Array.isArray(only) && only.length === 1 && typeof only[0] === "string" && only[0]
       ? base + "@" + only[0] : base
   }
-  // Only .15 admits the new policy proof. Read actual layered OMP settings
-  // through the canonical host's resolver, not a reconstruction of user config.
-  // .15 starts usage preflight BEFORE before_agent_start, and repeats it in
+  function quiescent(session) {
+    if (!session || session.isSessionTransitioning !== false) return false
+    if (typeof session.reloadWouldWait === "boolean") return !session.reloadWouldWait
+    // .14 predates the reload gate but exposes the same prompt work counters.
+    return legacy() && session.isStreaming === false && session.hasAdmittedSubmission === false &&
+      session.hasPostPromptWork === false
+  }
+  // Both audited hosts start usage preflight BEFORE before_agent_start, and repeat it in
   // queued-dequeue and before-model-call hooks. An agent_start or GET sample
   // alone cannot rule out a same-route swap still awaiting reconciliation.
   // Observe the actual merged settings from session_start. onLayersChange is
@@ -143,33 +160,62 @@ function createController(endpoint, token) {
           !Reflect.ownKeys(chains).every(key => typeof key === "string" && Array.isArray(chains[key]) &&
             chains[key].every(x => typeof x === "string")) ||
           typeof enabled !== "boolean" || typeof usageAware !== "boolean" || settings.revision !== revision) return null
-      return { session, settings, revision, usageAware, disabled: !enabled ||
+      return { session, settings, revision, usageAware, chains, disabled: !enabled ||
         Object.values(chains).every(chain => chain.length === 0) }
     } catch { return null }
   }
+  function applicable(proof) {
+    if (proof.disabled) return false
+    const { session, settings, chains } = proof
+    const [policy, , resolver] = fallbackPolicy
+    const model = session.model, modelLookup = session.modelRegistry
+    // TurnRecovery uses effective (not configured/auto) effort and only takes
+    // the last non-ephemeral role as a hint if its routed assignment still fits.
+    const selector = policy.formatRetryFallbackSelector(model, session.thinkingLevel)
+    const role = session.sessionManager.getLastModelChangeRole({ skipEphemeral: true })
+    const assigned = role && settings.getModelRole(role)
+    const resolved = assigned && resolver.resolveModelOverride([assigned], modelLookup, settings).model
+    const hint = resolved && modelSelector(resolved) === modelSelector(model) ? role : undefined
+    const context = { chains, modelLookup, getModelRole: name => settings.getModelRole(name) }
+    const key = policy.resolveRetryFallbackChainKey(context, selector, model, hint)
+    if (key === undefined) return false
+    const candidates = policy.findRetryFallbackCandidates(context, key, selector, model)
+    if (!Array.isArray(candidates)) return true
+    // TurnRecovery additionally filters the resolved selectors in offline mode.
+    if (settings.rawValue(offline) === true) {
+      return candidates.some(candidate => !candidate?.provider || candidate.provider === model.provider)
+    }
+    return candidates.length > 0
+  }
   function policySafe(session) {
-    if (!modern()) return true
     const previous = policyBaseline
     const settings = session?.settings
-    const idle = session?.reloadWouldWait === false && session.isSessionTransitioning === false
+    const idle = quiescent(session)
     const same = previous && previous.session === session && previous.settings === settings
     if (!same && !idle) return false
     if (!same || previous.revision !== settings.revision) {
       const next = readPolicy(session)
-      // A fallback-enabled interval can outlive the setting which allowed
-      // it. Only a continuous, provably inert chain of layer edits is safe.
-      policyBaseline = idle || (same && previous.disabled && next?.disabled &&
-        next.revision === previous.revision + 1) ? next : null
+      policyBaseline = idle || (same && (previous.disabled || previous.inert === true) &&
+        next?.revision === previous.revision + 1) ? next : null
     }
     const proof = policyBaseline
-    return !!proof && !proof.loading && typeof session.reloadWouldWait === "boolean" && proof.revision === settings.revision &&
-      (idle || proof.disabled || (!proof.usageAware && session.agent?.state?.isStreaming === true))
+    if (!proof || proof.loading || (!legacy() && typeof session.reloadWouldWait !== "boolean")) return false
+    // A preflight for an earlier selector can finish after a native effort or
+    // settings change. Do not forgive that interval on an apparent ABA.
+    // Remember applicability even while idle: a layer rebuild during dispatch
+    // can remove a chain before Desktop has sampled the start of that turn.
+    if (idle || proof.inert !== false) {
+      try { proof.inert = !applicable(proof) }
+      catch { proof.inert = false }
+    }
+    return proof.revision === settings.revision && (idle || proof.inert ||
+      (!proof.usageAware && session.agent?.state?.isStreaming === true))
   }
   function bindPolicy(session) {
     unsubscribePolicy?.()
     unsubscribePolicy = null
     policyBaseline = null
-    if (!modern() || !session) return
+    if (!session) return
     const settings = session.settings
     const revision = settings?.revision
     const observe = () => {
@@ -182,13 +228,11 @@ function createController(endpoint, token) {
     unsubscribePolicy = () => { offLayers?.(); offEffective?.() }
     // The host imports can resolve after dispatch. Only attribute their
     // values to session_start when no layer revision was missed meanwhile.
-    if (settings && generation === 1 && !fallbackPolicy && session.reloadWouldWait === false &&
-        session.isSessionTransitioning === false) {
+    if (settings && generation === 1 && !fallbackPolicy && quiescent(session)) {
       policyBaseline = { session, settings, revision, loading: true }
     } else policySafe(session)
   }
   function bindJournal(session) {
-    if (!audited()) return
     try {
       const manager = session.sessionManager
       const id = manager.getSessionId()
@@ -203,31 +247,43 @@ function createController(endpoint, token) {
     } catch { journal = null; ++journalRevision }
   }
   function fallbackEntry(entry) {
-    return entry?.resolvedModelIsFallback === true || entry?.role === "fallback"
+    // Both hops use EPHEMERAL_MODEL_CHANGE_ROLE ("fallback"). Only the return
+    // carries an explicit false flag. An untagged legacy hop remains unsafe.
+    return entry.resolvedModelIsFallback === true || entry.fallback != null ||
+      (entry.role === "fallback" && entry.resolvedModelIsFallback !== false)
+  }
+  function intact(mark, entries) {
+    return mark.entries === entries && mark.cursor <= entries.length &&
+      (!mark.cursor || mark.tail === entries[mark.cursor - 1])
+  }
+  // The model publication can sit ahead of the last GET. Validate BOTH
+  // boundaries before either consumer advances (including in model_changed).
+  function checkCursors(entries) {
+    if (!journal || journal.damaged || !intact(journal, entries) ||
+        (pendingModel && !intact(pendingModel, entries))) {
+      if (journal && !journal.damaged) {
+        ++journalRevision
+        ++selectionRevision
+        journal.damaged = true
+        journal.lastWriteRevision = null
+      }
+      settledModel = pendingModel = null
+      return false
+    }
+    return true
   }
   function journalSafe(session, model) {
-    if (!audited()) return true
     try {
       const j = journal
       if (!j || j.session !== session || j.manager !== session.sessionManager ||
-          j.id !== j.manager.getSessionId()) return !modern()
+          j.id !== j.manager.getSessionId()) return false
       const entries = j.manager.getEntriesView()
-      // Stock returns the live array; native rewrites can retain the old tail
-      // while replacing the array. Invalidate any outstanding selection even
-      // when a subsequent quiescent branch readback recovers the ledger.
-      if (!j.damaged && (j.entries !== entries || j.cursor > entries.length ||
-          (j.cursor && entries[j.cursor - 1] !== j.tail))) {
-        ++journalRevision
-        ++selectionRevision
-        j.damaged = true
-      }
-      if (j.damaged) {
-        // Compaction can replace entry objects. Recover only from the actual
-        // active branch at a quiescent, exact non-fallback receipt.
-        if (modern() && (session.reloadWouldWait !== false || session.isSessionTransitioning !== false || pendingModel ||
-            session.retryFallbackPrimary())) return false
-        const current = modern() && j.manager.getBranchView?.()?.findLast(e => e.type === "model_change")
-        if (modern() && (!current || fallbackEntry(current) || current.model !== modelSelector(model))) return false
+      if (!checkCursors(entries)) {
+        // Branch recovery establishes a new baseline, never a receipt for the
+        // previous publication. A rewritten ledger revokes metadata probes too.
+        if (!quiescent(session) || session.retryFallbackPrimary() || committing) return false
+        const current = j.manager.getBranchView?.()?.findLast(e => e.type === "model_change")
+        if (!current || fallbackEntry(current) || current.model !== modelSelector(model)) return false
         j.entries = entries
         j.cursor = entries.length
         j.tail = entries.at(-1)
@@ -249,20 +305,21 @@ function createController(endpoint, token) {
         }
       }
       j.tail = entries.at(-1)
-      if (!modern()) return true
-      if (session.retryFallbackPrimary()) j.fallback = true
+      if (session.retryFallbackPrimary() && !j.fallback) {
+        ++selectionRevision
+        j.fallback = true
+      }
       if (session.retryFallbackPrimary() || (j.last &&
           (fallbackEntry(j.last) || j.last.model !== modelSelector(model)))) return false
       if (j.fallback) {
         // A temporary explicit receipt can precede a still-in-flight primary
         // return's later journal append. Only a genuinely quiescent host with
         // a current exact non-fallback receipt may settle this episode.
-        if (!j.last || pendingModel || session.reloadWouldWait !== false ||
-            session.isSessionTransitioning !== false) return false
+        if (!j.last || pendingModel || !quiescent(session)) return false
         j.fallback = false
       }
       return true
-    } catch { return !modern() }
+    } catch { return false }
   }
   function observeEffort(configured) {
     if (configured !== selectedEffort) {
@@ -281,9 +338,15 @@ function createController(endpoint, token) {
     const subscribed = owner
     unsubscribe = subscribed?.subscribe((event) => {
       if (stopped || owner !== subscribed) return
+      if (event.type === "retry_fallback_applied") {
+        ++selectionRevision
+        if (journal) journal.fallback = true
+        return
+      }
       // Auto resolving to a different effective depth is not a user pick.
       if (event.type === "thinking_level_changed") {
         observeEffort(owner.configuredThinkingLevel())
+        if (policyBaseline?.usageAware) policySafe(owner)
         return
       }
       if (event.type !== "model_changed") return
@@ -294,22 +357,25 @@ function createController(endpoint, token) {
       if (pendingModel) consumeModelChanges(owner)
       // A speculative fallback can reinstall the exact previous object
       // without appending either change. A lookalike is not a rollback.
+      const entries = owner.sessionManager.getEntriesView()
       pendingModel = owner.model === settledModel ? null : {
-        model: owner.model, cursor: owner.sessionManager.getEntriesView().length,
+        model: owner.model, entries, cursor: entries.length, tail: entries.at(-1),
       }
+      if (policyBaseline?.usageAware) policySafe(owner)
     })
   }
   function consumeModelChanges(session) {
     const entries = session.sessionManager.getEntriesView()
+    if (!checkCursors(entries)) return
     let latest
     while (pendingModel.cursor < entries.length) {
       const entry = entries[pendingModel.cursor++]
       if (entry.type === "model_change") latest = entry
     }
+    pendingModel.tail = entries.at(-1)
     if (!latest) return
     const model = pendingModel.model
-    if (!model || latest.resolvedModelIsFallback || latest.role === "fallback" ||
-        latest.model !== modelSelector(model)) {
+    if (!model || fallbackEntry(latest) || latest.model !== modelSelector(model)) {
       settledModel = null
       return
     }
@@ -414,11 +480,11 @@ function createController(endpoint, token) {
     if (changing && (!transitionOrigin || transitionOrigin.id !== sessionId || transitionOrigin.path !== sessionPath)) return null
     const m = ctx.models.current()
     if (!m || typeof m.provider !== "string" || typeof m.id !== "string") return null
-    const supportedLevels = supported(m)
     const actual = pi.getThinkingLevel()
     const effectiveLevel = LEVELS.includes(actual) ? actual : null
     if (!owner && !changing) bindOwner()
     const session = owner && mainSession() === owner ? owner : null
+    const supportedLevels = supported(session)
     const configured = session?.configuredThinkingLevel()
     if (session) observeEffort(configured)
     // Consume receipts even during compaction/retry. These two reasons may
@@ -433,8 +499,8 @@ function createController(endpoint, token) {
     else if (writing && !ownWrite) block = "busy"
     else if (ctx.getPendingToolApprovals?.()?.length !== 0 || typeof ctx.getPendingPlanReview !== "function" ||
         ctx.getPendingPlanReview()) block = "approval"
-    else if (paused === true || modern() && paused !== false) block = "paused"
-    else if (!settled) block = session.retryFallbackPrimary() || modern() && journal?.fallback ? "fallback" : "journal"
+    else if (paused === true || !legacy() && paused !== false) block = "paused"
+    else if (!settled) block = session.retryFallbackPrimary() || journal?.fallback ? "fallback" : "journal"
     else if (!policySafe(session)) block = "policy"
     else if (typeof session.isRetrying !== "boolean" || typeof session.isCompacting !== "boolean" ||
         typeof session.isBackgroundCompacting !== "boolean") block = "busy"
@@ -442,7 +508,7 @@ function createController(endpoint, token) {
       ? pendingClear ? "clear" : session.isRetrying ? "retry" : "compaction"
       : null
     // Only the synchronous effort setter can finish before a pending reset.
-    const effortBlock = block ?? (pendingClear && paused !== false ? "paused" :
+    const effortBlock = block ?? (pendingClear && (!audited() || paused !== false) ? "paused" :
       !supportedLevels.length ? "unsupported" : temporary)
     const modelBlock = block ?? (pendingClear ? "clear" : !audited() ||
       typeof session.setModelTemporary !== "function" ||
@@ -472,9 +538,9 @@ function createController(endpoint, token) {
   function currentSelection(s, target) {
     return matches(s, target) && target.selectionRevision === s.selectionRevision
   }
-  function respond(req, ok, state = null) {
+  function respond(req, ok, state = null, busy = false) {
     if (socket === req.connection && !socket.destroyed && !stopped) {
-      const row = JSON.stringify({ id: req.id, ok, state }) + "\n"
+      const row = JSON.stringify({ id: req.id, ok, state, busy }) + "\n"
       if (Buffer.byteLength(row) <= MAX_FRAME) socket.write(row)
       else failProtocol(socket)
     }
@@ -504,29 +570,28 @@ function createController(endpoint, token) {
     if (!candidate || (nextProvider === req.target.provider && nextModelId === req.target.modelId)) return null
     const selector = modelSelector(candidate)
     const revision = modelRevision
-    const modernWrite = modern()
     // The initial writable snapshot already consumed the live journal. A
     // native same-route selection may append without a model_changed event.
     const journalAtAdmission = journalRevision
     const sourceModel = session.model, sourceSettings = session.settings
-    const settingsRevision = modernWrite ? sourceSettings?.revision : null
+    const settingsRevision = sourceSettings.revision
     writing = req
     try {
       const model = await session.modelRegistry.refreshSelectedModelMetadata(candidate)
       // Comparing IDs alone misses A → C → A while the probe is pending.
       if (writing !== req || socket !== req.connection || socket.destroyed ||
           revision !== modelRevision || owner !== session || mainSession() !== session ||
-          modernWrite && (session.model !== sourceModel || session.settings !== sourceSettings ||
-            sourceSettings?.revision !== settingsRevision) ||
+          session.model !== sourceModel || session.settings !== sourceSettings || sourceSettings.revision !== settingsRevision ||
           model?.provider !== nextProvider || model.id !== nextModelId || modelSelector(model) !== selector) return null
       const available = exactTarget(session, req.target)
       if (!available || modelSelector(available) !== selector) return null
       const fresh = snapshot(true)
+      const paused = hostPauseState(session)
       if (!fresh?.canSetModel || !currentSelection(fresh, req.target) || !liveDeadline(req) ||
-          (modernWrite ? hostPauseState(session) !== false || !policySafe(session) ||
-            sourceSettings?.revision !== settingsRevision || !modelSettled(session, session.model) ||
-            journalRevision !== journalAtAdmission
-            : hostPauseState(session) === true) || selectionRevision !== req.target.selectionRevision) return null
+          (fresh.effectiveLevel === "off" && offConflicts(session, model)) ||
+          paused === true || (!legacy() && paused !== false) || !policySafe(session) ||
+          sourceSettings.revision !== settingsRevision || !modelSettled(session, session.model) ||
+          journalRevision !== journalAtAdmission || selectionRevision !== req.target.selectionRevision) return null
       // 19.8.14: bypass pattern resolution and its second, asynchronous probe.
       // No yield between the live binding check and publication of this object.
       // The setter publishes synchronously but appends the model and effort
@@ -541,15 +606,14 @@ function createController(endpoint, token) {
       }
     }
     if (stopped || socket !== req.connection || socket.destroyed || owner !== session || mainSession() !== session || !liveDeadline(req) ||
-        modernWrite && modelRevision !== revision + 1) return null
+        modelRevision !== revision + 1) return null
     const after = snapshot()
     // Compaction can block the NEXT write without invalidating this receipt.
     // A competing B@west can have its own valid receipt while B@north
     // is still reconciling. Never acknowledge one route as the other.
     if (!matches(after, req.target, nextProvider, nextModelId) || session.model !== ctx.models.current() ||
         modelSelector(session.model) !== selector) return null
-    if (!modernWrite) return after.canSetModel || modelSettled(session, session.model) ? after : null
-    // The .15 setter appends exactly one temporary non-fallback receipt when
+    // Both setters append exactly one temporary non-fallback receipt when
     // it lands. Report that write even when unrelated work blocks the NEXT
     // selection, but never attribute another same-route receipt (or a
     // rewritten ledger) to this pending request. A rewrite is not a write.
@@ -575,7 +639,14 @@ function createController(endpoint, token) {
     if (!liveDeadline(req)) { respond(req, false); return }
     try {
       const before = snapshot()
-      if (req.op === "get") { respond(req, !!before, before); return }
+      if (req.op === "get") {
+        // A veto without a model leaves the binding unverified. Keep the write
+        // fence, but report a transient gap only while the host is transitioning.
+        const busy = !before && !!(suspended || rebindPending ||
+          (changing && owner?.isSessionTransitioning === true && mainSession() === owner))
+        respond(req, !!before, before, busy)
+        return
+      }
       const target = req.target
       if (!currentSelection(before, target)) { respond(req, false); return }
       if (req.op === "model") {
@@ -591,9 +662,9 @@ function createController(endpoint, token) {
       // request equal to the effective level matters if Auto was configured.
       // No await or terminal/editor access between validation and mutation.
       const paused = hostPauseState(owner)
-      if ((modern() ? paused !== false || !owner || mainSession() !== owner ||
-            owner.model !== ctx.models.current() || !policySafe(owner) || !modelSettled(owner, owner.model)
-          : paused === true || (pendingClear && paused !== false)) || selectionRevision !== target.selectionRevision) {
+      if (paused === true || ((!legacy() || pendingClear) && paused !== false) || !owner || mainSession() !== owner ||
+          owner.model !== ctx.models.current() || !policySafe(owner) || !modelSettled(owner, owner.model) ||
+          !supported(owner).includes(target.level) || selectionRevision !== target.selectionRevision) {
         respond(req, false)
         return
       }
@@ -602,7 +673,9 @@ function createController(endpoint, token) {
       // an older deferred choice made against the same selection.
       if (selectionRevision === target.selectionRevision) ++selectionRevision
       const after = snapshot()
-      const confirmed = matches(after, target) && after.canSet && after.effectiveLevel === target.level &&
+      // The applied effort may itself activate a fallback rule. Permission to
+      // write again is independent of the receipt for this synchronous write.
+      const confirmed = matches(after, target) && after.effectiveLevel === target.level &&
         after.configuredLevel === target.level
       respond(req, !!confirmed, confirmed ? after : null)
     } catch { respond(req, false) }
@@ -679,22 +752,18 @@ function createController(endpoint, token) {
       launched = true
       registration = next
       pi = next.api
-      if (audited()) {
-        try {
-          void loadCore().then(core => { agentCore = core }, () => {})
-        } catch { /* Remain conservative if host namespace is unavailable. */ }
-      }
-      if (modern()) {
-        try {
-          void loadPolicy().then(policy => {
-            fallbackPolicy = policy
-            const initial = policyBaseline
-            if (initial?.loading && initial.session === owner && initial.settings === owner?.settings &&
-                initial.revision === owner?.settings?.revision) policyBaseline = readPolicy(owner)
-            else if (!stopped && owner && owner.reloadWouldWait === false) policySafe(owner)
-          }, () => { policyBaseline = null })
-        } catch { /* No policy proof; .15 writes stay fenced. */ }
-      }
+      try {
+        void loadCore().then(core => { agentCore = core }, () => {})
+      } catch { /* Remain conservative if host namespace is unavailable. */ }
+      try {
+        void loadPolicy().then(policy => {
+          fallbackPolicy = policy
+          const initial = policyBaseline
+          if (initial?.loading && initial.session === owner && initial.settings === owner?.settings &&
+              initial.revision === owner?.settings?.revision) policyBaseline = readPolicy(owner)
+          else if (!stopped && quiescent(owner)) policySafe(owner)
+        }, () => { policyBaseline = null })
+      } catch { /* No policy proof; writes stay fenced. */ }
       advance(c, false)
       connect()
       return
@@ -759,11 +828,11 @@ function createController(endpoint, token) {
     })
     on("input", async (event, c) => {
       if (!active(c) || event.source !== "interactive" || c.sessionManager !== ctx?.sessionManager) return
-      if (modern() && !changing) {
+      if (!changing) {
         // The registry can become visible after session_start. Bind before
         // dispatch, not at the first Desktop GET or the later agent_start.
         if (!owner) bindOwner()
-        if (owner && owner.reloadWouldWait === false) policySafe(owner)
+        if (quiescent(owner)) policySafe(owner)
       }
       // OMP 19.8.14 trims input before this hook. With bare commands enabled,
       // " clear" (message) and "clear" (possible reset) are indistinguishable.
@@ -816,6 +885,8 @@ function createController(endpoint, token) {
     on("session_clear", (_event, c) => {
       if (!active(c) || c.sessionManager !== ctx?.sessionManager) return
       pendingClear = null
+      // Clearing a paused loop cancels its continuation without another agent_end.
+      loopEffort = null
       advance(c, false)
     })
     for (const event of ["session_branch", "session_tree"]) {
@@ -823,7 +894,16 @@ function createController(endpoint, token) {
     }
     // A new admitted turn also settles a handoff cancelled by another extension.
     on("agent_start", (_event, c) => {
-      if (active(c) && changing && !handoffReadback) advance(c, false)
+      if (!active(c)) return
+      if (changing && !handoffReadback) advance(c, false)
+      const session = mainSession(c)
+      if (!session || session !== owner) return
+      const level = session.thinkingLevel
+      loopEffort = level !== "off" && LEVELS.includes(level) ? { session, level } : null
+    })
+    on("agent_end", (event, c) => {
+      // A paused loop's notification can arrive after the next agent_start.
+      if (!event.willContinue && active(c) && loopEffort?.session === mainSession(c)) loopEffort = null
     })
     on("session_shutdown", (event, c) => {
       if (!active(c)) return

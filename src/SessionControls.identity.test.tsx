@@ -460,9 +460,14 @@ describe("running-session catalog identity", () => {
       },
     )
 
-    it.each(["model", "effort"] as const)(
-      "keeps focus through a later reload after an unconfirmed %s write",
-      async (kind) => {
+    it.each([
+      ["model", null],
+      ["effort", null],
+      ["model", "busy"],
+      ["effort", "busy"],
+    ] as const)(
+      "keeps focus through a later reload after an unconfirmed %s write (%s)",
+      async (kind, gap) => {
         const control = () => (kind === "model" ? select() : thinking())
         const write = kind === "model" ? effortApi.setSessionModel : effortApi.setSessionEffort
         vi.mocked(write).mockRejectedValueOnce(new Error("unavailable"))
@@ -476,12 +481,12 @@ describe("running-session catalog identity", () => {
         const old = control()
         await act(async () => old.focus())
         vi.mocked(effortApi.getSessionEffortState)
-          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(gap)
           .mockResolvedValueOnce({ ...snap, runtimeGeneration: snap.runtimeGeneration + 2 })
         await tick(2500)
         expect(old.isConnected).toBe(false)
         expect(control().disabled).toBe(true)
-        await tick(5000)
+        await tick(gap === "busy" ? 500 : 5000)
         expect(document.activeElement).toBe(control())
         expect(select().title).not.toContain(t("en", "liveModelRejected"))
         expect(hint()).not.toContain(t("en", "liveEffortRejected"))
@@ -490,31 +495,44 @@ describe("running-session catalog identity", () => {
       },
     )
 
-    it.each(["model", "effort"] as const)(
-      "restores only uninterrupted focus when a poll crosses reload shutdown (%s)",
-      async (kind) => {
+    it.each([
+      ["model", null],
+      ["effort", null],
+      ["model", "busy"],
+      ["effort", "busy"],
+    ] as const)(
+      "restores only uninterrupted focus when a poll crosses reload shutdown (%s, %s)",
+      async (kind, gap) => {
         const read = vi.mocked(effortApi.getSessionEffortState)
         const control = () => (kind === "model" ? select() : thinking())
         await draw()
         let runtimeGeneration = snap.runtimeGeneration
-        for (const interruption of ["none", "pointer", "tab", "blur", "expired", "different"]) {
+        for (const interruption of [
+          "none",
+          "pointer",
+          "tab",
+          "input",
+          "wheel",
+          "blur",
+          "expired",
+          "different",
+        ]) {
           const old = control()
           await act(async () => old.focus())
-          read.mockResolvedValueOnce(null)
+          read.mockResolvedValue(gap)
           await tick(2500)
           expect(old.isConnected).toBe(false)
           expect(control().disabled).toBe(true)
           if (interruption === "pointer") document.body.dispatchEvent(new MouseEvent("pointerdown"))
+          if (interruption === "input" || interruption === "wheel")
+            document.body.dispatchEvent(new Event(interruption))
           if (interruption === "tab")
             document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }))
           if (interruption === "blur") {
             await act(async () => window.dispatchEvent(new Event("blur")))
             await act(async () => window.dispatchEvent(new Event("focus")))
           }
-          if (interruption === "expired") {
-            read.mockResolvedValueOnce(null)
-            await tick(5000)
-          }
+          if (interruption === "expired") await tick(7500)
           runtimeGeneration += 2
           read.mockResolvedValue({
             ...snap,
@@ -524,7 +542,7 @@ describe("running-session catalog identity", () => {
               provider: initial.provider,
             }),
           })
-          await tick(5000)
+          await tick(gap === "busy" ? 500 : 5000)
           expect(control().disabled).toBe(false)
           expect(document.activeElement === control()).toBe(interruption === "none")
         }
@@ -776,6 +794,44 @@ describe("running-session catalog identity", () => {
       await act(async () => deferredAck.resolve({ ...snap, configuredLevel: "low" }))
       expect(thinking().value).toBe("auto")
     })
+    it.each(["waiting", "fresh", "requested", "bound"] as const)(
+      "uses the bridge before a first prompt or resume journal receipt (%s)",
+      async (phase) => {
+        const resumed = phase === "bound"
+        const target = {
+          ...current,
+          sessionId: resumed ? current.sessionId : null,
+          sessionPath: resumed ? current.sessionPath : null,
+          requiresLiveSelection: resumed,
+          currentModel: undefined,
+          selection: { phase, generation: 1 },
+        }
+        const snapshot = {
+          ...snap,
+          sessionPath: resumed ? snap.sessionPath : "/synthetic/reserved.jsonl",
+          boundSessionPath: target.sessionPath,
+        }
+        vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(snapshot)
+        await draw(target)
+        expect(select().value).toBe(exact.selector)
+        await act(async () => choose(initial.selector))
+        expect(effortApi.setSessionModel).toHaveBeenCalledExactlyOnceWith(
+          snapshot,
+          initial.provider,
+          initial.id,
+        )
+        const updated = { ...snapshot, provider: initial.provider, modelId: initial.id }
+        vi.mocked(effortApi.setSessionEffort).mockResolvedValue({
+          ...updated,
+          configuredLevel: "low",
+        })
+        await act(async () => choose("low", thinking()))
+        expect(effortApi.setSessionEffort).toHaveBeenCalledExactlyOnceWith(updated, "low")
+        expect(thinking().value).toBe("low")
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+
     it("does not mistake partially bound or unconfirmed sessions for fresh launches", async () => {
       for (const fields of [
         { sessionId: null },
@@ -845,6 +901,7 @@ describe("running-session catalog identity", () => {
         expect(select().value).toBe(exact.selector)
         choose("low", thinking())
         expect(queueLabel()).toContain(thinkingLevelLabel(lang, "low"))
+        expect(queueLabel()).not.toContain(initial.selector)
         expect(thinking().value).toBe("")
         await tick(500)
         expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
@@ -903,6 +960,18 @@ describe("running-session catalog identity", () => {
       expect(props.onSwitch).not.toHaveBeenCalled()
     })
 
+    it("drops the queue on a transient fallback even when the next GET sees the original model", async () => {
+      const read = vi.mocked(effortApi.getSessionEffortState).mockResolvedValue(compacting)
+      await draw()
+      choose("low", thinking())
+      expect(cancelButton()).toBeDefined()
+      await draw({ ...current, currentModelRole: "fallback" })
+      await draw()
+      read.mockResolvedValue(snap)
+      await tick(3000)
+      expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+      expect(cancelButton()).toBeUndefined()
+    })
     it("revalidates a queued model on focus return and never replays an ambiguous write", async () => {
       const read = vi
         .mocked(effortApi.getSessionEffortState)

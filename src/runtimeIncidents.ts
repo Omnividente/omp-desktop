@@ -195,7 +195,9 @@ export function applyRuntimeIncidentEvent(
     return next
   }
 
-  const role = normalizeFallbackRole(event.fallbackRole ?? event.modelRole)
+  const modelRole =
+    fallbackState === false && event.modelRole === "fallback" ? "default" : event.modelRole
+  const role = normalizeFallbackRole(event.fallbackRole ?? modelRole)
   if (fallbackState === false) {
     return resolveFallbacks(state, event.terminalId, role, "primaryRestored", now)
   }

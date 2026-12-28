@@ -331,9 +331,9 @@ export interface SessionEffortState {
   clearPending: boolean
 }
 
-export function getSessionEffortState(
-  request: SessionEffortRequest,
-): Promise<SessionEffortState | null> {
+export type SessionEffortRead = SessionEffortState | "busy" | null
+
+export function getSessionEffortState(request: SessionEffortRequest): Promise<SessionEffortRead> {
   return invoke("get_session_effort_state", { request })
 }
 
