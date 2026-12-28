@@ -458,6 +458,36 @@ describe("running-session catalog identity", () => {
     )
 
     it.each(["model", "effort"] as const)(
+      "keeps focus through a later reload after an unconfirmed %s write",
+      async (kind) => {
+        const control = () => (kind === "model" ? select() : thinking())
+        const write = kind === "model" ? effortApi.setSessionModel : effortApi.setSessionEffort
+        vi.mocked(write).mockRejectedValueOnce(new Error("unavailable"))
+        await draw()
+        await act(async () => choose(kind === "model" ? initial.selector : "low", control()))
+        await tick(0)
+        expect(control().disabled).toBe(false)
+        expect(kind === "model" ? select().title : hint()).toContain(
+          t("en", kind === "model" ? "liveModelRejected" : "liveEffortRejected"),
+        )
+        const old = control()
+        await act(async () => old.focus())
+        vi.mocked(effortApi.getSessionEffortState)
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({ ...snap, runtimeGeneration: snap.runtimeGeneration + 2 })
+        await tick(2500)
+        expect(old.isConnected).toBe(false)
+        expect(control().disabled).toBe(true)
+        await tick(5000)
+        expect(document.activeElement).toBe(control())
+        expect(select().title).not.toContain(t("en", "liveModelRejected"))
+        expect(hint()).not.toContain(t("en", "liveEffortRejected"))
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(["model", "effort"] as const)(
       "restores only uninterrupted focus when a poll crosses reload shutdown (%s)",
       async (kind) => {
         const read = vi.mocked(effortApi.getSessionEffortState)
