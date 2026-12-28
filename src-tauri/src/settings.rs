@@ -282,29 +282,72 @@ struct OmpResolutionKey {
 // a launcher; a file stamp never grants permission to run it.
 #[derive(PartialEq, Eq)]
 struct LauncherStamp {
+    launcher: LauncherFileStamp,
+    #[cfg(windows)]
+    npm_targets: [Option<LauncherFileStamp>; 2],
+}
+
+#[derive(PartialEq, Eq)]
+struct LauncherFileStamp {
     identity: Option<String>,
     modified: SystemTime,
     length: u64,
 }
 
-fn launcher_stamp(executable: &str) -> Option<LauncherStamp> {
-    let path = Path::new(executable);
-    if !path.is_absolute() || !path.is_file() {
+fn launcher_file_stamp(path: &Path) -> Option<LauncherFileStamp> {
+    if !path.is_file() {
         return None;
     }
     let file = fs::File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
-    Some(LauncherStamp {
+    Some(LauncherFileStamp {
         identity: crate::terminal::saved_work_file_stamp(&file, &metadata),
         modified: metadata.modified().ok()?,
         length: metadata.len(),
     })
 }
 
+fn launcher_stamp(executable: &str) -> Option<LauncherStamp> {
+    let path = Path::new(executable);
+    if !path.is_absolute() {
+        return None;
+    }
+    let launcher = launcher_file_stamp(path)?;
+    // npm may replace only the bundle. Observe both supported cmd-shim
+    // layouts without interpreting batch text or running a derived path.
+    #[cfg(windows)]
+    let npm_targets = if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
+    {
+        let dir = path.parent()?;
+        let target = r"@oh-my-pi\pi-coding-agent\dist\cli.js";
+        [
+            launcher_file_stamp(&dir.join("node_modules").join(target)),
+            dir.parent()
+                .and_then(|p| launcher_file_stamp(&p.join(target))),
+        ]
+    } else {
+        [None, None]
+    };
+    Some(LauncherStamp {
+        launcher,
+        #[cfg(windows)]
+        npm_targets,
+    })
+}
+
+struct PinnedVersion {
+    path: String,
+    stamp: LauncherStamp,
+    version: String,
+}
+
 struct CachedOmpResolution {
     key: OmpResolutionKey,
     value: OmpResolution,
     stamp: Option<LauncherStamp>,
+    search_path_pin: Option<PinnedVersion>,
     expires_at: Instant,
 }
 
@@ -334,6 +377,7 @@ impl OmpResolutionCache {
             key,
             value,
             stamp,
+            search_path_pin: None,
             expires_at: now + OMP_RESOLUTION_TTL,
         });
     }
@@ -1118,13 +1162,22 @@ fn pinned_runtime_version(
 ) -> Option<String> {
     let version = runtime.version.as_ref()?;
     let stamp = launcher_stamp(pinned)?;
+    // A name was probed on Desktop's PATH, but pinned on the extension
+    // profile's PATH. Only an absolute selection can refresh both views.
+    let absolute = Path::new(&runtime.executable).is_absolute();
     let revision = {
         let cache = cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let entry = cache.entry.as_ref().filter(|e| e.value == *runtime)?;
-        if entry.stamp.as_ref() == Some(&stamp) {
-            return is_runtime_version(version).then(|| version.clone());
+        if absolute {
+            if entry.stamp.as_ref() == Some(&stamp) {
+                return is_runtime_version(version).then(|| version.clone());
+            }
+        } else if let Some(hit) = &entry.search_path_pin {
+            if hit.path == pinned && hit.stamp == stamp {
+                return Some(hit.version.clone());
+            }
         }
         cache.revision
     };
@@ -1141,9 +1194,17 @@ fn pinned_runtime_version(
         return None;
     }
     let entry = cache.entry.as_mut()?;
-    entry.value.version = Some(fresh.clone());
-    entry.stamp = Some(stamp);
-    cache.revision += 1;
+    if absolute {
+        entry.value.version = Some(fresh.clone());
+        entry.stamp = Some(stamp);
+        cache.revision += 1;
+    } else {
+        entry.search_path_pin = Some(PinnedVersion {
+            path: pinned.to_owned(),
+            stamp,
+            version: fresh.clone(),
+        });
+    }
     Some(fresh)
 }
 
@@ -2174,6 +2235,71 @@ mod tests {
             pinned_runtime_version(&cache, &current, pinned, no_probe),
             fresh
         );
+    }
+
+    #[test]
+    fn extension_list_keeps_search_path_versions_separate() {
+        use super::{pinned_runtime_version, ResolutionCachePolicy::UseCached};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("omp");
+        let pinned = path.to_str().unwrap();
+        fs::write(&path, "profile runtime").unwrap();
+        let cache = std::sync::Mutex::new(OmpResolutionCache::default());
+        let key = OmpResolutionKey::default();
+        let global = resolve_omp_cached(&cache, key.clone(), UseCached, || OmpResolution {
+            version: Some("19.8.14".into()),
+            ..resolution("omp")
+        });
+        let local = pinned_runtime_version(&cache, &global, pinned, || Some("19.8.15".into()));
+        assert_eq!(local.as_deref(), Some("19.8.15"));
+        assert_eq!(
+            resolve_omp_cached(&cache, key, UseCached, || panic!("lost cache")),
+            global
+        );
+        assert_eq!(
+            pinned_runtime_version(&cache, &global, pinned, || panic!("unchanged pin")),
+            local
+        );
+        let other = dir.path().join("other");
+        fs::write(&other, "different runtime").unwrap();
+        assert_eq!(
+            pinned_runtime_version(&cache, &global, other.to_str().unwrap(), || None),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extension_list_refreshes_replaced_npm_bundle_behind_unchanged_cmd() {
+        use super::{pinned_runtime_version, ResolutionCachePolicy::UseCached};
+        let dir = tempfile::tempdir().unwrap();
+        for bin in [dir.path().to_owned(), dir.path().join("node_modules/.bin")] {
+            let cli = dir
+                .path()
+                .join("node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js");
+            fs::create_dir_all(cli.parent().unwrap()).unwrap();
+            fs::create_dir_all(&bin).unwrap();
+            let shim = bin.join("omp.CMD");
+            let pinned = shim.to_str().unwrap();
+            fs::write(&shim, "unchanged npm shim").unwrap();
+            fs::write(&cli, "19.8.14").unwrap();
+            let cache = std::sync::Mutex::new(OmpResolutionCache::default());
+            let key = OmpResolutionKey::default();
+            let old = resolve_omp_cached(&cache, key.clone(), UseCached, || OmpResolution {
+                version: Some("19.8.14".into()),
+                ..resolution(pinned)
+            });
+            fs::rename(&cli, bin.join("previous.js")).unwrap();
+            fs::write(&cli, "19.8.15").unwrap();
+            let fresh = pinned_runtime_version(&cache, &old, pinned, || Some("19.8.15".into()));
+            assert_eq!(fresh.as_deref(), Some("19.8.15"));
+            let current = resolve_omp_cached(&cache, key, UseCached, || panic!("lost cache"));
+            assert_eq!(current.version, fresh);
+            assert_eq!(
+                pinned_runtime_version(&cache, &current, pinned, || panic!("unchanged bundle")),
+                fresh
+            );
+        }
     }
 
     #[test]

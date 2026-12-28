@@ -648,7 +648,7 @@ describe("ExtensionsPanel", () => {
     expect(host.textContent).not.toContain("Refresh the list")
     expect(host.textContent).not.toContain("Confirmed: 0/1")
     expect(installButton(editor).disabled).toBe(true)
-    await act(async () => field.focus())
+    expect(document.activeElement).toBe(field)
     request.mockResolvedValueOnce(list(3, true))
     await capabilityNotice(authorityB, 3)
     expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "install", "list", "list"])
@@ -667,6 +667,44 @@ describe("ExtensionsPanel", () => {
     ])
     expect(host.querySelector(".ext-editor")).toBeNull()
     expect(host.textContent).toContain("Confirmed: 1/1")
+  })
+
+  it("lets the user refresh a deferred draft in place when the proof read fails", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 1, true))
+    await show([])
+    const editor = await openManualMcp()
+    const field = editor.querySelector("textarea")!
+    const draft = field.value
+    vi.mocked(confirm).mockResolvedValue(true)
+    request
+      .mockRejectedValueOnce(new Error("mcpInstallDeferred"))
+      .mockResolvedValueOnce(capabilityList(authorityB, 0, false, "contractPending"))
+    await click("Install", editor)
+    let reject!: (error: Error) => void
+    request.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail
+      }),
+    )
+    await capabilityNotice(authorityB, 1)
+    expect(editor.textContent).toContain("Checking compatibility with OMP")
+    expect(editor.textContent).not.toContain("Refresh list")
+    await act(async () => reject(new Error("busy")))
+    expect(installButton(editor).disabled).toBe(true)
+    expect(document.activeElement).toBe(field)
+    request.mockResolvedValueOnce(capabilityList(authorityB, 1, true))
+    await click("Refresh list", editor)
+    expect(host.querySelector(".ext-editor")).toBe(editor)
+    expect(field.value).toBe(draft)
+    expect(installButton(editor).disabled).toBe(false)
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual([
+      "list",
+      "install",
+      "list",
+      "list",
+      "list",
+    ])
+    expect(confirm).toHaveBeenCalledTimes(1)
   })
 
   it("keeps the editor through a failed reload only for a proven preflight refusal", async () => {

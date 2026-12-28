@@ -545,14 +545,14 @@ fn execute(app: &AppHandle, mut req: Request) -> Result<Response, String> {
         },
         (
             || app.state::<TerminalState>().has_live_terminals(),
-            Some(app.clone()),
+            |ctx: &Context| mcp::start_contract(ctx, app.clone()),
         ),
     )
 }
 
 // Shared request entry point: resolution is injected so tests exercise the
 // same admission, scope loop and adapters without a real profile or CLI.
-fn execute_request(
+fn execute_request<Start>(
     req: &Request,
     base: &Path,
     mut env: HashMap<String, String>,
@@ -563,9 +563,12 @@ fn execute_request(
         Option<&Path>,
         Option<&Path>,
     ) -> Result<(String, String, PathBuf, bool), String>,
-    host: (impl Fn() -> bool, Option<AppHandle>),
-) -> Result<Response, String> {
-    let (has_terminals, probe_app) = host;
+    host: (impl Fn() -> bool, Start),
+) -> Result<Response, String>
+where
+    Start: FnMut(&Context) -> Option<(String, u64)>,
+{
+    let (has_terminals, mut start_contract) = host;
     preserve_project_distrust(&mut env, inherited_trust);
     normalize_path_env(&mut env)?;
     let untrusted = env.get(PROJECT_TRUST_ENV).is_some_and(|v| v == "1");
@@ -667,11 +670,17 @@ fn execute_request(
                         | "rollback"
                 )
         {
-            if let Some(app) = &probe_app {
-                if let Some((authority, generation)) = mcp::start_contract(&ctx, app.clone()) {
-                    if req.op == "list" {
-                        response.capability_authority = Some(authority);
-                        response.capability_generation = Some(generation);
+            if let Some((authority, generation)) = start_contract(&ctx) {
+                if req.op == "list" {
+                    // A completion between scopes must still invalidate pending user rows.
+                    // Never bind an earlier inventory to a different launcher.
+                    match &response.capability_authority {
+                        Some(first) if first != &authority => return Err("busy".into()),
+                        Some(_) => (),
+                        None => {
+                            response.capability_authority = Some(authority);
+                            response.capability_generation = Some(generation);
+                        }
                     }
                 }
             }
@@ -742,6 +751,46 @@ mod tests {
     }
 
     #[test]
+    fn grouped_list_does_not_consume_a_completion_between_scopes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let agent = base.join("agent");
+        let project = base.join("project");
+        fs::create_dir_all(&agent).unwrap();
+        fs::create_dir_all(project.join(".omp")).unwrap();
+        let req = Request {
+            op: "list".into(),
+            project: Some(project.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let list = |second: &str| {
+            let mut snapshots = [("first", 0), (second, 1)].into_iter();
+            execute_request(
+                &req,
+                &base.join("data"),
+                HashMap::new(),
+                None,
+                |_| Ok(project.clone()),
+                |_, _, _| Ok((String::new(), String::new(), agent.clone(), false)),
+                (
+                    || false,
+                    |_: &Context| snapshots.next().map(|(id, n)| (id.into(), n)),
+                ),
+            )
+        };
+        let response = list("first").unwrap();
+        for scope in ["user", "project"] {
+            assert!(response
+                .capabilities
+                .iter()
+                .any(|c| c.scope == scope && c.kind == "mcp"));
+        }
+        assert_eq!(response.capability_authority.as_deref(), Some("first"));
+        assert_eq!(response.capability_generation, Some(0));
+        assert_eq!(list("replacement").err().as_deref(), Some("busy"));
+    }
+
+    #[test]
     fn request_with_missing_untrusted_selection_preserves_user_scope() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
@@ -803,7 +852,7 @@ mod tests {
                     // No executable exists: this fixture uses only on-disk user data.
                     Ok((String::new(), "omp/19.8.15".into(), agent.clone(), false))
                 },
-                (|| false, None),
+                (|| false, |_: &Context| None),
             )
         };
         let list = run(&request("list", "user", "")).unwrap();
@@ -841,7 +890,7 @@ mod tests {
                 Some(OsStr::new("1")),
                 |_| panic!("project resolution was attempted"),
                 |_, _, _| panic!("runtime/config path was resolved for a denied project action"),
-                (|| false, None),
+                (|| false, |_: &Context| None),
             );
             assert_eq!(result.err().as_deref(), Some("untrustedProject"));
         }

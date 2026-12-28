@@ -1,5 +1,5 @@
 import { confirm } from "@tauri-apps/plugin-dialog"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import type { Lang } from "./i18n"
 import { extensionLabel } from "./extensionLabels"
@@ -112,11 +112,15 @@ function Editor({
   project,
   initial,
   capabilities,
+  checking,
+  onReload,
   onSave,
   onCancel,
 }: Props & {
   initial: ExtensionRequest
   capabilities?: ExtensionResult["capabilities"]
+  checking: boolean
+  onReload?: () => void
   onSave: (request: ExtensionRequest) => void
   onCancel: () => void
 }) {
@@ -133,7 +137,8 @@ function Editor({
   } = draft
   const edit = op !== "install"
   const sourcePaused = !edit && isPausedSource(source)
-  const installBlock = !edit ? extensionInstallBlock(capabilities, { kind, scope, source }) : null
+  const block = !edit ? extensionInstallBlock(capabilities, { kind, scope, source }) : null
+  const installBlock = checking && block === "contractPending" ? "contractChecking" : block
   const config = op === "configure" || source === "manual"
   const pkg = source === "npm" || source === "pypi"
   const needsName = kind !== "skill" || source === "registry"
@@ -299,6 +304,11 @@ function Editor({
         >
           {t(op === "configure" ? "save" : op)}
         </button>
+        {installBlock === "contractPending" && !sourcePaused && onReload && (
+          <button type="button" className="button secondary" onClick={onReload}>
+            {t("reload")}
+          </button>
+        )}
         <button type="button" className="button secondary" onClick={onCancel}>
           {t("cancel")}
         </button>
@@ -358,6 +368,7 @@ function Manager({ language, project, onRuntimeVersion }: ManagerProps) {
   const attemptedCapability = useRef<ExtensionCapabilityNotice | null>(null)
   const pendingCapabilities = useRef(new Map<string, number>())
   const capabilityRefresh = useRef<Promise<void> | null>(null)
+  const [checking, setChecking] = useState(false)
   const foreground = useRef(0)
   const [capabilitySignal, setCapabilitySignal] = useState(0)
   // Undefined capabilities from a successful legacy list are not the same
@@ -423,6 +434,23 @@ function Manager({ language, project, onRuntimeVersion }: ManagerProps) {
   const feedback = useRef<HTMLDivElement>(null)
   const inlineFeedback = useRef<HTMLDivElement>(null)
   const feedbackRun = useRef(0)
+  const returnToDraft = useRef(false)
+  useLayoutEffect(() => {
+    if (busy || !returnToDraft.current) return
+    returnToDraft.current = false
+    // WebKit can leave the body focused after the native dialog closes.
+    // Wait for the fieldset to be enabled, and respect focus moved elsewhere.
+    const form = feedback.current?.parentElement?.querySelector(".ext-editor")
+    const active = document.activeElement
+    if (
+      active === document.body ||
+      active === feedback.current ||
+      (form?.contains(active) && active?.matches(":disabled"))
+    ) {
+      const field = form?.querySelector("textarea") ?? form?.querySelector("input")
+      field?.focus()
+    }
+  })
   const destination = scope || "user"
   const catalog = page === "catalog"
   const updates = page === "updates"
@@ -528,6 +556,7 @@ function Manager({ language, project, onRuntimeVersion }: ManagerProps) {
     const listRun = reserveList()
     // A silent list only: never run the action feedback/focus path, reset the
     // editor, replay a mutation or treat the event as permission.
+    setChecking(true)
     const refresh = Promise.resolve()
       .then(async () => {
         if (!alive.current || installListRun.current !== listRun) return
@@ -540,7 +569,10 @@ function Manager({ language, project, onRuntimeVersion }: ManagerProps) {
         }
       })
       .finally(() => {
-        if (capabilityRefresh.current === refresh) capabilityRefresh.current = null
+        if (capabilityRefresh.current === refresh) {
+          capabilityRefresh.current = null
+          if (alive.current) setChecking(false)
+        }
         finishList(listRun)
       })
     capabilityRefresh.current = refresh
@@ -867,6 +899,7 @@ function Manager({ language, project, onRuntimeVersion }: ManagerProps) {
             ),
       )
       if (row) setActionWarnings(warnings)
+      returnToDraft.current = keepDraft
       setStatus(
         keepDraft
           ? t("draftKept")
@@ -917,9 +950,12 @@ function Manager({ language, project, onRuntimeVersion }: ManagerProps) {
           ? t("noChecks")
           : t("empty")
 
-  const checking = !editor && !history && visible.some((item) => item.issue === "contractPending")
+  const checkingRows =
+    !editor && !history && (checking || visible.some((item) => item.issue === "contractPending"))
   const statusMessage = () => (
-    <div role="status">{status || (busy ? t(busy) : checking ? t("contractChecking") : "")}</div>
+    <div role="status">
+      {status || (busy ? t(busy) : checkingRows ? t("contractChecking") : "")}
+    </div>
   )
   const errorMessages = () =>
     !!errors.length && (
@@ -1117,6 +1153,8 @@ function Manager({ language, project, onRuntimeVersion }: ManagerProps) {
             project={project}
             initial={editor}
             capabilities={installCapabilities}
+            checking={checking || !!busy}
+            onReload={inventoryStale ? undefined : () => void load({ op: "list" })}
             onSave={(request) => execute([request])}
             onCancel={() => {
               clear()

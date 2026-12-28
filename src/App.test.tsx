@@ -9976,7 +9976,11 @@ describe("App lifecycle serialization", () => {
   it.each(["extensions", "models"])(
     "updates both OMP versions after a same-path replacement via %s and keeps the config draft",
     async (source) => {
-      const runtime = { ...bootstrap.runtime, ompVersion: "19.8.14" }
+      const runtime = {
+        ...bootstrap.runtime,
+        ompExecutable: "C:/fixture/omp.exe",
+        ompVersion: "19.8.14",
+      }
       vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime })
       invokeMock.mockImplementation(async (command, args) => {
         if (command === "recheck_omp_runtime") return { ...runtime, ompVersion: "19.8.15" }
@@ -10012,6 +10016,22 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it("does not show an extension PATH's version for Desktop's bare OMP command", async () => {
+    const runtime = { ...bootstrap.runtime, ompExecutable: "omp", ompVersion: "19.8.14" }
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime })
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "recheck_omp_runtime") return runtime
+      if (command === "extension_request" && args.request.op === "list")
+        return { items: [], history: [], checkedAt: 0, runtimeVersion: "19.8.15" }
+    })
+    await act(async () => root.render(<App />))
+    await act(async () => element(".runtime-pill").click())
+    await act(async () => element("#settings-tab-extensions").click())
+    expect(element(".runtime-pill").textContent).toContain("19.8.14")
+    expect(element(".runtime-card").textContent).toContain("19.8.14")
+    expect(invokeMock.mock.calls.filter(([name]) => name === "recheck_omp_runtime")).toHaveLength(1)
+  })
+
   it("waits for the new extension list before accepting a version after a capability event", async () => {
     const authority = "a".repeat(64)
     const list = {
@@ -10027,7 +10047,11 @@ describe("App lifecycle serialization", () => {
     let lists = 0
     vi.mocked(api.bootstrap).mockResolvedValue({
       ...bootstrap,
-      runtime: { ...bootstrap.runtime, ompVersion: list.runtimeVersion },
+      runtime: {
+        ...bootstrap.runtime,
+        ompExecutable: "C:/fixture/omp.exe",
+        ompVersion: list.runtimeVersion,
+      },
     })
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "extension_request" && args.request.op === "list")

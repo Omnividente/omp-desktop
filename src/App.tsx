@@ -1228,22 +1228,6 @@ function App() {
     [acceptRuntimeIdentity],
   )
 
-  const acceptExtensionVersion = useCallback(
-    (version: string) => {
-      const runtime = payload?.runtime
-      if (
-        !runtime?.ompAvailable ||
-        !version ||
-        runtime.ompVersion === version ||
-        runtimeRecheckInFlight.current ||
-        refreshing
-      )
-        return
-      acceptCheckedRuntime({ ...runtime, ompVersion: version })
-    },
-    [acceptCheckedRuntime, payload?.runtime, refreshing],
-  )
-
   const recheckRuntime = useCallback(
     async (beforePublish?: (next: BootstrapPayload["runtime"]) => void) => {
       if (refreshing || runtimeRecheckInFlight.current) return
@@ -1268,6 +1252,29 @@ function App() {
       }
     },
     [acceptCheckedRuntime, refreshing, showError],
+  )
+
+  const acceptExtensionVersion = useCallback(
+    (version: string) => {
+      const runtime = payload?.runtime
+      if (
+        !runtime?.ompAvailable ||
+        !version ||
+        runtime.ompVersion === version ||
+        runtimeRecheckInFlight.current ||
+        refreshing
+      )
+        return
+      // Extension requests can pin a bare command on a different PATH.
+      // Only a fixed executable can share the extension's version directly.
+      const absolute =
+        runtime.platform === "windows"
+          ? /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(runtime.ompExecutable)
+          : runtime.ompExecutable.startsWith("/")
+      if (absolute) acceptCheckedRuntime({ ...runtime, ompVersion: version })
+      else void recheckRuntime()
+    },
+    [acceptCheckedRuntime, payload?.runtime, recheckRuntime, refreshing],
   )
 
   const handleSettingsSaved = useCallback(

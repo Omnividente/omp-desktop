@@ -1374,6 +1374,10 @@ mod tests {
     const ROOT_TEST: &str = "contract_child::tests::owned_fixture_process";
     const SUPERVISOR_TEST: &str = "contract_child::tests::owned_fixture_supervisor";
 
+    fn fixture_nonce() -> String {
+        format!("{:032x}", rand::random::<u128>())
+    }
+
     fn test_directory() -> tempfile::TempDir {
         tempfile::Builder::new()
             .prefix("omp-contract-")
@@ -1406,7 +1410,7 @@ mod tests {
         }
         Launch {
             schema: SCHEMA,
-            nonce: "0123456789abcdef0123456789abcdef".into(),
+            nonce: fixture_nonce(),
             parent_pid: std::process::id(),
             program: fixture_program(),
             args: ["--ignored", "--exact", ROOT_TEST, "--nocapture"]
@@ -1560,7 +1564,8 @@ mod tests {
         let dir = test_directory();
         // Match the actual parent launch contract, not the raw temp alias.
         let root = canonical_local(dir.path()).unwrap();
-        let nonce = "0123456789abcdef0123456789abcdef";
+        let nonce = fixture_nonce();
+        let nonce = nonce.as_str();
         let pid = 123;
         let deadline = || Instant::now() + Duration::from_secs(1);
         assert!(wait_for_stop(&root, nonce, pid, Instant::now(), || true, || true).is_err());
@@ -1646,7 +1651,7 @@ mod tests {
         ] {
             fs::write(root.join(relative), b"synthetic").unwrap();
         }
-        let nonce = "0123456789abcdef0123456789abcdef".to_owned();
+        let nonce = fixture_nonce();
         fs::write(root.join("marker"), &nonce).unwrap();
         let mut env = BTreeMap::new();
         for key in ["HOME", "USERPROFILE"] {
@@ -1741,6 +1746,7 @@ mod tests {
         assert!(validate_launch(&root, &request).is_err());
         assert!(!validate_origin("http://127.0.0.1:0/"));
         assert!(!validate_origin("http://10.0.0.1:12345/"));
-        assert!(!nonce_valid("0123456789ABCDEF0123456789abcdef"));
+        request.nonce.replace_range(..1, "A");
+        assert!(!nonce_valid(&request.nonce));
     }
 }
