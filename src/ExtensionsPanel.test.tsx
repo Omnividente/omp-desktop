@@ -707,6 +707,34 @@ describe("ExtensionsPanel", () => {
     expect(confirm).toHaveBeenCalledTimes(1)
   })
 
+  it("rechecks a failed OMP lock probe in the same MCP draft without retrying the write", async () => {
+    request.mockResolvedValueOnce(capabilityList(authorityA, 1, true))
+    await show([])
+    const editor = await openManualMcp()
+    const field = editor.querySelector("textarea")!
+    const draft = field.value
+    vi.mocked(confirm).mockResolvedValue(true)
+    request
+      .mockRejectedValueOnce(new Error("mcpInstallDeferred"))
+      .mockResolvedValueOnce(capabilityList(authorityB, 0, false, "contractPending"))
+      .mockResolvedValueOnce(capabilityList(authorityB, 1, false, "lockContract"))
+    await click("Install", editor)
+    await capabilityNotice(authorityB, 1)
+    expect(installButton(editor).disabled).toBe(true)
+    expect(document.activeElement).toBe(field)
+    request.mockResolvedValueOnce(capabilityList(authorityB, 1, false, "contractPending"))
+    await click("Refresh list", editor)
+    expect(installButton(editor).disabled).toBe(true)
+    expect(editor.textContent).not.toContain("Refresh list")
+    request.mockResolvedValueOnce(capabilityList(authorityB, 2, true))
+    await capabilityNotice(authorityB, 2)
+    expect(host.querySelector(".ext-editor")).toBe(editor)
+    expect(field.value).toBe(draft)
+    expect(installButton(editor).disabled).toBe(false)
+    expect(request.mock.calls.filter(([r]) => r.op === "install")).toHaveLength(1)
+    expect(confirm).toHaveBeenCalledTimes(1)
+  })
+
   it("keeps the editor through a failed reload only for a proven preflight refusal", async () => {
     request.mockResolvedValueOnce(capabilityList(authorityA, 1, true))
     await show([])

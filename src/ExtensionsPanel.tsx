@@ -139,6 +139,10 @@ function Editor({
   const sourcePaused = !edit && isPausedSource(source)
   const block = !edit ? extensionInstallBlock(capabilities, { kind, scope, source }) : null
   const installBlock = checking && block === "contractPending" ? "contractChecking" : block
+  const canReload =
+    !checking &&
+    !sourcePaused &&
+    (block === "contractPending" || block === "lockContract" || block === "pluginContract")
   const config = op === "configure" || source === "manual"
   const pkg = source === "npm" || source === "pypi"
   const needsName = kind !== "skill" || source === "registry"
@@ -304,7 +308,7 @@ function Editor({
         >
           {t(op === "configure" ? "save" : op)}
         </button>
-        {installBlock === "contractPending" && !sourcePaused && onReload && (
+        {canReload && onReload && (
           <button type="button" className="button secondary" onClick={onReload}>
             {t("reload")}
           </button>
