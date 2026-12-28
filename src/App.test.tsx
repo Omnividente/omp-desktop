@@ -4668,6 +4668,111 @@ describe("App lifecycle serialization", () => {
   })
 
   describe("session next steps", () => {
+    it.each(["ru", "en", "zh"] as const)(
+      "keeps the saved note preview in the reader modal's native Tab chain after cancelling (%s)",
+      async (language) => {
+        const history = bootstrap.sessions[0]
+        const note = "界".repeat(240)
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          settings: { ...bootstrap.settings, language },
+        })
+        invokeMock.mockImplementation((cmd) =>
+          cmd === "read_session_transcript"
+            ? Promise.resolve({
+                session: history,
+                entries: [
+                  {
+                    id: "msg",
+                    timestamp: history.createdAt,
+                    role: "user",
+                    category: "dialogue",
+                    text: "Synthetic history",
+                    dialogueText: "Synthetic history",
+                  },
+                ],
+                sourceIdentityVerified: true,
+                updatedAt: 1,
+                truncated: false,
+                malformedRecords: 0,
+                incompleteLastRecord: false,
+              } satisfies SessionTranscript)
+            : undefined,
+        )
+        expect(mutateNextSteps(null, { kind: "save", identity: history, text: note })).toBe("saved")
+        const raw = localStorage.getItem(SESSION_NEXT_STEPS_KEY)
+        await act(async () => root.render(<App />))
+        await act(async () => element(".workspace-continuation button[aria-label]").click())
+        const trigger = element(".next-step-trigger")
+        await act(async () => {
+          trigger.focus()
+          trigger.click()
+        })
+        const field = element<HTMLTextAreaElement>(".next-step-form textarea")
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            field,
+            "Unsaved draft",
+          )
+          field.dispatchEvent(new Event("input", { bubbles: true }))
+        })
+        await act(async () => element(".next-step-form .secondary").click())
+        expect(document.activeElement).toBe(trigger)
+        const panel = element<HTMLElement>(".transcript-panel")
+        const preview = element<HTMLElement>(".next-step-preview")
+        const summary = element<HTMLElement>(".transcript-panel .session-details > summary")
+        const reader = element<HTMLElement>(".transcript-scroll")
+        const tab = async (target: HTMLElement, shiftKey = false) => {
+          const event = new KeyboardEvent("keydown", {
+            key: "Tab",
+            shiftKey,
+            bubbles: true,
+            cancelable: true,
+          })
+          await act(async () => target.dispatchEvent(event))
+          expect(event.defaultPrevented).toBe(false)
+        }
+        // Chromium can implicitly focus a plain overflow:auto scroller. JSDOM
+        // does not do native Tab traversal, so simulate just the active node
+        // and assert the REAL modal handler does not send it to a boundary.
+        const implicitFocus = vi.spyOn(document, "activeElement", "get").mockReturnValue(preview)
+        try {
+          await tab(preview)
+          await tab(preview, true)
+        } finally {
+          implicitFocus.mockRestore()
+        }
+        expect(preview.tabIndex).toBe(0)
+        expect(preview.getAttribute("role")).toBe("group")
+        expect(preview.getAttribute("aria-label")).toBe(t(language, "nextStepLabel"))
+        expect(preview.textContent).toBe(note)
+        const order = Array.from(
+          panel.querySelectorAll<HTMLElement>(
+            "button, input, select, textarea, a[href], summary, [tabindex], [contenteditable='true']",
+          ),
+        )
+        const triggerIndex = order.indexOf(trigger)
+        expect(triggerIndex).toBeGreaterThan(0)
+        expect(order[triggerIndex + 1]).toBe(preview)
+        expect(order.indexOf(summary)).toBeGreaterThan(triggerIndex + 1)
+        expect(order.indexOf(reader)).toBeGreaterThan(order.indexOf(summary))
+        // Each interior control leaves both directions to the browser. Actual
+        // physical Tab/Shift+Tab + scroll are part of native acceptance.
+        for (const control of [trigger, preview, summary, reader]) {
+          control.focus()
+          expect(document.activeElement).toBe(control)
+          if (control !== reader) await tab(control)
+          await tab(control, true)
+          expect(document.activeElement).toBe(control)
+        }
+        expect(localStorage.getItem(SESSION_NEXT_STEPS_KEY)).toBe(raw)
+        expect(
+          invokeMock.mock.calls.filter(([cmd]) => cmd === "read_session_transcript"),
+        ).toHaveLength(1)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+      },
+    )
+
     it("retires an unsaved draft only when its active reader closes or changes identity", async () => {
       const original = bootstrap.sessions[0]
       let returned = original

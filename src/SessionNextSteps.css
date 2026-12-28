@@ -77,6 +77,10 @@
   max-height: 4em;
   overflow: auto;
 }
+.next-step-preview:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .next-step-form {
   display: grid;
   flex-basis: 100%;

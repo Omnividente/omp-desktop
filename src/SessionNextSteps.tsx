@@ -185,7 +185,12 @@ export function SessionNextStepEditor({
         </label>
       )}
       {!editor && existing && (
-        <span className="next-step-preview">
+        <span
+          className="next-step-preview"
+          tabIndex={0}
+          role="group"
+          aria-label={t(lang, "nextStepLabel")}
+        >
           <bdi>{existing.text}</bdi>
         </span>
       )}
