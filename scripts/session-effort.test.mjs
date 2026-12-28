@@ -93,7 +93,7 @@ afterEach(async () => {
 
 // Exercise the bundled file, including its framing, through a real local pipe.
 // Only the host session is controlled so transitions can stop between events.
-async function openChannel({ version = '19.8.14', coreMode = 'verified', policyMode = 'verified' } = {}) {
+async function openChannel({ version = '19.8.14', coreMode = 'verified', policyMode = 'verified', policyGate } = {}) {
   coreFixture.gate = new coreFixture.AgentPauseGate()
   coreFixture.mode = coreMode
   coreFixture.policyMode = policyMode
@@ -114,7 +114,7 @@ async function openChannel({ version = '19.8.14', coreMode = 'verified', policyM
   }
   const session = {
     sessionManager, agent: coreMode === 'wrong-agent-class' ? { isPaused: false } : new coreFixture.Agent(),
-    model: a, level: 'high', isStreaming: true, isAborting: false, reloadWouldWait: false,
+    model: a, level: 'high', isStreaming: true, isAborting: false, reloadWouldWait: false, isRunActive: false,
     isCompacting: false, isBackgroundCompacting: false, isRetrying: false, isSessionTransitioning: false,
     settings: new coreFixture.Settings(),
     modelRegistry: { getAvailable: () => catalog, refreshSelectedModelMetadata: vi.fn(async model => model) },
@@ -141,6 +141,9 @@ async function openChannel({ version = '19.8.14', coreMode = 'verified', policyM
     }),
   }
   session.settings.session = session
+  if (session.agent.state) Object.defineProperty(session.agent.state, 'thinkingLevel', {
+    get: () => session.level === 'off' ? undefined : session.level,
+  })
   const context = {
     mode: 'tui', agent: { kind: 'main', id: 'Main' }, sessionManager,
     isIdle: () => !session.isStreaming, hasPendingMessages: () => session.queue.length > 0,
@@ -162,16 +165,25 @@ async function openChannel({ version = '19.8.14', coreMode = 'verified', policyM
   }
   await once(server, 'listening')
   vi.resetModules()
-  vi.stubEnv('OMP_DESKTOP_EFFORT_ENDPOINT', endpoint)
-  vi.stubEnv('OMP_DESKTOP_EFFORT_TOKEN', token)
-  const { default: activate } = await import('../src-tauri/resources/session-effort.ts')
-  await activate(pi)
-  // Deterministically settle the optional host namespace import before the
-  // controlled session_start; unlike the actual host, this is a fixture.
-  await import('@oh-my-pi/pi-agent-core')
-  await import('@oh-my-pi/pi-coding-agent/session/retry-fallback-chains')
-  await import('@oh-my-pi/pi-coding-agent/session/settings')
-  await import('@oh-my-pi/pi-coding-agent/config/model-resolver')
+  if (policyGate) {
+    const { register } = await import('../src-tauri/resources/session-effort-core.mjs')
+    const core = await import('@oh-my-pi/pi-agent-core')
+    const policy = await Promise.all([
+      import('@oh-my-pi/pi-coding-agent/session/retry-fallback-chains'),
+      import('@oh-my-pi/pi-coding-agent/session/settings'),
+      import('@oh-my-pi/pi-coding-agent/config/model-resolver'),
+    ])
+    register(pi, { endpoint, token }, async () => core, () => policyGate.then(() => policy))
+  } else {
+    vi.stubEnv('OMP_DESKTOP_EFFORT_ENDPOINT', endpoint)
+    vi.stubEnv('OMP_DESKTOP_EFFORT_TOKEN', token)
+    const { default: activate } = await import('../src-tauri/resources/session-effort.ts')
+    await activate(pi)
+    await import('@oh-my-pi/pi-agent-core')
+    await import('@oh-my-pi/pi-coding-agent/session/retry-fallback-chains')
+    await import('@oh-my-pi/pi-coding-agent/session/settings')
+    await import('@oh-my-pi/pi-coding-agent/config/model-resolver')
+  }
   await Promise.resolve()
   await Promise.resolve()
   const connected = once(server, 'connection')
@@ -290,9 +302,71 @@ test.each(['19.8.14', '19.8.15'])('%s offline fallback requires a candidate from
   expect((await send()).state.effortBlock).toBe('policy')
 })
 
+test.each(['19.8.14', '19.8.15'])('%s delayed agent_start cannot replace the original high with a live low', async version => {
+  const { send, session, pi, hooks, context } = await openChannel({ version })
+  session.startSwap({ ...a, thinking: { efforts: ['low', 'high'] } })
+  session.commitSwap()
+  const initial = (await send()).state
+  await hooks.get('input')({ source: 'interactive', text: 'continue' }, context)
+  session.reloadWouldWait = true
+  const low = await send('set', { ...initial, level: 'low' })
+  expect(low.ok).toBe(true)
+  session.isRunActive = true
+  hooks.get('agent_start')({}, context)
+  session.modelRegistry.refreshSelectedModelMetadata.mockResolvedValueOnce({ ...b, thinking: { efforts: ['low'] } })
+  const switched = await send('model', { ...change, ...low.state })
+  expect(switched.ok).toBe(true)
+  const narrow = (await send()).state
+  expect(narrow.supportedLevels).toEqual(['low'])
+  expect((await send('set', { ...narrow, level: 'off' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('low')
+  session.isRunActive = false
+  session.reloadWouldWait = false
+  const idle = (await send()).state
+  expect((await send('set', { ...idle, level: 'off' })).ok).toBe(true)
+})
+
+test('synchronous auto resolution before the first busy GET stays in the Off guard until idle', async () => {
+  const { session, send } = await openChannel({ version: '19.8.15' })
+  session.effort('medium', 'auto')
+  session.reloadWouldWait = true
+  session.effort('high', 'auto')
+  session.effort('medium')
+  session.startSwap({ ...b, thinking: { efforts: ['medium'] } })
+  session.commitSwap()
+  const busy = (await send()).state
+  expect(busy.supportedLevels).toEqual(['medium'])
+  session.reloadWouldWait = false
+  expect((await send()).state.supportedLevels).toContain('off')
+})
+
+test.each(['19.8.14', '19.8.15'])('%s delayed policy import cannot bless preflight for an earlier selector', async version => {
+  const gate = Promise.withResolvers()
+  const { session, hooks, context, send, pi } = await openChannel({ version, policyGate: gate.promise })
+  session.settings.usageAware = true
+  session.settings.chains = { 'local/alpha:high': ['local/beta'] }
+  expect(await hooks.get('input')({ source: 'interactive', text: 'continue' }, context)).toBeUndefined()
+  session.reloadWouldWait = true
+  session.agent.state.isStreaming = false
+  session.effort('medium')
+  gate.resolve()
+  const busy = (await send()).state
+  expect(busy).toMatchObject({ effectiveLevel: 'medium', effortBlock: 'policy', modelBlock: 'policy' })
+  expect((await send('set', { ...busy, level: 'high' })).ok).toBe(false)
+  expect((await send('model', { ...change, ...busy })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  session.reloadWouldWait = false
+  const idle = (await send()).state
+  expect(idle).toMatchObject({ canSet: true, canSetModel: true })
+  session.reloadWouldWait = true
+  expect((await send('set', { ...idle, level: 'medium' })).ok).toBe(true)
+})
+
 test.each(['19.8.14', '19.8.15'])('%s off cannot revive the loop effort on a model that rejects it', async version => {
   const { send, session, pi, context, hooks } = await openChannel({ version })
   hooks.get('agent_start')({}, context)
+  session.isRunActive = true
   const narrower = { ...b, thinking: { efforts: ['medium'] } }
   session.startSwap(narrower)
   session.commitSwap()
@@ -301,7 +375,7 @@ test.each(['19.8.14', '19.8.15'])('%s off cannot revive the loop effort on a mod
   expect(during.supportedLevels).toEqual(['medium'])
   expect((await send('set', { ...during, level: 'off' })).ok).toBe(false)
   expect(pi.setThinkingLevel).not.toHaveBeenCalled()
-  hooks.get('agent_end')({}, context)
+  session.isRunActive = false
   const after = (await send()).state
   expect((await send('set', { ...after, level: 'off' })).ok).toBe(true)
 })
@@ -309,10 +383,13 @@ test.each(['19.8.14', '19.8.15'])('%s off cannot revive the loop effort on a mod
 test.each(['19.8.14', '19.8.15'])('%s late pause of loop A cannot clear the inherited effort of loop B', async version => {
   const { send, session, pi, context, hooks } = await openChannel({ version })
   session.level = 'medium'
+  await send()
+  session.isRunActive = true
   hooks.get('agent_start')({}, context)
   session.level = 'high'
+  session.emit({ type: 'thinking_level_changed', thinkingLevel: 'high' })
   hooks.get('agent_start')({}, context)
-  hooks.get('agent_end')({ willContinue: true }, context)
+  session.emit({ type: 'agent_end', willContinue: true })
   session.startSwap({ ...b, thinking: { efforts: ['medium'] } })
   session.commitSwap()
   session.level = 'medium'
@@ -320,7 +397,7 @@ test.each(['19.8.14', '19.8.15'])('%s late pause of loop A cannot clear the inhe
   expect(during.supportedLevels).toEqual(['medium'])
   expect((await send('set', { ...during, level: 'off' })).ok).toBe(false)
   expect(pi.setThinkingLevel).not.toHaveBeenCalled()
-  hooks.get('agent_end')({}, context)
+  session.isRunActive = false
   const after = (await send()).state
   expect(after.supportedLevels).toContain('off')
   expect((await send('set', { ...after, level: 'off' })).ok).toBe(true)
@@ -329,14 +406,15 @@ test.each(['19.8.14', '19.8.15'])('%s late pause of loop A cannot clear the inhe
 
 test.each(['19.8.14', '19.8.15'])('%s only a confirmed clear ends a paused loop without another agent_end', async version => {
   const { send, session, context, hooks } = await openChannel({ version })
-  session.level = 'high'
+  session.isRunActive = true
   hooks.get('agent_start')({}, context)
   session.startSwap({ ...b, thinking: { efforts: ['medium'] } })
   session.commitSwap()
   session.level = 'medium'
-  hooks.get('agent_end')({ willContinue: true }, context)
+  session.emit({ type: 'agent_end', willContinue: true })
   await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)
   expect((await send()).state.supportedLevels).not.toContain('off')
+  session.isRunActive = false
   hooks.get('session_clear')({}, context)
   const after = (await send()).state
   expect(after.supportedLevels).toContain('off')
@@ -346,6 +424,7 @@ test.each(['19.8.14', '19.8.15'])('%s only a confirmed clear ends a paused loop 
 test.each(['19.8.14', '19.8.15'])('%s changing to off first cannot break the next model request', async version => {
   const { send, session, context, hooks } = await openChannel({ version })
   hooks.get('agent_start')({}, context)
+  session.isRunActive = true
   const off = (await send('set', { ...target, level: 'off' })).state
   session.modelRegistry.refreshSelectedModelMetadata.mockResolvedValueOnce({ ...b, thinking: { efforts: ['medium'] } })
   expect((await send('model', { ...change, selectionRevision: off.selectionRevision })).ok).toBe(false)

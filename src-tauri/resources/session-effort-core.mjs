@@ -46,7 +46,7 @@ function createController(endpoint, token) {
   let settledModel = null
   let pendingModel = null
   let modelRevision = 0
-  let loopEffort = null
+  let possibleOrigins = null
   let writing = null
   let committing = null
   let pendingClear = null
@@ -74,13 +74,37 @@ function createController(endpoint, token) {
     ctx = c
     if (!inTransition) bindOwner()
   }
-  // In 19.8.14/15 the loop uses getReasoning() ?? initialReasoning.
-  // Off clears the dynamic effort, so the provider can still validate the
-  // original value before applying disableReasoning. Never let a narrower
-  // target reject the next tool continuation for that inherited value.
+  // The agent captures state.thinkingLevel before the async agent_start hook.
+  // Bound the possible captures from a proven idle point and synchronous
+  // ModelControls notifications. Never narrow that set during a run (including
+  // pauses), even if the current level has already changed before first GET.
+  function observeReasoning(session) {
+    if (!session) return
+    const idle = quiescent(session) && session.isRunActive === false
+    const state = session.agent?.state
+    if (!audited() || !state || !("thinkingLevel" in state)) {
+      possibleOrigins = null
+      return idle
+    }
+    if (idle) {
+      possibleOrigins ??= new Set()
+      possibleOrigins.clear()
+    }
+    // Off/inherit store undefined, not an effort that the provider validates.
+    if (state.thinkingLevel !== undefined) possibleOrigins?.add(state.thinkingLevel)
+    return idle
+  }
+  // Off clears dynamic reasoning. The provider can still validate the
+  // inherited value before applying disableReasoning. A late binding has no
+  // history, so a restricted model must accept every possible original effort.
   function offConflicts(session, model) {
-    return loopEffort?.session === session && model?.reasoning &&
-      Array.isArray(model.thinking?.efforts) && !model.thinking.efforts.includes(loopEffort.level)
+    if (observeReasoning(session) || !model?.reasoning) return false
+    const efforts = model.thinking?.efforts
+    if (!Array.isArray(efforts)) return false
+    for (const level of possibleOrigins ?? LEVELS) {
+      if (level !== "off" && !efforts.includes(level)) return true
+    }
+    return false
   }
   function supported(session) {
     try {
@@ -199,7 +223,7 @@ function createController(endpoint, token) {
         next?.revision === previous.revision + 1) ? next : null
     }
     const proof = policyBaseline
-    if (!proof || proof.loading || (!legacy() && typeof session.reloadWouldWait !== "boolean")) return false
+    if (!proof || (!legacy() && typeof session.reloadWouldWait !== "boolean")) return false
     // A preflight for an earlier selector can finish after a native effort or
     // settings change. Do not forgive that interval on an apparent ABA.
     // Remember applicability even while idle: a layer rebuild during dispatch
@@ -217,7 +241,6 @@ function createController(endpoint, token) {
     policyBaseline = null
     if (!session) return
     const settings = session.settings
-    const revision = settings?.revision
     const observe = () => {
       if (!stopped && owner === session && settings === session.settings) policySafe(session)
     }
@@ -226,11 +249,7 @@ function createController(endpoint, token) {
     const offLayers = settings?.onLayersChange?.(observe)
     const offEffective = settings?.onAnyEffectiveChange?.(observe)
     unsubscribePolicy = () => { offLayers?.(); offEffective?.() }
-    // The host imports can resolve after dispatch. Only attribute their
-    // values to session_start when no layer revision was missed meanwhile.
-    if (settings && generation === 1 && !fallbackPolicy && quiescent(session)) {
-      policyBaseline = { session, settings, revision, loading: true }
-    } else policySafe(session)
+    if (fallbackPolicy) policySafe(session)
   }
   function bindJournal(session) {
     try {
@@ -330,6 +349,8 @@ function createController(endpoint, token) {
   function bindOwner() {
     unsubscribe?.()
     owner = mainSession()
+    possibleOrigins = null
+    observeReasoning(owner)
     settledModel = owner?.model
     pendingModel = null
     selectedEffort = owner?.configuredThinkingLevel()
@@ -345,6 +366,7 @@ function createController(endpoint, token) {
       }
       // Auto resolving to a different effective depth is not a user pick.
       if (event.type === "thinking_level_changed") {
+        observeReasoning(owner)
         observeEffort(owner.configuredThinkingLevel())
         if (policyBaseline?.usageAware) policySafe(owner)
         return
@@ -758,10 +780,9 @@ function createController(endpoint, token) {
       try {
         void loadPolicy().then(policy => {
           fallbackPolicy = policy
-          const initial = policyBaseline
-          if (initial?.loading && initial.session === owner && initial.settings === owner?.settings &&
-              initial.revision === owner?.settings?.revision) policyBaseline = readPolicy(owner)
-          else if (!stopped && quiescent(owner)) policySafe(owner)
+          // A stable settings revision says nothing about a preflight that
+          // already captured another effort. Only idle can seed the first proof.
+          if (!stopped && quiescent(owner)) policySafe(owner)
         }, () => { policyBaseline = null })
       } catch { /* No policy proof; writes stay fenced. */ }
       advance(c, false)
@@ -832,6 +853,7 @@ function createController(endpoint, token) {
         // The registry can become visible after session_start. Bind before
         // dispatch, not at the first Desktop GET or the later agent_start.
         if (!owner) bindOwner()
+        observeReasoning(owner)
         if (quiescent(owner)) policySafe(owner)
       }
       // OMP 19.8.14 trims input before this hook. With bare commands enabled,
@@ -885,8 +907,6 @@ function createController(endpoint, token) {
     on("session_clear", (_event, c) => {
       if (!active(c) || c.sessionManager !== ctx?.sessionManager) return
       pendingClear = null
-      // Clearing a paused loop cancels its continuation without another agent_end.
-      loopEffort = null
       advance(c, false)
     })
     for (const event of ["session_branch", "session_tree"]) {
@@ -896,14 +916,6 @@ function createController(endpoint, token) {
     on("agent_start", (_event, c) => {
       if (!active(c)) return
       if (changing && !handoffReadback) advance(c, false)
-      const session = mainSession(c)
-      if (!session || session !== owner) return
-      const level = session.thinkingLevel
-      loopEffort = level !== "off" && LEVELS.includes(level) ? { session, level } : null
-    })
-    on("agent_end", (event, c) => {
-      // A paused loop's notification can arrive after the next agent_start.
-      if (!event.willContinue && active(c) && loopEffort?.session === mainSession(c)) loopEffort = null
     })
     on("session_shutdown", (event, c) => {
       if (!active(c)) return
