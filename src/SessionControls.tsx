@@ -45,6 +45,7 @@ function useRuntimeSelectFocus(
   processId: number | null,
   state: SessionEffortState | null,
   ready: boolean,
+  awaitingReadback: boolean,
 ) {
   const nodes = useRef<Record<RuntimeSelect, HTMLSelectElement | null>>({
     model: null,
@@ -198,6 +199,25 @@ function useRuntimeSelectFocus(
     [stopWatching],
   )
 
+  // A poll can land between reload shutdown and the replacement registration.
+  // Retain only focus intent for the next poll, never a choice or write authority.
+  useLayoutEffect(() => {
+    if (!awaitingReadback || !lost.current) return
+    const doc = lost.current.node.ownerDocument
+    const cancel = () => {
+      lost.current = null
+    }
+    const events = ["pointerdown", "keydown", "focusin", "visibilitychange"] as const
+    for (const event of events) doc.addEventListener(event, cancel, true)
+    doc.defaultView?.addEventListener("blur", cancel)
+    const expiry = setTimeout(cancel, 7000)
+    return () => {
+      clearTimeout(expiry)
+      for (const event of events) doc.removeEventListener(event, cancel, true)
+      doc.defaultView?.removeEventListener("blur", cancel)
+    }
+  }, [awaitingReadback])
+
   useLayoutEffect(() => {
     const active = [nodes.current.model, nodes.current.effort].find(
       (node) => node && node.ownerDocument.activeElement === node,
@@ -205,7 +225,7 @@ function useRuntimeSelectFocus(
     if (active) watch(active)
     else stopWatching()
     const previous = lost.current
-    lost.current = null
+    if (!awaitingReadback) lost.current = null
     const owner =
       processId && state
         ? {
@@ -357,6 +377,7 @@ export function SessionControls({
       ? effort.view.state
       : null,
     effort.view?.status === "ready",
+    effort.view?.status === "unavailable" && !effort.view.rejected,
   )
   const liveModel = live && `${live.provider}/${live.modelId}`
   const liveHintId = useId()

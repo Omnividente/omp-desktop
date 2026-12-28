@@ -379,7 +379,8 @@ export function useSessionEffort(tab: TerminalTab, enabled: boolean) {
       // menu when a read discovers a different session or source model.
       const previous = last
       last = matches(received, binding!) ? received : null
-      if (last && (!previous || effortIdentity(last) !== effortIdentity(previous))) ++modelKey
+      if (last ? !previous || effortIdentity(last) !== effortIdentity(previous) : previous !== null)
+        ++modelKey
       confirmed = !!last
       // Only a user choice from the same armed native popup can cross its
       // temporary loss of window focus. Revalidation never reapplies a value

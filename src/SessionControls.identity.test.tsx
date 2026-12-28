@@ -458,6 +458,50 @@ describe("running-session catalog identity", () => {
     )
 
     it.each(["model", "effort"] as const)(
+      "restores only uninterrupted focus when a poll crosses reload shutdown (%s)",
+      async (kind) => {
+        const read = vi.mocked(effortApi.getSessionEffortState)
+        const control = () => (kind === "model" ? select() : thinking())
+        await draw()
+        let runtimeGeneration = snap.runtimeGeneration
+        for (const interruption of ["none", "pointer", "tab", "blur", "expired", "different"]) {
+          const old = control()
+          await act(async () => old.focus())
+          read.mockResolvedValueOnce(null)
+          await tick(2500)
+          expect(old.isConnected).toBe(false)
+          expect(control().disabled).toBe(true)
+          if (interruption === "pointer") document.body.dispatchEvent(new MouseEvent("pointerdown"))
+          if (interruption === "tab")
+            document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }))
+          if (interruption === "blur") {
+            await act(async () => window.dispatchEvent(new Event("blur")))
+            await act(async () => window.dispatchEvent(new Event("focus")))
+          }
+          if (interruption === "expired") {
+            read.mockResolvedValueOnce(null)
+            await tick(5000)
+          }
+          runtimeGeneration += 2
+          read.mockResolvedValue({
+            ...snap,
+            runtimeGeneration,
+            ...(interruption === "different" && {
+              modelId: initial.id,
+              provider: initial.provider,
+            }),
+          })
+          await tick(5000)
+          expect(control().disabled).toBe(false)
+          expect(document.activeElement === control()).toBe(interruption === "none")
+        }
+        expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(["model", "effort"] as const)(
       "does not reclaim focus after a deliberate transfer or unverified remount (%s)",
       async (kind) => {
         const control = () => (kind === "model" ? select() : thinking())
