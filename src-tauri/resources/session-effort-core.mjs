@@ -37,10 +37,11 @@ function createController(endpoint, token) {
   const legacy = () => hostContract() === "legacy"
   const audited = () => hostContract() !== undefined
   function modelSetterAvailable(session) {
+    // Fixed-effort selectors are a separate capability: supported() fails closed
+    // for effort writes without disabling an otherwise proven model setter.
     return audited() && typeof session?.setModelTemporary === "function" &&
       typeof session.modelRegistry?.refreshSelectedModelMetadata === "function" &&
       typeof session.isRunActive === "boolean" && typeof session.configuredThinkingLevel === "function" &&
-      typeof session.getAvailableEffortSelectors === "function" &&
       typeof session.sessionManager?.getEntriesView === "function" && typeof ctx?.models?.list === "function" &&
       (legacy() || typeof session.reloadWouldWait === "boolean")
   }

@@ -277,6 +277,64 @@ test.each(['missing', 'throws', 'auto-only', 'malformed'])('unproven effort sele
   expect(pi.setThinkingLevel).not.toHaveBeenCalled()
 })
 
+test.each(['19.8.14', '19.8.15', '19.8.16', '19.8.17'])('%s model admission and actual receipt do not depend on the fixed-effort selector method', async version => {
+  const { send, pi, session } = await openChannel({ version })
+  const selectors = session.getAvailableEffortSelectors
+  session.getAvailableEffortSelectors = undefined
+  const audited = version !== '19.8.17'
+  const state = (await send()).state
+  expect(state).toMatchObject({
+    supportedLevels: [], effortBlock: 'unsupported', canSet: false,
+    modelBlock: audited ? null : 'unsupported', canSetModel: audited,
+  })
+  expect((await send('set', { ...state, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+
+  session.approvals = [{ id: 'tool' }]
+  expect((await send('model', { ...state, nextProvider: 'local', nextModelId: 'beta' })).ok).toBe(false)
+  expect(session.modelRegistry.refreshSelectedModelMetadata).not.toHaveBeenCalled()
+  session.approvals = []
+  const current = (await send()).state
+  const receipt = await send('model', { ...current, nextProvider: 'local', nextModelId: 'beta' })
+  if (audited) {
+    expect(receipt).toMatchObject({ ok: true, state: {
+      modelId: 'beta', supportedLevels: [], effortBlock: 'unsupported', canSet: false, canSetModel: true,
+    } })
+    expect(session.setModelTemporary).toHaveBeenCalledExactlyOnceWith(b, undefined, { metadataResolved: true })
+    expect(session.model).toBe(b)
+    expect((await send('set', { ...receipt.state, level: 'medium' })).ok).toBe(false)
+  } else {
+    expect(receipt).toMatchObject({ ok: false, state: null })
+    expect(session.modelRegistry.refreshSelectedModelMetadata).not.toHaveBeenCalled()
+    expect(session.setModelTemporary).not.toHaveBeenCalled()
+    expect(session.model).toBe(a)
+  }
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+
+  session.getAvailableEffortSelectors = selectors
+  const restored = (await send()).state
+  expect(restored).toMatchObject({ canSet: true, canSetModel: audited })
+  expect((await send('set', { ...restored, level: 'medium' })).ok).toBe(true)
+  expect(pi.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('medium')
+})
+
+test('19.8.16 model revalidation survives only the loss of the independent selector method during metadata refresh', async () => {
+  const { send, pi, session } = await openChannel({ version: '19.8.16' })
+  const before = (await send()).state
+  expect(before).toMatchObject({ canSet: true, canSetModel: true })
+  session.modelRegistry.refreshSelectedModelMetadata.mockImplementationOnce(async model => {
+    session.getAvailableEffortSelectors = undefined
+    return model
+  })
+  const receipt = await send('model', { ...before, nextProvider: 'local', nextModelId: 'beta' })
+  expect(receipt).toMatchObject({ ok: true, state: {
+    modelId: 'beta', supportedLevels: [], effortBlock: 'unsupported', canSet: false, canSetModel: true,
+  } })
+  expect(session.setModelTemporary).toHaveBeenCalledExactlyOnceWith(b, undefined, { metadataResolved: true })
+  expect((await send('set', { ...receipt.state, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+})
+
 test.each(['19.8.14', '19.8.15', '19.8.16'])('%s confirms a completed effort even if its own fallback policy blocks the next SET', async version => {
   const { send, session, pi } = await openChannel({ version })
   session.settings.rebuild({ usageAware: true, chains: { 'local/alpha:medium': ['local/beta'] } })
