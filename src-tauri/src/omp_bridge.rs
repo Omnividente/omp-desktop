@@ -1,11 +1,11 @@
 use crate::{
     diagnostics,
     models::{
-        sanitize_error_text, AppSettings, BootstrapPayload, OmpAccountLimitInfo,
-        OmpAccountRouteInfo, OmpAccountUsageInfo, OmpAgentDefinition, OmpAgentDefinitionField,
-        OmpAgentInfo, OmpConfigSaveRequest, OmpConfigSnapshot, OmpConfigWarning, OmpCredentialInfo,
-        OmpModelInfo, OmpOperationalChange, OmpResumeProfileScope, OmpRoleInfo, OmpUpdateInfo,
-        SettingsPatch,
+        sanitize_error_text, AppSettings, BootstrapPayload, OmpAccountCreditsInfo,
+        OmpAccountLimitInfo, OmpAccountRouteInfo, OmpAccountUsageInfo, OmpAgentDefinition,
+        OmpAgentDefinitionField, OmpAgentInfo, OmpConfigSaveRequest, OmpConfigSnapshot,
+        OmpConfigWarning, OmpCredentialInfo, OmpModelInfo, OmpOperationalChange,
+        OmpResumeProfileScope, OmpRoleInfo, OmpUpdateInfo, SettingsPatch,
     },
     omp_command::{resolve_omp_agent_directory, run_omp_command, OmpOperation},
     operational_config::{self, OperationalTransaction},
@@ -65,6 +65,8 @@ const PROVIDER_ENV_KEYS: &[&str] = &[
 
 const MODEL_CATALOG_STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 const MODEL_CATALOG_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+// Match the per-account freshness window shown in Settings (OMP_CONFIG_STALE_MS).
+const USAGE_REPORT_STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 
 struct ModelCatalogAttempt {
     executable: String,
@@ -248,7 +250,7 @@ fn load_config_snapshot_with_refresh(
                 force_catalog,
             )
         });
-        let usage = scope.spawn(|| load_usage(&omp.executable, &app_settings.provider_env));
+        let usage = scope.spawn(|| load_usage(&omp.executable, &app_settings.provider_env, &raw));
         (models.join(), usage.join())
     });
     let mut warnings = Vec::new();
@@ -1472,6 +1474,7 @@ fn parse_model(model: &Value) -> Option<OmpModelInfo> {
 fn load_usage(
     executable: &str,
     env_map: &HashMap<String, String>,
+    config: &Value,
 ) -> Result<UsageSnapshot, String> {
     let value = run_omp_json(
         executable,
@@ -1479,7 +1482,7 @@ fn load_usage(
         env_map,
         OmpOperation::Usage,
     )?;
-    Ok(parse_usage_snapshot(&value))
+    Ok(parse_usage_snapshot_with_reserve(&value, codex_global_reserve(config)))
 }
 
 #[derive(Default)]
@@ -1504,10 +1507,52 @@ enum ModelFamily {
     General,
 }
 
+// Existing synthetic fixtures use the stock default (usage-aware fallback off).
+// Production always receives the effective, already-read config list above.
+#[cfg(test)]
 fn parse_usage_snapshot(value: &Value) -> UsageSnapshot {
-    let mut providers = parse_usage_reports(value);
-    let accounts = parse_usage_accounts(value);
+    parse_usage_snapshot_with_reserve(value, CodexGlobalReserve::Inactive)
+}
+
+#[cfg(test)]
+fn parse_usage_snapshot_at(value: &Value, now: Option<u64>) -> UsageSnapshot {
+    parse_usage_snapshot_at_with_reserve(value, now, CodexGlobalReserve::Inactive)
+}
+
+fn parse_usage_snapshot_with_reserve(value: &Value, reserve: CodexGlobalReserve) -> UsageSnapshot {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok());
+    parse_usage_snapshot_at_with_reserve(value, now, reserve)
+}
+
+fn parse_usage_snapshot_at_with_reserve(
+    value: &Value,
+    now: Option<u64>,
+    reserve: CodexGlobalReserve,
+) -> UsageSnapshot {
+    let authorities = codex_report_authorities(value, now, reserve);
+    let mut providers = parse_usage_reports(value, &authorities, None);
+    let accounts = parse_usage_accounts(value, &authorities, None);
     apply_account_routing_to_usage(&mut providers, &accounts);
+    // A provider summary is also the legacy fallback for unidentified model
+    // families. Preserve that estimate rather than accidentally extending
+    // ordinary chat authority to an unclassified model. No second CLI read.
+    if authorities.iter().any(|authority| *authority != CodexChatAuthority::Baseline) {
+        let filter = Some("openai-codex");
+        let mut baseline = parse_usage_reports(value, &[], filter);
+        let baseline_accounts = parse_usage_accounts(value, &[], filter);
+        apply_account_routing_to_usage(&mut baseline, &baseline_accounts);
+        if let (Some(baseline), Some(current)) =
+            (baseline.get("openai-codex"), providers.get_mut("openai-codex"))
+        {
+            current.unclassified_model_status = Some(
+                baseline.families.get(&ModelFamily::General).cloned()
+                    .unwrap_or_else(|| summarize_provider_usage(baseline)),
+            );
+        }
+    }
     UsageSnapshot {
         providers,
         accounts,
@@ -1557,13 +1602,26 @@ fn parse_account_limits(report: &Value) -> Vec<OmpAccountLimitInfo> {
         .collect()
 }
 
-fn parse_usage_accounts(value: &Value) -> Vec<OmpAccountUsageInfo> {
+fn parse_usage_accounts(
+    value: &Value,
+    authorities: &[CodexChatAuthority],
+    provider_filter: Option<&str>,
+) -> Vec<OmpAccountUsageInfo> {
     let mut accounts = Vec::new();
     let mut seen = BTreeSet::new();
+    let included_provider = |report: &Value| {
+        provider_filter.is_none_or(|provider| {
+            report.get("provider").and_then(Value::as_str).map(str::trim) == Some(provider)
+        })
+    };
 
     if let Some(reports) = value.get("reports").and_then(Value::as_array) {
         for (index, report) in reports.iter().enumerate() {
-            if let Some(account) = parse_usage_report_account(report, index) {
+            if !included_provider(report) {
+                continue;
+            }
+            let authority = authorities.get(index).copied().unwrap_or_default();
+            if let Some(account) = parse_usage_report_account(report, index, authority) {
                 if seen.insert(account.id.clone()) {
                     accounts.push(account);
                 }
@@ -1572,6 +1630,9 @@ fn parse_usage_accounts(value: &Value) -> Vec<OmpAccountUsageInfo> {
     }
     if let Some(missing) = value.get("accountsWithoutUsage").and_then(Value::as_array) {
         for (index, account) in missing.iter().enumerate() {
+            if !included_provider(account) {
+                continue;
+            }
             if let Some(account) = parse_unreported_account(account, index) {
                 if seen.insert(account.id.clone()) {
                     accounts.push(account);
@@ -1581,6 +1642,9 @@ fn parse_usage_accounts(value: &Value) -> Vec<OmpAccountUsageInfo> {
     }
     if let Some(disabled) = value.get("disabledCredentials").and_then(Value::as_array) {
         for (index, credential) in disabled.iter().enumerate() {
+            if !included_provider(credential) {
+                continue;
+            }
             if let Some(account) = parse_disabled_account(credential, index) {
                 if seen.insert(account.id.clone()) {
                     accounts.push(account);
@@ -1597,7 +1661,72 @@ fn parse_usage_accounts(value: &Value) -> Vec<OmpAccountUsageInfo> {
     accounts
 }
 
-fn parse_usage_report_account(value: &Value, index: usize) -> Option<OmpAccountUsageInfo> {
+// Keep the provider's decimal digits, without an f64 conversion or an
+// unbounded string from a CLI response. An unknown balance is not zero.
+fn exact_credit_balance(balance: &str) -> Option<String> {
+    if balance.is_empty() || balance.len() > 128 {
+        return None;
+    }
+    let digits = balance.strip_prefix('-').unwrap_or(balance);
+    let valid_part = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let valid = match digits.split_once('.') {
+        Some((whole, fraction)) => valid_part(whole) && valid_part(fraction),
+        None => valid_part(digits),
+    };
+    valid.then(|| balance.to_owned())
+}
+
+fn is_codex_usage_report(provider: &str, report: &Value) -> bool {
+    provider == "openai-codex"
+        && report.get("provider").and_then(Value::as_str) == Some("openai-codex")
+        && ["credentialType", "type"].into_iter().all(|key| {
+            report
+                .get(key)
+                .is_none_or(|value| value.as_str() == Some("oauth"))
+        })
+}
+
+fn parse_account_credits(provider: &str, report: &Value) -> Option<OmpAccountCreditsInfo> {
+    // OMP 19.8.16 normalizes purchased usage credits for its Codex OAuth
+    // reports. Do not interpret another provider's or an API key's balance.
+    if !is_codex_usage_report(provider, report) {
+        return None;
+    }
+    let credits = report.get("credits")?.as_object()?;
+    let unit = credits.get("unit")?.as_str()?;
+    let funding = credits.get("funding")?.as_str()?;
+    if unit != "credits" || !matches!(funding, "included" | "credits" | "blocked" | "unknown") {
+        return None;
+    }
+    // Optional booleans are absent when the provider did not decide them;
+    // preserve a reported false. Reject malformed known fields, never pass raw.
+    let flag = |name: &str| match credits.get(name) {
+        Some(value) => value.as_bool().map(Some),
+        None => Some(None),
+    };
+    let balance = match credits.get("balance")? {
+        Value::String(balance) => exact_credit_balance(balance),
+        Value::Null => None,
+        _ => return None,
+    };
+    Some(OmpAccountCreditsInfo {
+        balance,
+        unit: unit.to_owned(),
+        funding: funding.to_owned(),
+        has_credits: flag("hasCredits")?,
+        unlimited: flag("unlimited")?,
+        overage_limit_reached: flag("overageLimitReached")?,
+        spend_cap_reached: flag("spendCapReached")?,
+        included_usage_allowed: flag("includedUsageAllowed")?,
+        age_unverified: codex_credit_age_unverified(report).then_some(true),
+    })
+}
+
+fn parse_usage_report_account(
+    value: &Value,
+    index: usize,
+    authority: CodexChatAuthority,
+) -> Option<OmpAccountUsageInfo> {
     let provider = value.get("provider")?.as_str()?.trim().to_owned();
     if provider.is_empty() {
         return None;
@@ -1605,13 +1734,27 @@ fn parse_usage_report_account(value: &Value, index: usize) -> Option<OmpAccountU
     let identity = usage_account_identity(value, index);
     let id = usage_account_id(&provider, &identity);
     let limits = parse_account_limits(value);
-    let routes = routes_from_usage_report(&provider, value);
+    let mut credits = parse_account_credits(&provider, value);
+    // Keep the balance and reported flags even when the claimed funding source
+    // contradicts the meter or another report for the same account.
+    if let Some(credits) = credits.as_mut() {
+        if matches!(authority, CodexChatAuthority::Denied | CodexChatAuthority::UnverifiedFunding)
+            && matches!(credits.funding.as_str(), "included" | "credits")
+        {
+            credits.funding = "unknown".to_owned();
+        }
+    }
+    let routes = routes_from_usage_report(&provider, value, authority);
     let has_limits = !limits.is_empty();
     let routing_eligible = has_limits && routes.iter().any(|route| route.routing_eligible);
     let status = if !has_limits {
         "unknown"
     } else if !routing_eligible {
-        "exhausted"
+        if routes.iter().any(|route| route.status == "unavailable") {
+            "unavailable"
+        } else {
+            "exhausted"
+        }
     } else if routes
         .iter()
         .any(|route| route.status != "ready" || !route.routing_eligible)
@@ -1634,6 +1777,7 @@ fn parse_usage_report_account(value: &Value, index: usize) -> Option<OmpAccountU
         routing_evidence: if has_limits { "usage" } else { "unknown" }.to_owned(),
         routes,
         limits,
+        credits,
         fetched_at: value.get("fetchedAt").and_then(Value::as_u64),
     })
 }
@@ -1658,6 +1802,7 @@ fn parse_unreported_account(value: &Value, index: usize) -> Option<OmpAccountUsa
         routing_evidence: "unknown".to_owned(),
         routes: Vec::new(),
         limits: Vec::new(),
+        credits: None,
         fetched_at: None,
     })
 }
@@ -1682,16 +1827,23 @@ fn parse_disabled_account(value: &Value, index: usize) -> Option<OmpAccountUsage
         routing_evidence: "reported".to_owned(),
         routes: Vec::new(),
         limits: Vec::new(),
+        credits: None,
         fetched_at: None,
     })
 }
 
-fn routes_from_usage_report(provider: &str, report: &Value) -> Vec<OmpAccountRouteInfo> {
+fn routes_from_usage_report(
+    provider: &str,
+    report: &Value,
+    authority: CodexChatAuthority,
+) -> Vec<OmpAccountRouteInfo> {
     let mut families = HashMap::<ModelFamily, UsageStatus>::new();
     if let Some(limits) = report.get("limits").and_then(Value::as_array) {
         for limit in limits {
             let family = usage_family(provider, limit);
-            let candidate = usage_status_from_limit(limit);
+            let Some(candidate) = routing_usage_status(report, limit, authority) else {
+                continue;
+            };
             families
                 .entry(family)
                 .and_modify(|current| {
@@ -1714,6 +1866,7 @@ fn routes_from_usage_report(provider: &str, report: &Value) -> Vec<OmpAccountRou
             status: match status.status.as_str() {
                 "ok" => "ready".to_owned(),
                 "limited" => "limited".to_owned(),
+                "unavailable" => "unavailable".to_owned(),
                 _ => "exhausted".to_owned(),
             },
             routing_eligible: status.available,
@@ -1892,6 +2045,7 @@ fn usage_status_from_route(route: &OmpAccountRouteInfo) -> UsageStatus {
         "ready" => "ok",
         "limited" => "limited",
         "auth-error" => "auth-error",
+        "unavailable" => "unavailable",
         "blocked" | "exhausted" => "exhausted",
         _ if route.routing_eligible => "limited",
         _ => "exhausted",
@@ -1908,6 +2062,8 @@ fn usage_status_from_account(account: &OmpAccountUsageInfo) -> UsageStatus {
         "auth-error"
     } else if account.routing_eligible {
         "ok"
+    } else if account.status == "unavailable" {
+        "unavailable"
     } else {
         "exhausted"
     };
@@ -2043,6 +2199,7 @@ impl ModelFamily {
 #[derive(Clone, Default)]
 struct ProviderUsage {
     families: HashMap<ModelFamily, UsageStatus>,
+    unclassified_model_status: Option<UsageStatus>,
 }
 
 #[derive(Clone, Debug)]
@@ -2052,21 +2209,22 @@ struct UsageStatus {
     detail: Option<String>,
 }
 
-fn parse_usage_reports(value: &Value) -> UsageMap {
+fn parse_usage_reports(
+    value: &Value,
+    authorities: &[CodexChatAuthority],
+    provider_filter: Option<&str>,
+) -> UsageMap {
     let mut reports_by_provider = HashMap::<String, Vec<HashMap<ModelFamily, UsageStatus>>>::new();
-    let reports = value
-        .get("reports")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let reports = value.get("reports").and_then(Value::as_array);
 
-    for report in reports {
+    for (index, report) in reports.into_iter().flatten().enumerate() {
+        let authority = authorities.get(index).copied().unwrap_or_default();
         let provider = report
             .get("provider")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .trim();
-        if provider.is_empty() {
+        if provider.is_empty() || provider_filter.is_some_and(|filter| filter != provider) {
             continue;
         }
 
@@ -2074,7 +2232,9 @@ fn parse_usage_reports(value: &Value) -> UsageMap {
         if let Some(limits) = report.get("limits").and_then(Value::as_array) {
             for limit in limits {
                 let family = usage_family(provider, limit);
-                let candidate = usage_status_from_limit(limit);
+                let Some(candidate) = routing_usage_status(report, limit, authority) else {
+                    continue;
+                };
                 account
                     .entry(family)
                     .and_modify(|current| {
@@ -2113,7 +2273,13 @@ fn parse_usage_reports(value: &Value) -> UsageMap {
                         .then(|| (family, aggregate_account_statuses(family, &statuses)))
                 })
                 .collect();
-            (provider, ProviderUsage { families })
+            (
+                provider,
+                ProviderUsage {
+                    families,
+                    unclassified_model_status: None,
+                },
+            )
         })
         .collect()
 }
@@ -2187,6 +2353,444 @@ fn usage_family(provider: &str, limit: &Value) -> ModelFamily {
     }
 }
 
+// The audited ordinary Codex meter has its own identity and scope. No
+// additional feature, model, project, organization or other provider can
+// acquire the compatibility override just by resembling a chat meter.
+fn codex_report_account_id(report: &Value) -> Option<&str> {
+    report
+        .get("accountId")
+        .or_else(|| report.pointer("/metadata/accountId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && *id == id.trim())
+}
+
+fn codex_report_identity_consistent(report: &Value) -> bool {
+    let top = report.get("accountId");
+    let metadata = report.pointer("/metadata/accountId");
+    if top.is_none() && metadata.is_none() {
+        return true;
+    }
+    let Some(id) = codex_report_account_id(report) else {
+        return false;
+    };
+    [top, metadata]
+        .into_iter()
+        .flatten()
+        .all(|value| value.as_str() == Some(id))
+}
+
+fn codex_ordinary_meter<'a>(report: &Value, limit: &'a Value) -> Option<&'a str> {
+    if !is_codex_usage_report("openai-codex", report) {
+        return None;
+    }
+    let scope = limit.get("scope")?;
+    let window_id = scope.get("windowId")?.as_str()?;
+    if window_id.is_empty()
+        || window_id != window_id.trim()
+        || limit.pointer("/window/id").and_then(Value::as_str) != Some(window_id)
+        || scope.get("provider").and_then(Value::as_str) != Some("openai-codex")
+        || scope.get("shared").and_then(Value::as_bool) != Some(true)
+        || ["modelId", "sharedGroup", "projectId", "orgId"]
+            .into_iter()
+            .any(|key| scope.get(key).is_some())
+        || usage_family("openai-codex", limit) != ModelFamily::OpenAi
+    {
+        return None;
+    }
+    if scope.get("accountId").is_some_and(|account| {
+        account.as_str().is_none() || account.as_str() != codex_report_account_id(report)
+    }) {
+        return None;
+    }
+    let id = limit.get("id")?.as_str()?;
+    let unit = limit.pointer("/amount/unit").and_then(Value::as_str)?;
+    match id {
+        "openai-codex:primary" | "openai-codex:secondary"
+            if scope.get("tier").is_none() && unit == "percent" =>
+        {
+            Some(id)
+        }
+        "openai-codex:spend-cap"
+            if scope.get("tier").and_then(Value::as_str) == Some("credits")
+                && unit == "credits"
+                && window_id == "spend-cap" =>
+        {
+            Some(id)
+        }
+        _ => None,
+    }
+}
+
+// One authority per input report, reused by both account cards and provider
+// routing. A conflicting duplicate must not turn into two available accounts
+// or let the first card overwrite a later refusal during aggregation.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CodexChatAuthority {
+    #[default]
+    Baseline,
+    UnverifiedFunding,
+    Denied,
+    LegacyAllowed,
+    IncludedAllowed,
+    CreditsAllowed,
+}
+
+fn codex_report_keys(report: &Value) -> BTreeSet<String> {
+    if report.get("provider").and_then(Value::as_str).map(str::trim) != Some("openai-codex") {
+        return BTreeSet::new();
+    }
+    // Use the existing card identity, plus the explicit account ID when
+    // present so an extra accountKey cannot disguise a duplicate seat.
+    let mut keys = BTreeSet::from([format!("identity:{}", usage_account_identity(report, 0))]);
+    for value in [report.get("accountId"), report.pointer("/metadata/accountId")]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(id) = value.as_str().map(str::trim).filter(|id| !id.is_empty()) {
+            keys.insert(format!("account-id:{id}"));
+        }
+    }
+    keys
+}
+
+fn codex_credit_age_unverified(report: &Value) -> bool {
+    let Some(marker) = report.pointer("/metadata/credentialIds") else {
+        return false;
+    };
+    // A present merge marker must establish exactly one numeric credential
+    // identity to retain ordinary freshness. Malformed or empty markers
+    // cannot be silently reduced to an apparently single fresh report.
+    let Some(ids) = marker.as_array() else {
+        return true;
+    };
+    let Some(first) = ids.first().and_then(Value::as_u64) else {
+        return true;
+    };
+    report
+        .pointer("/metadata/credentialId")
+        .is_some_and(|id| id.as_u64() != Some(first))
+        || ids.iter().any(|id| id.as_u64() != Some(first))
+}
+
+fn codex_report_authorities(
+    value: &Value,
+    now: Option<u64>,
+    reserve: CodexGlobalReserve,
+) -> Vec<CodexChatAuthority> {
+    let Some(reports) = value.get("reports").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let keys = reports.iter().map(codex_report_keys).collect::<Vec<_>>();
+    let mut counts = HashMap::<&str, usize>::new();
+    for report_keys in &keys {
+        for key in report_keys {
+            *counts.entry(key.as_str()).or_default() += 1;
+        }
+    }
+    reports
+        .iter()
+        .zip(&keys)
+        .map(|(report, report_keys)| {
+            let duplicate = report_keys
+                .iter()
+                .any(|key| counts.get(key.as_str()).is_some_and(|count| *count > 1));
+            // Multiple anonymous reports cannot prove separate seats, but
+            // neither can we assert that they are a known duplicate identity.
+            // Retain their pre-existing estimate without adding new relief.
+            let anonymous = report_keys.len() == 1 && report_keys.contains("identity:row:0");
+            let authority = codex_report_authority(report, now, duplicate && !anonymous, reserve);
+            if duplicate && anonymous
+                && matches!(
+                    authority,
+                    CodexChatAuthority::LegacyAllowed
+                        | CodexChatAuthority::IncludedAllowed
+                        | CodexChatAuthority::CreditsAllowed
+                )
+            {
+                CodexChatAuthority::UnverifiedFunding
+            } else {
+                authority
+            }
+        })
+        .collect()
+}
+
+fn codex_fresh_report(report: &Value, now: Option<u64>) -> bool {
+    now.zip(report.get("fetchedAt").and_then(Value::as_u64))
+        .and_then(|(now, fetched)| now.checked_sub(fetched))
+        .is_some_and(|age| u128::from(age) <= USAGE_REPORT_STALE_AFTER.as_millis())
+}
+
+fn codex_raw_fraction(limit: &Value) -> Option<f64> {
+    limit
+        .pointer("/amount/usedFraction")
+        .and_then(Value::as_f64)
+        .filter(|used| used.is_finite() && (0.0..=1.0).contains(used))
+}
+
+fn codex_usable_limit(limit: &Value) -> bool {
+    codex_raw_fraction(limit).is_some_and(|used| {
+        match limit.get("status").and_then(Value::as_str) {
+            Some("warning") => true,
+            Some("ok") => used < 0.999,
+            _ => false,
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+enum CodexGlobalReserve {
+    Inactive,
+    // If fail-closed may be active, require a known effective margin and
+    // raw remaining quota outside it before adding any positive authority.
+    PossibleFailClosed(Option<f64>),
+}
+
+fn reserve_pct(value: Option<&Value>) -> Option<f64> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|pct| pct.is_finite() && (0.0..=100.0).contains(pct))
+}
+
+fn codex_global_reserve(config: &Value) -> CodexGlobalReserve {
+    let aware = extract_bool(config, "retry.usageAwareFallback");
+    let policy = extract_string(config, "retry.usageReservePolicy");
+    if aware == Some(false) || matches!(policy.as_deref(), Some("confirm" | "auto")) {
+        return CodexGlobalReserve::Inactive;
+    }
+    CodexGlobalReserve::PossibleFailClosed(reserve_pct(
+        config.get("retry.usageReservePct").and_then(|entry| entry.get("value")),
+    ))
+}
+
+fn codex_reserve_compatible(
+    report: &Value,
+    plans: &[&Value],
+    caps: &[&Value],
+    global: CodexGlobalReserve,
+) -> bool {
+    let policy = report.get("policy");
+    // Preserve the existing conservative per-account policy gate when the
+    // global fail-closed path is explicitly inactive.
+    let CodexGlobalReserve::PossibleFailClosed(global_pct) = global else {
+        return policy.is_none_or(|policy| {
+            policy.get("state").and_then(Value::as_str) == Some("eligible")
+                && reserve_pct(policy.get("reservePct")) == Some(0.0)
+        });
+    };
+    let effective = match policy {
+        None => global_pct,
+        Some(policy) => {
+            if policy.get("state").and_then(Value::as_str) != Some("eligible")
+                || reserve_pct(policy.get("remainingPct")).is_none()
+            {
+                return false;
+            }
+            let Some(reported) = reserve_pct(policy.get("reservePct")) else {
+                return false;
+            };
+            match policy.get("reserveSource").and_then(Value::as_str) {
+                Some("override") => Some(reported),
+                Some("global") if global_pct.is_none_or(|global| global == reported) => {
+                    Some(reported)
+                }
+                _ => None,
+            }
+        }
+    };
+    let Some(effective) = effective else {
+        return false;
+    };
+    // OMP's ordinary chat health scopes plan windows, or the cap for a
+    // credit-billed seat. A cap alongside plan windows does not spend the
+    // included allowance. Do not use Spark, a rounded UI percent, or inferred
+    // fractions as evidence outside the reserve.
+    let scoped = if plans.is_empty() { caps } else { plans };
+    if scoped.is_empty() {
+        return false;
+    }
+    let Some(max_used) = scoped.iter().try_fold(0.0_f64, |max_used, limit| {
+        codex_raw_fraction(limit).map(|used| max_used.max(used))
+    }) else {
+        return false;
+    };
+    // Upstream isWithinUsageReserve uses an inclusive boundary, even at 0%.
+    1.0 - max_used > effective / 100.0 + 1e-9
+}
+
+// Known refusal is authoritative for the exact ordinary meter even if the
+// locally displayed percentage is low. Unknown is never a positive verdict.
+fn codex_report_authority(
+    report: &Value,
+    now: Option<u64>,
+    duplicate: bool,
+    reserve: CodexGlobalReserve,
+) -> CodexChatAuthority {
+    use CodexChatAuthority::*;
+    if !is_codex_usage_report("openai-codex", report) {
+        return Baseline;
+    }
+    if !codex_report_identity_consistent(report) {
+        return Denied;
+    }
+    let metadata = report.get("metadata").unwrap_or(&Value::Null);
+    let chat = metadata.pointer("/meterStates/chat").unwrap_or(&Value::Null);
+    let denies = |meter: &Value| {
+        meter.get("allowed").and_then(Value::as_bool) == Some(false)
+            || meter.get("limitReached").and_then(Value::as_bool) == Some(true)
+    };
+    let allows = |meter: &Value| {
+        meter.get("allowed").and_then(Value::as_bool) == Some(true)
+            && meter.get("limitReached").and_then(Value::as_bool) == Some(false)
+    };
+    if duplicate || denies(metadata) || denies(chat) {
+        return Denied;
+    }
+    let mut plans = Vec::new();
+    let mut caps = Vec::new();
+    let mut malformed_ordinary = false;
+    if let Some(limits) = report.get("limits").and_then(Value::as_array) {
+        for limit in limits {
+            match codex_ordinary_meter(report, limit) {
+                Some("openai-codex:primary" | "openai-codex:secondary") => plans.push(limit),
+                Some("openai-codex:spend-cap") => caps.push(limit),
+                _ if matches!(
+                    limit.get("id").and_then(Value::as_str),
+                    Some("openai-codex:primary" | "openai-codex:secondary" | "openai-codex:spend-cap")
+                ) => malformed_ordinary = true,
+                _ => {}
+            }
+        }
+    }
+    let positive = allows(metadata) && allows(chat);
+    let fresh = codex_fresh_report(report, now);
+    let all_plan_limits_usable = !plans.is_empty() && plans.iter().all(|limit| codex_usable_limit(limit));
+    let all_caps_usable = caps.iter().all(|limit| codex_usable_limit(limit));
+
+    let funding = if report.get("credits").is_none() {
+        // 19.8.15 had explicit positive meter state and the warning without
+        // normalized credits. Do not ignore a cap based on that older wire.
+        if malformed_ordinary || !positive || !all_caps_usable
+            || (!plans.is_empty() && !all_plan_limits_usable)
+        {
+            return Baseline;
+        }
+        LegacyAllowed
+    } else {
+        let Some(credits) = parse_account_credits("openai-codex", report) else {
+            return Denied;
+        };
+        match credits.funding.as_str() {
+            "blocked" => return Denied,
+            "unknown" if plans.is_empty() && !caps.is_empty() => return Denied,
+            "unknown" => return Baseline,
+            "included" => {
+                if credits.included_usage_allowed == Some(false)
+                    || (plans.is_empty() && !caps.is_empty())
+                {
+                    return Denied;
+                }
+                // The included allowance is independent of the credit cap.
+                // Still require the exact valid wire before newly dropping it.
+                if malformed_ordinary || credits.included_usage_allowed != Some(true) {
+                    return UnverifiedFunding;
+                }
+                if !positive || !all_plan_limits_usable
+                    || caps.iter().any(|limit| codex_raw_fraction(limit).is_none())
+                {
+                    // Incomplete or contradictory current funding evidence
+                    // must not read as confirmed payment. A stale report
+                    // remains historical; its old funding is not a new verdict.
+                    return if fresh || codex_credit_age_unverified(report) {
+                        UnverifiedFunding
+                    } else {
+                        Baseline
+                    };
+                }
+                IncludedAllowed
+            }
+            "credits" => {
+                // A plan window spends credits only on proven credit overage.
+                // A seat with no plan windows has its own explicit cap verdict.
+                let can_fund = if plans.is_empty() {
+                    !caps.is_empty() && credits.spend_cap_reached == Some(false)
+                } else {
+                    all_plan_limits_usable
+                        && (credits.has_credits == Some(true) || credits.unlimited == Some(true))
+                };
+                if malformed_ordinary
+                    || !positive
+                    || !can_fund
+                    || !all_caps_usable
+                    || credits.overage_limit_reached == Some(true)
+                    || credits.spend_cap_reached == Some(true)
+                    || (caps.iter().any(|limit| codex_raw_fraction(limit) == Some(1.0))
+                        && credits.spend_cap_reached != Some(false))
+                {
+                    return Denied;
+                }
+                CreditsAllowed
+            }
+            _ => return Baseline,
+        }
+    };
+    if codex_credit_age_unverified(report) {
+        UnverifiedFunding
+    } else if positive && fresh && codex_reserve_compatible(report, &plans, &caps, reserve) {
+        funding
+    } else {
+        Baseline
+    }
+}
+
+fn routing_usage_status(
+    report: &Value,
+    limit: &Value,
+    authority: CodexChatAuthority,
+) -> Option<UsageStatus> {
+    use CodexChatAuthority::*;
+    let Some(ordinary_meter) = codex_ordinary_meter(report, limit) else {
+        return Some(usage_status_from_limit(limit));
+    };
+    match authority {
+        Denied => {
+            // An ordinary refusal does not establish quota exhaustion, even
+            // at 99.9/99.95%. Preserve only an explicit exhausted counter or
+            // a valid exact raw fraction of 1, not the legacy 0.999 cutoff.
+            let exhausted = limit
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status.eq_ignore_ascii_case("exhausted"))
+                || codex_raw_fraction(limit) == Some(1.0);
+            return Some(if exhausted {
+                usage_status_from_limit(limit)
+            } else {
+                UsageStatus {
+                    available: false,
+                    status: "unavailable".to_owned(),
+                    detail: None,
+                }
+            });
+        }
+        Baseline | UnverifiedFunding => return Some(usage_status_from_limit(limit)),
+        IncludedAllowed if ordinary_meter == "openai-codex:spend-cap" => return None,
+        LegacyAllowed | IncludedAllowed | CreditsAllowed => {}
+    }
+    // The audited provider reports warning instead of exhausted at 100% when
+    // the meter still serves. A clamped or inferred fraction is not evidence.
+    if let Some(used) = codex_raw_fraction(limit) {
+        if used >= 0.999 && limit.get("status").and_then(Value::as_str) == Some("warning") {
+            let label = limit.get("label").and_then(Value::as_str).unwrap_or("Usage");
+            return Some(UsageStatus {
+                available: true,
+                status: "limited".to_owned(),
+                detail: Some(format!("{label}: {:.0}%", used * 100.0)),
+            });
+        }
+    }
+    Some(usage_status_from_limit(limit))
+}
+
 fn usage_status_from_limit(limit: &Value) -> UsageStatus {
     let raw_status = limit.get("status").and_then(Value::as_str).unwrap_or("ok");
     let label = limit
@@ -2216,7 +2820,11 @@ fn usage_status_from_limit(limit: &Value) -> UsageStatus {
 }
 
 fn usage_severity(status: &UsageStatus) -> u8 {
-    if !status.available || status.status == "exhausted" {
+    if status.status == "unavailable" {
+        // Do not lose a non-quota refusal merely because another window is
+        // exhausted; its own raw meter remains visible unchanged.
+        3
+    } else if !status.available || status.status == "exhausted" {
         2
     } else if status.status != "ok" {
         1
@@ -2230,6 +2838,8 @@ fn aggregate_account_statuses(family: ModelFamily, statuses: &[UsageStatus]) -> 
     if available == 0 {
         let status = if statuses.iter().any(|status| status.status == "auth-error") {
             "auth-error"
+        } else if statuses.iter().any(|status| status.status == "unavailable") {
+            "unavailable"
         } else {
             "exhausted"
         };
@@ -2287,6 +2897,12 @@ fn summarize_provider_usage(usage: &ProviderUsage) -> UsageStatus {
             .any(|status| status.status == "auth-error")
         {
             "auth-error"
+        } else if usage
+            .families
+            .values()
+            .any(|status| status.status == "unavailable")
+        {
+            "unavailable"
         } else {
             "exhausted"
         };
@@ -2333,6 +2949,11 @@ fn model_family(model: &OmpModelInfo) -> ModelFamily {
 fn usage_for_model(model: &OmpModelInfo, usage: &UsageMap) -> Option<UsageStatus> {
     let provider = usage.get(&model.provider)?;
     let family = model_family(model);
+    if family == ModelFamily::General {
+        if let Some(status) = &provider.unclassified_model_status {
+            return Some(status.clone());
+        }
+    }
     provider
         .families
         .get(&family)
@@ -4735,7 +5356,7 @@ providers:
                     ]
                 }
             ]
-        }));
+        }), &[], None);
         let mut models = vec![
             model("google-antigravity", "gemini-3.1-pro"),
             model("google-antigravity", "tab_flash_lite_preview"),
@@ -4768,7 +5389,7 @@ providers:
                     {"label": "Usage (Google)", "amount": {"usedFraction": 0.4}, "status": "ok"}
                 ]}
             ]
-        }));
+        }), &[], None);
         let mut models = vec![model("google-antigravity", "gemini-3.1-pro")];
         apply_usage_to_models(&mut models, &usage);
         assert!(models[0].available);
@@ -4789,7 +5410,7 @@ providers:
                     {"id": "anthropic:7d:fable", "label": "Claude 7 Day (Fable)", "scope": {"tier": "fable"}, "amount": {"usedFraction": 1.0}, "status": "exhausted"}
                 ]}
             ]
-        }));
+        }), &[], None);
         let mut models = vec![
             model("anthropic", "claude-fable-4-5"),
             model("anthropic", "claude-opus-4-6"),
@@ -4801,6 +5422,884 @@ providers:
         assert_eq!(models[0].status, "exhausted");
         assert!(models[1].available);
         assert_eq!(models[1].status, "ok");
+    }
+
+    // Mirrors the identity-free, normalized 19.8.15/16 Codex wire contract.
+    // No provider calls, fixtures with account credentials, or raw payloads.
+    const CREDIT_REPORT_NOW: u64 = 1_800_000_700_000;
+
+    fn codex_credit_report() -> Value {
+        serde_json::json!({
+            "provider": "openai-codex",
+            "fetchedAt": CREDIT_REPORT_NOW - 60_000,
+            "metadata": {
+                "email": "synthetic@example.test",
+                "allowed": true, "limitReached": false,
+                "meterStates": {
+                    "chat": {"allowed": true, "limitReached": false},
+                    "spark": {"allowed": false, "limitReached": true}
+                }
+            },
+            "limits": [
+                {
+                    "id": "openai-codex:primary", "label": "5h",
+                    "scope": {"provider": "openai-codex", "shared": true, "windowId": "5h"},
+                    "window": {"id": "5h", "label": "5 hours"},
+                    "amount": {"unit": "percent", "usedFraction": 1.0}, "status": "warning"
+                },
+                {
+                    "id": "openai-codex:spark:primary", "label": "Spark",
+                    "scope": {"provider": "openai-codex", "shared": true, "windowId": "5h", "tier": "spark", "modelId": "fixture/spark"},
+                    "window": {"id": "5h", "label": "5 hours"},
+                    "amount": {"unit": "percent", "usedFraction": 1.0}, "status": "exhausted"
+                }
+            ]
+        })
+    }
+
+    fn funded_credit_block() -> Value {
+        serde_json::json!({
+            "balance": "62170.7214510000", "unit": "credits", "hasCredits": true,
+            "unlimited": false, "overageLimitReached": false, "spendCapReached": false,
+            "includedUsageAllowed": false, "funding": "credits"
+        })
+    }
+
+    fn credit_spend_cap(status: &str) -> Value {
+        serde_json::json!({
+            "id": "openai-codex:spend-cap", "label": "Spend cap",
+            "scope": {"provider": "openai-codex", "shared": true, "tier": "credits", "windowId": "spend-cap"},
+            "window": {"id": "spend-cap", "label": "Spend cap"},
+            "amount": {"unit": "credits", "usedFraction": 1.0}, "status": status
+        })
+    }
+
+    fn assert_codex_credit_route(report: &Value, chat: bool) -> OmpAccountUsageInfo {
+        assert_codex_credit_route_at(report, Some(CREDIT_REPORT_NOW), chat)
+    }
+
+    fn assert_codex_credit_route_at(
+        report: &Value,
+        now: Option<u64>,
+        chat: bool,
+    ) -> OmpAccountUsageInfo {
+        assert_codex_credit_route_status(
+            report,
+            now,
+            if chat { "limited" } else { "exhausted" },
+        )
+    }
+
+    fn assert_codex_credit_route_status(
+        report: &Value,
+        now: Option<u64>,
+        expected_status: &str,
+    ) -> OmpAccountUsageInfo {
+        let chat = matches!(expected_status, "ok" | "limited");
+        let wire = serde_json::json!({"generatedAt": CREDIT_REPORT_NOW, "reports": [report]});
+        let snapshot = parse_usage_snapshot_at(&wire, now);
+        let account = &snapshot.accounts[0];
+        let route = account
+            .routes
+            .iter()
+            .find(|route| route.id == "counter:openai")
+            .unwrap();
+        assert_eq!(route.routing_eligible, chat, "{report}");
+        assert_eq!(route.status, if expected_status == "ok" { "ready" } else { expected_status }, "{report}");
+        assert_eq!(
+            snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available,
+            chat,
+            "{report}"
+        );
+        let mut models = vec![
+            model("openai-codex", "gpt-fixture"),
+            model("openai-codex", "gpt-fixture-spark"),
+        ];
+        apply_usage_to_models(&mut models, &snapshot.providers);
+        assert_eq!(models[0].available, chat, "{report}");
+        assert_eq!(models[0].status, expected_status);
+        assert_eq!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status, expected_status);
+        assert!(!models[1].available, "{report}");
+        assert_eq!(snapshot.observed_at, Some(CREDIT_REPORT_NOW));
+        assert_eq!(account.fetched_at, report.get("fetchedAt").and_then(Value::as_u64));
+        (*account).clone()
+    }
+
+    #[test]
+    fn codex_credit_warning_preserves_only_the_ordinary_meter_on_old_and_new_reports() {
+        let mut report = codex_credit_report();
+        // 19.8.15 already reports the explicit allowed meter and warning at
+        // exhaustion; there is no normalized credit balance on that wire.
+        let old = assert_codex_credit_route(&report, true);
+        assert!(old.credits.is_none());
+        assert!(serde_json::to_value(old).unwrap().get("credits").is_none());
+        report["credits"] = funded_credit_block();
+        report["credits"]["unrecognizedPrivate"] = serde_json::json!("SYNTHETIC_IGNORED_FIELD");
+        report["raw"] = serde_json::json!({"ignored": "SYNTHETIC_RAW"});
+        let account = assert_codex_credit_route(&report, true);
+        let serialized = serde_json::to_value(account).unwrap();
+        assert_eq!(serialized["credits"], funded_credit_block());
+        assert_eq!(serialized["limits"][0]["usedPercent"], 100.0);
+        assert_eq!(serialized["limits"][0]["status"], "warning");
+        assert!(!serialized.to_string().contains("SYNTHETIC_"));
+        // A separate Spark warning is not overage permission for Spark.
+        report["limits"][1]["status"] = serde_json::json!("warning");
+        assert_codex_credit_route(&report, true);
+        // A contradictory display label cannot promote an actual Spark route.
+        report["limits"][0]["label"] = serde_json::json!("Spark");
+        let authority = codex_report_authority(&report, Some(CREDIT_REPORT_NOW), false, CodexGlobalReserve::Inactive);
+        let routes = routes_from_usage_report("openai-codex", &report, authority);
+        assert!(routes.iter().all(|route| !route.routing_eligible));
+        assert_eq!(
+            routing_usage_status(&report, &report["limits"][0], authority)
+                .unwrap()
+                .status,
+            "exhausted"
+        );
+    }
+
+    #[test]
+    fn codex_spend_cap_is_display_only_beside_confirmed_plan_windows() {
+        let mut report = codex_credit_report();
+        report["credits"] = serde_json::json!({
+            "unit": "credits", "balance": "0", "funding": "included",
+            "includedUsageAllowed": true, "spendCapReached": true
+        });
+        report["limits"]
+            .as_array_mut()
+            .unwrap()
+            .push(credit_spend_cap("exhausted"));
+        let account = assert_codex_credit_route(&report, true);
+        assert!(account
+            .limits
+            .iter()
+            .any(|limit| limit.id == "openai-codex:spend-cap" && limit.status == "exhausted"));
+
+        // An ordinary included allowance at 4% remains ready even when the
+        // separately displayed credit cap is exhausted.
+        report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.04);
+        report["limits"][0]["status"] = serde_json::json!("ok");
+        let snapshot = parse_usage_snapshot_at(
+            &serde_json::json!({"reports": [report.clone()]}),
+            Some(CREDIT_REPORT_NOW),
+        );
+        let route = snapshot.accounts[0].routes.iter()
+            .find(|route| route.id == "counter:openai").unwrap();
+        assert!(route.routing_eligible);
+        assert_eq!(route.status, "ready");
+
+        // A credit-billed seat has no ordinary plan windows. Its spend cap
+        // remains a real meter, and an exhausted cap cannot be bypassed.
+        report["credits"] = serde_json::json!({
+            "unit": "credits", "balance": null, "funding": "credits", "hasCredits": false, "spendCapReached": false
+        });
+        report["limits"][0] = credit_spend_cap("warning");
+        report["limits"].as_array_mut().unwrap().pop();
+        assert_codex_credit_route(&report, true);
+        report["credits"]["funding"] = serde_json::json!("included");
+        assert_codex_credit_route(&report, false);
+        report["credits"]["spendCapReached"] = serde_json::json!(true);
+        report["credits"]["funding"] = serde_json::json!("blocked");
+        report["limits"][0]["status"] = serde_json::json!("exhausted");
+        assert_codex_credit_route(&report, false);
+    }
+
+    #[test]
+    fn codex_credit_balance_never_promotes_unknown_refused_reserved_or_unrelated_quota() {
+        for case in [
+            "missing-verdict", "missing-chat", "top-refusal", "chat-refusal", "limit-reached",
+            "blocked", "unknown", "spend-cap", "overage-cap", "malformed-unit", "malformed-flag",
+            "unsupported-meter", "wrong-scope", "wrong-account", "api-key", "conflicting-credential",
+            "padded-provider", "included-denied", "reserve", "unknown-reserve",
+            "exhausted-status", "wrong-unit", "wrong-window", "missing-window", "project-scope",
+            "org-scope", "conflicting-account-id", "fraction-outside-range",
+        ] {
+            let mut report = codex_credit_report();
+            report["credits"] = funded_credit_block();
+            match case {
+                "missing-verdict" => {
+                    report["metadata"].as_object_mut().unwrap().remove("allowed");
+                }
+                "missing-chat" => {
+                    report["metadata"].as_object_mut().unwrap().remove("meterStates");
+                }
+                "top-refusal" => report["metadata"]["allowed"] = serde_json::json!(false),
+                "chat-refusal" => report["metadata"]["meterStates"]["chat"]["allowed"] = serde_json::json!(false),
+                "limit-reached" => report["metadata"]["limitReached"] = serde_json::json!(true),
+                "blocked" | "unknown" => report["credits"]["funding"] = serde_json::json!(case),
+                "spend-cap" => report["credits"]["spendCapReached"] = serde_json::json!(true),
+                "overage-cap" => report["credits"]["overageLimitReached"] = serde_json::json!(true),
+                "malformed-unit" => report["credits"]["unit"] = serde_json::json!("usd"),
+                "malformed-flag" => report["credits"]["hasCredits"] = serde_json::json!("true"),
+                "unsupported-meter" => report["limits"][0]["id"] = serde_json::json!("openai-codex:other:primary"),
+                "wrong-scope" => report["limits"][0]["scope"]["modelId"] = serde_json::json!("another/model"),
+                "wrong-account" => {
+                    report["metadata"]["accountId"] = serde_json::json!("synthetic-owner");
+                    report["limits"][0]["scope"]["accountId"] = serde_json::json!("synthetic-other");
+                }
+                "api-key" => report["credentialType"] = serde_json::json!("api_key"),
+                "conflicting-credential" => {
+                    report["credentialType"] = serde_json::json!("oauth");
+                    report["type"] = serde_json::json!("api_key");
+                }
+                "padded-provider" => report["provider"] = serde_json::json!("openai-codex "),
+                "included-denied" => {
+                    report["credits"]["funding"] = serde_json::json!("included");
+                    report["credits"]["includedUsageAllowed"] = serde_json::json!(false);
+                }
+                "reserve" => report["policy"] = serde_json::json!({"state": "inside-reserve", "reservePct": 10}),
+                "unknown-reserve" => report["policy"] = serde_json::json!({"state": "unknown"}),
+                "exhausted-status" => report["limits"][0]["status"] = serde_json::json!("exhausted"),
+                "wrong-unit" => report["limits"][0]["amount"]["unit"] = serde_json::json!("credits"),
+                "wrong-window" => report["limits"][0]["scope"]["windowId"] = serde_json::json!("wrong"),
+                "missing-window" => {
+                    report["limits"][0]["scope"].as_object_mut().unwrap().remove("windowId");
+                }
+                "project-scope" => report["limits"][0]["scope"]["projectId"] = serde_json::json!("synthetic-project"),
+                "org-scope" => report["limits"][0]["scope"]["orgId"] = serde_json::json!("synthetic-org"),
+                "conflicting-account-id" => {
+                    report["accountId"] = serde_json::json!("synthetic-owner");
+                    report["metadata"]["accountId"] = serde_json::json!("synthetic-other");
+                }
+                "fraction-outside-range" => report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(2.0),
+                _ => unreachable!(),
+            }
+            if case == "fraction-outside-range" {
+                assert_codex_credit_route_status(&report, Some(CREDIT_REPORT_NOW), "unavailable");
+            } else {
+                assert_codex_credit_route(&report, false);
+            }
+        }
+        let mut report = codex_credit_report();
+        report["credits"] = funded_credit_block();
+        report["provider"] = serde_json::json!("sub2api");
+        let snapshot = parse_usage_snapshot(&serde_json::json!({"reports": [report]}));
+        assert!(snapshot.accounts[0].credits.is_none());
+        let mut models = vec![model("sub2api", "gpt-fixture")];
+        apply_usage_to_models(&mut models, &snapshot.providers);
+        assert!(!models[0].available);
+    }
+
+    #[test]
+    fn credit_balance_is_exact_bounded_optional_and_never_aggregated() {
+        let mut report = codex_credit_report();
+        report["credits"] = serde_json::json!({
+            "unit": "credits", "balance": "0", "funding": "included", "hasCredits": false,
+            "includedUsageAllowed": true
+        });
+        let authority = codex_report_authority(&report, Some(CREDIT_REPORT_NOW), false, CodexGlobalReserve::Inactive);
+        let account = parse_usage_report_account(&report, 0, authority).unwrap();
+        assert_eq!(
+            serde_json::to_value(account).unwrap()["credits"],
+            report["credits"]
+        );
+        for (balance, expected) in [
+            ("-0.00001".to_owned(), Some("-0.00001".to_owned())),
+            ("9".repeat(128), Some("9".repeat(128))),
+            ("9".repeat(129), None),
+            ("1e999".to_owned(), None),
+            ("1.2.3".to_owned(), None),
+            ("NaN".to_owned(), None),
+            ("<synthetic>".to_owned(), None),
+        ] {
+            report["credits"]["balance"] = serde_json::json!(balance);
+            assert_eq!(
+                parse_account_credits("openai-codex", &report).unwrap().balance,
+                expected
+            );
+        }
+        report["credits"]["balance"] = serde_json::json!(123);
+        assert!(parse_account_credits("openai-codex", &report).is_none());
+        report["credits"].as_object_mut().unwrap().remove("balance");
+        assert!(parse_account_credits("openai-codex", &report).is_none());
+        report["credits"]["balance"] = Value::Null;
+        report["credits"]["unlimited"] = serde_json::json!(true);
+        let unknown = parse_account_credits("openai-codex", &report).unwrap();
+        assert_eq!(unknown.balance, None);
+        assert_eq!(unknown.unlimited, Some(true));
+
+        let mut funded = codex_credit_report();
+        funded["credits"] = funded_credit_block();
+        let mut blocked = codex_credit_report();
+        blocked["metadata"]["email"] = serde_json::json!("other@example.test");
+        blocked["credits"] = serde_json::json!({"unit": "credits", "balance": "0", "funding": "blocked"});
+        blocked["metadata"]["allowed"] = serde_json::json!(false);
+        blocked["limits"][0]["status"] = serde_json::json!("exhausted");
+        let accounts = parse_usage_snapshot_at(&serde_json::json!({
+            "reports": [funded, blocked],
+            "accountsWithoutUsage": [{"provider": "openai-codex", "email": "missing@example.test", "credits": funded_credit_block()}],
+            "disabledCredentials": [{"provider": "openai-codex", "email": "disabled@example.test", "credits": funded_credit_block()}]
+        }), Some(CREDIT_REPORT_NOW));
+        let balances: BTreeSet<_> = accounts
+            .accounts
+            .iter()
+            .filter_map(|account| {
+                account.credits.as_ref().and_then(|credits| credits.balance.clone())
+            })
+            .collect();
+        assert_eq!(
+            balances,
+            BTreeSet::from(["62170.7214510000".to_owned(), "0".to_owned()])
+        );
+        assert_eq!(
+            accounts.accounts.iter().filter(|account| account.credits.is_some()).count(),
+            2
+        );
+        assert_eq!(
+            accounts.accounts.iter().filter(|account| account.routing_eligible).count(),
+            1
+        );
+    }
+
+
+    #[test]
+    fn codex_plan_overage_requires_reported_credits_or_unlimited_not_the_balance() {
+        let mut report = codex_credit_report();
+        report["credits"] = funded_credit_block();
+        report["credits"]["balance"] = serde_json::json!("0");
+        report["credits"]["hasCredits"] = serde_json::json!(false);
+        let account = assert_codex_credit_route(&report, false);
+        let credits = account.credits.unwrap();
+        assert_eq!(credits.funding, "unknown");
+        assert_eq!(credits.balance.as_deref(), Some("0"));
+        assert_eq!(credits.has_credits, Some(false));
+
+        report["credits"]["balance"] = serde_json::json!("62170.7214510000");
+        report["credits"].as_object_mut().unwrap().remove("hasCredits");
+        report["credits"].as_object_mut().unwrap().remove("unlimited");
+        assert_codex_credit_route(&report, false);
+        report["credits"]["hasCredits"] = serde_json::json!(false);
+        report["credits"]["unlimited"] = serde_json::json!(true);
+        report["credits"]["balance"] = serde_json::json!("0.00123000");
+        let account = assert_codex_credit_route(&report, true);
+        let credits = account.credits.unwrap();
+        assert_eq!(credits.funding, "credits");
+        assert_eq!(credits.balance.as_deref(), Some("0.00123000"));
+        assert_eq!(credits.unlimited, Some(true));
+    }
+
+    #[test]
+    fn codex_credit_funded_plan_and_seat_do_not_ignore_their_spend_cap() {
+        let mut report = codex_credit_report();
+        report["credits"] = funded_credit_block();
+        report["limits"].as_array_mut().unwrap().push(credit_spend_cap("exhausted"));
+        for status in ["exhausted", "unknown", "blocked"] {
+            report["limits"][2]["status"] = serde_json::json!(status);
+            let account = assert_codex_credit_route(&report, false);
+            assert_eq!(account.credits.unwrap().funding, "unknown");
+        }
+        report["limits"][2]["status"] = serde_json::json!("warning");
+        assert_codex_credit_route(&report, true);
+        report["credits"].as_object_mut().unwrap().remove("spendCapReached");
+        assert_codex_credit_route(&report, false);
+        report["limits"][2]["amount"]["usedFraction"] = serde_json::json!(0.4);
+        report["limits"][2]["status"] = serde_json::json!("ok");
+        assert_codex_credit_route(&report, true);
+        report["credits"]["spendCapReached"] = serde_json::json!(true);
+        assert_codex_credit_route_status(&report, Some(CREDIT_REPORT_NOW), "unavailable");
+
+        // Older reports do not identify included vs paid funding.
+        report.as_object_mut().unwrap().remove("credits");
+        report["limits"][2] = credit_spend_cap("exhausted");
+        assert_codex_credit_route(&report, false);
+
+        // A no-plan seat is distinct from plan overage and may report
+        // hasCredits=false, as the .16 provider's explicit cap decides.
+        report["limits"][0] = credit_spend_cap("warning");
+        report["limits"].as_array_mut().unwrap().pop();
+        report["metadata"]["accountId"] = serde_json::json!("synthetic-seat");
+        report["limits"][0]["scope"]["accountId"] = serde_json::json!("synthetic-seat");
+        // On .15's cap-only wire the positive chat verdict itself mirrors
+        // the explicit unreached cap flag; there is no normalized credit block.
+        assert_codex_credit_route(&report, true);
+        report["credits"] = serde_json::json!({
+            "unit": "credits", "balance": null, "hasCredits": false,
+            "funding": "credits", "spendCapReached": false
+        });
+        assert_codex_credit_route(&report, true);
+        report["credits"].as_object_mut().unwrap().remove("spendCapReached");
+        assert_codex_credit_route(&report, false);
+        report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.4);
+        report["limits"][0]["status"] = serde_json::json!("ok");
+        assert_codex_credit_route_status(&report, Some(CREDIT_REPORT_NOW), "unavailable");
+        report["credits"]["spendCapReached"] = serde_json::json!(false);
+        report["limits"][0]["status"] = serde_json::json!("unknown");
+        assert_codex_credit_route_status(&report, Some(CREDIT_REPORT_NOW), "unavailable");
+        report["limits"][0]["status"] = serde_json::json!("ok");
+        let snapshot = parse_usage_snapshot_at(
+            &serde_json::json!({"reports": [report]}), Some(CREDIT_REPORT_NOW)
+        );
+        assert!(snapshot.accounts[0].routing_eligible);
+        assert_eq!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status, "ok");
+    }
+
+    #[test]
+    fn codex_warning_relief_requires_fresh_per_account_report_not_envelope_time() {
+        for normalized in [false, true] {
+            let mut report = codex_credit_report();
+            if normalized {
+                report["credits"] = funded_credit_block();
+            }
+            report["fetchedAt"] = serde_json::json!(CREDIT_REPORT_NOW - 600_000);
+            assert_codex_credit_route(&report, true);
+            for fetched in [
+                serde_json::json!(CREDIT_REPORT_NOW - 600_001),
+                serde_json::json!(CREDIT_REPORT_NOW - 700_000),
+                serde_json::json!(CREDIT_REPORT_NOW + 1),
+                serde_json::json!(u64::MAX),
+                serde_json::json!(-1),
+                serde_json::json!("invalid"),
+                Value::Null,
+            ] {
+                report["fetchedAt"] = fetched;
+                let account = assert_codex_credit_route(&report, false);
+                if normalized {
+                    // The balance and funding are still historical reported data.
+                    assert_eq!(account.credits.unwrap().balance.as_deref(), Some("62170.7214510000"));
+                }
+            }
+            report.as_object_mut().unwrap().remove("fetchedAt");
+            assert_codex_credit_route(&report, false);
+            report["fetchedAt"] = serde_json::json!(CREDIT_REPORT_NOW);
+            assert_codex_credit_route_at(&report, None, false);
+            // Losing the envelope timestamp is not a new account fetch.
+            report.as_object_mut().unwrap().remove("fetchedAt");
+            let snapshot = parse_usage_snapshot_at(
+                &serde_json::json!({"reports": [report]}), Some(CREDIT_REPORT_NOW)
+            );
+            assert_eq!(snapshot.observed_at, None);
+            assert!(!snapshot.accounts[0].routing_eligible);
+        }
+    }
+
+    #[test]
+    fn codex_explicit_refusal_blocks_only_the_exact_ordinary_meter_at_low_usage() {
+        // Mirrors upstream .16 non-plan refusal at 12%, including a funded
+        // balance and independent usable Spark meter.
+        let mut report = codex_credit_report();
+        report["metadata"]["allowed"] = serde_json::json!(false);
+        report["metadata"]["meterStates"]["chat"]["allowed"] = serde_json::json!(false);
+        report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.12);
+        report["limits"][0]["status"] = serde_json::json!("ok");
+        report["limits"][1]["amount"]["usedFraction"] = serde_json::json!(0.1);
+        report["limits"][1]["status"] = serde_json::json!("ok");
+        report["metadata"]["meterStates"]["spark"] = serde_json::json!({"allowed": true, "limitReached": false});
+        report["credits"] = funded_credit_block();
+        report["credits"]["funding"] = serde_json::json!("blocked");
+        let snapshot = parse_usage_snapshot_at(
+            &serde_json::json!({"reports": [report.clone()]}), Some(CREDIT_REPORT_NOW)
+        );
+        let account = &snapshot.accounts[0];
+        assert_eq!(account.credits.as_ref().unwrap().funding, "blocked");
+        assert_eq!(account.limits[0].used_percent, Some(12.0));
+        assert!(account.routes.iter().any(|route| route.id == "counter:openai" && !route.routing_eligible && route.status == "unavailable"));
+        assert_eq!(account.status, "limited");
+        assert!(account.routes.iter().any(|route| route.id == "counter:openai-spark" && route.routing_eligible));
+        let mut models = vec![
+            model("openai-codex", "gpt-fixture"),
+            model("openai-codex", "gpt-fixture-spark"),
+            model("openai-codex", "unclassified-fixture"),
+        ];
+        apply_usage_to_models(&mut models, &snapshot.providers);
+        assert!(!models[0].available);
+        assert_eq!(models[0].status, "unavailable");
+        assert!(models[1].available);
+        // Keep the legacy unclassified provider fallback, not the chat verdict.
+        assert!(models[2].available);
+
+        // Without an independently usable route the account/credential
+        // summary must also stay unavailable, not falsely exhausted.
+        report["limits"].as_array_mut().unwrap().pop();
+        let snapshot = parse_usage_snapshot_at(
+            &serde_json::json!({"reports": [report]}), Some(CREDIT_REPORT_NOW)
+        );
+        assert_eq!(snapshot.accounts[0].status, "unavailable");
+        assert_eq!(snapshot.accounts[0].limits[0].used_percent, Some(12.0));
+        assert_eq!(snapshot.accounts[0].limits[0].status, "ok");
+        let provider = summarize_provider_usage(&snapshot.providers["openai-codex"]);
+        assert!(!provider.available);
+        assert_eq!(provider.status, "unavailable");
+    }
+
+    #[test]
+    fn codex_refusal_near_the_limit_does_not_claim_quota_exhaustion() {
+        let mut report = codex_credit_report();
+        report["metadata"]["allowed"] = serde_json::json!(false);
+        report["metadata"]["meterStates"]["chat"]["allowed"] = serde_json::json!(false);
+        report["credits"] = funded_credit_block();
+        report["credits"]["funding"] = serde_json::json!("blocked");
+
+        // Exact normalized fractions emitted by upstream .16's parser
+        // for denied requests at 99.9% and 99.95%, limitReached=false.
+        for fraction in [0.9990000000000001, 0.9995] {
+            report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(fraction);
+            report["limits"][0]["status"] = serde_json::json!("warning");
+            let account = assert_codex_credit_route_status(
+                &report, Some(CREDIT_REPORT_NOW), "unavailable"
+            );
+            assert_eq!(account.status, "unavailable");
+            assert_eq!(account.limits[0].status, "warning");
+            assert_eq!(account.limits[0].used_percent, Some(fraction * 100.0));
+        }
+
+        // Preserve actual exhaustion, not a threshold approximation.
+        report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(1.0);
+        let account = assert_codex_credit_route(&report, false);
+        assert_eq!(account.status, "exhausted");
+        assert_eq!(account.limits[0].used_percent, Some(100.0));
+        report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.9995);
+        report["limits"][0]["status"] = serde_json::json!("exhausted");
+        let account = assert_codex_credit_route(&report, false);
+        assert_eq!(account.status, "exhausted");
+        assert_eq!(account.limits[0].status, "exhausted");
+        assert_eq!(account.limits[0].used_percent, Some(0.9995 * 100.0));
+    }
+
+    #[test]
+    fn codex_incomplete_included_funding_is_unverified_but_stale_report_is_historical() {
+        // .16 emits included funding/allowed=true even when limit_reached is
+        // omitted. At 100% the normalized window is exhausted without the
+        // strict positive chat verdict.
+        let mut report = codex_credit_report();
+        report["metadata"].as_object_mut().unwrap().remove("limitReached");
+        report["metadata"]["meterStates"]["chat"].as_object_mut().unwrap().remove("limitReached");
+        report["limits"][0]["status"] = serde_json::json!("exhausted");
+        report["credits"] = serde_json::json!({
+            "unit": "credits", "balance": "12", "funding": "included",
+            "includedUsageAllowed": true, "hasCredits": true
+        });
+        let account = assert_codex_credit_route(&report, false);
+        let credits = account.credits.unwrap();
+        assert_eq!(credits.funding, "unknown");
+        assert_eq!(credits.balance.as_deref(), Some("12"));
+        assert_eq!(credits.included_usage_allowed, Some(true));
+
+        report["fetchedAt"] = serde_json::json!(CREDIT_REPORT_NOW - 600_001);
+        let account = assert_codex_credit_route(&report, false);
+        assert_eq!(account.credits.unwrap().funding, "included");
+        assert_eq!(account.fetched_at, Some(CREDIT_REPORT_NOW - 600_001));
+
+        report["fetchedAt"] = serde_json::json!(CREDIT_REPORT_NOW);
+        report["metadata"]["limitReached"] = serde_json::json!(false);
+        report["metadata"]["meterStates"]["chat"]["limitReached"] = serde_json::json!(false);
+        report["limits"][0]["status"] = serde_json::json!("warning");
+        assert_eq!(assert_codex_credit_route(&report, true).credits.unwrap().funding, "included");
+        // Positive metadata with an explicitly exhausted current plan window
+        // is contradictory too, so no confirmed funding or route.
+        report["limits"][0]["status"] = serde_json::json!("exhausted");
+        assert_eq!(assert_codex_credit_route(&report, false).credits.unwrap().funding, "unknown");
+    }
+
+    #[test]
+    fn codex_merged_credential_report_does_not_make_old_credit_authority_fresh() {
+        let mut older = codex_credit_report();
+        older["credits"] = funded_credit_block();
+        older["metadata"]["credentialId"] = serde_json::json!(41);
+        older["fetchedAt"] = serde_json::json!(CREDIT_REPORT_NOW - 700_000);
+        let mut newer = codex_credit_report();
+        newer["metadata"]["credentialId"] = serde_json::json!(42);
+        newer["fetchedAt"] = serde_json::json!(CREDIT_REPORT_NOW - 10_000);
+        newer["limits"].as_array_mut().unwrap().pop();
+        assert!(older["limits"].as_array().unwrap().len() > newer["limits"].as_array().unwrap().len());
+        assert_codex_credit_route(&older, false);
+
+        // Exact dedupeUsageReports shape: the richer old report is base, the
+        // newer duplicate contributes max fetchedAt and the other numeric ID.
+        let mut merged = older;
+        merged["fetchedAt"] = newer["fetchedAt"].clone();
+        merged["metadata"]["credentialIds"] = serde_json::json!([41, 42]);
+        let account = assert_codex_credit_route(&merged, false);
+        let serialized = serde_json::to_value(&account).unwrap();
+        assert_eq!(account.fetched_at, Some(CREDIT_REPORT_NOW - 10_000));
+        assert_eq!(serialized["credits"]["balance"], "62170.7214510000");
+        assert_eq!(serialized["credits"]["funding"], "unknown");
+        assert_eq!(serialized["credits"]["ageUnverified"], true);
+        assert!(!serialized.to_string().contains("credentialId"));
+
+        let mut legacy = merged.clone();
+        legacy.as_object_mut().unwrap().remove("credits");
+        assert_codex_credit_route(&legacy, false);
+        // A malformed explicit marker cannot establish a single identity
+        // either. Keep the exact balance without trusting a newer timestamp.
+        for marker in [
+            serde_json::json!([41, "42"]),
+            serde_json::json!([41, null]),
+            serde_json::json!([41, 42.5]),
+            serde_json::json!([-1]),
+            serde_json::json!([]),
+            Value::Null,
+            serde_json::json!("41"),
+            serde_json::json!(41),
+            serde_json::json!({"id": 41}),
+        ] {
+            merged["metadata"]["credentialIds"] = marker;
+            let account = assert_codex_credit_route(&merged, false);
+            let serialized = serde_json::to_value(&account).unwrap();
+            assert_eq!(account.fetched_at, Some(CREDIT_REPORT_NOW - 10_000));
+            assert_eq!(serialized["credits"]["balance"], "62170.7214510000");
+            assert_eq!(serialized["credits"]["funding"], "unknown");
+            assert_eq!(serialized["credits"]["ageUnverified"], true);
+            assert!(!serialized.to_string().contains("credentialId"));
+            let mut legacy = merged.clone();
+            legacy.as_object_mut().unwrap().remove("credits");
+            assert_codex_credit_route(&legacy, false);
+        }
+
+        // A sole numeric array ID must also agree with the singular row ID,
+        // if the latter is present. A malformed singular ID cannot match it.
+        merged["metadata"]["credentialIds"] = serde_json::json!([41]);
+        for singular in [serde_json::json!(42), serde_json::json!("41"), Value::Null] {
+            merged["metadata"]["credentialId"] = singular;
+            let account = assert_codex_credit_route(&merged, false);
+            let credits = account.credits.unwrap();
+            assert_eq!(credits.funding, "unknown");
+            assert_eq!(credits.age_unverified, Some(true));
+            assert_eq!(credits.balance.as_deref(), Some("62170.7214510000"));
+        }
+        merged["metadata"]["credentialId"] = serde_json::json!(41);
+
+        // Repeated identical numeric IDs still establish one identity.
+        for ids in [serde_json::json!([41, 41]), serde_json::json!([41])] {
+            merged["metadata"]["credentialIds"] = ids;
+            let account = assert_codex_credit_route(&merged, true);
+            assert_eq!(account.credits.as_ref().unwrap().age_unverified, None);
+            assert!(serde_json::to_value(account).unwrap()["credits"].get("ageUnverified").is_none());
+        }
+        merged["metadata"].as_object_mut().unwrap().remove("credentialId");
+        let account = assert_codex_credit_route(&merged, true);
+        assert_eq!(account.credits.as_ref().unwrap().age_unverified, None);
+        merged["metadata"].as_object_mut().unwrap().remove("credentialIds");
+        let account = assert_codex_credit_route(&merged, true);
+        assert_eq!(account.credits.as_ref().unwrap().age_unverified, None);
+        assert!(serde_json::to_value(account).unwrap()["credits"].get("ageUnverified").is_none());
+    }
+
+    fn effective_reserve_config(aware: bool, policy: &str, pct: Value) -> Value {
+        serde_json::json!({
+            "retry.usageAwareFallback": {"type": "boolean", "value": aware},
+            "retry.usageReservePolicy": {"type": "enum", "value": policy},
+            "retry.usageReservePct": {"type": "number", "value": pct}
+        })
+    }
+
+    fn assert_codex_reserve_route(report: &Value, config: &Value, allowed: bool) {
+        let snapshot = parse_usage_snapshot_at_with_reserve(
+            &serde_json::json!({"reports": [report]}),
+            Some(CREDIT_REPORT_NOW),
+            codex_global_reserve(config),
+        );
+        let account = &snapshot.accounts[0];
+        let ordinary = account.routes.iter().find(|route| route.id == "counter:openai").unwrap();
+        assert_eq!(ordinary.routing_eligible, allowed, "{config}, {report}");
+        assert_eq!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available, allowed);
+        let mut models = vec![
+            model("openai-codex", "gpt-fixture"),
+            model("openai-codex", "gpt-fixture-spark"),
+            model("openai-codex", "unclassified-fixture"),
+        ];
+        apply_usage_to_models(&mut models, &snapshot.providers);
+        assert_eq!(models[0].available, allowed);
+        assert!(!models[1].available);
+        // All these new-relief fixtures have ordinary and Spark quotas at
+        // baseline exhaustion; the General model never gets the new relief.
+        assert!(!models[2].available);
+    }
+
+    #[test]
+    fn codex_new_relief_obeys_effective_fail_closed_reserve_even_at_zero() {
+        let mut report = codex_credit_report();
+        report["credits"] = funded_credit_block();
+        // These are effective values from config list --json, not a second
+        // usage request and not guessed defaults from missing entries.
+        for config in [
+            effective_reserve_config(false, "confirm", serde_json::json!(10)),
+            effective_reserve_config(false, "fail-closed", Value::Null),
+            effective_reserve_config(true, "confirm", serde_json::json!(10)),
+            effective_reserve_config(true, "auto", serde_json::json!(10)),
+        ] {
+            assert_codex_reserve_route(&report, &config, true);
+        }
+        let active_ten = effective_reserve_config(true, "fail-closed", serde_json::json!(10));
+        let active_zero = effective_reserve_config(true, "fail-closed", serde_json::json!(0));
+        // OMP's reserve comparison is inclusive: 0 remaining is inside a
+        // zero reserve, even though its backend still reports warning.
+        assert_codex_reserve_route(&report, &active_ten, false);
+        assert_codex_reserve_route(&report, &active_zero, false);
+        for invalid in [Value::Null, serde_json::json!("0"), serde_json::json!(-1), serde_json::json!(101)] {
+            let config = effective_reserve_config(true, "fail-closed", invalid);
+            assert_codex_reserve_route(&report, &config, false);
+        }
+        assert_codex_reserve_route(&report, &serde_json::json!({}), false);
+
+        // 99.95% is exhausted by the legacy Desktop 0.999 threshold but is
+        // genuinely outside a zero or sufficiently small positive reserve.
+        report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.9995);
+        assert_codex_reserve_route(&report, &active_zero, true);
+        assert_codex_reserve_route(&report, &active_ten, false);
+        for (pct, allowed) in [
+            (0.01, true), (0.05, false), (0.04999995, false), (0.0499998, true)
+        ] {
+            let config = effective_reserve_config(true, "fail-closed", serde_json::json!(pct));
+            assert_codex_reserve_route(&report, &config, allowed);
+        }
+
+        // An authoritative account override can be compatible despite a
+        // global 10% margin; the exact scope still decides the true boundary.
+        report["policy"] = serde_json::json!({
+            "state": "eligible", "reservePct": 0, "reserveSource": "override", "remainingPct": 0.0
+        });
+        assert_codex_reserve_route(&report, &active_ten, true);
+        assert_codex_reserve_route(&report, &serde_json::json!({}), true);
+        report["policy"]["reserveSource"] = serde_json::json!("global");
+        assert_codex_reserve_route(&report, &active_ten, false);
+        assert_codex_reserve_route(&report, &active_zero, true);
+        report["policy"].as_object_mut().unwrap().remove("reserveSource");
+        assert_codex_reserve_route(&report, &active_ten, false);
+        report["policy"]["reserveSource"] = serde_json::json!("override");
+        report["policy"]["state"] = serde_json::json!("unknown");
+        assert_codex_reserve_route(&report, &active_ten, false);
+        report["policy"]["state"] = serde_json::json!("eligible");
+        report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(1.0);
+        assert_codex_reserve_route(&report, &active_ten, false);
+
+        // .15 is also the new positive compatibility path, not an exemption.
+        report.as_object_mut().unwrap().remove("credits");
+        report.as_object_mut().unwrap().remove("policy");
+        assert_codex_reserve_route(&report, &active_ten, false);
+        assert_codex_reserve_route(&report, &effective_reserve_config(false, "confirm", serde_json::json!(10)), true);
+    }
+
+    #[test]
+    fn codex_global_reserve_checks_each_account_and_ordinary_scope_only() {
+        let config = effective_reserve_config(true, "fail-closed", serde_json::json!(10));
+        let mut a = codex_credit_report();
+        a["credits"] = funded_credit_block();
+        a["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.9995);
+        let mut b = a.clone();
+        b["metadata"]["email"] = serde_json::json!("independent@example.test");
+        b["policy"] = serde_json::json!({
+            "state": "eligible", "reservePct": 0, "reserveSource": "override", "remainingPct": 0.0
+        });
+        let mut other = a.clone();
+        other["provider"] = serde_json::json!("sub2api");
+        let snapshot = parse_usage_snapshot_at_with_reserve(
+            &serde_json::json!({"reports": [a.clone(), b, other]}),
+            Some(CREDIT_REPORT_NOW),
+            codex_global_reserve(&config),
+        );
+        assert_eq!(snapshot.accounts.iter().filter(|account| account.routing_eligible).count(), 1);
+        assert!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available);
+        assert!(!snapshot.providers["openai-codex"].families[&ModelFamily::OpenAiSpark].available);
+        assert!(!snapshot.providers["sub2api"].families[&ModelFamily::OpenAi].available);
+
+        // An exhausted display-only cap beside a healthy included allowance
+        // is not the ordinary plan reserve, even in active fail-closed mode.
+        a["credits"]["funding"] = serde_json::json!("included");
+        a["credits"]["includedUsageAllowed"] = serde_json::json!(true);
+        a["credits"]["spendCapReached"] = serde_json::json!(true);
+        a["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.04);
+        a["limits"][0]["status"] = serde_json::json!("ok");
+        a["limits"].as_array_mut().unwrap().push(credit_spend_cap("exhausted"));
+        let snapshot = parse_usage_snapshot_at_with_reserve(
+            &serde_json::json!({"reports": [a.clone()]}),
+            Some(CREDIT_REPORT_NOW),
+            codex_global_reserve(&config),
+        );
+        assert!(snapshot.accounts[0].routing_eligible);
+        assert_eq!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status, "ok");
+
+        // With no plan, the spend cap is itself the ordinary reserve.
+        a["limits"][0] = credit_spend_cap("warning");
+        a["limits"].as_array_mut().unwrap().pop();
+        a["credits"] = serde_json::json!({
+            "unit": "credits", "balance": null, "funding": "credits",
+            "hasCredits": false, "spendCapReached": false
+        });
+        assert_codex_reserve_route(&a, &config, false);
+        let zero = effective_reserve_config(true, "fail-closed", serde_json::json!(0));
+        assert_codex_reserve_route(&a, &zero, false);
+        a["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.9995);
+        assert_codex_reserve_route(&a, &zero, true);
+    }
+
+    #[test]
+    fn anonymous_codex_reports_retain_baseline_without_claiming_distinct_funded_seats() {
+        let mut report = codex_credit_report();
+        report["metadata"].as_object_mut().unwrap().remove("email");
+        report["credits"] = funded_credit_block();
+        let mut wire = serde_json::json!({"reports": [report.clone(), report]});
+        let snapshot = parse_usage_snapshot_at(&wire, Some(CREDIT_REPORT_NOW));
+        assert_eq!(snapshot.accounts.len(), 2);
+        assert!(snapshot.accounts.iter().all(|account| !account.routing_eligible));
+        for report in wire["reports"].as_array_mut().unwrap() {
+            report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.12);
+            report["limits"][0]["status"] = serde_json::json!("ok");
+        }
+        let snapshot = parse_usage_snapshot_at(&wire, Some(CREDIT_REPORT_NOW));
+        assert!(snapshot.accounts.iter().all(|account| account.routing_eligible));
+    }
+
+    #[test]
+    fn codex_duplicate_identity_cannot_promote_a_conflicting_account_or_unknown_model() {
+        let mut funded = codex_credit_report();
+        funded["metadata"]["accountId"] = serde_json::json!("same-account");
+        funded["credits"] = funded_credit_block();
+        let mut refused = funded.clone();
+        refused["metadata"]["allowed"] = serde_json::json!(false);
+        refused["metadata"]["meterStates"]["chat"]["allowed"] = serde_json::json!(false);
+        refused["credits"]["funding"] = serde_json::json!("blocked");
+        refused["limits"][0]["status"] = serde_json::json!("exhausted");
+
+        for reports in [vec![funded.clone(), refused.clone()], vec![refused.clone(), funded.clone()]] {
+            let snapshot = parse_usage_snapshot_at(
+                &serde_json::json!({"reports": reports}), Some(CREDIT_REPORT_NOW)
+            );
+            assert_eq!(snapshot.accounts.len(), 1);
+            assert!(!snapshot.accounts[0].routing_eligible);
+            assert!(!snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available);
+        }
+
+        let mut conflicting = refused.clone();
+        conflicting["accountId"] = serde_json::json!("same-account");
+        conflicting["metadata"]["accountId"] = serde_json::json!("different-account");
+        conflicting["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.12);
+        conflicting["limits"][0]["status"] = serde_json::json!("ok");
+        for reports in [vec![funded.clone(), conflicting.clone()], vec![conflicting, funded.clone()]] {
+            let snapshot = parse_usage_snapshot_at(
+                &serde_json::json!({"reports": reports}), Some(CREDIT_REPORT_NOW)
+            );
+            assert_eq!(snapshot.accounts.len(), 1);
+            assert!(!snapshot.accounts[0].routing_eligible);
+            assert!(!snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available);
+        }
+
+        // Even a conflicting second identity key cannot disguise the same seat.
+        refused["accountKey"] = serde_json::json!("other-key");
+        let mut independent = funded.clone();
+        independent["metadata"]["accountId"] = serde_json::json!("independent-account");
+        independent["metadata"]["email"] = serde_json::json!("independent@example.test");
+        let mut other = funded.clone();
+        other["provider"] = serde_json::json!("sub2api");
+        let wire = serde_json::json!({"reports": [funded, refused, independent, other]});
+        let snapshot = parse_usage_snapshot_at(&wire, Some(CREDIT_REPORT_NOW));
+        assert_eq!(snapshot.accounts.iter().filter(|account| account.routing_eligible).count(), 1);
+        let mut models = vec![
+            model("openai-codex", "gpt-fixture"),
+            model("openai-codex", "gpt-fixture-spark"),
+            model("openai-codex", "unclassified-fixture"),
+            model("sub2api", "gpt-fixture"),
+        ];
+        apply_usage_to_models(&mut models, &snapshot.providers);
+        assert!(models[0].available);
+        assert!(!models[1].available);
+        assert!(!models[2].available);
+        assert!(!models[3].available);
+        let mut baseline = parse_usage_reports(&wire, &[], None);
+        let baseline_accounts = parse_usage_accounts(&wire, &[], None);
+        apply_account_routing_to_usage(&mut baseline, &baseline_accounts);
+        let baseline_status = usage_for_model(&models[2], &baseline).unwrap();
+        assert_eq!(models[2].available, baseline_status.available);
+        assert_eq!(models[2].status, baseline_status.status);
     }
 
     #[test]

@@ -886,6 +886,26 @@ pub struct OmpAccountRouteInfo {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OmpAccountCreditsInfo {
+    pub balance: Option<String>,
+    pub unit: String,
+    pub funding: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_credits: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlimited: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overage_limit_reached: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spend_cap_reached: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub included_usage_allowed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age_unverified: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OmpAccountUsageInfo {
     pub id: String,
     pub provider: String,
@@ -899,6 +919,8 @@ pub struct OmpAccountUsageInfo {
     pub routing_evidence: String,
     pub routes: Vec<OmpAccountRouteInfo>,
     pub limits: Vec<OmpAccountLimitInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<OmpAccountCreditsInfo>,
     pub fetched_at: Option<u64>,
 }
 

@@ -416,7 +416,11 @@ function credentialSourceLabel(language: Lang, source: OmpCredentialInfo["source
 
 function credentialStatusLabel(language: Lang, credential: OmpCredentialInfo): string {
   if (credential.status === "disabled") return t(language, "providerDisabled")
-  if (credential.status === "limited" || credential.status === "exhausted") {
+  if (
+    credential.status === "limited" ||
+    credential.status === "exhausted" ||
+    credential.status === "unavailable"
+  ) {
     return statusLabel(language, credential.status)
   }
   if (!credential.available || credential.status === "missing") {
@@ -430,20 +434,23 @@ function credentialStatusLabel(language: Lang, credential: OmpCredentialInfo): s
   )
 }
 
-function accountStatusLabel(language: Lang, status: OmpAccountUsageInfo["status"]): string {
-  const key = {
+function accountStatusLabel(language: Lang, account: OmpAccountUsageInfo): string {
+  if (
+    account.status === "limited" &&
+    account.routingEligible &&
+    account.routes.some((route) => route.status === "unavailable")
+  ) {
+    return t(language, "accountStatusPartial")
+  }
+  const keys = {
     ready: "accountStatusReady",
     limited: "accountStatusLimited",
     exhausted: "accountStatusExhausted",
+    unavailable: "accountStatusUnavailable",
     unknown: "accountStatusUnknown",
     disabled: "accountStatusDisabled",
-  }[status] as
-    | "accountStatusReady"
-    | "accountStatusLimited"
-    | "accountStatusExhausted"
-    | "accountStatusUnknown"
-    | "accountStatusDisabled"
-  return t(language, key)
+  } as const
+  return t(language, keys[account.status])
 }
 
 function accountCredentialTypeLabel(
@@ -457,6 +464,9 @@ function accountCredentialTypeLabel(
 
 function accountRoutingLabel(language: Lang, account: OmpAccountUsageInfo): string {
   if (account.routingEvidence === "usage") {
+    if (!account.routingEligible && account.status === "unavailable") {
+      return t(language, "accountRoutingUnavailable")
+    }
     return t(
       language,
       account.routingEligible ? "accountRoutingAllowedByLimits" : "accountRoutingBlockedByLimits",
@@ -476,6 +486,7 @@ function accountRouteStatusLabel(
   if (status === "ready") return t(language, "accountStatusReady")
   if (status === "limited") return t(language, "accountStatusLimited")
   if (status === "exhausted") return t(language, "accountStatusExhausted")
+  if (status === "unavailable") return t(language, "accountStatusUnavailable")
   return t(language, "accountStatusUnknown")
 }
 
@@ -493,6 +504,82 @@ function accountTimestamp(value: number | null | undefined): number | null {
 function usageReportAge(timestamp: number | null, now: number): "recent" | "old" | "unknown" {
   if (timestamp === null || timestamp > now) return "unknown"
   return now - timestamp > OMP_CONFIG_STALE_MS ? "old" : "recent"
+}
+
+function AccountCredits({
+  language,
+  account,
+  now,
+}: {
+  language: Lang
+  account: OmpAccountUsageInfo
+  now: number
+}) {
+  const credits = account.credits
+  if (
+    account.provider !== "openai-codex" ||
+    account.credentialType === "api_key" ||
+    !credits ||
+    credits.unit !== "credits"
+  )
+    return null
+  const fundingLabels = {
+    included: "accountCreditsFundingIncluded",
+    credits: "accountCreditsFundingCredits",
+    blocked: "accountCreditsFundingBlocked",
+    unknown: "accountCreditsFundingUnknown",
+  } as const
+  if (!Object.hasOwn(fundingLabels, credits.funding)) return null
+  const balance = credits.balance ?? t(language, "accountCreditsBalanceUnknown")
+  const age = credits.ageUnverified === true ? "unknown" : usageReportAge(account.fetchedAt, now)
+  return (
+    <section className="provider-account-credits" aria-label={t(language, "accountCreditsTitle")}>
+      <strong>{t(language, "accountCreditsTitle")}</strong>
+      <dl>
+        <div>
+          <dt>{t(language, "accountCreditsBalance")}</dt>
+          <dd>
+            <bdi>{balance}</bdi>
+          </dd>
+        </div>
+        {credits.hasCredits !== undefined && (
+          <div>
+            <dt>{t(language, "accountCreditsPossession")}</dt>
+            <dd>
+              {t(language, credits.hasCredits ? "accountCreditsPresent" : "accountCreditsAbsent")}
+            </dd>
+          </div>
+        )}
+        <div>
+          <dt>{t(language, "accountCreditsFunding")}</dt>
+          <dd>{t(language, fundingLabels[credits.funding])}</dd>
+        </div>
+        {credits.includedUsageAllowed !== undefined && (
+          <div>
+            <dt>{t(language, "accountCreditsIncluded")}</dt>
+            <dd>
+              {t(
+                language,
+                credits.includedUsageAllowed
+                  ? "accountCreditsIncludedAllowed"
+                  : "accountCreditsIncludedDenied",
+              )}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {credits.unlimited === true && <small>{t(language, "accountCreditsUnlimited")}</small>}
+      {credits.overageLimitReached === true && (
+        <small>{t(language, "accountCreditsOverageCap")}</small>
+      )}
+      {credits.spendCapReached === true && <small>{t(language, "accountCreditsSpendCap")}</small>}
+      {age !== "recent" && (
+        <small>
+          {t(language, age === "old" ? "accountCreditsAgeOld" : "accountCreditsAgeUnknown")}
+        </small>
+      )}
+    </section>
+  )
 }
 
 function formatAccountCountdown(language: Lang, target: number, now: number): string {
@@ -3015,7 +3102,7 @@ export function SettingsPanel({
                                         )}
                                       </div>
                                       <span className={`credential-status is-${account.status}`}>
-                                        {accountStatusLabel(language, account.status)}
+                                        {accountStatusLabel(language, account)}
                                       </span>
                                     </summary>
                                     <div className="provider-account-health">
@@ -3046,6 +3133,11 @@ export function SettingsPanel({
                                         {formatAccountTimestamp(language, account.fetchedAt)}
                                       </small>
                                     )}
+                                    <AccountCredits
+                                      account={account}
+                                      language={language}
+                                      now={clockNow}
+                                    />
                                     {account.routes.length > 0 && (
                                       <div className="provider-account-routes">
                                         {account.routes.map((route) => (

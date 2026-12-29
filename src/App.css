@@ -1806,6 +1806,7 @@ button:disabled,
 }
 
 .credential-status.is-exhausted,
+.credential-status.is-unavailable,
 .credential-status.is-missing {
   color: var(--danger);
   border-color: var(--chrome-danger-border, rgba(239, 112, 112, 0.22));
@@ -2015,9 +2016,53 @@ button:disabled,
 }
 
 .provider-account-route.is-exhausted,
+.provider-account-route.is-unavailable,
 .provider-account-route.is-auth-error {
   color: var(--danger);
   border-color: var(--chrome-danger-border, rgba(239, 112, 112, 0.22));
+}
+
+/* Purchased credits are reported separately from percentage quota meters. */
+.provider-account-credits {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 8px;
+  border: 1px solid var(--chrome-border, #29302b);
+  border-radius: 7px;
+  color: var(--chrome-text, #9ca79f);
+  font-size: 0.5625rem;
+  overflow-wrap: anywhere;
+}
+
+.provider-account-credits dl {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.provider-account-credits dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 3px 8px;
+  min-width: 0;
+}
+
+.provider-account-credits dt {
+  color: var(--chrome-text-soft, #758079);
+}
+
+.provider-account-credits dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--chrome-text, #cbd5ce);
+}
+
+.provider-account-credits small {
+  color: var(--chrome-warning-text, #dfb169);
+  font-size: 0.5rem;
 }
 
 .provider-account-limits {
@@ -2559,10 +2604,13 @@ button:disabled,
 }
 
 .role-status.is-exhausted,
+.role-status.is-unavailable,
 .role-status.is-missing,
 .model-picker-status.is-exhausted,
+.model-picker-status.is-unavailable,
 .model-picker-status.is-missing,
 .model-picker-option-status.is-exhausted,
+.model-picker-option-status.is-unavailable,
 .model-picker-option-status.is-missing {
   color: var(--chrome-danger-text, #ef8b8b);
 }
@@ -2585,6 +2633,7 @@ button:disabled,
 }
 
 .role-health.is-exhausted,
+.role-health.is-unavailable,
 .role-health.is-missing {
   color: var(--chrome-danger-text, #a96c6c);
 }
