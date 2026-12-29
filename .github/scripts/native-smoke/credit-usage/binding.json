@@ -1,0 +1,17 @@
+{
+  "source": "efe3658394f92750e8f60fa76be6d5618ba64171",
+  "tree": "5d55dc0b0dca0720d5711c50526e3b278994bda3",
+  "creditBlobs": {
+    "docs/FEATURES.md": "f26356195dbfaabc0ff678f04229187d82058a7a",
+    "docs/FEATURES.ru.md": "ae340b644eb539d40bf9257636430e09d65532e4",
+    "src-tauri/src/models.rs": "fe41ba50b12e90d75f89a1a7fd1b860a47ca7471",
+    "src-tauri/src/omp_bridge.rs": "294316e2c807674e6f26bdb1cb01c15f78d33840",
+    "src/App.css": "2b482921c1643a80d9da6f62087c0c3ac420cc07",
+    "src/SettingsPanel.test.tsx": "de043041ddb4ce0ac4e743dbbfcb11a0c78824ad",
+    "src/SettingsPanel.tsx": "c6cd7fadbc83869837544292d57abbcc941c6a5a",
+    "src/i18n.ts": "ecfb2fe901f9d2ee4e2ffa6eb5d0cfbbf859d67e",
+    "src/types.ts": "a770661d6eb1d0d5c4eff26ca4d062cbd9f02245"
+  },
+  "mainHostSha256": "683dbe031298ffe35d25463f718ad44c2afcea042b2efdff3f46961543a4b11f",
+  "hostSha256": "415f5a78f8f1495958cde65e9afea17bbd63d9f9eb03ed96294212df588095fc"
+}

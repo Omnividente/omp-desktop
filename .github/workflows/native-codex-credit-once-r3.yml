@@ -1,0 +1,153 @@
+# One-shot synthetic Settings witness only. Never merge. Exact #652 R5 app.
+name: One-shot Codex credit native Settings R3
+on:
+  push:
+    branches: [dot/proof-codex-credit-native-once-r3]
+    paths: ['.github/workflows/native-codex-credit-once-r3.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-codex-credit-once-r3
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-codex-credit-native-once-r3' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'efe3658394f92750e8f60fa76be6d5618ba64171' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: 'efe3658394f92750e8f60fa76be6d5618ba64171'
+      SOURCE_TREE: '5d55dc0b0dca0720d5711c50526e3b278994bda3'
+      MATRIX_OS: ${{ matrix.os }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact product and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          case "$MATRIX_OS/$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" in
+            windows-2022/github-hosted/X64/Windows|ubuntu-24.04/github-hosted/X64/Linux) ;;
+            *) exit 1 ;;
+          esac
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-codex-credit-native-once-r3/push/1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/credit-usage/README.md' $'A\t.github/scripts/native-smoke/credit-usage/binding.json' $'A\t.github/scripts/native-smoke/credit-usage/fixture.rs' $'A\t.github/scripts/native-smoke/credit-usage/fixtures.mjs' $'A\t.github/scripts/native-smoke/credit-usage/fixtures.test.mjs' $'A\t.github/scripts/native-smoke/credit-usage/host.mjs' $'A\t.github/scripts/native-smoke/credit-usage/run.mjs' $'A\t.github/scripts/native-smoke/credit-usage/validate.mjs' $'A\t.github/workflows/native-codex-credit-once-r3.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          8cc0f3c31bb7e55892bf6a35607ec07b8edb65dc447c0f90eb1a9a784d068305  .github/scripts/native-smoke/credit-usage/README.md
+          e67e64087793e297b4bd7e8dc8c4f36d4759541e6f49cb88231c3be96c74ea55  .github/scripts/native-smoke/credit-usage/binding.json
+          cc6815aa34f3e5beeffbd46a3a51455bc23fde0fb2a3dbbf1189a44d01c9bbab  .github/scripts/native-smoke/credit-usage/fixture.rs
+          5cc10790aaafb1ccb39bd8f59befba989348a4ee74b9d0bbbdb9ce35cd431981  .github/scripts/native-smoke/credit-usage/fixtures.mjs
+          b8c24af34652c1536a8472d1a9b83db7ec85b8777a354acad1af7b49efc99bf0  .github/scripts/native-smoke/credit-usage/fixtures.test.mjs
+          415f5a78f8f1495958cde65e9afea17bbd63d9f9eb03ed96294212df588095fc  .github/scripts/native-smoke/credit-usage/host.mjs
+          7ecc7c4c41a75dbafd71fedd6c68a70a4504bb7022769b723b536e6c0cb27ad4  .github/scripts/native-smoke/credit-usage/run.mjs
+          6897929acf82751fad6d99081384e7e5e466a93caf8d3a2bd570d835f2bcac43  .github/scripts/native-smoke/credit-usage/validate.mjs
+          EXPECTED_SHA256
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Bounded proof fixture and event guard preflight
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          for script in .github/scripts/native-smoke/credit-usage/*.mjs; do node --check "$script"; done
+          node --test .github/scripts/native-smoke/credit-usage/fixtures.test.mjs
+      - name: Compile exact synthetic CLI and verify startup command and process scope
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          case "$RUNNER_OS" in
+            Windows) fixture="$RUNNER_TEMP/credit-fixture.exe" ;;
+            Linux) fixture="$RUNNER_TEMP/credit-fixture" ;;
+            *) exit 1 ;;
+          esac
+          test ! -e "$fixture"
+          rustc +stable --edition 2021 .github/scripts/native-smoke/credit-usage/fixture.rs -o "$fixture"
+          CREDIT_COMPILED_PREFLIGHT=1 node --test --test-name-pattern='compiled synthetic CLI and hosted process preflight' .github/scripts/native-smoke/credit-usage/fixtures.test.mjs
+      - name: Install WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked uninstrumented Desktop once
+        shell: bash
+        timeout-minutes: 34
+        run: |
+          set -euo pipefail
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual Desktop with four isolated synthetic report cases
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/credit-usage/run.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/credit-usage/run.mjs
+            '
+          fi
+      - name: Verify actual receipt, eight app PNGs and immutable exact product
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          node .github/scripts/native-smoke/credit-usage/validate.mjs
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+      - name: Retain only fixed structured result and reviewed app PNGs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: codex-credit-native-r3-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/credit-native-evidence/result.json
+            ${{ runner.temp }}/credit-native-evidence/funded16-account.png
+            ${{ runner.temp }}/credit-native-evidence/funded16-picker.png
+            ${{ runner.temp }}/credit-native-evidence/denied16-account.png
+            ${{ runner.temp }}/credit-native-evidence/denied16-picker.png
+            ${{ runner.temp }}/credit-native-evidence/reserve16-account.png
+            ${{ runner.temp }}/credit-native-evidence/reserve16-picker.png
+            ${{ runner.temp }}/credit-native-evidence/legacy15-account.png
+            ${{ runner.temp }}/credit-native-evidence/legacy15-picker.png
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
