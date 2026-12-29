@@ -141,6 +141,8 @@ async function openChannel({ version = '19.8.14', coreMode = 'verified', policyM
     }),
   }
   session.settings.session = session
+  // Stock 19.9.0 adds the pending yield-to-ask getter; older/unknown mocks retain absence.
+  if (version === '19.9.0') session.hasPendingYieldAsk = false
   if (session.agent.state) Object.defineProperty(session.agent.state, 'thinkingLevel', {
     get: () => session.level === 'off' ? undefined : session.level,
   })
@@ -239,6 +241,128 @@ test.each(['19.8.14', '19.8.15', '19.8.16', '19.9.0'])('%s live selector list ex
   expect(restricted.supportedLevels).toEqual(['off', 'medium'])
   expect((await send('set', { ...restricted, level: 'medium' })).ok).toBe(true)
   expect(restricted.canSetModel).toBe(version !== '19.9.0')
+})
+
+test.each(['19.8.14', '19.8.15', '19.8.16', '19.8.17', '19.9.0'])('%s pending yield-to-ask blocks both setters and invalidates observed stale picks', async version => {
+  const { send, session, pi } = await openChannel({ version })
+  const audited = ['19.8.14', '19.8.15', '19.8.16'].includes(version)
+  const before = (await send()).state
+  expect(before).toMatchObject({ canSet: true, canSetModel: audited })
+  session.reloadWouldWait = session.isRunActive = true
+  session.hasPendingYieldAsk = true
+  const blocked = (await send()).state
+  expect(blocked).toMatchObject({ effortBlock: 'approval', modelBlock: 'approval', canSet: false, canSetModel: false })
+  expect(blocked.selectionRevision).toBeGreaterThan(before.selectionRevision)
+  expect((await send('set', { ...blocked, level: 'medium' })).ok).toBe(false)
+  expect((await send('model', { ...change, ...blocked })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(session.modelRegistry.refreshSelectedModelMetadata).not.toHaveBeenCalled()
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+
+  // Completion of the dialog, not the end of the run, unblocks an explicit fresh choice.
+  session.hasPendingYieldAsk = false
+  const continuing = (await send()).state
+  expect(continuing).toMatchObject({ canSet: true, canSetModel: audited })
+  expect(continuing.selectionRevision).toBeGreaterThan(blocked.selectionRevision)
+  for (const stale of [before, blocked]) {
+    expect((await send('set', { ...stale, level: 'medium' })).ok).toBe(false)
+    expect((await send('model', { ...change, ...stale })).ok).toBe(false)
+  }
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(session.modelRegistry.refreshSelectedModelMetadata).not.toHaveBeenCalled()
+  const receipt = await send('set', { ...continuing, level: 'medium' })
+  expect(receipt.ok).toBe(true)
+  expect(pi.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('medium')
+  const modelReceipt = await send('model', { ...change, ...receipt.state })
+  expect(modelReceipt.ok).toBe(audited)
+  expect(session.setModelTemporary).toHaveBeenCalledTimes(audited ? 1 : 0)
+  session.reloadWouldWait = session.isRunActive = false
+  expect((await send()).state).toMatchObject({ canSet: true, canSetModel: audited })
+})
+
+test.each(['missing', 'undefined', 'null', 'string', 'object', 'throwing'])('19.9.0 requires the reported yield-to-ask state to be boolean: %s', async fault => {
+  const { send, session, pi } = await openChannel({ version: '19.9.0' })
+  const before = (await send()).state
+  expect(before).toMatchObject({ canSet: true, canSetModel: false })
+  if (fault === 'missing') delete session.hasPendingYieldAsk
+  else if (fault === 'throwing') Object.defineProperty(session, 'hasPendingYieldAsk', {
+    configurable: true, get() { throw new Error('unavailable pending yield state') },
+  })
+  else session.hasPendingYieldAsk = { undefined: undefined, null: null, string: 'false', object: {} }[fault]
+  const blocked = (await send()).state
+  expect(blocked).toMatchObject({ effortBlock: 'approval', modelBlock: 'approval', canSet: false, canSetModel: false })
+  expect((await send('set', { ...blocked, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  Object.defineProperty(session, 'hasPendingYieldAsk', { configurable: true, writable: true, value: false })
+  const restored = (await send()).state
+  expect(restored).toMatchObject({ canSet: true, canSetModel: false })
+  expect((await send('set', { ...before, level: 'medium' })).ok).toBe(false)
+  expect((await send('set', { ...restored, level: 'medium' })).ok).toBe(true)
+})
+
+test.each(['19.8.14', '19.8.15', '19.8.16', '19.8.17'])('%s a present malformed yield-to-ask state fails closed without requiring a new getter', async version => {
+  const { send, session } = await openChannel({ version })
+  expect((await send()).state.canSet).toBe(true)
+  session.hasPendingYieldAsk = 'false'
+  const blocked = (await send()).state
+  expect(blocked).toMatchObject({ effortBlock: 'approval', modelBlock: 'approval', canSet: false, canSetModel: false })
+  delete session.hasPendingYieldAsk
+  expect((await send()).state.canSet).toBe(true)
+})
+
+test.each(['set', 'model'])('yield-to-ask becoming pending at final %s admission prevents mutation or metadata', async op => {
+  const { send, session, pi } = await openChannel({ version: '19.8.16' })
+  const before = (await send()).state
+  let reads = 0
+  Object.defineProperty(session, 'hasPendingYieldAsk', {
+    configurable: true, get() { return ++reads > 1 },
+  })
+  expect((await send(op, { ...change, ...before, level: 'medium' })).ok).toBe(false)
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect(session.modelRegistry.refreshSelectedModelMetadata).not.toHaveBeenCalled()
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  Object.defineProperty(session, 'hasPendingYieldAsk', { configurable: true, writable: true, value: false })
+  const restored = (await send()).state
+  expect(restored).toMatchObject({ canSet: true, canSetModel: true })
+  expect((await send(op, { ...change, ...before, level: 'medium' })).ok).toBe(false)
+  expect((await send(op, { ...change, ...restored, level: 'medium' })).ok).toBe(true)
+})
+
+test('yield-to-ask starting during asynchronous metadata revokes publication and old model intent', async () => {
+  const { send, session, pi } = await openChannel({ version: '19.8.16' })
+  const before = (await send()).state
+  const started = Promise.withResolvers(), metadata = Promise.withResolvers()
+  session.modelRegistry.refreshSelectedModelMetadata.mockImplementationOnce(() => {
+    started.resolve()
+    return metadata.promise
+  })
+  const attempt = send('model', { ...change, ...before })
+  await started.promise
+  session.hasPendingYieldAsk = true
+  metadata.resolve(b)
+  expect((await attempt).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect(pi.setThinkingLevel).not.toHaveBeenCalled()
+  expect((await send()).state).toMatchObject({ effortBlock: 'approval', modelBlock: 'approval' })
+  session.hasPendingYieldAsk = false
+  const restored = (await send()).state
+  expect((await send('model', { ...change, ...before })).ok).toBe(false)
+  expect(session.modelRegistry.refreshSelectedModelMetadata).toHaveBeenCalledOnce()
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect((await send('model', { ...change, ...restored })).ok).toBe(true)
+})
+
+test('yield-to-ask at final model publication is fenced even after a fresh metadata snapshot', async () => {
+  const { send, session } = await openChannel({ version: '19.8.16' })
+  const before = (await send()).state
+  let reads = 0
+  Object.defineProperty(session, 'hasPendingYieldAsk', {
+    configurable: true, get() { return ++reads > 3 },
+  })
+  expect((await send('model', { ...change, ...before })).ok).toBe(false)
+  expect(session.modelRegistry.refreshSelectedModelMetadata).toHaveBeenCalledOnce()
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect((await send()).state).toMatchObject({ effortBlock: 'approval', modelBlock: 'approval' })
 })
 
 test('no current model is unavailable, not a transient reload', async () => {
@@ -1127,6 +1251,7 @@ test('offline never substitutes a matching local id for another provider, even a
 test('unsupported commit semantics disable only the model picker', async () => {
   const { send, pi, session } = await openChannel()
   pi.pi.VERSION = '19.9.0'
+  session.hasPendingYieldAsk = false
   expect((await send()).state).toMatchObject({ canSet: true, canSetModel: false })
   expect((await send('model', change)).ok).toBe(false)
   expect(session.setModelTemporary).not.toHaveBeenCalled()

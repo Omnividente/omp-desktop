@@ -23,6 +23,7 @@ function createController(endpoint, token) {
   let unsubscribePolicy = null
   let selectionRevision = 0
   let selectedEffort
+  let yieldAskBlocked = false
   let journal = null
   let journalRevision = 0
   // Model publication and native handoff depend on ordering not expressed by
@@ -360,6 +361,22 @@ function createController(endpoint, token) {
       return true
     } catch { return false }
   }
+  // Yield-to-ask can classify/extract a question and hold an interactive form
+  // outside the tool-approval and plan-review brokers. Do not equate an
+  // unreported state with completion on the exact host that introduces it.
+  function observeYieldAsk(session) {
+    if (!session) return true
+    let blocked = true
+    try {
+      blocked = "hasPendingYieldAsk" in session ? session.hasPendingYieldAsk !== false :
+        pi?.pi.VERSION === "19.9.0"
+    } catch { /* An unavailable reported guard is not a clearance. */ }
+    if (blocked !== yieldAskBlocked) {
+      yieldAskBlocked = blocked
+      ++selectionRevision
+    }
+    return blocked
+  }
   function observeEffort(configured) {
     if (configured !== selectedEffort) {
       selectedEffort = configured
@@ -532,6 +549,7 @@ function createController(endpoint, token) {
     // Consume receipts even during compaction/retry. These two reasons may
     // defer a pick, so every non-deferrable guard must take precedence.
     const settled = session && session.model === m && modelSettled(session, m)
+    const yieldAsk = session && observeYieldAsk(session)
     const runtimeGeneration = generation + transportEpoch
     if (!Number.isSafeInteger(selectionRevision) || !Number.isSafeInteger(runtimeGeneration)) return null
     const paused = hostPauseState(session)
@@ -539,7 +557,7 @@ function createController(endpoint, token) {
     if (!session || changing || session.model !== m || session.isSessionTransitioning !== false ||
         session.isAborting !== false) block = "transition"
     else if (writing && !ownWrite) block = "busy"
-    else if (ctx.getPendingToolApprovals?.()?.length !== 0 || typeof ctx.getPendingPlanReview !== "function" ||
+    else if (yieldAsk || ctx.getPendingToolApprovals?.()?.length !== 0 || typeof ctx.getPendingPlanReview !== "function" ||
         ctx.getPendingPlanReview()) block = "approval"
     else if (paused === true || !legacy() && paused !== false) block = "paused"
     else if (!settled) block = session.retryFallbackPrimary() || journal?.fallback ? "fallback" : "journal"
@@ -615,6 +633,7 @@ function createController(endpoint, token) {
     const journalAtAdmission = journalRevision
     const sourceModel = session.model, sourceSettings = session.settings
     const settingsRevision = sourceSettings.revision
+    if (observeYieldAsk(session) || selectionRevision !== req.target.selectionRevision) return null
     writing = req
     try {
       const model = await session.modelRegistry.refreshSelectedModelMetadata(candidate)
@@ -631,7 +650,8 @@ function createController(endpoint, token) {
           (fresh.effectiveLevel === "off" && offConflicts(session, model)) ||
           paused === true || (!legacy() && paused !== false) || !policySafe(session) ||
           sourceSettings.revision !== settingsRevision || !modelSettled(session, session.model) ||
-          journalRevision !== journalAtAdmission || selectionRevision !== req.target.selectionRevision) return null
+          journalRevision !== journalAtAdmission || observeYieldAsk(session) ||
+          selectionRevision !== req.target.selectionRevision) return null
       // 19.8.14: bypass pattern resolution and its second, asynchronous probe.
       // No yield between the live binding check and publication of this object.
       // The setter publishes synchronously but appends the model and effort
@@ -704,7 +724,7 @@ function createController(endpoint, token) {
       const paused = hostPauseState(owner)
       if (paused === true || ((!legacy() || pendingClear) && paused !== false) || !owner || mainSession() !== owner ||
           owner.model !== ctx.models.current() || !policySafe(owner) || !modelSettled(owner, owner.model) ||
-          !supported(owner).includes(target.level) || selectionRevision !== target.selectionRevision) {
+          !supported(owner).includes(target.level) || observeYieldAsk(owner) || selectionRevision !== target.selectionRevision) {
         respond(req, false)
         return
       }
