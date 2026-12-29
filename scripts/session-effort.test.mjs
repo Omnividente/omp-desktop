@@ -228,7 +228,7 @@ async function openChannel({ version = '19.8.14', coreMode = 'verified', policyM
     reload, closed, disconnect, replay, dispatch, connections: () => connectionCount, subscriptions: () => subscriptions }
 }
 
-test.each(['19.8.14', '19.8.15', '19.9.0'])('%s session ceiling excludes levels before SET can clamp them', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16', '19.9.0'])('%s live selector list excludes unsupported levels before SET can clamp them', async version => {
   const { send, session, pi } = await openChannel({ version })
   const full = (await send()).state
   session.getAvailableEffortSelectors = () => ['off', 'auto', 'medium']
@@ -249,7 +249,7 @@ test('no current model is unavailable, not a transient reload', async () => {
   expect(pi.setThinkingLevel).not.toHaveBeenCalled()
 })
 
-test.each(['19.8.14', '19.8.15'])('%s vetoed resume without a model stops reporting busy when the transition drains', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s vetoed resume without a model stops reporting busy when the transition drains', async version => {
   const { send, session, hooks, context, pi } = await openChannel({ version })
   session.model = undefined
   session.waitForSessionTransition = vi.fn(async () => {})
@@ -277,7 +277,7 @@ test.each(['missing', 'throws', 'auto-only', 'malformed'])('unproven effort sele
   expect(pi.setThinkingLevel).not.toHaveBeenCalled()
 })
 
-test.each(['19.8.14', '19.8.15'])('%s confirms a completed effort even if its own fallback policy blocks the next SET', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s confirms a completed effort even if its own fallback policy blocks the next SET', async version => {
   const { send, session, pi } = await openChannel({ version })
   session.settings.rebuild({ usageAware: true, chains: { 'local/alpha:medium': ['local/beta'] } })
   const initial = (await send()).state
@@ -288,7 +288,7 @@ test.each(['19.8.14', '19.8.15'])('%s confirms a completed effort even if its ow
   expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
 })
 
-test.each(['19.8.14', '19.8.15'])('%s offline fallback requires a candidate from the active provider', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s offline fallback requires a candidate from the active provider', async version => {
   const { send, session } = await openChannel({ version })
   session.offline = true
   session.settings.rebuild({ usageAware: true, chains: { 'local/alpha': ['other/beta'] } })
@@ -302,7 +302,7 @@ test.each(['19.8.14', '19.8.15'])('%s offline fallback requires a candidate from
   expect((await send()).state.effortBlock).toBe('policy')
 })
 
-test.each(['19.8.14', '19.8.15'])('%s delayed agent_start cannot replace the original high with a live low', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s delayed agent_start cannot replace the original high with a live low', async version => {
   const { send, session, pi, hooks, context } = await openChannel({ version })
   session.startSwap({ ...a, thinking: { efforts: ['low', 'high'] } })
   session.commitSwap()
@@ -340,7 +340,7 @@ test('synchronous auto resolution before the first busy GET stays in the Off gua
   expect((await send()).state.supportedLevels).toContain('off')
 })
 
-test.each(['19.8.14', '19.8.15'])('%s delayed policy import cannot bless preflight for an earlier selector', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s delayed policy import cannot bless preflight for an earlier selector', async version => {
   const gate = Promise.withResolvers()
   const { session, hooks, context, send, pi } = await openChannel({ version, policyGate: gate.promise })
   session.settings.usageAware = true
@@ -363,7 +363,7 @@ test.each(['19.8.14', '19.8.15'])('%s delayed policy import cannot bless preflig
   expect((await send('set', { ...idle, level: 'medium' })).ok).toBe(true)
 })
 
-test.each(['19.8.14', '19.8.15'])('%s off cannot revive the loop effort on a model that rejects it', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s off cannot revive the loop effort on a model that rejects it', async version => {
   const { send, session, pi, context, hooks } = await openChannel({ version })
   hooks.get('agent_start')({}, context)
   session.isRunActive = true
@@ -380,7 +380,7 @@ test.each(['19.8.14', '19.8.15'])('%s off cannot revive the loop effort on a mod
   expect((await send('set', { ...after, level: 'off' })).ok).toBe(true)
 })
 
-test.each(['19.8.14', '19.8.15'])('%s late pause of loop A cannot clear the inherited effort of loop B', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s late pause of loop A cannot clear the inherited effort of loop B', async version => {
   const { send, session, pi, context, hooks } = await openChannel({ version })
   session.level = 'medium'
   await send()
@@ -404,7 +404,7 @@ test.each(['19.8.14', '19.8.15'])('%s late pause of loop A cannot clear the inhe
   expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
 })
 
-test.each(['19.8.14', '19.8.15'])('%s only a confirmed clear ends a paused loop without another agent_end', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s only a confirmed clear ends a paused loop without another agent_end', async version => {
   const { send, session, context, hooks } = await openChannel({ version })
   session.isRunActive = true
   hooks.get('agent_start')({}, context)
@@ -421,7 +421,7 @@ test.each(['19.8.14', '19.8.15'])('%s only a confirmed clear ends a paused loop 
   expect((await send('set', { ...after, level: 'off' })).ok).toBe(true)
 })
 
-test.each(['19.8.14', '19.8.15'])('%s changing to off first cannot break the next model request', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s changing to off first cannot break the next model request', async version => {
   const { send, session, context, hooks } = await openChannel({ version })
   hooks.get('agent_start')({}, context)
   session.isRunActive = true
@@ -432,7 +432,7 @@ test.each(['19.8.14', '19.8.15'])('%s changing to off first cannot break the nex
   expect((await send('model', { ...change, selectionRevision: off.selectionRevision })).ok).toBe(true)
 })
 
-test.each(['19.8.14', '19.8.15'])('%s routed fallback only fences the active role, route and effort', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s routed fallback only fences the active role, route and effort', async version => {
   const { send, session, context } = await openChannel({ version })
   const routed = { ...a, provider: 'openrouter', pin: '@north', compat: { openRouterRouting: { only: ['north'] } } }
   session.startSwap(routed)
@@ -463,7 +463,7 @@ test.each(['19.8.14', '19.8.15'])('%s routed fallback only fences the active rol
   expect((await send('set', { ...idle, level: 'off' })).ok).toBe(false)
 })
 
-test.each(['19.8.14', '19.8.15'])('%s stock fallback role marks both outbound and primary return, only the flag distinguishes them', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s stock fallback role marks both outbound and primary return, only the flag distinguishes them', async version => {
   const { send, session, pi } = await openChannel({ version })
   session.isRetrying = true
   const deferred = (await send()).state
@@ -483,7 +483,7 @@ test.each(['19.8.14', '19.8.15'])('%s stock fallback role marks both outbound an
   expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
 })
 
-test.each(['19.8.14', '19.8.15'])('%s same-binding fallback and reset revoke a deferred SET without an intervening GET', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s same-binding fallback and reset revoke a deferred SET without an intervening GET', async version => {
   const { send, session, hooks, context, pi } = await openChannel({ version })
   session.isRetrying = true
   const deferred = (await send()).state
@@ -498,7 +498,7 @@ test.each(['19.8.14', '19.8.15'])('%s same-binding fallback and reset revoke a d
   expect(pi.setThinkingLevel).not.toHaveBeenCalled()
 })
 
-for (const version of ['19.8.14', '19.8.15']) {
+for (const version of ['19.8.14', '19.8.15', '19.8.16']) {
   test.each(['pending-tail', 'journal-tail', 'replace-array', 'truncate'])('%s rewrite during publication cannot acknowledge the old setter on ' + version, async kind => {
     const { send, session } = await openChannel({ version })
     const manager = session.sessionManager
@@ -533,8 +533,8 @@ test('switches the main session despite stale history, subagent focus and queued
   expect(session.queue).toEqual(['next user message'])
 })
 
-test('approval and plan review reject both mutations even when the last poll allowed them', async () => {
-  const { send, pi, session } = await openChannel()
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s approval and plan review reject both mutations even when the last poll allowed them', async version => {
+  const { send, pi, session } = await openChannel({ version })
   for (const [key, pending] of [['review', { id: 'plan' }], ['approvals', [{ id: 'tool' }]]]) {
     expect((await send()).state.canSetModel).toBe(true)
     const previous = session[key]
@@ -1075,6 +1075,34 @@ test('unsupported commit semantics disable only the model picker', async () => {
   expect((await send('set', { ...target, level: 'medium' })).ok).toBe(true)
 })
 
+test('19.8.16 requires live setter capabilities in addition to the audited host version', async () => {
+  const { send, session, pi } = await openChannel({ version: '19.8.16' })
+  session.isRunActive = undefined
+  const blocked = (await send()).state
+  expect(blocked).toMatchObject({ canSet: true, modelBlock: 'unsupported', canSetModel: false })
+  expect((await send('model', { ...change, ...blocked })).ok).toBe(false)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect((await send('set', { ...blocked, level: 'medium' })).ok).toBe(true)
+  expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
+  session.isRunActive = false
+  const ready = (await send()).state
+  expect(ready.canSetModel).toBe(true)
+  expect((await send('model', { ...change, ...ready })).ok).toBe(true)
+})
+
+test('unaudited host does not inherit reload authority from the audited shapes', async () => {
+  const { send, session, hooks, context, closed, reload, connections } = await openChannel({ version: '19.9.0' })
+  const before = (await send()).state
+  expect(before).toMatchObject({ canSet: true, modelBlock: 'unsupported' })
+  expect((await send('model', { ...change, ...before })).ok).toBe(false)
+  hooks.get('session_shutdown')({ reason: 'reload' }, context)
+  await closed(true)
+  const next = await reload(0)
+  next.get('session_start')({}, context)
+  expect(session.setModelTemporary).not.toHaveBeenCalled()
+  expect(connections()).toBe(1)
+})
+
 test.each([true, false])('cancelled fallback restores both controls without a receipt (polled: %s)', async polled => {
   const { send, session } = await openChannel()
   session.startSwap(b)
@@ -1229,7 +1257,7 @@ test.each(['replacement', 'unknown-runtime', 'unobserved', 'stale-wait', 'unreso
     const first = Promise.withResolvers(), second = Promise.withResolvers()
     let wait = first
     session.waitForSessionTransition = () => wait.promise
-    if (fault === 'unknown-runtime') pi.pi.VERSION = '19.8.16'
+    if (fault === 'unknown-runtime') pi.pi.VERSION = '19.8.17'
     if (fault === 'clear-pending') await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)
     const clearCapabilities = fault === 'clear-pending' ? (await send()).state : null
     if (fault === 'unresolved-model') session.startSwap(b)
@@ -1380,7 +1408,7 @@ test.each(['veto-switch', 'veto-branch', 'veto-tree', 'same-file', 'rollback'])(
 )
 
 test('native readback does not forgive a pending clear on an unknown OMP version', async () => {
-  const { send, context, hooks, pi, session } = await openChannel({ version: '19.8.16' })
+  const { send, context, hooks, pi, session } = await openChannel({ version: '19.8.17' })
   expect(await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)).toBeUndefined()
   const pending = (await send()).state
   expect(pending).toMatchObject({ clearPending: true, canSet: false, canSetModel: false })
@@ -1507,8 +1535,8 @@ test('fixed effort rechecks a verified pause immediately before the synchronous 
   expect(pi.setThinkingLevel).toHaveBeenCalledOnce()
 })
 
-test('19.8.15 reload and reload keep retain one socket, a fresh epoch and sticky clear', async () => {
-  const { send, context, hooks, pi, session, pauseGate, reload, connections, subscriptions, closed } = await openChannel({ version: '19.8.15' })
+test.each(['19.8.15', '19.8.16'])('%s reload and reload keep retain one socket, a fresh epoch and sticky clear', async version => {
+  const { send, context, hooks, pi, session, pauseGate, reload, connections, subscriptions, closed } = await openChannel({ version })
   const before = (await send()).state
   expect(before).toMatchObject({ canSet: true, canSetModel: true, clearPending: false })
   expect(await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)).toBeUndefined()
@@ -1562,8 +1590,8 @@ test('19.8.15 reload and reload keep retain one socket, a fresh epoch and sticky
   expect(connections()).toBe(1)
 })
 
-test('19.8.15 preserves the live model publication receipt through reload, including fallback return', async () => {
-  const { send, context, hooks, session, reload } = await openChannel({ version: '19.8.15' })
+test.each(['19.8.15', '19.8.16'])('%s preserves the live model publication receipt through reload, including fallback return', async version => {
+  const { send, context, hooks, session, reload } = await openChannel({ version })
   const original = (await send()).state
   session.startSwap(b)
   session.retryFallbackPrimary = () => a
@@ -1587,8 +1615,8 @@ test('19.8.15 preserves the live model publication receipt through reload, inclu
   expect(await send('set', { ...current, level: 'medium' })).toMatchObject({ ok: true, state: { configuredLevel: 'medium' } })
 })
 
-test.each(['path', 'id', 'owner', 'manager', 'wrong-version'])('19.8.15 refuses ambiguous reload binding: %s', async fault => {
-  const { send, context, hooks, pi, session, registry, reload, closed, connections } = await openChannel({ version: '19.8.15' })
+test.each(['path', 'id', 'owner', 'manager', 'settings', 'wrong-version'].flatMap(fault => ['19.8.15', '19.8.16'].map(version => [version, fault])))('%s refuses ambiguous reload binding: %s', async (version, fault) => {
+  const { send, context, hooks, pi, session, registry, reload, closed, connections } = await openChannel({ version })
   expect((await send()).state.canSet).toBe(true)
   hooks.get('session_shutdown')({ reason: 'reload' }, context)
   let c = context
@@ -1596,7 +1624,8 @@ test.each(['path', 'id', 'owner', 'manager', 'wrong-version'])('19.8.15 refuses 
   if (fault === 'id') session.sessionManager.getSessionId = () => 'different'
   if (fault === 'owner') registry.set('Main', { session: { ...session } })
   if (fault === 'manager') c = { ...context, sessionManager: { ...context.sessionManager } }
-  if (fault === 'wrong-version') pi.pi.VERSION = '19.8.16'
+  if (fault === 'settings') session.settings = new coreFixture.Settings()
+  if (fault === 'wrong-version') pi.pi.VERSION = version === '19.8.15' ? '19.8.16' : '19.8.15'
   const next = await reload(0)
   next.get('session_start')({}, c)
   await closed(true)
@@ -1605,8 +1634,8 @@ test.each(['path', 'id', 'owner', 'manager', 'wrong-version'])('19.8.15 refuses 
   expect(connections()).toBe(1)
 })
 
-test('19.8.15 retains the pause fence and safe outgoing native veto recovery', async () => {
-  const { send, hooks, context, session, pauseGate } = await openChannel({ version: '19.8.15' })
+test.each(['19.8.15', '19.8.16'])('%s retains the pause fence and safe outgoing native veto recovery', async version => {
+  const { send, hooks, context, session, pauseGate } = await openChannel({ version })
   const before = (await send()).state
   await hooks.get('input')({ source: 'interactive', text: '/clear' }, context)
   const clear = (await send()).state
@@ -1650,8 +1679,8 @@ test('19.8.14 keeps native async model control and does not reopen a shutdown ch
   expect(connections()).toBe(1)
 })
 
-test('19.8.15 has no authority for a registrar created before the reload shutdown', async () => {
-  const { send, context, hooks, reload, subscriptions, connections } = await openChannel({ version: '19.8.15' })
+test.each(['19.8.15', '19.8.16'])('%s has no authority for a registrar created before the reload shutdown', async version => {
+  const { send, context, hooks, reload, subscriptions, connections } = await openChannel({ version })
   const stray = await reload(0)
   hooks.get('session_shutdown')({ reason: 'reload' }, context)
   stray.get('session_start')({}, context)
@@ -1663,8 +1692,8 @@ test('19.8.15 has no authority for a registrar created before the reload shutdow
   expect(connections()).toBe(1)
 })
 
-test('19.8.15 true shutdown during replacement closes without any new authenticated peer', async () => {
-  const { send, context, hooks, reload, closed, connections } = await openChannel({ version: '19.8.15' })
+test.each(['19.8.15', '19.8.16'])('%s true shutdown during replacement closes without any new authenticated peer', async version => {
+  const { send, context, hooks, reload, closed, connections } = await openChannel({ version })
   expect((await send()).state.canSet).toBe(true)
   hooks.get('session_shutdown')({ reason: 'reload' }, context)
   expect(await send()).toMatchObject({ ok: false, state: null })
@@ -1675,8 +1704,8 @@ test('19.8.15 true shutdown during replacement closes without any new authentica
   expect(connections()).toBe(1)
 })
 
-test('19.8.15 fails closed if reload removes an unobserved model receipt', async () => {
-  const { send, context, hooks, session, reload, closed, connections } = await openChannel({ version: '19.8.15' })
+test.each(['19.8.15', '19.8.16'])('%s fails closed if reload removes an unobserved model receipt', async version => {
+  const { send, context, hooks, session, reload, closed, connections } = await openChannel({ version })
   expect((await send()).state.canSet).toBe(true)
   hooks.get('session_shutdown')({ reason: 'reload' }, context)
   // Not an observed model_changed event nor the exact old model object.
@@ -1948,8 +1977,8 @@ test.each([true, false])('19.8.15 first poll during work survives layer rebuilds
   expect(session.queue).toEqual(['next user message'])
 })
 
-test.each(['isRetrying', 'isCompacting', 'isBackgroundCompacting'])('%s does not mask a stronger write fence', async flag => {
-  const { send, session, hooks, context, pauseGate } = await openChannel({ version: '19.8.15' })
+test.each(['isRetrying', 'isCompacting', 'isBackgroundCompacting'].flatMap(flag => ['19.8.15', '19.8.16'].map(version => [version, flag])))('%s %s does not mask a stronger write fence', async (version, flag) => {
+  const { send, session, hooks, context, pauseGate } = await openChannel({ version })
   session[flag] = true
   const deferred = flag === 'isRetrying' ? 'retry' : 'compaction'
   expect((await send()).state).toMatchObject({ effortBlock: deferred, modelBlock: deferred })
@@ -1970,7 +1999,7 @@ test.each(['isRetrying', 'isCompacting', 'isBackgroundCompacting'])('%s does not
   expect((await send()).state).toMatchObject({ effortBlock: 'fallback', modelBlock: 'fallback' })
 })
 
-test.each(['19.8.14', '19.8.15'])('%s deleting the active chain before first busy GET cannot erase an outstanding preflight', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s deleting the active chain before first busy GET cannot erase an outstanding preflight', async version => {
   const { send, session } = await openChannel({ version })
   if (version === '19.8.14') {
     delete session.reloadWouldWait
@@ -1987,8 +2016,8 @@ test.each(['19.8.14', '19.8.15'])('%s deleting the active chain before first bus
   expect((await send()).state.canSet).toBe(true)
 })
 
-test('19.8.15 observed active preflight policy ABA before first poll is sticky until idle', async () => {
-  const { session, send } = await openChannel({ version: '19.8.15' })
+test.each(['19.8.15', '19.8.16'])('%s observed active preflight policy ABA before first poll is sticky until idle', async version => {
+  const { session, send } = await openChannel({ version })
   session.reloadWouldWait = true
   session.settings.rebuild({ usageAware: true, chains: { default: ['local/alpha:medium'] } })
   session.settings.rebuild({ chains: {} })
@@ -1998,7 +2027,7 @@ test('19.8.15 observed active preflight policy ABA before first poll is sticky u
   expect((await send()).state).toMatchObject({ canSet: true, canSetModel: true })
 })
 
-test.each(['19.8.14', '19.8.15'])('%s native effort ABA during metadata and same-route receipts revoke stale picks', async version => {
+test.each(['19.8.14', '19.8.15', '19.8.16'])('%s native effort ABA during metadata and same-route receipts revoke stale picks', async version => {
   const { session, send, pi } = await openChannel({ version })
   const first = (await send()).state
   const started = Promise.withResolvers(), metadata = Promise.withResolvers()

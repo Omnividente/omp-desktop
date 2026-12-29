@@ -27,8 +27,27 @@ function createController(endpoint, token) {
   let journalRevision = 0
   // Model publication and native handoff depend on ordering not expressed by
   // the public API. A synchronous fixed effort instead uses live capabilities.
-  const legacy = () => pi?.pi.VERSION === "19.8.14"
-  const audited = () => legacy() || pi?.pi.VERSION === "19.8.15"
+  // These are audited ordering contracts, not feature guesses from a version
+  // range. Presence of an internal setter cannot prove synchronous publication
+  // or safe reload ordering. Unknown hosts retain the public fixed-level path.
+  const contracts = new Map([
+    ["19.8.14", "legacy"], ["19.8.15", "reload-v1"], ["19.8.16", "reload-v1"],
+  ])
+  const hostContract = (api = pi) => contracts.get(api?.pi.VERSION)
+  const legacy = () => hostContract() === "legacy"
+  const audited = () => hostContract() !== undefined
+  function modelSetterAvailable(session) {
+    return audited() && typeof session?.setModelTemporary === "function" &&
+      typeof session.modelRegistry?.refreshSelectedModelMetadata === "function" &&
+      typeof session.isRunActive === "boolean" && typeof session.configuredThinkingLevel === "function" &&
+      typeof session.getAvailableEffortSelectors === "function" &&
+      typeof session.sessionManager?.getEntriesView === "function" && typeof ctx?.models?.list === "function" &&
+      (legacy() || typeof session.reloadWouldWait === "boolean")
+  }
+  function reloadContractAvailable(api, session) {
+    return hostContract(api) === "reload-v1" && typeof session?.reloadWouldWait === "boolean" &&
+      typeof session.isRunActive === "boolean" && typeof session.subscribe === "function"
+  }
   let registration = null
   let suspended = null
   let rebindPending = null
@@ -532,9 +551,7 @@ function createController(endpoint, token) {
     // Only the synchronous effort setter can finish before a pending reset.
     const effortBlock = block ?? (pendingClear && (!audited() || paused !== false) ? "paused" :
       !supportedLevels.length ? "unsupported" : temporary)
-    const modelBlock = block ?? (pendingClear ? "clear" : !audited() ||
-      typeof session.setModelTemporary !== "function" ||
-      typeof session.modelRegistry?.refreshSelectedModelMetadata !== "function" ? "unsupported" : temporary)
+    const modelBlock = block ?? (pendingClear ? "clear" : !modelSetterAvailable(session) ? "unsupported" : temporary)
     return {
       runtimeGeneration,
       sessionId,
@@ -744,11 +761,11 @@ function createController(endpoint, token) {
     })
   }
   function identity(c) {
-    return { owner, manager: c.sessionManager, agentId: c.agent.id,
+    return { owner, settings: owner?.settings, manager: c.sessionManager, agentId: c.agent.id,
       id: c.sessionManager.getSessionId(), path: c.sessionManager.getSessionFile() ?? null }
   }
   function sameBinding(binding, c, api) {
-    return active(c) && binding.owner === owner && mainSession(c, api) === owner &&
+    return active(c) && binding.owner === owner && binding.settings === owner?.settings && mainSession(c, api) === owner &&
       binding.manager === c.sessionManager && binding.agentId === c.agent.id &&
       binding.id === c.sessionManager.getSessionId() && binding.path === (c.sessionManager.getSessionFile() ?? null)
   }
@@ -790,9 +807,10 @@ function createController(endpoint, token) {
       return
     }
     // A subagent's forwarded factory or duplicate registration cannot replace
-    // a live main binding. Only the exact .15 reload shutdown opens this gate.
+    // a live main binding. Only the same audited reload-contract shutdown opens this gate.
     if (!suspended || registration || initial || next.reloadOrigin !== suspended) return
-    if (next.api.pi.VERSION !== "19.8.15" || !sameBinding(suspended, c, next.api) || changing || pendingResume) {
+    if (!reloadContractAvailable(next.api, owner) || next.api.pi.VERSION !== suspended.version ||
+        !sameBinding(suspended, c, next.api) || changing || pendingResume) {
       closeChannel()
       return
     }
@@ -919,7 +937,7 @@ function createController(endpoint, token) {
     })
     on("session_shutdown", (event, c) => {
       if (!active(c)) return
-      if (event.reason === "reload" && pi.pi.VERSION === "19.8.15") {
+      if (event.reason === "reload" && reloadContractAvailable(pi, owner)) {
         // Freeze before OMP detaches old hooks. Keep the event subscription,
         // pending clear, model publication receipt, commit promise and wire IDs.
         if (!owner || c.agent.id !== ctx?.agent.id || c.sessionManager !== ctx.sessionManager ||
@@ -929,7 +947,7 @@ function createController(endpoint, token) {
           closeChannel()
           return
         }
-        suspended = { ...identity(c), prior: next }
+        suspended = { ...identity(c), version: pi.pi.VERSION, prior: next }
         rebindPending = null
         ++generation
         handoffReadback = null
