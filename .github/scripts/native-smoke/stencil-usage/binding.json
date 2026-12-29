@@ -1,0 +1,18 @@
+{
+  "source": "e04858c9f15d9145988d754d6c4716fb8902b134",
+  "tree": "81e02c0e0a6b1b172cc72798d3b12e3ceb97743c",
+  "mainHostSha256": "683dbe031298ffe35d25463f718ad44c2afcea042b2efdff3f46961543a4b11f",
+  "hostSha256": "c8a1abaaece6e67a1c960eb5a84ec6c338e1123c0b04db1233c930f2d0c229a9",
+  "productBlobs": {
+    "docs/FEATURES.md": "f26356195dbfaabc0ff678f04229187d82058a7a",
+    "docs/FEATURES.ru.md": "ae340b644eb539d40bf9257636430e09d65532e4",
+    "src-tauri/src/models.rs": "3506f26c7194bc6e2de7244dde249be0d987be93",
+    "src-tauri/src/omp_bridge.rs": "92dbf8ad79861a96eae4f3262b6942195873408e",
+    "src/App.css": "2b482921c1643a80d9da6f62087c0c3ac420cc07",
+    "src/SettingsPanel.test.tsx": "455f81603ee3482b78db242081fed49d6438d5ef",
+    "src/SettingsPanel.tsx": "683d125eeaadb257b489d853c1edfe4470022691",
+    "src/i18n.ts": "71ed55b1d84ea834c32e81fd843000bad67a1f26",
+    "src/types.ts": "a770661d6eb1d0d5c4eff26ca4d062cbd9f02245",
+    "src/ModelPicker.tsx": "b6a817308158caf074705ffa5c6766c6600f8d94"
+  }
+}
