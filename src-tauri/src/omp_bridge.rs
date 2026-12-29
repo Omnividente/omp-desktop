@@ -2274,7 +2274,11 @@ fn stencil_chat_status(
             _ => return None,
         };
         let scope = limit.get("scope")?.as_object()?;
-        let expected_label = if is_media { "omp pass media" } else { "omp pass" };
+        let expected_label = if is_media {
+            "omp pass media"
+        } else {
+            "omp pass"
+        };
         let scope_matches = if is_media {
             scope.get("tier").and_then(Value::as_str) == Some("media")
                 && !scope.contains_key("shared")
@@ -2365,9 +2369,9 @@ fn stencil_chat_status(
             || remaining <= margin / 100.0 + 1e-9
             || policy.get("scopedExhausted").is_some_and(|scoped| {
                 !media_exhausted
-                    || !scoped.as_array().is_some_and(|ids| {
-                        ids.len() == 1 && ids[0].as_str() == Some("stencil:30d")
-                    })
+                    || !scoped
+                        .as_array()
+                        .is_some_and(|ids| ids.len() == 1 && ids[0].as_str() == Some("stencil:30d"))
             })
         {
             return None;
@@ -2383,7 +2387,12 @@ fn stencil_chat_status(
 }
 
 fn stencil_report_keys(report: &Value) -> BTreeSet<String> {
-    if report.get("provider").and_then(Value::as_str).map(str::trim) != Some("stencil") {
+    if report
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        != Some("stencil")
+    {
         return BTreeSet::new();
     }
     let mut keys = BTreeSet::new();
@@ -2449,7 +2458,13 @@ fn apply_stencil_chat_routing(
     }
     for row in ["disabledCredentials", "accountsWithoutUsage"]
         .into_iter()
-        .flat_map(|key| value.get(key).and_then(Value::as_array).into_iter().flatten())
+        .flat_map(|key| {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
     {
         let row_keys = stencil_report_keys(row);
         if row.get("provider").and_then(Value::as_str).map(str::trim) == Some("stencil")
@@ -2496,7 +2511,12 @@ fn apply_stencil_chat_routing(
         account.routes[0] = OmpAccountRouteInfo {
             id: "stencil:chat".to_owned(),
             label: "omp pass".to_owned(),
-            status: if chat.status == "ok" { "ready" } else { "limited" }.to_owned(),
+            status: if chat.status == "ok" {
+                "ready"
+            } else {
+                "limited"
+            }
+            .to_owned(),
             routing_eligible: true,
         };
         account.status = "limited".to_owned();
@@ -6022,7 +6042,10 @@ providers:
             ("/limits/0/status", serde_json::json!("future")),
             ("/metadata/planStatus", serde_json::json!("inactive")),
             ("/metadata/accountId", Value::Null),
-            ("/fetchedAt", serde_json::json!(STENCIL_REPORT_NOW - 700_000)),
+            (
+                "/fetchedAt",
+                serde_json::json!(STENCIL_REPORT_NOW - 700_000),
+            ),
             ("/fetchedAt", serde_json::json!(STENCIL_REPORT_NOW + 1)),
         ] {
             let mut row = valid.clone();
@@ -6064,7 +6087,10 @@ providers:
             let mut chat = model("stencil", "fixture-chat");
             apply_usage_to_models(std::slice::from_mut(&mut chat), &snapshot.providers);
             assert!(!chat.available, "must not promote {wire}");
-            assert!(!snapshot.accounts[0].routing_eligible, "must not promote {wire}");
+            assert!(
+                !snapshot.accounts[0].routing_eligible,
+                "must not promote {wire}"
+            );
         }
         let wire = serde_json::json!({"reports": [valid]});
         for (reserve, available) in [(Some(10.0), true), (Some(90.0), false), (None, false)] {
@@ -6218,7 +6244,11 @@ providers:
                 false,
             ),
             (serde_json::json!(STENCIL_REPORT_NOW - 10_001), None, false),
-            (serde_json::json!(STENCIL_REPORT_NOW - 10_001), Some(""), false),
+            (
+                serde_json::json!(STENCIL_REPORT_NOW - 10_001),
+                Some(""),
+                false,
+            ),
             (serde_json::json!(0), Some("fixture-etag"), false),
             (Value::Null, Some("fixture-etag"), false),
         ] {
