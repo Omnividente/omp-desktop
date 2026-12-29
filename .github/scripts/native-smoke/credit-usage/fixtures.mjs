@@ -1,0 +1,196 @@
+// Synthetic normalized wire reports based on official upstream .15/.16
+// openai-codex.ts / tests. The reported version is a compatibility fixture,
+// not a stock OMP executable or evidence of live provider behavior.
+const provider = 'openai-codex', otherProvider = 'sub2api'
+// Admission is a second, local check of the reviewed one-shot workflow's
+// GitHub push event, never a substitute for its job guard.
+export function admittedPush(env,event,binding,windows) {
+  const ref='refs/heads/dot/proof-codex-credit-native-once'
+  return env.GITHUB_ACTIONS==='true'&&env.RUNNER_ENVIRONMENT==='github-hosted'&&env.RUNNER_ARCH==='X64'&&
+    env.GITHUB_REPOSITORY==='Omnividente/omp-desktop'&&env.GITHUB_EVENT_NAME==='push'&&env.GITHUB_REF===ref&&
+    env.GITHUB_RUN_ATTEMPT==='1'&&/^[0-9a-f]{40}$/.test(env.GITHUB_SHA??'')&&
+    event?.ref===ref&&event.before===binding.source&&event.after===env.GITHUB_SHA&&
+    event.created===false&&event.deleted===false&&event.forced===false&&
+    (windows?env.RUNNER_OS==='Windows':env.RUNNER_OS==='Linux')
+}
+// Only the live GUI exercise needs Xvfb's actual display; the independent
+// receipt validator runs after Xvfb has exited. All other admission is shared.
+export function admittedGuiPush(env,event,binding,windows) {
+  return admittedPush(env,event,binding,windows)&&(windows||/^:\d+$/.test(env.DISPLAY??''))
+}
+// Construct the Win32 extended-path prefix inside PowerShell, not a cooked
+// JavaScript string. Normalize both expected and observed exact paths; the
+// case-insensitive comparison otherwise stays strict and read-only.
+export function windowsProcessAbsenceScript(exe,cli) {
+  const expected=Buffer.from(JSON.stringify([exe,cli]),'utf8').toString('base64')
+  return `
+      $prefix=([string][char]92)+[char]92+'?'+[char]92
+      function Normalize-NativeCreditPath([string]$path) {
+        if($path.StartsWith($prefix,[StringComparison]::Ordinal)) { $path.Substring($prefix.Length) } else { $path }
+      }
+      $expectedRaw=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${expected}')) | ConvertFrom-Json
+      $expected=@($expectedRaw | ForEach-Object { Normalize-NativeCreditPath $_ })
+      $rows=@(Get-CimInstance Win32_Process -Filter "Name='omp-desktop.exe' OR Name='credit-fixture.exe'" -Property Name,ExecutablePath)
+      foreach($row in $rows) {
+        if(!$row.ExecutablePath) { return 'unverified' }
+        $actual=Normalize-NativeCreditPath $row.ExecutablePath
+        if($expected -icontains $actual) { return 'present' }
+      }
+      'absent'`
+}
+const ids = {
+  ordinary: 'gpt-fixture-ordinary', spark: 'gpt-fixture-spark',
+  unknown: 'opaque-fixture', other: 'gpt-fixture-other',
+}
+export const models = {
+  models: Object.entries(ids).map(([key,id]) => {
+    const p = key === 'other' ? otherProvider : provider
+    return { provider:p, id, selector:p+'/'+id, name:'Fixture '+key, kind:'chat', thinking:[] }
+  }),
+}
+export const roles = { default:'ordinary', smol:'spark', slow:'unknown', plan:'other' }
+const modelRoles = Object.fromEntries(Object.entries(roles).map(([role,key]) =>
+  [role, models.models.find(x=>x.id===ids[key]).selector]))
+const entry = (type,value) => ({ type, value, description:'Synthetic fixture' })
+function config(active) {
+  return {
+    'modelRoles':entry('record',modelRoles),
+    'retry.usageAwareFallback':entry('boolean',active),
+    'retry.usageReservePolicy':entry('enum',active?'fail-closed':'confirm'),
+    'retry.usageReservePct':entry('number',active?0:10),
+    'retry.modelFallback':entry('boolean',true),
+    'advisor.enabled':entry('boolean',false),
+    'disabledProviders':entry('array',[]),
+  }
+}
+function plan(used=1,status='warning') {
+  return {id:'openai-codex:primary',label:'Fixture plan',scope:{provider,shared:true,windowId:'5h'},
+    window:{id:'5h',label:'5 hours'},amount:{unit:'percent',usedFraction:used},status}
+}
+function spark(used=1,status='exhausted') {
+  return {id:'openai-codex:spark:primary',label:'Spark',scope:{provider,shared:true,windowId:'5h',tier:'spark',modelId:'fixture/spark'},
+    window:{id:'5h',label:'5 hours'},amount:{unit:'percent',usedFraction:used},status}
+}
+function cap(accountId,used=1,status='exhausted') {
+  return {id:'openai-codex:spend-cap',label:'Spend cap',scope:{provider,accountId,shared:true,tier:'credits',windowId:'spend-cap'},
+    window:{id:'spend-cap',label:'Spend cap'},amount:{unit:'credits',usedFraction:used},status}
+}
+const funded = balance => ({unit:'credits',balance,funding:'credits',hasCredits:true,unlimited:false,
+  overageLimitReached:false,spendCapReached:false,includedUsageAllowed:false})
+const blocked = balance => ({unit:'credits',balance,funding:'blocked',hasCredits:false,includedUsageAllowed:false})
+function report(name,now,{allowed=true,reached=false,limits=[plan(),spark()],credits=funded('62170.7214510000'),age=10000,extra={}}={}) {
+  const accountId='native-credit-'+name
+  return { provider, fetchedAt:now-age, metadata:{accountId,email:name+'@example.invalid',allowed,limitReached:reached,
+    meterStates:{chat:{allowed,limitReached:reached},
+      spark:{allowed:limits.some(l=>l.id.includes('spark')&&l.status==='ok'),limitReached:!limits.some(l=>l.id.includes('spark')&&l.status==='ok')}},
+    ...extra}, limits, ...(credits===null?{}:{credits}) }
+}
+function other(now) {
+  return {provider:otherProvider,fetchedAt:now-10000,metadata:{accountId:'native-credit-other',email:'other@example.invalid'},
+    limits:[{id:'sub2api:ordinary',label:'OpenAI',scope:{provider:otherProvider,shared:true},
+      amount:{unit:'percent',usedFraction:1},status:'exhausted'}],credits:funded('98765.4321')}
+}
+// Match the product's exact public account test-id without exposing any raw identity.
+export function accountId(name,p=provider) {
+  let hash=0xcbf29ce484222325n
+  for(const byte of Buffer.from(p+'\0accountId:native-credit-'+name,'utf8'))
+    hash=BigInt.asUintN(64,(hash^BigInt(byte))*0x100000001b3n)
+  return 'usage-'+hash.toString(16).padStart(16,'0')
+}
+const expect = (name,status,ordinary,credits,extra={}) => ({
+  name,id:accountId(name),status,ordinary,credits,...extra,
+})
+const credit = (balance,funding,extra={}) => ({balance,funding,...extra})
+const otherExpect = {name:'other',id:accountId('other',otherProvider),status:'exhausted',
+  ordinary:'exhausted',credits:null,spark:null}
+export const plans = [
+  {id:'funded16',version:'19.8.16',lang:'en',theme:'dark',active:false,size:[1040,710],capture:'stale',
+    modelStatus:{ordinary:'limited',spark:'exhausted',unknown:'exhausted',other:'exhausted'},
+    build(now) {
+      return [
+        report('funded',now), report('zero',now,{allowed:false,reached:true,limits:[plan(1,'exhausted'),spark()],credits:blocked('0')}),
+        report('unlimited',now,{credits:{...funded('0.00123000'),hasCredits:false,unlimited:true}}),
+        report('stale',now,{age:700001,credits:funded('9'.repeat(128))}),
+        report('merged',now,{extra:{credentialId:41,credentialIds:[41,42]}}), other(now),
+      ]
+    },
+    checks:[
+      expect('funded','limited','limited',credit('62170.7214510000','credits',{held:true}),{spark:'exhausted',used:100}),
+      expect('zero','exhausted','exhausted',credit('0','blocked',{held:false}),{spark:'exhausted',used:100}),
+      expect('unlimited','limited','limited',credit('0.00123000','credits',{held:false,unlimited:true}),{spark:'exhausted',used:100}),
+      expect('stale','exhausted','exhausted',credit('9'.repeat(128),'credits',{age:'old'}),{spark:'exhausted',used:100,windowAge:'old'}),
+      expect('merged','exhausted','exhausted',credit('62170.7214510000','unknown',{age:'unknown'}),{spark:'exhausted',used:100,windowAge:'recent'}),
+      otherExpect,
+    ],
+  },
+  {id:'denied16',version:'19.8.16',lang:'ru',theme:'light',active:false,size:[1040,710],capture:'refused-only',
+    modelStatus:{ordinary:'unavailable',spark:'ok',unknown:'limited',other:'exhausted'},
+    build(now) {
+      return [
+        report('refused',now,{allowed:false,reached:false,limits:[plan(.9995,'warning'),spark(.17,'ok')],
+          credits:{...funded('12'),funding:'blocked'}}),
+        report('refused-only',now,{allowed:false,reached:false,limits:[plan(.9990000000000001,'warning'),spark()],
+          credits:{...funded('12'),funding:'blocked'}}),
+        report('seat-cap',now,{allowed:false,reached:true,limits:[cap('native-credit-seat-cap',.9)],
+          credits:{unit:'credits',balance:null,funding:'blocked',hasCredits:true,spendCapReached:true}}),
+        report('conflict-cap',now,{limits:[plan(),spark(),cap('native-credit-conflict-cap')],
+          credits:funded('12')}),
+        other(now),
+      ]
+    },
+    checks:[
+      expect('refused','limited','unavailable',credit('12','blocked',{held:true}),{spark:'ready',used:99.95,partial:true}),
+      expect('refused-only','unavailable','unavailable',credit('12','blocked',{held:true}),{spark:'exhausted',used:99.9}),
+      expect('seat-cap','exhausted','exhausted',credit(null,'blocked',{held:true,spendCap:true}),{spark:null,used:90}),
+      expect('conflict-cap','exhausted','exhausted',credit('12','unknown'),{spark:'exhausted',used:100,capExhausted:true}),
+      otherExpect,
+    ],
+  },
+  {id:'reserve16',version:'19.8.16',lang:'zh',theme:'dark',active:true,size:[1040,710],capture:'reserve',
+    modelStatus:{ordinary:'exhausted',spark:'exhausted',unknown:'exhausted',other:'exhausted'},
+    build(now) {return [report('reserve',now),other(now)]},
+    checks:[expect('reserve','exhausted','exhausted',credit('62170.7214510000','credits'),{spark:'exhausted',used:100}),otherExpect],
+  },
+  {id:'legacy15',version:'19.8.15',lang:'en',theme:'system',active:false,size:[1040,710],capture:'legacy',
+    modelStatus:{ordinary:'limited',spark:'exhausted',unknown:'exhausted',other:'exhausted'},
+    build(now) {return [report('legacy',now,{credits:null}),other(now)]},
+    checks:[expect('legacy','limited','limited',null,{spark:'exhausted',used:100}),otherExpect],
+  },
+]
+export function payload(p,now) {
+  if(!Number.isSafeInteger(now)||now<1000000||!plans.includes(p)) throw Error('fixture-input')
+  return {
+    'version.txt':p.version+'\n',
+    'config.json':JSON.stringify(config(p.active)),
+    'config.txt':[
+      'retry.usageReservePolicy = '+(p.active?'fail-closed':'confirm')+' (confirm|auto|fail-closed)',
+      'retry.usageAwareFallback = '+p.active+' (boolean)',
+      'retry.usageReservePct = '+(p.active?0:10)+' (number)',
+    ].join('\n')+'\n',
+    'models.json':JSON.stringify(models),
+    'usage.json':JSON.stringify({generatedAt:now,reports:p.build(now)}),
+  }
+}
+export const labels = {
+  en:{title:'Purchased credits',balance:'Credit balance',unknownBalance:'Balance not reported',
+    held:'Credit possession in report',yes:'Present',no:'Absent',unlimited:'Reported as unlimited credits',
+    funding:'Ordinary request funding in report',credits:'Purchased credits',included:'Included allowance',
+    blocked:'Request not allowed',unknown:'Funding unconfirmed',oldAge:'Credit data older than 10 min',unknownAge:'Credit data age unknown',
+    spendCap:'Spend cap reached',routeUnavailable:'routing unavailable in report',unavailableHelp:'The OMP report marks the route unavailable; this does not establish quota exhaustion.',partial:'some routes unavailable',remaining:'remaining',
+    route:{ready:'available',limited:'near limit',exhausted:'limit exhausted',unavailable:'unavailable in report'},
+    model:{ok:'available',limited:'near limit',exhausted:'limit exhausted',unavailable:'unavailable in report'}},
+  ru:{title:'Купленные кредиты',balance:'Баланс кредитов',unknownBalance:'Баланс не сообщён',
+    held:'Наличие кредитов по отчёту',yes:'Есть',no:'Нет',unlimited:'По отчёту: неограниченные кредиты',
+    funding:'Оплата обычного запроса по отчёту',credits:'Купленные кредиты',included:'Включённый лимит',
+    blocked:'Запрос не разрешён',unknown:'Источник оплаты не подтверждён',oldAge:'Данные о кредитах старше 10 мин',unknownAge:'Возраст данных о кредитах неизвестен',
+    spendCap:'Достигнут лимит расходов',routeUnavailable:'маршрутизация недоступна по отчёту',unavailableHelp:'Маршрут недоступен по данным отчёта OMP; это не подтверждает исчерпание лимита.',partial:'есть недоступные маршруты',remaining:'осталось',
+    route:{ready:'доступен',limited:'близко к лимиту',exhausted:'лимит исчерпан',unavailable:'недоступен по отчёту'},
+    model:{ok:'доступна',limited:'близко к лимиту',exhausted:'лимит исчерпан',unavailable:'недоступна по отчёту'}},
+  zh:{title:'已购买的额度',balance:'额度余额',unknownBalance:'未报告余额',
+    held:'报告中的额度持有情况',yes:'有',no:'无',unlimited:'报告显示额度不限',
+    funding:'报告中的普通请求付费来源',credits:'已购买的额度',included:'套餐内额度',
+    blocked:'请求不被允许',unknown:'付费来源未确认',oldAge:'额度数据超过 10 分钟',unknownAge:'额度数据时间未知',
+    spendCap:'支出上限已达到',routeUnavailable:'报告显示路由不可用',unavailableHelp:'OMP 报告显示路由不可用，但这不代表额度已用尽。',partial:'部分路由不可用',remaining:'剩余',
+    route:{ready:'可用',limited:'接近上限',exhausted:'上限已用尽',unavailable:'报告显示不可用'},
+    model:{ok:'可用',limited:'接近上限',exhausted:'上限已用尽',unavailable:'报告显示不可用'}},
+}
