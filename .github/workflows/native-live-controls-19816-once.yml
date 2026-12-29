@@ -1,0 +1,141 @@
+# One-shot proof only, never merge. Exact #651 H, unchanged app, hosted Windows only.
+name: One-shot stock OMP 19.8.16 live controls
+on:
+  push:
+    branches: [dot/proof-live-controls-19816-once]
+    paths: ['.github/workflows/native-live-controls-19816-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-live-controls-19816-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-live-controls-19816-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '781682f1a7638d3fefbd47f6ba9877fec3962d06' && github.event.after == github.sha }}
+    runs-on: windows-2022
+    timeout-minutes: 80
+    env:
+      SOURCE_SHA: '781682f1a7638d3fefbd47f6ba9877fec3962d06'
+      SOURCE_TREE: 'dde4ea5ffc8add97f1aa1123423ac00c58882c2b'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact product and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" = github-hosted/X64/Windows
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/live-controls-19816/daemon-cleanup.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/firewall.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/firewall.test.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/host.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/known-folder-probe.cs' $'A\t.github/scripts/native-smoke/live-controls-19816/marker.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/marker.test.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/observer.ts' $'A\t.github/scripts/native-smoke/live-controls-19816/provider.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/provider.test.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/run.mjs' $'A\t.github/scripts/native-smoke/live-controls-19816/validate.mjs' $'A\t.github/workflows/native-live-controls-19816-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          5e3456c6d8a946ab5d858b6a9b638f97267b3cbb5a22e1797bbd46a48c0c515e  .github/scripts/native-smoke/live-controls-19816/daemon-cleanup.mjs
+          7597bb245862b77b7c2f627d3e31e79fb01ff37ffbd9f45b6af183f99df23763  .github/scripts/native-smoke/live-controls-19816/firewall.mjs
+          66b1b34d603ea74d376f0b6b8843f0796e2c6b6976555a360f561735b15ce943  .github/scripts/native-smoke/live-controls-19816/firewall.test.mjs
+          3ab3c5778421df9c76d97ab7aa0862022bb8d15f8cea4a6febade0d1e576f693  .github/scripts/native-smoke/live-controls-19816/host.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/live-controls-19816/known-folder-probe.cs
+          8bfa23ae01977ee6dbc54e7eb78aebe54ccaaa58ae5556c6d6fe221b117ec889  .github/scripts/native-smoke/live-controls-19816/marker.mjs
+          48fb1a019325df315cdd6bd8b616efe5ed0c94d054b38fe990410e240dc18998  .github/scripts/native-smoke/live-controls-19816/marker.test.mjs
+          84243f2c7ea8069778fe7d211a4b4ad51278a14d2302a6773d9be4d190ce1b7e  .github/scripts/native-smoke/live-controls-19816/observer.ts
+          0e6245a3ac56abcdee9637e99446f5dfcc61604dfd5ab7ddece7e7b9653804c9  .github/scripts/native-smoke/live-controls-19816/provider.mjs
+          ba0b22aca2f43c686f067bd296114b32983e14d8cdb91304342ec1e4aac7bbde  .github/scripts/native-smoke/live-controls-19816/provider.test.mjs
+          fc4a78c671d0c4fdf4983696063beaeb0a4a48c7c5b17f83ee8cd00620349d51  .github/scripts/native-smoke/live-controls-19816/run.mjs
+          c542700e4a240d1a501075870a9f5cba401702c1a7e1b68ae28766473f70f729  .github/scripts/native-smoke/live-controls-19816/validate.mjs
+          EXPECTED_SHA256
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+          printf '%s  %s\n' 03bf6cf30638525e944dd9e2357371b7ad3cec830ef5ee6206bcb93ef52dd210 product/src-tauri/resources/session-effort-core.mjs | sha256sum --strict -c -
+          printf '%s  %s\n' c2dbbb74f610021a2142ca60fe725dce999daf55508a45706484f87115cfd4d0 product/src-tauri/resources/session-effort.ts | sha256sum --strict -c -
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Bounded proof fixture preflight
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          for script in .github/scripts/native-smoke/live-controls-19816/*.mjs; do node --check "$script"; done
+          node --test .github/scripts/native-smoke/live-controls-19816/firewall.test.mjs .github/scripts/native-smoke/live-controls-19816/marker.test.mjs .github/scripts/native-smoke/live-controls-19816/provider.test.mjs
+      - name: Build exact locked uninstrumented Desktop once
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Fetch each digest-pinned official standalone OMP once
+        shell: bash
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          while read -r version size digest; do
+            mkdir "omp-stock-$version"
+            dest="omp-stock-$version/omp.exe"
+            curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 "https://github.com/can1357/oh-my-pi/releases/download/v$version/omp-windows-x64.exe" -o "$dest"
+            printf '%s  %s\n' "$digest" "$dest" | sha256sum --strict -c -
+            test "$(wc -c < "$dest" | tr -d '[:space:]')" = "$size"
+          done <<'PINNED_STOCK'
+          19.8.14 388811008 39960c219654fc6f524d97d54120c58e21710af6ce16b7c6066ef4edb5fa8872
+          19.8.15 390257408 4103503674124de00921c4c003d446497a62d29d1c918a4d4cdb55012ae43723
+          19.8.16 391130880 b00daea05be7396289ef213bd9fdfa77184dec96d9e41739ecde3899efb9ce83
+          PINNED_STOCK
+          # Official release/asset IDs: .14 495641735/932431026; .15 499746911/953179558; .16 501815505/962532255.
+      - name: Stock 19.8.14 legacy held fixed/model continuation canary
+        shell: bash
+        timeout-minutes: 6
+        run: node .github/scripts/native-smoke/live-controls-19816/run.mjs legacy
+      - name: Stock 19.8.15 held fixed/model continuation and reload canary
+        shell: bash
+        timeout-minutes: 7
+        run: node .github/scripts/native-smoke/live-controls-19816/run.mjs reload15
+      - name: Stock 19.8.16 restricted generic active Off and two reloads
+        shell: bash
+        timeout-minutes: 8
+        run: node .github/scripts/native-smoke/live-controls-19816/run.mjs narrow16
+      - name: Stock 19.8.16 explicit none-effort active Off and two reloads
+        shell: bash
+        timeout-minutes: 8
+        run: node .github/scripts/native-smoke/live-controls-19816/run.mjs explicit16
+      - name: Verify actual evidence and immutable exact product
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          node .github/scripts/native-smoke/live-controls-19816/validate.mjs
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+      - name: Retain structured isolated result only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: live-controls-19816-windows-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/legacy.json
+            ${{ runner.temp }}/native-evidence/reload15.json
+            ${{ runner.temp }}/native-evidence/narrow16.json
+            ${{ runner.temp }}/native-evidence/explicit16.json
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
