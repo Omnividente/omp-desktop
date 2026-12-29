@@ -1033,6 +1033,90 @@ describe("SettingsPanel Save state", () => {
   )
 
   it.each(["ru", "en", "zh"] as const)(
+    "labels Stencil availability as chat-only while keeping media limits (%s)",
+    async (language) => {
+      const account = ompConfig.accounts[0]
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        accounts: [
+          {
+            ...account,
+            id: "stencil-split",
+            provider: "stencil",
+            routes: [
+              { id: "stencil:chat", label: "omp pass", status: "ready", routingEligible: true },
+            ],
+            limits: [
+              {
+                ...account.limits[0],
+                id: "stencil:5h",
+                label: "omp pass",
+                usedPercent: 10,
+                status: "ok",
+              },
+              {
+                ...account.limits[0],
+                id: "stencil:7d",
+                label: "omp pass",
+                usedPercent: 20,
+                status: "ok",
+              },
+              {
+                ...account.limits[0],
+                id: "stencil:30d",
+                label: "omp pass media",
+                windowLabel: "30 Day",
+                usedPercent: 100,
+                status: "exhausted",
+              },
+            ],
+          },
+          { ...account, id: "other", provider: "openai-codex" },
+          {
+            ...account,
+            id: "legacy-stencil",
+            provider: "stencil",
+            routes: [{ id: "general", label: "Usage", status: "ready", routingEligible: true }],
+          },
+        ],
+      }
+      loadOmpConfigMock.mockResolvedValue(snapshot)
+      await renderRuntime(runtime, { ...settings, language })
+      openProviders()
+      const card = (id: string) =>
+        container.querySelector<HTMLDetailsElement>(`[data-testid="provider-account-${id}"]`)!
+      const labels = {
+        ru: ["оценка для чата", "лимиты позволяют запросы чата", "чат"],
+        en: ["chat estimate", "usage limits allow chat requests", "chat"],
+        zh: ["聊天可用性估算", "上限允许聊天请求", "聊天"],
+      }[language]
+      const split = card("stencil-split")
+      act(() => split.querySelector("summary")!.click())
+      expect(split.querySelector("summary .credential-status")?.textContent).toBe(labels[0])
+      expect(split.querySelector(".provider-account-health .is-eligible")?.textContent).toBe(
+        labels[1],
+      )
+      expect(split.querySelector(".provider-account-route")?.textContent).toBe(
+        `omp pass · ${labels[2]}: ${t(language, "accountStatusReady")}`,
+      )
+      expect(split.querySelectorAll('[role="meter"]')).toHaveLength(3)
+      expect(split.textContent).toContain("omp pass media · 30 Day")
+      expect(split.querySelector('[role="meter"][aria-valuenow="100"]')).not.toBeNull()
+      for (const id of ["other", "legacy-stencil"]) {
+        expect(card(id).querySelector("summary .credential-status")?.textContent).toBe(
+          t(language, "accountStatusLimited"),
+        )
+        expect(card(id).querySelector(".provider-account-health .is-eligible")?.textContent).toBe(
+          t(language, "accountRoutingAllowedByLimits"),
+        )
+      }
+      expect(loadOmpConfigMock).toHaveBeenCalledTimes(1)
+      expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["ru", "en", "zh"] as const)(
     "shows non-quota refusal and merged credit freshness without inventing exhaustion (%s)",
     async (language) => {
       const now = Date.now()

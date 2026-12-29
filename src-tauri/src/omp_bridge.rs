@@ -250,7 +250,14 @@ fn load_config_snapshot_with_refresh(
                 force_catalog,
             )
         });
-        let usage = scope.spawn(|| load_usage(&omp.executable, &app_settings.provider_env, &raw));
+        let usage = scope.spawn(|| {
+            load_usage(
+                &omp.executable,
+                &app_settings.provider_env,
+                &raw,
+                !disabled_providers.contains("stencil"),
+            )
+        });
         (models.join(), usage.join())
     });
     let mut warnings = Vec::new();
@@ -696,7 +703,20 @@ fn credential_info(
         base_url,
         api,
     } = metadata;
-    let usage_status = usage.get(&provider).map(summarize_provider_usage);
+    let usage_status = usage.get(&provider).map(|usage| {
+        let baseline = summarize_provider_usage(usage);
+        if !baseline.available && usage.stencil_chat_status.is_some() {
+            // Some requests can use this provider, but the separate media
+            // counter is still exhausted. Do not mark the whole provider OK.
+            UsageStatus {
+                available: true,
+                status: "limited".to_owned(),
+                detail: None,
+            }
+        } else {
+            baseline
+        }
+    });
     let available = !disabled
         && usage_status
             .as_ref()
@@ -1447,6 +1467,7 @@ fn parse_model(model: &Value) -> Option<OmpModelInfo> {
             .and_then(Value::as_str)
             .unwrap_or("chat")
             .to_owned(),
+        kind_reported: model.get("kind").and_then(Value::as_str).is_some(),
         available: true,
         status: "ok".to_owned(),
         detail: None,
@@ -1475,6 +1496,7 @@ fn load_usage(
     executable: &str,
     env_map: &HashMap<String, String>,
     config: &Value,
+    stencil_enabled: bool,
 ) -> Result<UsageSnapshot, String> {
     let value = run_omp_json(
         executable,
@@ -1485,6 +1507,7 @@ fn load_usage(
     Ok(parse_usage_snapshot_with_reserve(
         &value,
         codex_global_reserve(config),
+        stencil_enabled,
     ))
 }
 
@@ -1514,7 +1537,7 @@ enum ModelFamily {
 // Production always receives the effective, already-read config list above.
 #[cfg(test)]
 fn parse_usage_snapshot(value: &Value) -> UsageSnapshot {
-    parse_usage_snapshot_with_reserve(value, CodexGlobalReserve::Inactive)
+    parse_usage_snapshot_with_reserve(value, CodexGlobalReserve::Inactive, true)
 }
 
 #[cfg(test)]
@@ -1522,23 +1545,40 @@ fn parse_usage_snapshot_at(value: &Value, now: Option<u64>) -> UsageSnapshot {
     parse_usage_snapshot_at_with_reserve(value, now, CodexGlobalReserve::Inactive)
 }
 
-fn parse_usage_snapshot_with_reserve(value: &Value, reserve: CodexGlobalReserve) -> UsageSnapshot {
+fn parse_usage_snapshot_with_reserve(
+    value: &Value,
+    reserve: CodexGlobalReserve,
+    stencil_enabled: bool,
+) -> UsageSnapshot {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|duration| u64::try_from(duration.as_millis()).ok());
-    parse_usage_snapshot_at_with_reserve(value, now, reserve)
+    parse_usage_snapshot_at_with_policy(value, now, reserve, stencil_enabled)
 }
 
+#[cfg(test)]
 fn parse_usage_snapshot_at_with_reserve(
     value: &Value,
     now: Option<u64>,
     reserve: CodexGlobalReserve,
 ) -> UsageSnapshot {
+    parse_usage_snapshot_at_with_policy(value, now, reserve, true)
+}
+
+fn parse_usage_snapshot_at_with_policy(
+    value: &Value,
+    now: Option<u64>,
+    reserve: CodexGlobalReserve,
+    stencil_enabled: bool,
+) -> UsageSnapshot {
     let authorities = codex_report_authorities(value, now, reserve);
     let mut providers = parse_usage_reports(value, &authorities, None);
-    let accounts = parse_usage_accounts(value, &authorities, None);
+    let mut accounts = parse_usage_accounts(value, &authorities, None);
     apply_account_routing_to_usage(&mut providers, &accounts);
+    if stencil_enabled {
+        apply_stencil_chat_routing(value, now, reserve, &mut providers, &mut accounts);
+    }
     // A provider summary is also the legacy fallback for unidentified model
     // families. Preserve that estimate rather than accidentally extending
     // ordinary chat authority to an unclassified model. No second CLI read.
@@ -2166,6 +2206,314 @@ fn apply_account_routing_to_usage(usage: &mut UsageMap, accounts: &[OmpAccountUs
     }
 }
 
+// OMP 19.9.0 Stencil windowLimit publishes exactly the shared 5h/7d
+// budget plus a separately metered 30d media row. Auth reserve explicitly
+// excludes the latter for chat. Keep its raw counter and the old media-model
+// estimate; do not generalize this contract to other providers or model kinds.
+fn stencil_chat_status(
+    report: &Value,
+    now: Option<u64>,
+    reserve: CodexGlobalReserve,
+) -> Option<UsageStatus> {
+    if report.get("provider").and_then(Value::as_str) != Some("stencil")
+        || !codex_fresh_report(report, now)
+        || !codex_report_identity_consistent(report)
+        || codex_credit_age_unverified(report)
+        || (identity_string(report, "accountId").is_none()
+            && identity_string(report, "email").is_none())
+        || report
+            .get("email")
+            .zip(report.pointer("/metadata/email"))
+            .is_some_and(|(top, metadata)| top.as_str() != metadata.as_str())
+        || report
+            .pointer("/metadata/planStatus")
+            .is_some_and(|status| status.as_str() != Some("active"))
+        || ["allowed", "limitReached"].into_iter().any(|key| {
+            report.get(key).is_some()
+                || report
+                    .get("metadata")
+                    .and_then(|metadata| metadata.get(key))
+                    .is_some()
+        })
+    {
+        return None;
+    }
+    let fetched_at = report.get("fetchedAt")?.as_u64()?;
+    let now = now?;
+    // Header ingestion can merge fresh gauges into older unmatched windows
+    // and advance the whole report timestamp. A later ETag revalidation
+    // explicitly refreshes that report (Stencil returns it for HTTP 304).
+    if report
+        .pointer("/metadata/headersUpdatedAt")
+        .is_some_and(|updated| {
+            updated
+                .as_u64()
+                .is_none_or(|updated| updated == 0 || updated >= fetched_at)
+                || report
+                    .pointer("/metadata/etag")
+                    .and_then(Value::as_str)
+                    .is_none_or(|etag| etag.trim().is_empty())
+        })
+    {
+        return None;
+    }
+    let limits = report.get("limits")?.as_array()?;
+    if limits.len() != 3 {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut chat_limits = Vec::new();
+    let mut media = None;
+    let mut media_exhausted = false;
+    for limit in limits {
+        let id = limit.get("id")?.as_str()?;
+        let (window, duration, is_media) = match id {
+            "stencil:5h" => ("5h", 5 * 3_600_000_u64, false),
+            "stencil:7d" => ("7d", 7 * 86_400_000_u64, false),
+            "stencil:30d" => ("30d", 30 * 86_400_000_u64, true),
+            _ => return None,
+        };
+        let scope = limit.get("scope")?.as_object()?;
+        let expected_label = if is_media { "omp pass media" } else { "omp pass" };
+        let scope_matches = if is_media {
+            scope.get("tier").and_then(Value::as_str) == Some("media")
+                && !scope.contains_key("shared")
+        } else {
+            scope.get("shared").and_then(Value::as_bool) == Some(true)
+                && !scope.contains_key("tier")
+        };
+        if !seen.insert(id)
+            || scope.len() != 3
+            || !scope_matches
+            || scope.get("provider").and_then(Value::as_str) != Some("stencil")
+            || scope.get("windowId").and_then(Value::as_str) != Some(window)
+            || limit.pointer("/window/id").and_then(Value::as_str) != Some(window)
+            || limit.pointer("/window/durationMs").and_then(Value::as_u64) != Some(duration)
+            || limit.pointer("/window/resetsAt").is_some_and(|reset| {
+                reset
+                    .as_u64()
+                    .is_none_or(|reset| reset == 0 || (fetched_at < reset && reset <= now))
+            })
+            || limit.get("label").and_then(Value::as_str) != Some(expected_label)
+            || limit.pointer("/amount/unit").and_then(Value::as_str) != Some("percent")
+            || !matches!(
+                limit.get("status").and_then(Value::as_str),
+                Some("ok" | "warning" | "exhausted")
+            )
+        {
+            return None;
+        }
+        // windowLimit emits consistent percentages (and may report >100% for
+        // a genuinely exhausted budget). Contradictory raw amounts cannot grant
+        // a new chat availability estimate.
+        let fraction = limit.pointer("/amount/usedFraction")?.as_f64()?;
+        let percent = fraction * 100.0;
+        let matches_amount = |key: &str, expected: f64| {
+            limit
+                .get("amount")
+                .and_then(|amount| amount.get(key))
+                .and_then(Value::as_f64)
+                .is_some_and(|value| value.is_finite() && (value - expected).abs() <= 1e-8)
+        };
+        if !fraction.is_finite()
+            || fraction < 0.0
+            || !percent.is_finite()
+            || !matches_amount("used", percent)
+            || !matches_amount("limit", 100.0)
+            || !matches_amount("remaining", (100.0 - percent).max(0.0))
+            || !matches_amount("remainingFraction", (1.0 - fraction).max(0.0))
+        {
+            return None;
+        }
+        if is_media {
+            media_exhausted = limit.get("status").and_then(Value::as_str) == Some("exhausted");
+            media = Some(usage_status_from_limit(limit));
+        } else {
+            chat_limits.push(limit);
+        }
+    }
+    let media = media?;
+    if chat_limits.len() != 2 {
+        return None;
+    }
+    let chat = chat_limits
+        .iter()
+        .copied()
+        .map(usage_status_from_limit)
+        .max_by_key(usage_severity)?;
+    // Only remove the excess severity caused by the separate media counter.
+    // No new authority from a missing, exhausted or otherwise unknown chat pool.
+    if !chat.available || usage_severity(&chat) >= usage_severity(&media) {
+        return None;
+    }
+    // A present account policy describes only the shared windows. Require
+    // agreement with their raw remaining percentage before new relief (OMP
+    // rounds policy.remainingPct to one decimal place).
+    let max_used = chat_limits.iter().try_fold(0.0_f64, |max_used, limit| {
+        codex_raw_fraction(limit).map(|used| max_used.max(used))
+    })?;
+    let remaining = 1.0 - max_used;
+    if let Some(policy) = report.get("policy") {
+        let margin = reserve_pct(policy.get("reservePct"))?;
+        let reported = reserve_pct(policy.get("remainingPct"))?;
+        if policy.get("state").and_then(Value::as_str) != Some("eligible")
+            || !matches!(
+                policy.get("reserveSource").and_then(Value::as_str),
+                Some("global" | "override")
+            )
+            || (reported - remaining * 100.0).abs() > 0.05 + 1e-8
+            || remaining <= margin / 100.0 + 1e-9
+            || policy.get("scopedExhausted").is_some_and(|scoped| {
+                !media_exhausted
+                    || !scoped.as_array().is_some_and(|ids| {
+                        ids.len() == 1 && ids[0].as_str() == Some("stencil:30d")
+                    })
+            })
+        {
+            return None;
+        }
+    }
+    // Use the effective reserve already read for this snapshot, not another
+    // query or a new interpretation of the Stencil plan's entitlements.
+    let reserve_compatible = match reserve {
+        CodexGlobalReserve::Inactive => true,
+        _ => codex_reserve_compatible(report, &chat_limits, &[], reserve),
+    };
+    reserve_compatible.then_some(chat)
+}
+
+fn stencil_report_keys(report: &Value) -> BTreeSet<String> {
+    if report.get("provider").and_then(Value::as_str).map(str::trim) != Some("stencil") {
+        return BTreeSet::new();
+    }
+    let mut keys = BTreeSet::new();
+    // Upstream deduplication normalizes both identifiers. Keep the union,
+    // including partial negative rows, without merging legacy account cards.
+    for (field, prefix) in [("accountId", "account-id"), ("email", "email")] {
+        for value in [
+            report.get(field),
+            report.get("metadata").and_then(|meta| meta.get(field)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(id) = value.as_str().map(str::trim).filter(|id| !id.is_empty()) {
+                keys.insert(format!("{prefix}:{}", id.to_lowercase()));
+            }
+        }
+    }
+    for id in [
+        report.get("credentialId"),
+        report.pointer("/metadata/credentialId"),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(
+        report
+            .pointer("/metadata/credentialIds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten(),
+    )
+    .filter_map(Value::as_u64)
+    {
+        keys.insert(format!("credential-id:{id}"));
+    }
+    // A collision in the existing card key is also ambiguous. Do not treat
+    // a synthetic row index as evidence of shared identity.
+    let identity = usage_account_identity(report, 0);
+    if identity != "row:0" {
+        keys.insert(format!("identity:{identity}"));
+    }
+    keys
+}
+
+fn apply_stencil_chat_routing(
+    value: &Value,
+    now: Option<u64>,
+    reserve: CodexGlobalReserve,
+    usage: &mut UsageMap,
+    accounts: &mut [OmpAccountUsageInfo],
+) {
+    let Some(provider_usage) = usage.get_mut("stencil") else {
+        return;
+    };
+    let Some(reports) = value.get("reports").and_then(Value::as_array) else {
+        return;
+    };
+    let keys = reports.iter().map(stencil_report_keys).collect::<Vec<_>>();
+    let mut counts = HashMap::<String, usize>::new();
+    // A duplicated or disabled/unreported identity cannot grant new relief.
+    for key in keys.iter().flatten().cloned() {
+        *counts.entry(key).or_default() += 1;
+    }
+    for row in ["disabledCredentials", "accountsWithoutUsage"]
+        .into_iter()
+        .flat_map(|key| value.get(key).and_then(Value::as_array).into_iter().flatten())
+    {
+        let row_keys = stencil_report_keys(row);
+        if row.get("provider").and_then(Value::as_str).map(str::trim) == Some("stencil")
+            && matches!(
+                row.get("usageAuthRejected").and_then(Value::as_u64),
+                Some(401 | 403)
+            )
+            && row_keys.iter().all(|key| key.starts_with("identity:"))
+        {
+            // A rejected stored API key may have no member or credential
+            // identity in accountsWithoutUsage. It cannot safely be separated
+            // from a cached positive report. Only withhold the new estimate.
+            return;
+        }
+        for key in row_keys {
+            *counts.entry(key).or_default() += 1;
+        }
+    }
+    for (index, (report, report_keys)) in reports.iter().zip(&keys).enumerate() {
+        if report_keys.is_empty()
+            || report_keys
+                .iter()
+                .any(|key| counts.get(key).is_some_and(|count| *count > 1))
+        {
+            continue;
+        }
+        let Some(chat) = stencil_chat_status(report, now, reserve) else {
+            continue;
+        };
+        let id = usage_account_id("stencil", &usage_account_identity(report, index));
+        let Some(account) = accounts.iter_mut().find(|account| {
+            account.id == id
+                && account.provider == "stencil"
+                && account.configured
+                && account.routing_evidence == "usage"
+        }) else {
+            continue;
+        };
+        if account.routes.len() != 1 || account.routes[0].id != "general" {
+            continue;
+        }
+        // All raw limits remain on the card. Only the shared chat route's
+        // estimate changes; the overall card remains limited by other usage.
+        account.routes[0] = OmpAccountRouteInfo {
+            id: "stencil:chat".to_owned(),
+            label: "omp pass".to_owned(),
+            status: if chat.status == "ok" { "ready" } else { "limited" }.to_owned(),
+            routing_eligible: true,
+        };
+        account.status = "limited".to_owned();
+        account.routing_eligible = true;
+        // Legacy aggregation is already complete and remains authoritative
+        // for non-chat models. Select only better independently proven chat
+        // health, without counting an unknown or duplicate account as healthy.
+        if provider_usage
+            .stencil_chat_status
+            .as_ref()
+            .is_none_or(|current| usage_severity(&chat) < usage_severity(current))
+        {
+            provider_usage.stencil_chat_status = Some(chat);
+        }
+    }
+}
+
 fn limit_used_fraction(limit: &Value) -> Option<f64> {
     if let Some(used) = limit
         .pointer("/amount/usedFraction")
@@ -2217,6 +2565,9 @@ impl ModelFamily {
 struct ProviderUsage {
     families: HashMap<ModelFamily, UsageStatus>,
     unclassified_model_status: Option<UsageStatus>,
+    // Only confirmed Stencil chat windows can improve explicit chat models.
+    // Keep the legacy all-window families for every other catalog kind.
+    stencil_chat_status: Option<UsageStatus>,
 }
 
 #[derive(Clone, Debug)]
@@ -2295,6 +2646,7 @@ fn parse_usage_reports(
                 ProviderUsage {
                     families,
                     unclassified_model_status: None,
+                    stencil_chat_status: None,
                 },
             )
         })
@@ -3000,7 +3352,7 @@ fn usage_for_model(model: &OmpModelInfo, usage: &UsageMap) -> Option<UsageStatus
             return Some(status.clone());
         }
     }
-    provider
+    let baseline = provider
         .families
         .get(&family)
         .or_else(|| {
@@ -3010,7 +3362,17 @@ fn usage_for_model(model: &OmpModelInfo, usage: &UsageMap) -> Option<UsageStatus
         })
         .or_else(|| provider.families.get(&ModelFamily::General))
         .cloned()
-        .or_else(|| (family == ModelFamily::General).then(|| summarize_provider_usage(provider)))
+        .or_else(|| (family == ModelFamily::General).then(|| summarize_provider_usage(provider)));
+    if model.provider == "stencil" && model.kind_reported && model.kind == "chat" {
+        if let Some(chat) = provider.stencil_chat_status.as_ref().filter(|chat| {
+            baseline
+                .as_ref()
+                .is_some_and(|baseline| usage_severity(chat) < usage_severity(baseline))
+        }) {
+            return Some(chat.clone());
+        }
+    }
+    baseline
 }
 
 fn apply_usage_to_models(models: &mut [OmpModelInfo], usage: &UsageMap) {
@@ -4660,6 +5022,7 @@ mod tests {
             selector: format!("{provider}/{id}"),
             name: id.to_owned(),
             kind: "chat".to_owned(),
+            kind_reported: true,
             available: true,
             status: "ok".to_owned(),
             detail: None,
@@ -5480,6 +5843,413 @@ providers:
         assert_eq!(models[0].status, "exhausted");
         assert!(models[1].available);
         assert_eq!(models[1].status, "ok");
+    }
+
+    const STENCIL_REPORT_NOW: u64 = 1_900_000_000_000;
+
+    // OMP 19.9.0 stencil.ts::windowLimit and stencil-usage.test.ts:93-115.
+    fn stencil_window(window: &str, used: f64, status: &str) -> Value {
+        let (label, duration_ms) = match window {
+            "5h" => ("5 Hour", 5 * 3_600_000_u64),
+            "7d" => ("Weekly", 7 * 86_400_000_u64),
+            "30d" => ("30 Day", 30 * 86_400_000_u64),
+            _ => panic!("unknown fixture window"),
+        };
+        let media = window == "30d";
+        let mut scope = serde_json::json!({"provider": "stencil", "windowId": window});
+        if media {
+            scope["tier"] = serde_json::json!("media");
+        } else {
+            scope["shared"] = serde_json::json!(true);
+        }
+        serde_json::json!({
+            "id": format!("stencil:{window}"),
+            "label": if media { "omp pass media" } else { "omp pass" },
+            "scope": scope,
+            "window": {"id": window, "label": label, "durationMs": duration_ms,
+                "resetsAt": 1_902_000_000_000_u64},
+            "amount": {"used": used * 100.0, "limit": 100,
+                "remaining": (100.0 - used * 100.0).max(0.0),
+                "usedFraction": used, "remainingFraction": (1.0 - used).max(0.0), "unit": "percent"},
+            "status": status,
+        })
+    }
+
+    fn stencil_report(account: &str, chat_exhausted: bool, media_exhausted: bool) -> Value {
+        serde_json::json!({
+            "provider": "stencil", "fetchedAt": STENCIL_REPORT_NOW - 10_000,
+            "metadata": {"accountId": account, "workspaceId": account, "planStatus": "active"},
+            "limits": [
+                stencil_window("5h", if chat_exhausted { 1.0 } else { 0.1 },
+                    if chat_exhausted { "exhausted" } else { "ok" }),
+                stencil_window("7d", 0.2, "ok"),
+                stencil_window("30d", if media_exhausted { 1.0 } else { 0.2 },
+                    if media_exhausted { "exhausted" } else { "ok" })
+            ]
+        })
+    }
+
+    #[test]
+    fn stencil_separate_media_budget_does_not_block_explicit_chat_or_promote_media() {
+        let report = stencil_report("synthetic-stencil-a", false, true);
+        let wire = serde_json::json!({"reports": [report]});
+        let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+        let account = &snapshot.accounts[0];
+        assert!(account.routing_eligible);
+        assert_eq!(account.status, "limited");
+        assert_eq!(account.routes.len(), 1);
+        assert_eq!(account.routes[0].id, "stencil:chat");
+        assert_eq!(account.routes[0].status, "ready");
+        assert_eq!(account.limits.len(), 3);
+        assert_eq!(account.limits[2].id, "stencil:30d");
+        assert_eq!(account.limits[2].status, "exhausted");
+        assert_eq!(account.limits[2].used_percent, Some(100.0));
+        assert_eq!(account.limits[2].resets_at, Some(1_902_000_000_000));
+
+        let mut kinds = [
+            "chat", "image", "video", "audio", "tts", "3d", "stt", "judge", "future",
+        ]
+        .into_iter()
+        .map(|kind| {
+            parse_model(&serde_json::json!({
+                "provider": "stencil", "id": format!("fixture-{kind}"), "kind": kind
+            }))
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+        kinds.push(
+            parse_model(&serde_json::json!({"provider": "stencil", "id": "missing-kind"})).unwrap(),
+        );
+        apply_usage_to_models(&mut kinds, &snapshot.providers);
+        assert!(kinds[0].available);
+        assert_eq!(kinds[0].status, "ok");
+        for model in &kinds[1..] {
+            assert!(!model.available, "must not promote {}", model.kind);
+            assert_eq!(model.status, "exhausted");
+        }
+        assert_eq!(kinds.last().unwrap().kind, "chat"); // legacy default, not new authority
+        assert!(serde_json::to_value(&kinds[0])
+            .unwrap()
+            .get("kindReported")
+            .is_none());
+
+        let credentials = build_credentials_from_sources(
+            BTreeMap::new(),
+            &HashMap::new(),
+            &kinds,
+            &snapshot.providers,
+            &BTreeSet::new(),
+            |_| false,
+        );
+        assert_eq!(credentials.len(), 1);
+        assert!(credentials[0].available);
+        assert_eq!(credentials[0].status, "limited"); // overall health, separate media exhausted
+    }
+
+    #[test]
+    fn stencil_shared_chat_exhaustion_and_older_reports_keep_baseline() {
+        let mut old = stencil_report("older", false, false);
+        let _ = old["limits"].as_array_mut().unwrap().pop();
+        let reverse = stencil_report("reverse", true, false);
+        for (report, available) in [(old, true), (reverse, false)] {
+            let wire = serde_json::json!({"reports": [report]});
+            let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+            let mut chat = model("stencil", "generic-chat");
+            apply_usage_to_models(std::slice::from_mut(&mut chat), &snapshot.providers);
+            assert_eq!(chat.available, available);
+            assert_eq!(snapshot.accounts[0].routing_eligible, available);
+            assert_eq!(snapshot.accounts[0].routes[0].id, "general");
+        }
+    }
+
+    #[test]
+    fn stencil_mixed_accounts_are_independent_and_other_provider_unchanged() {
+        let a = stencil_report("account-a", false, true);
+        let b = stencil_report("account-b", true, false);
+        let mut foreign = a.clone();
+        foreign["provider"] = serde_json::json!("sub2api");
+        let wire = serde_json::json!({"reports": [a, b, foreign]});
+        let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+        let routable = snapshot
+            .accounts
+            .iter()
+            .filter(|account| account.routing_eligible)
+            .collect::<Vec<_>>();
+        assert_eq!(routable.len(), 1);
+        assert_eq!(routable[0].provider, "stencil");
+        assert_eq!(routable[0].routes[0].id, "stencil:chat");
+        let mut chat = model("stencil", "gpt-fixture");
+        let mut image = model("stencil", "gpt-fixture-image");
+        image.kind = "image".to_owned();
+        let other = model("sub2api", "gpt-fixture");
+        let mut models = [chat.clone(), image, other];
+        apply_usage_to_models(&mut models, &snapshot.providers);
+        assert!(models[0].available);
+        assert!(!models[1].available);
+        assert!(!models[2].available);
+        // Both directions use the same account identity, not a combination of
+        // chat windows from different accounts.
+        let mut opposite = stencil_report("account-a", true, false);
+        opposite["accountKey"] = serde_json::json!("different-key");
+        let wire = serde_json::json!({
+            "reports": [stencil_report("account-a", false, true), opposite]
+        });
+        let duplicate = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+        apply_usage_to_models(std::slice::from_mut(&mut chat), &duplicate.providers);
+        assert!(!chat.available);
+        let wire = serde_json::json!({
+            "reports": [stencil_report("account-a", false, true)],
+            "disabledCredentials": [{"provider": "stencil", "accountId": "account-a"}]
+        });
+        let disabled = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+        apply_usage_to_models(std::slice::from_mut(&mut chat), &disabled.providers);
+        assert!(!chat.available);
+    }
+
+    #[test]
+    fn stencil_new_chat_relief_requires_exact_current_noncontradictory_report() {
+        let valid = stencil_report("synthetic", false, true);
+        let mut malformed = Vec::new();
+        for (pointer, value) in [
+            ("/limits/2/scope/provider", serde_json::json!("other")),
+            ("/limits/2/scope/tier", serde_json::json!("other")),
+            ("/limits/2/scope/windowId", serde_json::json!("7d")),
+            ("/limits/2/window/id", serde_json::json!("7d")),
+            ("/limits/2/id", serde_json::json!("stencil:other")),
+            ("/limits/2/amount/unit", serde_json::json!("credits")),
+            ("/limits/0/amount/used", serde_json::json!(100.0)),
+            ("/limits/0/scope/shared", serde_json::json!(false)),
+            ("/limits/0/status", serde_json::json!("future")),
+            ("/metadata/planStatus", serde_json::json!("inactive")),
+            ("/metadata/accountId", Value::Null),
+            ("/fetchedAt", serde_json::json!(STENCIL_REPORT_NOW - 700_000)),
+            ("/fetchedAt", serde_json::json!(STENCIL_REPORT_NOW + 1)),
+        ] {
+            let mut row = valid.clone();
+            *row.pointer_mut(pointer).unwrap() = value;
+            malformed.push(row);
+        }
+        let mut missing = valid.clone();
+        missing["limits"].as_array_mut().unwrap().remove(0);
+        malformed.push(missing);
+        let mut only_media = valid.clone();
+        let _ = only_media["limits"].as_array_mut().unwrap().drain(..2);
+        malformed.push(only_media);
+        let mut duplicate_window = valid.clone();
+        duplicate_window["limits"][1] = valid["limits"][0].clone();
+        malformed.push(duplicate_window);
+        let mut shared_media = valid.clone();
+        shared_media["limits"][2]["scope"]["shared"] = serde_json::json!(true);
+        malformed.push(shared_media);
+        let mut merged = valid.clone();
+        merged["metadata"]["credentialIds"] = serde_json::json!([1, 2]);
+        malformed.push(merged);
+        let mut conflicting = valid.clone();
+        conflicting["accountId"] = serde_json::json!("other-account");
+        malformed.push(conflicting);
+        let mut inconsistent_policy = valid.clone();
+        inconsistent_policy["policy"] = serde_json::json!({
+            "state": "eligible", "reservePct": 0, "reserveSource": "override", "remainingPct": 0
+        });
+        malformed.push(inconsistent_policy);
+        let mut refused = valid.clone();
+        refused["policy"] = serde_json::json!({
+            "state": "inside-reserve", "reservePct": 90,
+            "reserveSource": "override", "remainingPct": 80
+        });
+        malformed.push(refused);
+        for row in malformed {
+            let wire = serde_json::json!({"reports": [row]});
+            let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+            let mut chat = model("stencil", "fixture-chat");
+            apply_usage_to_models(std::slice::from_mut(&mut chat), &snapshot.providers);
+            assert!(!chat.available, "must not promote {wire}");
+            assert!(!snapshot.accounts[0].routing_eligible, "must not promote {wire}");
+        }
+        let wire = serde_json::json!({"reports": [valid]});
+        for (reserve, available) in [(Some(10.0), true), (Some(90.0), false), (None, false)] {
+            let snapshot = parse_usage_snapshot_at_with_reserve(
+                &wire,
+                Some(STENCIL_REPORT_NOW),
+                CodexGlobalReserve::PossibleFailClosed(reserve),
+            );
+            let mut chat = model("stencil", "fixture-chat");
+            apply_usage_to_models(std::slice::from_mut(&mut chat), &snapshot.providers);
+            assert_eq!(chat.available, available);
+        }
+    }
+
+    #[test]
+    fn stencil_relief_respects_normalized_and_partial_negative_identities() {
+        let mut a = stencil_report("Account-A", false, true);
+        a["metadata"]["email"] = serde_json::json!("Member@Example.test");
+        a["metadata"]["credentialId"] = serde_json::json!(41);
+        let mut b = stencil_report("Account-B", false, true);
+        b["email"] = serde_json::json!("other@example.test");
+        b["metadata"]["credentialId"] = serde_json::json!(42);
+        let rejected_rows = [
+            serde_json::json!({
+                "provider": "stencil", "email": " member@example.test ", "usageAuthRejected": 401
+            }),
+            serde_json::json!({
+                "provider": "stencil", "accountId": "account-a", "usageAuthRejected": 403
+            }),
+            serde_json::json!({
+                "provider": "stencil", "credentialId": 41, "usageAuthRejected": 403
+            }),
+            serde_json::json!({
+                "provider": "stencil", "metadata": {"email": "member@example.test"},
+                "usageAuthRejected": 401
+            }),
+        ];
+        for rejected in rejected_rows {
+            let wire = serde_json::json!({
+                "reports": [a.clone(), b.clone()], "accountsWithoutUsage": [rejected]
+            });
+            let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+            let a_id = usage_account_id("stencil", &usage_account_identity(&a, 0));
+            let b_id = usage_account_id("stencil", &usage_account_identity(&b, 1));
+            let a_card = snapshot.accounts.iter().find(|row| row.id == a_id).unwrap();
+            let b_card = snapshot.accounts.iter().find(|row| row.id == b_id).unwrap();
+            assert!(!a_card.routing_eligible, "{wire}");
+            assert_eq!(a_card.routes[0].id, "general");
+            assert!(b_card.routing_eligible, "{wire}");
+            assert_eq!(b_card.routes[0].id, "stencil:chat");
+            assert_eq!(a_card.limits[2].status, "exhausted");
+        }
+        let mut duplicate = stencil_report("account-a", true, false);
+        duplicate["accountKey"] = serde_json::json!("alternate-card");
+        let wire = serde_json::json!({"reports": [a.clone(), duplicate]});
+        let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+        assert!(snapshot.providers["stencil"].stencil_chat_status.is_none());
+
+        // These are defensive contradictory snapshots, not evidence that
+        // stock OMP retains the same credential's last-good cache after 403.
+        // An unresolved same-provider rejected API-key row cannot establish
+        // that it belongs to a separate account.
+        for (provider, rejected, allowed) in [
+            ("stencil", Some(403), false),
+            ("stencil", Some(401), false),
+            ("stencil", None, true),
+            ("sub2api", Some(403), true),
+        ] {
+            let mut row = serde_json::json!({"provider": provider, "type": "api_key"});
+            if let Some(rejected) = rejected {
+                row["usageAuthRejected"] = serde_json::json!(rejected);
+            }
+            let wire = serde_json::json!({
+                "reports": [a.clone()], "accountsWithoutUsage": [row]
+            });
+            let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+            assert_eq!(
+                snapshot.providers["stencil"].stencil_chat_status.is_some(),
+                allowed,
+                "{wire}"
+            );
+        }
+    }
+
+    #[test]
+    fn stencil_relief_requires_current_windows_and_consistent_scoped_policy() {
+        let valid = stencil_report("fixture", false, true);
+        let mut with_policy = valid.clone();
+        with_policy["policy"] = serde_json::json!({
+            "state": "eligible", "reservePct": 0, "reserveSource": "override",
+            "remainingPct": 80, "scopedExhausted": ["stencil:30d"]
+        });
+        let mut cases = vec![(valid.clone(), true), (with_policy.clone(), true)];
+        for scoped in [
+            serde_json::json!(["stencil:5h"]),
+            serde_json::json!(["stencil:7d", "stencil:30d"]),
+            serde_json::json!(["stencil:30d", "stencil:30d"]),
+            serde_json::json!(["foreign"]),
+            serde_json::json!("stencil:30d"),
+            serde_json::json!([]),
+            Value::Null,
+        ] {
+            let mut row = with_policy.clone();
+            row["policy"]["scopedExhausted"] = scoped;
+            cases.push((row, false));
+        }
+        let mut warning_media = with_policy.clone();
+        warning_media["limits"][2] = stencil_window("30d", 0.9, "warning");
+        let warning_wire = serde_json::json!({"reports": [warning_media]});
+        let warning = parse_usage_snapshot_at(&warning_wire, Some(STENCIL_REPORT_NOW));
+        assert!(warning.providers["stencil"].stencil_chat_status.is_none());
+        assert_eq!(warning.accounts[0].routes[0].id, "general");
+        assert!(warning.accounts[0].routing_eligible); // preserve already-available baseline
+
+        for (reset, allowed) in [
+            (serde_json::json!(STENCIL_REPORT_NOW + 1), true),
+            (serde_json::json!(STENCIL_REPORT_NOW - 10_000), true),
+            (serde_json::json!(STENCIL_REPORT_NOW), false),
+            (serde_json::json!(STENCIL_REPORT_NOW - 1), false),
+            (serde_json::json!(0), false),
+            (serde_json::json!("1900000000000"), false),
+            (Value::Null, false),
+        ] {
+            let mut row = valid.clone();
+            row["limits"][1]["window"]["resetsAt"] = reset;
+            cases.push((row, allowed));
+        }
+        let mut reset_media = valid.clone();
+        reset_media["limits"][2]["window"]["resetsAt"] = serde_json::json!(STENCIL_REPORT_NOW);
+        cases.push((reset_media, false));
+        let mut no_reset = valid.clone();
+        let _ = no_reset["limits"][0]["window"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resetsAt");
+        cases.push((no_reset, true));
+        for (updated, etag, allowed) in [
+            (
+                serde_json::json!(STENCIL_REPORT_NOW - 10_001),
+                Some("fixture-etag"),
+                true,
+            ),
+            (
+                serde_json::json!(STENCIL_REPORT_NOW - 10_000),
+                Some("fixture-etag"),
+                false,
+            ),
+            (
+                serde_json::json!(STENCIL_REPORT_NOW - 9_999),
+                Some("fixture-etag"),
+                false,
+            ),
+            (serde_json::json!(STENCIL_REPORT_NOW - 10_001), None, false),
+            (serde_json::json!(STENCIL_REPORT_NOW - 10_001), Some(""), false),
+            (serde_json::json!(0), Some("fixture-etag"), false),
+            (Value::Null, Some("fixture-etag"), false),
+        ] {
+            let mut row = valid.clone();
+            row["metadata"]["headersUpdatedAt"] = updated;
+            if let Some(etag) = etag {
+                row["metadata"]["etag"] = serde_json::json!(etag);
+            }
+            cases.push((row, allowed));
+        }
+        for (report, allowed) in cases {
+            let wire = serde_json::json!({"reports": [report]});
+            let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
+            assert_eq!(snapshot.accounts[0].routing_eligible, allowed, "{wire}");
+            assert_eq!(
+                snapshot.providers["stencil"].stencil_chat_status.is_some(),
+                allowed,
+                "{wire}"
+            );
+            assert_eq!(snapshot.accounts[0].limits.len(), 3); // raw meters preserved
+        }
+        let wire = serde_json::json!({"reports": [valid]});
+        let disabled = parse_usage_snapshot_at_with_policy(
+            &wire,
+            Some(STENCIL_REPORT_NOW),
+            CodexGlobalReserve::Inactive,
+            false,
+        );
+        assert!(!disabled.accounts[0].routing_eligible);
+        assert!(disabled.providers["stencil"].stencil_chat_status.is_none());
+        assert_eq!(disabled.accounts[0].limits.len(), 3);
     }
 
     // Mirrors the identity-free, normalized 19.8.15/16 Codex wire contract.

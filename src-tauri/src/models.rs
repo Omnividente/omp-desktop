@@ -778,6 +778,10 @@ pub struct OmpModelInfo {
     pub selector: String,
     pub name: String,
     pub kind: String,
+    // Keep the legacy kind default on the wire, but do not grant new chat
+    // authority when the runtime omitted or malformed the catalog kind.
+    #[serde(skip)]
+    pub(crate) kind_reported: bool,
     pub available: bool,
     pub status: String,
     pub detail: Option<String>,

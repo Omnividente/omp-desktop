@@ -434,7 +434,18 @@ function credentialStatusLabel(language: Lang, credential: OmpCredentialInfo): s
   )
 }
 
+function hasStencilChatEstimate(account: OmpAccountUsageInfo): boolean {
+  return (
+    account.provider === "stencil" &&
+    account.status === "limited" &&
+    account.routingEvidence === "usage" &&
+    account.routingEligible &&
+    account.routes.some((route) => route.id === "stencil:chat" && route.routingEligible)
+  )
+}
+
 function accountStatusLabel(language: Lang, account: OmpAccountUsageInfo): string {
+  if (hasStencilChatEstimate(account)) return t(language, "accountStatusChatEstimate")
   if (
     account.status === "limited" &&
     account.routingEligible &&
@@ -463,6 +474,7 @@ function accountCredentialTypeLabel(
 }
 
 function accountRoutingLabel(language: Lang, account: OmpAccountUsageInfo): string {
+  if (hasStencilChatEstimate(account)) return t(language, "accountRoutingChatAllowedByLimits")
   if (account.routingEvidence === "usage") {
     if (!account.routingEligible && account.status === "unavailable") {
       return t(language, "accountRoutingUnavailable")
@@ -3145,8 +3157,12 @@ export function SettingsPanel({
                                             className={`provider-account-route is-${route.status}`}
                                             key={route.id}
                                           >
-                                            {route.label}:{" "}
-                                            {accountRouteStatusLabel(language, route.status)}
+                                            {route.label}
+                                            {account.provider === "stencil" &&
+                                            route.id === "stencil:chat"
+                                              ? ` · ${t(language, "accountRouteChat")}`
+                                              : ""}
+                                            : {accountRouteStatusLabel(language, route.status)}
                                           </span>
                                         ))}
                                       </div>
